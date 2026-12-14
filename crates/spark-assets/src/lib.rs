@@ -12,6 +12,7 @@ static FRONTEND_DIST: Dir<'_> = include_dir!("$SPARK_FRONTEND_DIST_DIR");
 static STARTER_FLOWS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/flows");
 static GUIDES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/guides");
 static PLAYBOOKS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/playbooks");
+static MODEL_PROFILES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/model-profiles");
 static ROLES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/roles");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +209,13 @@ pub mod flows {
             return Err(FlowResourceError::Missing);
         }
         Ok(assets)
+    }
+}
+
+/// Model defaults available to all projects.
+pub mod model_profiles {
+    pub fn assets() -> Vec<(String, String)> {
+        super::markdown_assets(&super::MODEL_PROFILES)
     }
 }
 

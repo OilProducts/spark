@@ -5,8 +5,8 @@ use std::path::Path;
 use attractor_api::{preview_with_roots, AttractorApiService, PreviewRequest, SaveFlowRequest};
 use attractor_core::{ExecutionConfig, NodeConfig};
 use attractor_dsl::{
-    flow_ref_name, load_flow, read_flow_dir, resolve_flow_roles, validated_flow, write_flow_dir,
-    FlowDefinition, FlowRoots, FlowSourceError,
+    flow_ref_name, load_flow, read_flow_dir, resolve_flow_references, validated_flow,
+    write_flow_dir, FlowDefinition, FlowRoots, FlowSourceError,
 };
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
@@ -209,7 +209,7 @@ fn roles_prepend_their_persona_and_keep_execution_as_their_own_layer() {
     fs::write(roles_dir.join("reviewer.md"), ROLE).expect("role");
 
     let (resolved, roles) =
-        resolve_flow_roles(&flow(), &FlowRoots::new(temp.path(), None)).expect("resolve");
+        resolve_flow_references(&flow(), &FlowRoots::new(temp.path(), None)).expect("resolve");
     let review = &resolved.nodes["review"];
     assert_eq!(review.role, None);
     assert_eq!(
@@ -232,8 +232,9 @@ fn roles_prepend_their_persona_and_keep_execution_as_their_own_layer() {
         )])
     );
 
-    let error = resolve_flow_roles(&flow(), &FlowRoots::new(temp.path().join("missing"), None))
-        .expect_err("unknown");
+    let error =
+        resolve_flow_references(&flow(), &FlowRoots::new(temp.path().join("missing"), None))
+            .expect_err("unknown");
     assert!(
         error.detail().contains("unknown role 'reviewer'"),
         "{}",
@@ -248,6 +249,111 @@ fn roles_prepend_their_persona_and_keep_execution_as_their_own_layer() {
         "{}",
         error.detail
     );
+}
+
+#[test]
+fn model_profiles_resolve_by_layer_without_changing_prompts_or_inline_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = project_with_org(temp.path());
+    let roots = FlowRoots::new(temp.path().join("bundled"), Some(&project))
+        .with_user(temp.path().join("user"));
+    let mut source = flow_value();
+    let node = &mut source["nodes"]["review"];
+    node.as_object_mut().unwrap().remove("role");
+    node["runtime"] = json!({"isolated": true});
+    node["model_profile"] = json!("review");
+    let source = flow_json(source).unwrap();
+    let dir = roots.bundled.join("flows/check");
+    write_flow_dir(&dir, &source).unwrap();
+    assert_eq!(read_flow_dir(&dir).unwrap(), source);
+    let error = load_flow(&roots, "check").unwrap_err();
+    assert!(error.detail().contains("unknown model profile 'review'"));
+    let preview = preview_with_roots(
+        PreviewRequest {
+            flow: Some(source.clone()),
+            ..Default::default()
+        },
+        &roots,
+    );
+    assert_eq!(preview.body["errors"][0]["rule_id"], "model_profile");
+    for (layer, root) in [
+        ("bundled", &roots.bundled),
+        ("user", roots.user.as_ref().unwrap()),
+        ("org", roots.org.as_ref().unwrap()),
+    ] {
+        let profiles = root.join("model-profiles");
+        fs::create_dir_all(&profiles).unwrap();
+        let text = format!("---\ntype: ModelProfile\nprovider: codex\nmodel: {layer}\nreasoning_effort: high\n---\n");
+        fs::write(profiles.join("review.md"), &text).unwrap();
+        let loaded = load_flow(&roots, "check").unwrap();
+        assert_eq!(
+            loaded.manifest.files[&format!("{layer}/model-profiles/review.md")],
+            spark_common::project::sha256_hex(text.as_bytes())
+        );
+        assert_eq!(
+            loaded.node_defaults["review"].llm_model.as_deref(),
+            Some(layer)
+        );
+        let node = &loaded.flow.nodes["review"];
+        assert_eq!(node.config, source.nodes["review"].config);
+        assert_eq!(node.execution, source.nodes["review"].execution);
+        assert!(node.runtime.as_ref().unwrap().isolated);
+        assert!(loaded.manifest.sessions.is_empty());
+    }
+    fs::write(
+        roots.org.as_ref().unwrap().join("model-profiles/review.md"),
+        "---\ntype: Role\n---\n",
+    )
+    .unwrap();
+    assert!(load_flow(&roots, "check")
+        .unwrap_err()
+        .detail()
+        .contains("type: ModelProfile"));
+}
+
+#[test]
+fn profiles_only_take_model_settings_and_isolation_is_a_node_constraint() {
+    for invalid in [
+        "isolated: true",
+        "session: s",
+        "standing: true",
+        "persona: writer",
+        "model: a\nmodel: b",
+        "llm_model: oops",
+        "service_tier: invalid",
+        "reasoning_summary: invalid",
+    ] {
+        let text = format!("---\ntype: ModelProfile\n{invalid}\n---\n");
+        assert!(
+            attractor_dsl::parse_model_profile("review", &text).is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(
+        attractor_dsl::parse_model_profile("review", "---\ntype: ModelProfile\n---\nDo this.")
+            .is_err()
+    );
+    for (id, fields, expected) in [
+        ("check", json!({"model_profile":"review"}), "agent_task"),
+        ("check", json!({"runtime":{"isolated":true}}), "agent_task"),
+        (
+            "review",
+            json!({"model_profile":"../escape"}),
+            "invalid model_profile",
+        ),
+        (
+            "review",
+            json!({"runtime":{"isolated":true,"session":"shared"}}),
+            "runtime.session",
+        ),
+    ] {
+        let mut value = flow_value();
+        value["nodes"][id]
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert!(flow_json(value).unwrap_err().detail().contains(expected));
+    }
 }
 
 #[test]

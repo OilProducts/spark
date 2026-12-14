@@ -1694,7 +1694,7 @@ fn nodes_sharing_a_session_continue_it_across_nodes_loops_and_checkpoints() {
 
 fn bundled_design_change() -> FlowDefinition {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spark-assets/assets");
-    attractor_dsl::resolve_flow_roles(
+    attractor_dsl::resolve_flow_references(
         &attractor_dsl::read_flow_dir(&assets.join("flows/software-development/design-change"))
             .unwrap(),
         &attractor_dsl::FlowRoots::new(&assets, None),

@@ -4,7 +4,7 @@
 //! `<node_id>.md` per node (`type: <node kind>`, frontmatter = config and the
 //! node's outgoing `routes`, body = prompt or command). Roles live in
 //! `roles/<name>.md` (`type: Role`, body = persona) and are resolved for
-//! `agent_task` nodes only by [`resolve_flow_roles`].
+//! `agent_task` nodes only by [`resolve_flow_references`].
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -67,6 +67,8 @@ struct NodeFile {
     description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_profile: Option<String>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     config: serde_json::Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +99,7 @@ struct RoleFile {
     title: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    model_profile: Option<String>,
     #[serde(default)]
     execution: Option<ExecutionConfig>,
     #[serde(default)]
@@ -133,6 +136,7 @@ pub struct Role {
     pub title: Option<String>,
     pub description: Option<String>,
     pub persona: String,
+    pub model_profile: Option<String>,
     pub execution: Option<ExecutionConfig>,
     pub isolated: bool,
     pub standing: bool,
@@ -371,19 +375,17 @@ fn write_file_atomic(dir: &Path, name: &str, text: &str) -> Result<(), FlowSourc
     fs::rename(&temp, &path).map_err(|error| write_error(&path, error))
 }
 
-/// A flow loaded for a run: the resolved form runs execute, each role-bearing
-/// node's role settings, and the manifest of every file it used.
+/// A flow ready to run, with per-node model defaults and its source manifest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedFlow {
     pub name: String,
     pub flow: FlowDefinition,
-    pub roles: BTreeMap<String, ExecutionConfig>,
+    pub node_defaults: BTreeMap<String, ExecutionConfig>,
     pub manifest: FlowManifest,
 }
 
 /// Loads the named flow through `roots` for a run: assembles its directory,
-/// resolves its roles, and hashes every file it used (`flow.md`, node files,
-/// role files).
+/// resolves its roles and profiles, and hashes every file it used.
 pub fn load_flow(roots: &FlowRoots, flow_name: &str) -> Result<LoadedFlow, FlowSourceError> {
     let resolved = roots.resolve_flow(flow_name)?;
     let texts = read_flow_dir_texts(&resolved.path)?;
@@ -400,17 +402,12 @@ pub fn load_flow(roots: &FlowRoots, flow_name: &str) -> Result<LoadedFlow, FlowS
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let (flow, roles) = resolve_flow_roles_with(&authored, |name| {
-        roots.role_text(name).map(|(key, text)| {
-            files.insert(key, spark_common::project::sha256_hex(text.as_bytes()));
-            text
-        })
-    })
-    .map_err(|error| in_flow_dir(&resolved.path, error))?;
+    let (flow, node_defaults) = resolve_references(&authored, roots, &mut files)
+        .map_err(|error| in_flow_dir(&resolved.path, error))?;
     Ok(LoadedFlow {
         name: resolved.name,
         flow,
-        roles,
+        node_defaults,
         manifest: FlowManifest {
             sessions: authored.sessions(),
             files,
@@ -419,96 +416,117 @@ pub fn load_flow(roots: &FlowRoots, flow_name: &str) -> Result<LoadedFlow, FlowS
     })
 }
 
-/// Resolves roles into the executable form: each role's persona is
-/// prepended to the node prompt (followed by a blank line). Its `execution`
-/// stays a layer of its own, returned by node ID, which a launch resolves
-/// under the node's settings.
-pub fn resolve_flow_roles(
+/// Resolve references without changing the authored flow shown in the editor.
+pub fn resolve_flow_references(
     flow: &FlowDefinition,
     roots: &FlowRoots,
 ) -> Result<(FlowDefinition, BTreeMap<String, ExecutionConfig>), FlowSourceError> {
-    resolve_flow_roles_with(flow, |name| roots.role_text(name).map(|(_, text)| text))
+    resolve_references(flow, roots, &mut BTreeMap::new())
 }
 
-/// [`resolve_flow_roles`] with role file texts supplied by `role_text`.
-pub(crate) fn resolve_flow_roles_with(
+fn resolve_references(
     flow: &FlowDefinition,
-    mut role_text: impl FnMut(&str) -> Result<String, String>,
+    roots: &FlowRoots,
+    files: &mut BTreeMap<String, String>,
 ) -> Result<(FlowDefinition, BTreeMap<String, ExecutionConfig>), FlowSourceError> {
     let mut resolved = flow.clone();
-    let mut roles = BTreeMap::new();
+    let mut node_defaults = BTreeMap::new();
+    let mut profiles = BTreeMap::new();
     let mut errors = Vec::new();
     for (node_id, node) in resolved.nodes.iter_mut() {
-        let Some(role) = node.role.take() else {
-            continue;
+        let mut report = |rule: &str, message: String| {
+            errors.push(FlowDiagnostic {
+                rule_id: rule.to_string(),
+                message: format!("node '{node_id}': {message}"),
+                node_id: Some(node_id.clone()),
+                edge: None,
+                decision: None,
+                node_label: None,
+            });
         };
-        let Role {
-            persona,
-            execution,
-            isolated,
-            ..
-        } = match role_text(&role).and_then(|text| parse_role(&role, &text)) {
-            Ok(role) => role,
-            Err(message) => {
-                errors.push(FlowDiagnostic {
-                    rule_id: "role".to_string(),
-                    message: format!("node '{node_id}': {message}"),
-                    node_id: Some(node_id.clone()),
-                    edge: None,
-                    decision: None,
-                    node_label: None,
-                });
+        let mut profile = node.model_profile.take();
+        if let Some(name) = node.role.take() {
+            let role = match roots.role_text(&name).and_then(|(key, text)| {
+                files.insert(key, spark_common::project::sha256_hex(text.as_bytes()));
+                parse_role(&name, &text)
+            }) {
+                Ok(role) => role,
+                Err(message) => {
+                    report("role", message);
+                    continue;
+                }
+            };
+            if role.isolated && node.runtime.as_ref().is_some_and(|r| r.session.is_some()) {
+                report(
+                    "session",
+                    format!("role '{name}' is isolated, so the node may not set session"),
+                );
                 continue;
             }
-        };
-        if isolated && node.runtime.as_ref().is_some_and(|r| r.session.is_some()) {
-            errors.push(FlowDiagnostic {
-                rule_id: "session".to_string(),
-                message: format!(
-                    "node '{node_id}': role '{role}' is isolated, so the node may not set session"
-                ),
-                node_id: Some(node_id.clone()),
-                edge: None,
-                decision: None,
-                node_label: None,
+            if let Some(NodeConfig::AgentTask { prompt }) = node.config.as_mut() {
+                *prompt = format!("{}\n\n{prompt}", role.persona);
+            }
+            // An explicit node profile replaces only the role's model defaults.
+            profile = profile.or(role.model_profile);
+            if let Some(execution) = role.execution.filter(|_| profile.is_none()) {
+                if let Err(message) = spark_common::settings::validate_reasoning_controls(
+                    execution.reasoning_summary.as_deref(),
+                    execution.service_tier.as_deref(),
+                ) {
+                    report("reasoning_controls", format!("role '{name}': {message}"));
+                }
+                node_defaults.insert(node_id.clone(), execution);
+            }
+        }
+        if let Some(name) = profile {
+            // All nodes using one profile share a single snapshot and manifest hash.
+            let result = profiles.entry(name.clone()).or_insert_with(|| {
+                let (key, text) = roots.model_profile_text(&name)?;
+                files.insert(key, spark_common::project::sha256_hex(text.as_bytes()));
+                parse_model_profile(&name, &text).map(|p| ExecutionConfig::from(&p.settings))
             });
-            continue;
+            match result {
+                Ok(settings) => {
+                    node_defaults.insert(node_id.clone(), settings.clone());
+                }
+                Err(message) => report("model_profile", message.clone()),
+            }
         }
-        if let Some(NodeConfig::AgentTask { prompt }) = node.config.as_mut() {
-            *prompt = format!("{persona}\n\n{prompt}");
-        }
-        let Some(execution) = execution else {
-            continue;
-        };
-        // A role's settings pass the same checks as a node's.
-        if let Err(message) = spark_common::settings::validate_reasoning_controls(
-            execution.reasoning_summary.as_deref(),
-            execution.service_tier.as_deref(),
-        ) {
-            errors.push(FlowDiagnostic {
-                rule_id: "reasoning_controls".to_string(),
-                message: format!("node '{node_id}': role '{role}': {message}"),
-                node_id: Some(node_id.clone()),
-                edge: None,
-                decision: None,
-                node_label: None,
-            });
-        }
-        roles.insert(node_id.clone(), execution);
     }
     if !errors.is_empty() {
-        return Err(FlowDefinitionError {
-            count: errors.len(),
-            detail: errors
-                .iter()
-                .map(|d| d.message.clone())
-                .collect::<Vec<_>>()
-                .join("; "),
-            diagnostics: errors,
-        }
-        .into());
+        return Err(FlowDefinitionError::from_diagnostics(errors).into());
     }
-    Ok((resolved.normalize(), roles))
+    Ok((resolved.normalize(), node_defaults))
+}
+
+/// Model profiles carry only inference settings and catalog metadata.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelProfile {
+    #[serde(rename = "type")]
+    file_type: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    #[serde(flatten)]
+    pub settings: spark_common::settings::ModelSettings,
+}
+
+pub fn parse_model_profile(name: &str, text: &str) -> Result<ModelProfile, String> {
+    let file = format!("model-profiles/{name}.md");
+    let (frontmatter, body) = split_frontmatter(text).map_err(|e| format!("{file}: {e}"))?;
+    let profile: ModelProfile =
+        parse_frontmatter(frontmatter).map_err(|e| format!("{file}: {e}"))?;
+    if profile.file_type != "ModelProfile" || !body.trim().is_empty() {
+        return Err(format!(
+            "{file} must declare type: ModelProfile and have an empty body"
+        ));
+    }
+    spark_common::settings::validate_reasoning_controls(
+        profile.settings.reasoning_summary.as_deref(),
+        profile.settings.service_tier.as_deref(),
+    )
+    .map_err(|e| format!("{file}: {e}"))?;
+    Ok(profile)
 }
 
 /// Parses a role file.
@@ -525,7 +543,13 @@ pub fn parse_role(name: &str, text: &str) -> Result<Role, String> {
             "role file {name}.md sets budget without standing: true"
         ));
     }
+    if role.model_profile.is_some() && role.execution.is_some() {
+        return Err(format!(
+            "role file {name}.md must choose either model_profile or execution"
+        ));
+    }
     Ok(Role {
+        model_profile: role.model_profile,
         title: role.title,
         description: role.description,
         persona: body.trim().to_string(),
@@ -653,6 +677,7 @@ fn parse_node_file(node_id: &str, text: &str) -> Result<FlowNode, FlowSourceErro
         label: file.title,
         description: file.description,
         role: file.role,
+        model_profile: file.model_profile,
         config: Some(config),
         runtime: file.runtime,
         contracts: file.contracts,
@@ -695,6 +720,7 @@ fn render_node_file(node: &FlowNode) -> Result<String, FlowSourceError> {
         title: node.label.clone(),
         description: node.description.clone(),
         role: node.role.clone(),
+        model_profile: node.model_profile.clone(),
         config,
         runtime: node.runtime.clone(),
         contracts: node.contracts.clone(),

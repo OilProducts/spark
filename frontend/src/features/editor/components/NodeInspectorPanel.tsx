@@ -4,6 +4,7 @@ import { useInheritedModelSettings } from '@/components/model-chooser/useInherit
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Node } from '@xyflow/react'
 
+import { effectiveModelSettings } from '@/components/model-chooser/modelSelection'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
 import { parseSessionConfig, sessionConfigText } from '@/lib/llmSuggestions'
 import { Well } from '@/components/app/well'
@@ -119,10 +120,20 @@ export function NodeInspectorPanel({
 }: NodeInspectorPanelProps) {
     const id = useId()
     const flowMetadata = useStore((state) => state.flowMetadata)
-    // A step that sets no model runs with the flow's defaults over the workspace default.
     const inheritedModel = useInheritedModelSettings()
     const graphModel = flowStepModelDefaults(flowMetadata, inheritedModel)
     const kind = (selectedNode?.data?.kind as string) || 'agent_task'
+    const project = useStore((state) => state.activeProjectPath)
+    const definitions = useStepDefinitions(kind === 'agent_task' && selectedNodeId ? project : null)
+    const profileName = (selectedNode?.data?.model_profile as string) || ''
+    const profile = definitions?.find((item) => item.kind === 'model_profile' && item.name === profileName)
+    const graphDefaults = {
+        provider: graphModel.llm_provider || null, model: graphModel.llm_model || null,
+        reasoning_effort: graphModel.reasoning_effort || null, reasoning_summary: graphModel.reasoning_summary || null,
+        service_tier: graphModel.service_tier || null, session_config: parseSessionConfig(graphModel.session_config),
+    }
+    const profileDefaults = profile?.settings && effectiveModelSettings(profile.settings, graphDefaults)
+    const isolated = selectedNode?.data?.isolated === true
     const config = (selectedNode?.data?.config && typeof selectedNode.data.config === 'object'
         ? selectedNode.data.config
         : {}) as Record<string, unknown>
@@ -179,10 +190,19 @@ export function NodeInspectorPanel({
                         </div>
 
                         {kind === 'agent_task' ? (
-                            <RoleField
-                                value={(selectedNode?.data?.role as string) || ''}
-                                onChange={(role) => onPropertyChange('role', role)}
-                            />
+                            <>
+                                <DefinitionField
+                                    kind="role" items={definitions}
+                                    value={(selectedNode?.data?.role as string) || ''}
+                                    onChange={(role) => onPropertyChange('role', role)}
+                                />
+                                <DefinitionField
+                                    kind="model_profile" items={definitions}
+                                    value={profileName}
+                                    onChange={(name) => onPropertyChange('model_profile', name)}
+                                />
+                                {definitions === null && <p role="alert" className="text-xs text-destructive">Could not load project definitions.</p>}
+                            </>
                         ) : null}
 
                         {visibility.showPrompt ? (
@@ -740,10 +760,20 @@ export function NodeInspectorPanel({
                                                 <Label htmlFor={`${id}-session`}>Session</Label>
                                                 <Input
                                                     id={`${id}-session`}
+                                                    disabled={isolated}
                                                     value={(selectedNode?.data?.session as string) || ''}
                                                     onChange={(event) => onPropertyChange('session', event.target.value)}
                                                     placeholder="Leave empty for a fresh session"
                                                 />
+                                                <div className="flex items-center gap-2">
+                                                    <Checkbox
+                                                        id={`${id}-isolated`}
+                                                        checked={isolated}
+                                                        disabled={Boolean(selectedNode.data.session) && !isolated}
+                                                        onCheckedChange={(checked) => onPropertyChange('isolated', checked === true)}
+                                                    />
+                                                    <Label htmlFor={`${id}-isolated`}>Require a fresh session</Label>
+                                                </div>
                                             </div>
                                         ) : null}
                                         <div className="space-y-1.5">
@@ -758,8 +788,9 @@ export function NodeInspectorPanel({
                                 ) : null}
 
                                 {visibility.showLlmSettings ? (
-                                    <ModelChooser projectPath={null} inheritLabel="Graph default"
-                                            inherited={{ provider: graphModel.llm_provider || null, model: graphModel.llm_model || null, reasoning_effort: graphModel.reasoning_effort || null, reasoning_summary: graphModel.reasoning_summary || null, service_tier: graphModel.service_tier || null, session_config: parseSessionConfig(graphModel.session_config) }}
+                                    <ModelChooser projectPath={null}
+                                        inheritLabel={profileName ? `Profile · ${profile?.title || profileName}` : 'Graph default'}
+                                        inherited={profileName ? profileDefaults : graphDefaults}
                                         value={{ provider: (selectedNode?.data?.llm_provider as string) || null,
                                             model: (selectedNode?.data?.llm_model as string) || null,
                                             reasoning_effort: (selectedNode?.data?.reasoning_effort as string) || null, reasoning_summary: (selectedNode?.data?.reasoning_summary as string) || null, service_tier: (selectedNode?.data?.service_tier as string) || null, session_config: parseSessionConfig(selectedNode?.data?.session_config) }}
@@ -849,24 +880,31 @@ function DecisionMapEditor({
     )
 }
 
-// An agent step's role, from the project's roles as runs resolve them: its own over bundled.
-// A role the list lacks stays chosen, so opening a step never changes it.
-function RoleField({ value, onChange }: { value: string; onChange: (role: string) => void }) {
-    const id = useId()
-    const projectPath = useStore((state) => state.activeProjectPath)
-    const [roles, setRoles] = useState<{ projectPath: string; items: DefinitionItem[] | null } | null>(null)
+function useStepDefinitions(projectPath: string | null) {
+    const [loaded, setLoaded] = useState<{ projectPath: string; items: DefinitionItem[] | null }>()
     useEffect(() => {
         if (!projectPath) return
         let current = true
         fetchDefinitions(projectPath).then(
-            (list) => { if (current) setRoles({ projectPath, items: list.items.filter((item) => item.kind === 'role') }) },
-            () => { if (current) setRoles({ projectPath, items: null }) },
+            (list) => { if (current) setLoaded({ projectPath, items: list.items }) },
+            () => { if (current) setLoaded({ projectPath, items: null }) },
         )
         return () => { current = false }
     }, [projectPath])
-    // Null while loading or when the list failed.
-    const items = roles?.projectPath === projectPath ? roles.items : null
-    const listed = items?.some((item) => item.name === value) ?? false
+    return loaded?.projectPath === projectPath ? loaded.items : undefined
+}
+
+// Keep missing references selected so merely opening a step cannot clear them.
+function DefinitionField({ kind, items, value, onChange }: {
+    kind: 'role' | 'model_profile'
+    items: DefinitionItem[] | null | undefined
+    value: string
+    onChange: (name: string) => void
+}) {
+    const id = useId()
+    const projectPath = useStore((state) => state.activeProjectPath)
+    const choices = items?.filter((item) => item.kind === kind)
+    const selected = choices?.find((item) => item.name === value)
     const openRole = () => {
         const state = useStore.getState()
         state.setSelectedRole({ projectPath: projectPath!, name: value })
@@ -874,13 +912,22 @@ function RoleField({ value, onChange }: { value: string; onChange: (role: string
     }
     return (
         <div className="space-y-1.5">
-            <Label htmlFor={`${id}-role`}>Role</Label>
-            <NativeSelect id={`${id}-role`} value={value} onChange={(event) => onChange(event.target.value)}>
+            <Label htmlFor={id}>{kind === 'role' ? 'Role' : 'Model profile'}</Label>
+            <NativeSelect id={id} value={value} onChange={(event) => onChange(event.target.value)}>
                 <option value="">None</option>
-                {items?.map((item) => <option key={item.name} value={item.name}>{item.title || item.name}</option>)}
-                {value && !listed ? <option value={value}>{items ? `${value} (not found)` : value}</option> : null}
+                {choices?.map((item) => <option key={item.name} value={item.name} disabled={!!item.error}>
+                    {item.title || item.name}{item.error ? ' (invalid)' : ''}
+                </option>)}
+                {value && !selected ? <option value={value}>{choices ? `${value} (not found)` : value}</option> : null}
             </NativeSelect>
-            {value && projectPath && (listed || !items) ? (
+            {selected?.error && <p role="alert" className="text-xs text-destructive">{selected.error}</p>}
+            {kind === 'model_profile' && selected && !selected.error && (
+                <p className="text-xs text-muted-foreground break-words">
+                    {selected.layer.split('_')[0]} · {selected.path}
+                    {selected.description && <span className="block">{selected.description}</span>}
+                </p>
+            )}
+            {kind === 'role' && value && projectPath && (selected || !choices) ? (
                 <Button type="button" variant="link" className="h-auto p-0 text-xs" onClick={openRole}>
                     Open in Roles
                 </Button>

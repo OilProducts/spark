@@ -232,7 +232,7 @@ fn bundled_flows_round_trip_through_the_directory_writer() {
             flow,
             "{name}"
         );
-        attractor_dsl::resolve_flow_roles(&flow, &roots)
+        attractor_dsl::resolve_flow_references(&flow, &roots)
             .unwrap_or_else(|error| panic!("{name}: {}", error.detail()));
     }
     assert!(
@@ -302,7 +302,7 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
             json!({"implementer": ["implement"]}),
         ),
     ] {
-        let flow = attractor_dsl::resolve_flow_roles(&bundled_flow(name), &roots)
+        let flow = attractor_dsl::resolve_flow_references(&bundled_flow(name), &roots)
             .unwrap_or_else(|error| panic!("{name}: {}", error.detail()));
         assert_eq!(json!(flow.0.sessions()), sessions, "{name}");
     }

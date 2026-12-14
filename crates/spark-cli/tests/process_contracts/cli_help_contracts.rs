@@ -19,6 +19,7 @@ const TREE: &[(&str, &[&str])] = &[
             "mission",
             "role",
             "playbook",
+            "model-profile",
             "trigger",
             "settings",
             "environment",
@@ -70,6 +71,7 @@ const TREE: &[(&str, &[&str])] = &[
     ),
     ("role", &["list", "start", "stop", "get", "memory"]),
     ("playbook", &["list", "get"]),
+    ("model-profile", &["list", "get"]),
     (
         "trigger",
         &["list", "get", "issues", "create", "update", "delete"],

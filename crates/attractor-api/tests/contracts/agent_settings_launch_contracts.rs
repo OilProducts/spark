@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use attractor_api::{AttractorApiService, ContinuePipelineRequest, PipelineStartRequest};
@@ -25,7 +26,10 @@ fn fake_acp_toml() -> String {
 type Sent = (String, String, Option<String>, Value, Option<String>);
 
 #[derive(Clone, Default)]
-struct RecordingBackend(Arc<Mutex<Vec<Sent>>>);
+struct RecordingBackend {
+    sent: Arc<Mutex<Vec<Sent>>>,
+    failing: Arc<AtomicBool>,
+}
 
 impl spark_agent_adapter::CodergenBackend for RecordingBackend {
     fn run(
@@ -35,13 +39,18 @@ impl spark_agent_adapter::CodergenBackend for RecordingBackend {
     {
         let controls = request.metadata["spark.execution.reasoning"]["session_config"].clone();
         let summary = request.node_id == "result_summary";
-        self.0.lock().unwrap().push((
+        self.sent.lock().unwrap().push((
             request.node_id,
             request.provider,
             request.model,
             controls,
             request.reasoning_effort,
         ));
+        if self.failing.load(Ordering::Relaxed) {
+            return Err(spark_agent_adapter::CodergenError::Backend(
+                "test failure".into(),
+            ));
+        }
         Ok(spark_agent_adapter::CodergenBackendOutput::text(
             if summary {
                 "## Result"
@@ -62,7 +71,7 @@ impl RecordingBackend {
     }
 
     fn take_all(&self) -> Vec<Sent> {
-        self.0.lock().unwrap().drain(..).collect()
+        self.sent.lock().unwrap().drain(..).collect()
     }
 }
 
@@ -255,7 +264,7 @@ fn nodes_run_with_the_settings_of_the_layer_that_selects_their_harness() {
     assert_eq!(h.status("run-harness"), "completed");
     let controls = h
         .backend
-        .0
+        .sent
         .lock()
         .unwrap()
         .iter()
@@ -405,6 +414,116 @@ fn flow_defaults_are_a_layer_below_the_launch_request() {
         "expected task and codex in error: {error}"
     );
     assert!(h.backend.take().is_empty());
+}
+
+#[test]
+fn model_profile_defaults_survive_snapshot_continuation_and_yield_to_explicit_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace\"\n",
+    );
+    let profiles = h.settings.user_definitions_dir().join("model-profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    let write_profile = |model| {
+        fs::write(profiles.join("review.md"),
+        format!("---\ntype: ModelProfile\nprovider: claude-code\nmodel: {model}\nreasoning_effort: high\n---\n")).unwrap()
+    };
+    write_profile("original");
+    fs::write(
+        profiles.join("authoring.md"),
+        "---\ntype: ModelProfile\ntitle: Authoring\n---\n",
+    )
+    .unwrap();
+    let source = flow(
+        "profile_check",
+        json!({}),
+        &[
+            ("plain", json!({"model_profile":"authoring"})),
+            (
+                "review",
+                json!({"role":"model-only","model_profile":"review","runtime":{"isolated":true}}),
+            ),
+            (
+                "inline",
+                json!({"model_profile":"review","execution":{"llm_model":"inline"}}),
+            ),
+            (
+                "override",
+                json!({"model_profile":"review","execution":{"llm_model":"inline"}}),
+            ),
+        ],
+    );
+    let start = |id| {
+        h.start(
+            id,
+            source.clone(),
+            PipelineStartRequest {
+                model: Some("launch".into()),
+                node_overrides: serde_json::from_value(
+                    json!({"override":{"llm_provider":"codex","llm_model":"override"}}),
+                )
+                .unwrap(),
+                ..Default::default()
+            },
+        )
+    };
+    let body = start("profile-source");
+    assert_eq!(body["status"], "started", "{body}");
+    let expected = vec![
+        sent("plain", "codex", Some("launch")),
+        sent("review", "claude-code", Some("original")),
+        sent("inline", "claude-code", Some("inline")),
+        sent("override", "codex", Some("override")),
+    ];
+    assert_eq!(h.backend.take(), expected);
+    write_profile("changed");
+    let continued = h.service.continue_pipeline_route(
+        "profile-source",
+        ContinuePipelineRequest {
+            start_node: "plain".into(),
+            flow_source_mode: "snapshot".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(continued.body["status"], "started", "{}", continued.body);
+    wait_completed(&h, continued.body["run_id"].as_str().unwrap());
+    assert_eq!(h.backend.take(), expected);
+    assert_eq!(start("profile-new")["status"], "started");
+    assert_eq!(
+        h.backend.take()[1],
+        sent("review", "claude-code", Some("changed"))
+    );
+}
+
+#[test]
+fn retry_keeps_the_failed_runs_profile_even_if_the_file_is_gone() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace\"\n",
+    );
+    let profiles = h.settings.user_definitions_dir().join("model-profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    let profile = profiles.join("review.md");
+    fs::write(&profile, "---\ntype: ModelProfile\nmodel: pinned\n---\n").unwrap();
+    h.backend.failing.store(true, Ordering::Relaxed);
+    let source = flow(
+        "retry_profile",
+        json!({"max_retries":0}),
+        &[("check", json!({"model_profile":"review"}))],
+    );
+    let body = h.start("retry-profile", source, PipelineStartRequest::default());
+    assert_eq!(h.status("retry-profile"), "failed", "{body}");
+    let failed = h.backend.take();
+    let expected = sent("check", "codex", Some("pinned"));
+    assert!(!failed.is_empty() && failed.iter().all(|request| request == &expected));
+    fs::remove_file(profile).unwrap();
+    h.backend.failing.store(false, Ordering::Relaxed);
+    let retry = h.service.retry_pipeline_route("retry-profile");
+    assert_eq!(retry.body["status"], "started", "{}", retry.body);
+    wait_completed(&h, "retry-profile");
+    assert_eq!(h.backend.take(), vec![expected]);
 }
 
 /// Shared-session validation compares the settings the nodes execute with.
@@ -805,7 +924,7 @@ fn result_summary_runs_with_the_launch_resolved_run_settings() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while h
         .backend
-        .0
+        .sent
         .lock()
         .unwrap()
         .iter()

@@ -455,7 +455,7 @@ fn run_serve_process(
     })
 }
 
-/// Wipes and rewrites `$SPARK_HOME/bundled/{flows,roles,playbooks}` from the packaged
+/// Wipes and rewrites `$SPARK_HOME/bundled/{flows,roles,model-profiles,playbooks}` from the packaged
 /// assets. The bundled library is read-only: projects override it in their
 /// `.spark/definitions`.
 fn write_bundled_library(settings: &SparkSettings) -> std::result::Result<(), String> {
@@ -467,6 +467,10 @@ fn write_bundled_library(settings: &SparkSettings) -> std::result::Result<(), St
     for (dir, assets) in [
         (bundled.join("flows"), flows.collect::<Vec<_>>()),
         (bundled.join("roles"), spark_assets::roles::assets()),
+        (
+            bundled.join("model-profiles"),
+            spark_assets::model_profiles::assets(),
+        ),
         (bundled.join("playbooks"), spark_assets::playbooks::assets()),
         (bundled.join("guides"), spark_assets::guides::assets()),
     ] {

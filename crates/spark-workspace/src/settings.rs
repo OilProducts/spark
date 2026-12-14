@@ -755,6 +755,24 @@ fn utility_section(
     Ok(group)
 }
 
+/// Only read role defaults when a conversation inherits them. A broken
+/// reference must surface as a role error, never a workspace selection.
+pub(crate) fn resolve_conversation_model(
+    settings: &SparkSettings,
+    project: &str,
+    role: Option<&str>,
+    conversation: Option<&ModelSettings>,
+) -> Result<Option<(ModelSettings, ModelSettingsSource)>, (ModelSettingsSource, WorkspaceError)> {
+    let role = if let Some(name) = role.filter(|_| conversation.is_none()) {
+        crate::roles::role_file(settings, project, name)
+            .and_then(|file| crate::roles::role_model_settings(settings, project, &file))
+            .map_err(|error| (ModelSettingsSource::Role, error))?
+    } else {
+        None
+    };
+    conversation_model_settings(settings, project, role.as_ref(), conversation)
+}
+
 /// A conversation's own settings win, then its standing role's file
 /// (`role`, unset fields `None`), then workspace defaults. Returns
 /// `None` when no model is chosen at any level. On error, returns the level

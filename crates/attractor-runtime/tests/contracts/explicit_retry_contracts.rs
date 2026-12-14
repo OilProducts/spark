@@ -268,7 +268,7 @@ fn continue_starts_a_new_run_without_retry_authority_or_execution_bases() {
             execution_lock: None,
             project_work_dir: None,
             node_overrides: Default::default(),
-            roles: Default::default(),
+            node_defaults: Default::default(),
             captured_settings: Default::default(),
         })
         .unwrap();

@@ -52,7 +52,7 @@ impl RuntimeControlService {
             execution_lock: resolved_flow.execution_lock,
             project_work_dir: resolved_flow.project_work_dir,
             node_overrides: resolved_flow.node_overrides,
-            roles: resolved_flow.roles,
+            node_defaults: resolved_flow.node_defaults,
             captured_settings: resolved_flow.captured_settings,
         };
         match self.controls.continue_from_snapshot(request) {

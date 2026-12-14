@@ -36,6 +36,15 @@ fn cli() -> Command {
             mission_command(),
             role_command(),
             playbook_command(),
+            domain("model-profile", "Inspect reusable model settings.").subcommands([
+                leaf("list", "List model profiles and their settings.").arg(project(
+                    "Include this project's profiles; defaults to SPARK_PROJECT_PATH",
+                )),
+                leaf("get", "Print a model profile.").args([
+                    primary("NAME", "Profile name, from spark model-profile list"),
+                    project("Resolve this project's profile; defaults to SPARK_PROJECT_PATH"),
+                ]),
+            ]),
             trigger_command(),
             settings_command(),
             environment_command(),
@@ -91,7 +100,7 @@ fn flow_command() -> Command {
                 .value_parser(non_blank),
             value("dir", "DIR", "Flow directory to validate locally instead"),
             project(
-                "Resolve flows and roles through this project's definitions; defaults to SPARK_PROJECT_PATH (with --dir, to the project whose .spark/definitions holds DIR first)",
+                "Resolve flows, roles and model profiles through this project's definitions; defaults to SPARK_PROJECT_PATH (with --dir, to the project whose .spark/definitions holds DIR first)",
             ),
             switch("text", "Print a readable report instead of JSON"),
         ])

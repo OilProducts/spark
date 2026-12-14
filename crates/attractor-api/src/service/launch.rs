@@ -206,7 +206,7 @@ impl AttractorApiService {
             &mut record,
             &flow,
             node_overrides,
-            loaded.roles,
+            loaded.node_defaults,
             &runtime_context,
         ) {
             Ok(run) => run,

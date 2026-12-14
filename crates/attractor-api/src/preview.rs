@@ -39,13 +39,14 @@ pub fn preview_with_config(
             )
         }
     };
-    // Subflows check against their effective children, as at save and launch.
+    // Check the same references as a save, keeping the authored form for the editor.
     let flow = match (flow, config.roots.as_ref()) {
-        (Ok(flow), Some(roots)) => {
-            attractor_dsl::validate_flow_children(roots, req.flow_name.as_deref(), &flow)
-                .map(|_| flow)
-                .map_err(FlowSourceError::from)
-        }
+        (Ok(flow), Some(roots)) => attractor_dsl::resolve_flow_references(&flow, roots)
+            .and_then(|_| {
+                attractor_dsl::validate_flow_children(roots, req.flow_name.as_deref(), &flow)
+                    .map_err(FlowSourceError::from)
+            })
+            .map(|_| flow),
         (flow, _) => flow,
     };
     match flow {

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use spark_common::segments::non_empty_string;
-use spark_common::settings::ModelSettings;
+use spark_common::settings::{ModelSettings, ModelSettingsSource};
 use spark_storage::conversation::{ChangeBatch, ConversationMetadataPatch};
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
@@ -31,13 +31,9 @@ impl WorkspaceConversationService {
             return Ok(None);
         }
         let current = snapshot_model_group(snapshot)?;
-        let inherited = crate::settings::conversation_model_settings(
-            &self.settings,
-            project_path,
-            self.role_model_settings(snapshot).as_ref(),
-            current.as_ref(),
-        )
-        .map_err(|(_, error)| error);
+        let inherited = self
+            .resolve_model_settings(snapshot, project_path, current.as_ref())
+            .map_err(|(_, error)| error);
         let mut group = if provider.is_some_and(|value| {
             inherited
                 .as_ref()
@@ -86,16 +82,23 @@ impl WorkspaceConversationService {
         Ok(Some(group))
     }
 
-    /// The `execution` settings of the role file behind a standing role's conversation.
-    pub(super) fn role_model_settings(&self, snapshot: &Value) -> Option<ModelSettings> {
-        let conversation_id = snapshot["conversation_id"].as_str()?;
-        let project_path = snapshot_project_path(snapshot)?;
-        let role =
-            crate::roles::WorkspaceRoleService::new(self.settings.clone(), self.store.clone())
-                .conversation_role(&project_path, conversation_id)?;
-        crate::roles::role_model_settings(
-            &crate::roles::role_file(&self.settings, &project_path, &role.name).ok()?,
-        )
+    /// Resolve a standing role's defaults only when the conversation inherits them.
+    pub(super) fn resolve_model_settings(
+        &self,
+        snapshot: &Value,
+        project: &str,
+        group: Option<&ModelSettings>,
+    ) -> Result<Option<(ModelSettings, ModelSettingsSource)>, (ModelSettingsSource, WorkspaceError)>
+    {
+        let role = snapshot["conversation_id"]
+            .as_str()
+            .filter(|_| group.is_none())
+            .and_then(|id| {
+                crate::roles::WorkspaceRoleService::new(self.settings.clone(), self.store.clone())
+                    .conversation_role(project, id)
+            })
+            .map(|role| role.name);
+        crate::settings::resolve_conversation_model(&self.settings, project, role.as_deref(), group)
     }
 
     pub(super) fn attach_conversation_session_metadata(
@@ -141,11 +144,9 @@ impl WorkspaceConversationService {
     pub(super) fn attach_model_settings(&self, snapshot: &mut Value) -> WorkspaceResult<()> {
         let project_path = snapshot_project_path(snapshot).unwrap_or_default();
         let group = snapshot_model_group(snapshot)?;
-        let role = self.role_model_settings(snapshot);
-        let (effective, source) = match crate::settings::conversation_model_settings(
-            &self.settings,
+        let (effective, source) = match self.resolve_model_settings(
+            snapshot,
             &project_path,
-            role.as_ref(),
             group.as_ref(),
         ) {
             Ok(Some(resolved)) => resolved,

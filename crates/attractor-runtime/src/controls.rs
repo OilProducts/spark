@@ -77,9 +77,9 @@ pub struct ContinueRunRequest {
     /// The launch's per-node overrides.
     #[serde(default)]
     pub node_overrides: BTreeMap<String, attractor_core::ExecutionConfig>,
-    /// The flow's role settings, by node.
+    /// The flow's model defaults from profiles or roles, by node.
     #[serde(default)]
-    pub roles: BTreeMap<String, attractor_core::ExecutionConfig>,
+    pub node_defaults: BTreeMap<String, attractor_core::ExecutionConfig>,
     /// What the new run's launch captures (its project's model settings and
     /// the execution configuration), as context entries over
     /// the source's. Model defaults it lacks are cleared, not kept.
@@ -257,7 +257,7 @@ impl RuntimeControls {
             &mut record,
             &request.flow,
             request.node_overrides,
-            request.roles,
+            request.node_defaults,
             &context,
         )
         .map_err(RuntimeControlError::Validation)?;

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use attractor_core::FlowDefinition;
 use attractor_dsl::{
-    assemble_flow_files, flow_file_list, resolve_flow_roles, validated_flow, write_flow_dir,
+    assemble_flow_files, flow_file_list, resolve_flow_references, validated_flow, write_flow_dir,
     write_flow_files, FlowFileText, FlowRoots, FlowSourceError, BUNDLED_LAYER, FLOW_FILE,
     USER_LAYER,
 };
@@ -108,8 +108,8 @@ impl AttractorApiService {
                 )
             }
         };
-        // Validate the resolved form, so role references are checked too.
-        if let Err(error) = resolve_flow_roles(&flow, &roots) {
+        // Validate the resolved form, so role and profile references are checked too.
+        if let Err(error) = resolve_flow_references(&flow, &roots) {
             return flow_definition_error_response(error);
         }
         if let Err(error) = attractor_dsl::validate_flow_children(&roots, Some(&req.name), &flow) {

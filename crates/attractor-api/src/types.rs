@@ -259,9 +259,9 @@ pub struct ResolvedContinueFlow {
     /// The launch's per-node overrides.
     #[serde(default)]
     pub node_overrides: BTreeMap<String, ExecutionConfig>,
-    /// The flow's role settings, by node.
+    /// The flow's model defaults from profiles or roles, by node.
     #[serde(default)]
-    pub roles: BTreeMap<String, ExecutionConfig>,
+    pub node_defaults: BTreeMap<String, ExecutionConfig>,
     /// The new run's project's model and execution settings, as captured
     /// context entries.
     #[serde(default)]

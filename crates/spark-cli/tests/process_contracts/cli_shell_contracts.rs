@@ -1868,6 +1868,14 @@ fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_proje
         format!("/workspace/api/roles/reviewer/stop?project_path={encoded}")
     );
     assert_eq!(
+        plan(&["spark", "model-profile", "list"]).path,
+        format!("/workspace/api/model-profiles?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "model-profile", "get", "review"]).path,
+        format!("/workspace/api/model-profiles/review?project_path={encoded}")
+    );
+    assert_eq!(
         plan(&["spark", "playbook", "list"]).path,
         format!("/workspace/api/playbooks?project_path={encoded}")
     );

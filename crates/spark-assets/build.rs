@@ -25,6 +25,7 @@ fn main() {
         "assets/guides",
         "assets/playbooks",
         "assets/roles",
+        "assets/model-profiles",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }

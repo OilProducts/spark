@@ -763,6 +763,14 @@ pub(crate) fn route(
                 )
             }
         }
+        ["model-profile", "list"] => request(
+            Get,
+            format!("/workspace/api/model-profiles{in_defaulted_project}"),
+        ),
+        ["model-profile", "get"] => request(
+            Get,
+            format!("/workspace/api/model-profiles/{enc_id}{in_defaulted_project}"),
+        ),
         ["playbook", "list"] => request(
             Get,
             format!("/workspace/api/playbooks{in_defaulted_project}"),

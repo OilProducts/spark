@@ -233,7 +233,7 @@ fn peer_identity(
     let missions = crate::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
     let roles = crate::roles::WorkspaceRoleService::new(settings.clone(), store.clone());
     let head = repository.read_head(&peer.conversation_id, Some(&peer.project_path))?;
-    let (conversation_kind, label, title, role_model) = if let Some(mission) =
+    let (conversation_kind, label, title, role_name) = if let Some(mission) =
         missions.conversation_mission(&peer.project_path, &peer.conversation_id)
     {
         (
@@ -243,14 +243,11 @@ fn peer_identity(
             None,
         )
     } else if let Some(role) = roles.conversation_role(&peer.project_path, &peer.conversation_id) {
-        let role_model = crate::roles::role_file(settings, &peer.project_path, &role.name)
-            .ok()
-            .and_then(|file| crate::roles::role_model_settings(&file));
         (
             "role",
             Some(format!("standing role {}", role.name)),
             spark_common::segments::non_empty_string(&role.title),
-            role_model,
+            Some(role.name),
         )
     } else {
         let title = head
@@ -265,10 +262,10 @@ fn peer_identity(
         .and_then(|head| head.get("model_settings").cloned())
         .and_then(|value| serde_json::from_value(value).ok())
         .flatten();
-    let effective_model = crate::settings::conversation_model_settings(
+    let effective_model = crate::settings::resolve_conversation_model(
         settings,
         &peer.project_path,
-        role_model.as_ref(),
+        role_name.as_deref(),
         stored_model.as_ref(),
     )
     .ok()

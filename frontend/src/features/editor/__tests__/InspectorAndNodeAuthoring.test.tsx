@@ -20,6 +20,7 @@ vi.mock('@/features/roles/rolesModel', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/roles/rolesModel')>(),
   fetchDefinitions: vi.fn(async () => ({ items: [
     { kind: 'flow', name: 'review', layer: 'bundled', path: 'flows/review' },
+    { kind: 'model_profile', name: 'review', layer: 'user_copy', path: 'model-profiles/review.md', title: 'Review', settings: { provider: 'openai', model: 'gpt-5.5', reasoning_effort: 'high' } },
     { kind: 'role', name: 'author', layer: 'bundled', path: 'roles/author.md', title: 'Author' },
     { kind: 'role', name: 'adversarial-reviewer', layer: 'project', path: 'roles/adversarial-reviewer.md', title: 'Adversarial reviewer' },
   ] })),
@@ -735,8 +736,30 @@ describe('Accessible node inspector fields', () => {
 
   it('keeps attributes with their own fields out of the extension rows', () => {
     expect(toExtensionAttrEntries({
-      role: 'adversarial-reviewer', description: '', reasoning_summary: '', 'tool.hooks.pre': './pre.sh', status: 'idle', shape: 'box', x_custom: 'kept',
+      model_profile: 'review', isolated: true, role: 'adversarial-reviewer', description: '', reasoning_summary: '', 'tool.hooks.pre': './pre.sh', status: 'idle', shape: 'box', x_custom: 'kept',
     }, NODE_CORE_ATTR_KEYS)).toEqual([{ key: 'x_custom', value: 'kept' }])
+  })
+
+  it('selects a model profile separately from the role and prevents shared isolated sessions', async () => {
+    useStore.setState({ activeProjectPath: '/project' })
+    const props = panelProps('agent_task', { model_profile: 'review', isolated: true })
+    const { rerender } = render(<NodeInspectorPanel {...props} />)
+    const profile = screen.getByRole('combobox', { name: 'Model profile' })
+    await within(profile).findByRole('option', { name: 'Review' })
+    expect(profile).toHaveValue('review')
+    expect(screen.getByText('user · model-profiles/review.md')).toBeVisible()
+    expect(screen.getByText('gpt-5.5')).toBeVisible()
+    fireEvent.change(profile, { target: { value: '' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('model_profile', '')
+    expect(screen.getByRole('textbox', { name: 'Session' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Require a fresh session' }))
+    expect(props.onPropertyChange).toHaveBeenCalledWith('isolated', false)
+    rerender(<NodeInspectorPanel {...panelProps('agent_task', { model_profile: 'retired', session: 'shared' })} />)
+    expect(profile).toHaveValue('retired')
+    expect(screen.getByRole('checkbox', { name: 'Require a fresh session' })).toBeDisabled()
+    rerender(<NodeInspectorPanel {...panelProps('tool')} />)
+    expect(screen.queryByRole('combobox', { name: 'Model profile' })).not.toBeInTheDocument()
+    useStore.setState({ activeProjectPath: null })
   })
 
   it('picks an agent step\'s role from the project\'s roles and opens it in Roles', async () => {

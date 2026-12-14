@@ -161,6 +161,11 @@ fn init_creates_runtime_layout_and_bundled_library() {
         starter_flow_files()
     );
     assert!(bundled.join("roles/adversarial-reviewer.md").is_file());
+    for name in ["authoring", "review"] {
+        let text = fs::read_to_string(bundled.join(format!("model-profiles/{name}.md"))).unwrap();
+        let profile = attractor_dsl::parse_model_profile(name, &text).unwrap();
+        assert_eq!(profile.settings, Default::default());
+    }
     assert!(fs::read_to_string(bundled.join("playbooks/bug-report.md"))
         .expect("bundled playbook")
         .replace("\r\n", "\n")

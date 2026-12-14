@@ -357,6 +357,12 @@ async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
     write_org_flow("local", reviewed_flow("local"));
     write_flow(&settings, "shared", simple_flow("shared", "Shared v2"));
     std::fs::create_dir_all(org.join("roles")).expect("org roles");
+    std::fs::create_dir_all(org.join("model-profiles")).unwrap();
+    std::fs::write(
+        org.join("model-profiles/review.md"),
+        "---\ntype: ModelProfile\ntitle: Review\nmodel: custom\n---\n",
+    )
+    .unwrap();
     let helper_role = "---\ntype: Role\ntitle: Helper\ndescription: Helps out.\n---\n\nYou help.\n";
     std::fs::write(org.join("roles/helper.md"), helper_role).expect("role");
     let edited_role = "---\ntype: Role\n---\n\nYou edit.\n";
@@ -400,6 +406,16 @@ async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
     );
     assert_eq!(find("flow", "plain")["layer"], "bundled");
     assert_eq!(find("flow", "local")["layer"], "project");
+    let profile = find("model_profile", "review");
+    assert_eq!(profile["layer"], "project");
+    assert_eq!(profile["title"], "Review");
+    assert_eq!(profile["settings"]["model"], "custom");
+    let (status, profiles, _) = get(format!("/workspace/api/model-profiles?{query}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(profiles, json!([profile]));
+    let (status, detail, _) = get(format!("/workspace/api/model-profiles/review?{query}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail, profile);
     let helper = find("role", "helper");
     assert_eq!(helper["layer"], "project");
     assert_eq!(helper["title"], "Helper");

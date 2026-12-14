@@ -107,10 +107,10 @@ pub fn normalize_flow_name(flow_name: &str) -> Result<String, FlowSourceError> {
     Ok(parts.join("/"))
 }
 
-/// The ordered roots flows, roles and playbooks resolve through: the
+/// The ordered roots flows, roles, model profiles and playbooks resolve through: the
 /// project's definitions (`<project>/.spark/definitions`), then user-level
 /// definitions (`$SPARK_HOME/definitions`), then the bundled library
-/// (`$SPARK_HOME/bundled`). Each root holds `flows/`, `roles/` and
+/// (`$SPARK_HOME/bundled`). Each root holds `flows/`, `roles/`, `model-profiles/` and
 /// `playbooks/`; a higher layer replaces a lower one of the same name. Reads
 /// never create anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,8 +248,45 @@ impl FlowRoots {
 
     /// Names of every role in any root, each once, sorted.
     pub fn list_role_names(&self) -> BTreeSet<String> {
+        self.markdown_names("roles")
+    }
+
+    pub fn list_model_profile_names(&self) -> BTreeSet<String> {
+        self.markdown_names("model-profiles")
+    }
+
+    pub fn model_profile_text(&self, name: &str) -> Result<(String, String), String> {
+        if !attractor_core::flow_definition::valid_id(name) {
+            return Err(format!("invalid model profile name '{name}'"));
+        }
+        // A broken project override cannot silently select a lower layer's model.
+        let file = format!("model-profiles/{name}.md");
+        for (layer, root) in self.layers() {
+            let path = root.join(&file);
+            let error = |e| format!("{layer}/{file}: {e}");
+            match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                other => {
+                    other.map_err(error)?;
+                }
+            }
+            let real = path.canonicalize().map_err(error)?;
+            if !real.starts_with(root.canonicalize().map_err(error)?) || !real.is_file() {
+                return Err(format!(
+                    "{layer}/{file} must be a file inside its definitions root"
+                ));
+            }
+            return Ok((
+                format!("{layer}/{file}"),
+                fs::read_to_string(real).map_err(error)?,
+            ));
+        }
+        Err(format!("unknown model profile '{name}' (no {file} in the project, user, or bundled definitions)"))
+    }
+
+    fn markdown_names(&self, dir: &str) -> BTreeSet<String> {
         self.layers()
-            .filter_map(|(_, root)| fs::read_dir(root.join("roles")).ok())
+            .filter_map(|(_, root)| fs::read_dir(root.join(dir)).ok())
             .flatten()
             .flatten()
             .filter_map(|entry| {

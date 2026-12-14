@@ -645,6 +645,18 @@ describe('flowCanvasShared', () => {
         expect(cleared.nodes.work.runtime?.session).toBeUndefined()
         const reloaded = saveWith(cleared as typeof flow, (data) => data)
         expect(reloaded.nodes.work.runtime?.session).toBeUndefined()
+
+        const isolated = saveWith(flow, (data) => ({ ...data, session: '', isolated: true, model_profile: 'review' }))
+        expect(isolated.nodes.work.runtime).toEqual({ isolated: true })
+        expect(isolated.nodes.work.model_profile).toBe('review')
+        expect(isolated.nodes.work.extensions).toBeUndefined()
+        const reset = saveWith(isolated as typeof flow, (data) => {
+            expect(data.isolated).toBe(true)
+            expect(data.model_profile).toBe('review')
+            return { ...data, isolated: false, model_profile: '' }
+        })
+        expect(reset.nodes.work.runtime?.isolated).toBeUndefined()
+        expect(reset.nodes.work.model_profile).toBeUndefined()
     })
 
     it('saves cleared flow inputs, defaults, metadata and node fields as cleared, and the result settings where the runtime reads them', () => {

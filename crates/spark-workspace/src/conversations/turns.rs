@@ -271,16 +271,12 @@ impl WorkspaceConversationService {
             snapshot["model_settings"] = json!(group);
         }
         let group = snapshot_model_group(&snapshot)?;
-        let (effective, source) = crate::settings::conversation_model_settings(
-            &self.settings,
-            &project_path,
-            self.role_model_settings(&snapshot).as_ref(),
-            group.as_ref(),
-        )
-        .map_err(|(_, error)| error)?
-        .ok_or_else(|| {
-            WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
-        })?;
+        let (effective, source) = self
+            .resolve_model_settings(&snapshot, &project_path, group.as_ref())
+            .map_err(|(_, error)| error)?
+            .ok_or_else(|| {
+                WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
+            })?;
         let mut execution_settings = capture_execution_settings(&self.settings, &effective)?;
         let effective_provider = effective.provider.clone().ok_or_else(|| {
             WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())

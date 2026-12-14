@@ -53,7 +53,7 @@ Operational rules:
 Inside an agent session (chat, mission, standing role, or flow run), Spark pre-configures the environment so session-scoped flags default automatically:
 
 - `SPARK_HOME` and `SPARK_API_BASE_URL`: the active Spark installation and server target.
-- `SPARK_PROJECT_PATH`: default `--project` for project-scoped commands (`flow`, `run list`, `conversation list`, `conversation create`, `models`, `mission`, `role`, `playbook`, `trigger`, `settings get`, and detached `run start`), and the default `<PATH>` for `project metadata`.
+- `SPARK_PROJECT_PATH`: default `--project` for project-scoped commands (`flow`, `run list`, `conversation list`, `conversation create`, `models`, `mission`, `role`, `model-profile`, `playbook`, `trigger`, `settings get`, and detached `run start`), and the default `<PATH>` for `project metadata`.
 - `SPARK_PROJECT_WORK_DIR`: this project's private work area (`G/work`), shared by chats, missions, standing roles, and flow runs.
 - `SPARK_CONVERSATION_HANDLE`: default `--conversation` for `run start`, `run retry`, `run continue`, `mission create`, and `delegation start`, and default `--from` for `spark send` and `spark conversation create --message <text>` (ignored when `--message` is omitted or `--detached` is set).
 - `SPARK_MISSION_ID`: set in mission conversations; default `<mission_id>` for `mission get`, `mission update`, `mission start`, `mission wait`, and `mission close`.
@@ -68,7 +68,7 @@ Override or opt out of ambient defaults explicitly when needed:
 
 ## Discover And Validate Flows
 
-Flows, roles, and playbooks resolve in three layers: project definitions
+Flows, roles, model profiles and playbooks resolve in three layers: project definitions
 (`<project>/.spark/definitions`), then user definitions
 (`$SPARK_HOME/definitions`, shared across all projects and never rewritten on
 start), then the bundled library (`$SPARK_HOME/bundled`, rewritten on every
@@ -78,17 +78,22 @@ project (or `project_path=` on the HTTP routes). Without either, you see user
 definitions over the bundled library. Every flow can be launched.
 
 Registering a project writes nothing under `.spark/definitions`: a flow,
-role or playbook the project has no file for resolves from user definitions
+role, model profile or playbook the project has no file for resolves from user definitions
 and then the bundled library. Put cross-project overrides in
-`$SPARK_HOME/definitions/{flows,roles,playbooks}`, or copy a file into the
+`$SPARK_HOME/definitions/{flows,roles,model-profiles,playbooks}`, or copy a file into the
 project's definitions to change it for one project only; the editor writes
 saves to `<project>/.spark/definitions`. The bundled library also holds
 `$SPARK_HOME/bundled/guides`, read-only references such as the flow authoring
 guide; guides take no part in project lookup.
-To choose models for a role across all projects, override it in
-`$SPARK_HOME/definitions/roles/`; to choose models for one flow, role, or node
-in a single project, copy it into `<project>/.spark/definitions` and set them
-there; there is no project settings file.
+
+Use `spark model-profile list` to see the profiles available to this project
+and `spark model-profile get review` to inspect one. Set `model_profile: review`
+on an agent step or standing role to use its defaults. The bundled `authoring`
+and `review` profiles inherit the usual model settings. Override a profile in
+`$SPARK_HOME/definitions/model-profiles/` for all projects or in
+`<project>/.spark/definitions/model-profiles/` for one. See the flow authoring
+guide for the file format and precedence.
+
 Spark writes nothing else into `.spark`: run history, memory and working data
 are private to the installation (see Storage, Removal And Reset). Spark runs
 no Git in `.spark`; versioning the definitions is the operator's choice.
@@ -107,7 +112,7 @@ spark flow validate --dir /absolute/path/to/flows/my-flow --text
 a flow's files (`--text` prints each under a `==> <file> <==` header), and
 `--inputs` prints only the inputs its `flow.md` declares. `flow validate --dir`
 checks a directory you are editing, with no server; `--project` names the
-project whose definitions resolve its roles, which otherwise is the project
+project whose definitions resolve its roles and model profiles, which otherwise is the project
 whose `.spark/definitions` holds the directory, then `SPARK_PROJECT_PATH`.
 
 ## Launch Runs
@@ -130,7 +135,7 @@ Notes:
 - Give `--conversation` or `--project`, not both (`--detached` also conflicts with `--conversation`): a conversation's runs use its project. Pass `--conversation <handle>` explicitly from outside a session.
 - Before launching, read the flow's inputs with `spark flow get <name> --inputs` and supply the required ones with repeatable `--input key=value` (use `key=-` to read a value from stdin) or `--context` (inline JSON, file path, or `-` for stdin), keyed by input key (for example `context.request.objective`). `--summary` describes the request; it does not populate workflow inputs.
 - Every JSON flag takes inline JSON, a file path, or `-` for stdin; `--goal -` reads the goal from stdin.
-- Leave the model flags out unless you need a launch-time override; the flow defaults then apply. They apply run-wide but do not change nodes whose own or role execution sets those fields. `--node-overrides` changes specific `agent_task` nodes, keyed by node id from `spark flow get <name>`; every member of a shared `runtime.session` must end up on the same provider and model. Run `spark run start --help` for flags and JSON examples.
+- Leave the model flags out unless you need a launch-time override; the flow defaults then apply. They apply run-wide but do not change fields set by a node, its model profile or its role. `--node-overrides` changes specific `agent_task` nodes, keyed by node id from `spark flow get <name>`; every member of a shared `runtime.session` must end up on the same provider and model. Run `spark run start --help` for flags and JSON examples.
 - A launch over its mission's or role's budget is refused with the limit named.
 
 ## Recover Runs
@@ -336,8 +341,8 @@ normalized path, so a checkout at another path is another project with its own
 private history.
 
 ```text
-P/definitions/{flows,roles,playbooks,triggers}/   authored; shareable, normally committed
-H/definitions/{flows,roles,playbooks}/            user definitions; shared across projects, never rewritten on start
+P/definitions/{flows,roles,model-profiles,playbooks,triggers}/   authored; shareable, normally committed
+H/definitions/{flows,roles,model-profiles,playbooks}/            user definitions; shared across projects, never rewritten on start
 H/config/spark.toml                              installation settings
 H/state.sqlite3                                  private records (SQLite files beside it)
 H/projects/<project-id>/
@@ -366,7 +371,7 @@ Spark migrates, imports and purges nothing from older layouts. Stop Spark before
 | `G/work` or `G/memory` | Uncommitted work, in-progress ledgers or learned knowledge are lost, and resuming a run that used them may fail. They are data, not cache. |
 | All of `H` | Also loses the installation settings, `state.sqlite3` (including all run metadata, checkpoints, events, and transcripts), default run artifacts, work, memory and agent homes. An external `runs_dir` survives on disk, but it holds only external filesystem artifacts (`logs/`, `artifacts/`, `result/`, `manifest.json`)—not SQLite run state—and `runs_dir` must be configured again. Startup creates fresh state and bundled assets. |
 
-The Home project is the user's home folder, registered at startup. With the default data directory (`~/.spark`), Home's `P` is `H` itself, so `H/definitions/{flows,roles,playbooks}` serves as both Home's definitions and the user-level definitions layer shared across all projects; deleting `~/.spark` loses both. Home has no project settings file; its private defaults live in `state.sqlite3` like any project's.
+The Home project is the user's home folder, registered at startup. With the default data directory (`~/.spark`), Home's `P` is `H` itself, so `H/definitions/{flows,roles,model-profiles,playbooks}` serves as both Home's definitions and the user-level definitions layer shared across all projects; deleting `~/.spark` loses both. Home has no project settings file; its private defaults live in `state.sqlite3` like any project's.
 
 ## Project missions
 
@@ -453,7 +458,7 @@ budget:
 
 The same operations are `GET /workspace/api/roles?project_path=...`, `POST /workspace/api/roles/{name}/start|stop?project_path=...`, `GET /workspace/api/roles/{name}/file?project_path=...` and `GET /workspace/api/roles/{name}/memory?project_path=...[&file=...]`.
 
-A role wakes on a new turn when the user writes in its conversation, when a run launched from it reports back, when a `role`-mode trigger fires, when a mission created from its conversation closes, and when another conversation sends it a message. Launches count against the role file's `budget`; a refused launch names the limit it hit. A stopped role still records events and messages but delivers none until it starts again, when it takes everything held; its triggers stay enabled, and a `role` trigger skips runs the role launched itself and runs of other projects. A role file's `execution` settings apply to its conversation below the conversation's own model settings and above the project's.
+A role wakes on a new turn when the user writes in its conversation, when a run launched from it reports back, when a `role`-mode trigger fires, when a mission created from its conversation closes, and when another conversation sends it a message. Launches count against the role file's `budget`; a refused launch names the limit it hit. A stopped role still records events and messages but delivers none until it starts again, when it takes everything held; its triggers stay enabled, and a `role` trigger skips runs the role launched itself and runs of other projects. A role file's `model_profile` or `execution` settings apply below the conversation's own model settings and above the workspace defaults.
 
 ## Conversation inboxes
 

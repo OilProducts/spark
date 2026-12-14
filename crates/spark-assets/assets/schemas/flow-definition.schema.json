@@ -236,6 +236,13 @@
             }
           ]
         },
+        "model_profile": {
+          "description": "Model defaults for this agent task, from `model-profiles/<name>.md`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "retry": {
           "anyOf": [
             {
@@ -774,6 +781,10 @@
             "string",
             "null"
           ]
+        },
+        "isolated": {
+          "description": "Require a fresh session for every visit. Incompatible with `session`.",
+          "type": "boolean"
         },
         "max_visits": {
           "description": "Maximum number of times a transition may enter this node within one run (or one branch invocation). A decision selecting an exhausted target fails with `visit_limit_reached`. Absent means the engine default.",

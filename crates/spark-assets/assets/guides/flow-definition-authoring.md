@@ -24,30 +24,21 @@ Apply these whenever you write or change a flow or role.
 
 ## Where Flows Live
 
-Flows, roles and playbooks resolve through two roots, in order:
+Flows, roles, model profiles and playbooks resolve through three roots in order.
 
-1. The project's definitions, `<project>/.spark/definitions/` (`flows/`,
-   `roles/` and `playbooks/`). Registering a project writes nothing there;
-   the project owns whatever files it adds.
-2. The bundled library, `$SPARK_HOME/bundled/` (`flows/`, `roles/` and
-   `playbooks/`). Spark rewrites it from its packaged assets on every start,
-   so never edit it. It also holds `guides/`, this guide among them, as
-   read-only references; guides take no part in project lookup.
+1. The project's definitions in `<project>/.spark/definitions/`.
+2. User definitions in `$SPARK_HOME/definitions/`, shared across projects.
+3. The read-only bundled library in `$SPARK_HOME/bundled/`. Spark rewrites
+   it on every start. Its `guides/` directory holds read-only references.
 
-A project file with the same name as a bundled one replaces it. A launch with
-no project uses bundled flows only, and a name missing from the project's
-definitions falls back to the bundled library. Every flow can be launched, by people and by agents.
-
-To choose models for one project's flow or nodes, copy the flow into the
-project's definitions and set `defaults` or the nodes' `execution` there. No
-project settings file adds another layer: launch-time choices
-apply as usual. The operations guide's storage section lists where Spark keeps
-everything else.
+Each root can contain `flows/`, `roles/`, `model-profiles/` and `playbooks/`.
+The first matching definition wins as a whole. Without a project, lookup
+starts with user definitions. Every flow can be launched.
 
 Editor saves write the changed files into the project's definitions; Spark
 runs no Git there, and versioning them is the operator's choice. Saving a
 bundled flow first copies it into the definitions. Deleting a project copy
-reverts to the bundled flow; bundled flows cannot be deleted.
+reveals the next matching flow; bundled flows cannot be deleted.
 
 Flows keep durable working data (checkouts, ledgers, generated scripts) in
 the project's private work area, outside the project: Spark supplies it to
@@ -192,6 +183,7 @@ Each node is `<node id>.md`. Node ids use letters, digits, `_`, or `-`; `flow`,
   sets it) and without the field the body carries.
 - `routes` maps each decision the node can produce to its transition (see
   Decisions and Routes). `exit` and `parallel` nodes have no routes.
+- `model_profile` selects model defaults for an `agent_task` (see Model Profiles).
 - `role` names a role file for an `agent_task` node (see Roles).
 
 The body depends on the kind:
@@ -332,12 +324,50 @@ The bundled flows expose two results: `completed` (`success`) from their done
 exit and `blocked` (`failure`) from `failed.md`. Context values never override
 the reached exit's result.
 
+## Model Profiles
+
+Use a model profile when several steps or standing roles should share a
+model choice. A file such as `model-profiles/review.md` has an empty body.
+
+```markdown
+---
+type: ModelProfile
+title: Review
+provider: claude-code
+model: claude-opus-5-5[1m]
+reasoning_effort: high
+---
+```
+
+Only `type` is required. The optional fields are `title`, `description`,
+`provider`, `model`, `reasoning_effort`, `reasoning_summary`, `service_tier`
+and `session_config` (ACP controls). Use a name beginning with a letter or
+underscore, followed by letters, digits, underscores or hyphens. The bundled
+`authoring` and `review` profiles leave all settings inherited. To customize
+one across projects, put the file in `$SPARK_HOME/definitions/model-profiles/`.
+
+On a workflow step, keep instructions in the prompt. Use `runtime.isolated`
+when sharing a provider session would compromise independent judgment.
+
+```yaml
+type: agent_task
+title: Review the change
+model_profile: review
+runtime:
+  isolated: true
+```
+
+An unknown profile fails validation. Spark records the selected file's hash
+in the run manifest. Retries and snapshot continuations keep the original
+profile settings. New launches and continuations by flow name read the
+current definition.
+
 ## Roles
 
-A role is `roles/<name>.md` in the project's definitions or the bundled library, with
-`type: Role`. Its body is a
-persona; its frontmatter may set `execution` with the same fields as a node's
-`execution`.
+A role is `roles/<name>.md` with `type: Role` and a persona in its body.
+It can select `model_profile: review` or supply `execution` with the same
+fields as a node's `execution`. A node's explicit profile replaces the
+role's model defaults while preserving the persona and isolation.
 
 ```markdown
 ---
@@ -349,15 +379,14 @@ You are an adversarial reviewer. ...
 
 An `agent_task` node sets `role: <name>`. Unknown roles, and `role` on any other
 kind, fail validation. When a flow loads for a run, the role body is prepended
-to the node's prompt, followed by a blank line. The role's `execution` stays a
-layer of its own, just below the node's. The editor shows the authored form
+to the node's prompt, followed by a blank line. The editor shows the authored form
 (`role` set, prompt without role text); runs execute and snapshot the prompt
 with the role text.
 
 A run resolves each agent node's settings once, at launch, from these layers,
 highest first: the launch's override for the node (`node_overrides`), the node
 (`node.execution`), a `type: map` item's flat `execution_field` override (for
-`map` child runs only), its `role`, the launch request, the flow's `defaults`,
+`map` child runs only), the model profile or role defaults, the launch request, the flow's `defaults`,
 then the workspace settings.
 The node's harness is the highest layer's `llm_provider`. A
 child flow or continuation resolves again with its own flow's `defaults`. The
@@ -403,7 +432,11 @@ runtime:
   inheritance), and a node whose provider differs from the one its session
   started with fails. Two nodes may not run in one session at once, so do not
   share a session across parallel branches.
-- `session` is only allowed on `agent_task` nodes. The former `fidelity` and
+- `runtime.isolated: true` requires a fresh session on every visit. Setting
+  `runtime.session` on an isolated step fails validation, regardless of model.
+  This concerns conversation history only. The step still sees its declared
+  context and working directory.
+- `session` and `isolated` are only allowed on `agent_task` nodes. The former `fidelity` and
   `thread_id` settings are rejected.
 
 An `agent_task` node runs its agent in the run's working directory unless it
@@ -854,8 +887,8 @@ Optional `config` fields:
   override object (`llm_provider`, `llm_model`, `reasoning_effort`,
   `reasoning_summary`, `service_tier`, `session_config`, and `node_overrides`
   keyed by child node ID). The item's flat execution fields resolve above a
-  child node's `role` and below `node.execution` and `node_overrides`
-  (`node_overrides > node.execution > map_item_execution > role > launch_request > flow.defaults > workspace`).
+  child node's model profile or role defaults and below `node.execution` and `node_overrides`
+  (`node_overrides > node.execution > map_item_execution > profile or role > launch_request > flow.defaults > workspace`).
 - `on_item_failure`: `fail_fast` (default) cancels in-flight siblings and skips
   unstarted items on the first failure; `continue` keeps scheduling ready items
   and marks transitive dependents of failed items `skipped`.
@@ -983,7 +1016,7 @@ settings — `condition` and `weight` on routes, `conditional` nodes,
 `retry_target`, `fallback_retry_target`, `join_policy`, `join_k`,
 `join_quorum` and human gate `config.decisions` — are rejected, not ignored,
 and `context.workflow_outcome` has no effect on how a run ends.
-A directory inside `<project>/.spark/definitions` resolves roles through that
-project's definitions, then the bundled library; `--project <path>` names the
+A directory inside `<project>/.spark/definitions` resolves roles and profiles
+through project definitions, then user definitions, then the bundled library; `--project <path>` names the
 project for a directory elsewhere. `spark flow validate <name> --project <path>`
 validates a stored flow as that project resolves it.

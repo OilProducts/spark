@@ -12,9 +12,10 @@ pub use attractor_core::{
     FlowDefinition, FlowDefinitionError, FlowDiagnostic,
 };
 pub use flow_files::{
-    assemble_flow_files, flow_file_list, in_flow_dir, load_flow, parse_flow_file, parse_role,
-    read_flow_dir, read_flow_dir_texts, render_flow_files, resolve_flow_roles, write_flow_dir,
-    write_flow_files, FlowFileText, LoadedFlow, Role, RoleBudget, FLOW_FILE, RESERVED_FILES,
+    assemble_flow_files, flow_file_list, in_flow_dir, load_flow, parse_flow_file,
+    parse_model_profile, parse_role, read_flow_dir, read_flow_dir_texts, render_flow_files,
+    resolve_flow_references, write_flow_dir, write_flow_files, FlowFileText, LoadedFlow,
+    ModelProfile, Role, RoleBudget, FLOW_FILE, RESERVED_FILES,
 };
 pub use flow_sources::{
     flow_diagnostics_payload, flow_preview_graph, flow_preview_payload, flow_ref_name,

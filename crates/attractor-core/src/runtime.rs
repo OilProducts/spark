@@ -79,13 +79,13 @@ pub struct RunRecord {
     /// What each agent node executes with, resolved at launch.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub agent_settings: std::collections::BTreeMap<String, AgentSettings>,
-    /// Each overridden agent node's launch-time override and each role-bearing
-    /// node's role settings: the layers outside the flow snapshot that a
+    /// The launch overrides and per-node model defaults from profiles and
+    /// roles: the layers outside the flow snapshot that a
     /// continuation of this run resolves from again.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub node_overrides: std::collections::BTreeMap<String, crate::ExecutionConfig>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub role_settings: std::collections::BTreeMap<String, crate::ExecutionConfig>,
+    pub node_defaults: std::collections::BTreeMap<String, crate::ExecutionConfig>,
 
     #[serde(default)]
     pub started_at: String,

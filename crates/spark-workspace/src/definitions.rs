@@ -1,4 +1,4 @@
-//! A read-only view of a project's definitions: its flows and roles by
+//! A read-only view of a project's definitions: its flows, roles and model profiles by
 //! layer (`bundled`, `user`, `user_copy`, `project`, or `project_copy`) across
 //! `<project>/.spark/definitions`, `$SPARK_HOME/definitions`, and
 //! `$SPARK_HOME/bundled`, and the started roles' memory. Nothing here writes;
@@ -39,7 +39,7 @@ pub struct LiveRole {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DefinitionItem {
-    /// `flow` or `role`.
+    /// `flow`, `role`, or `model_profile`.
     pub kind: &'static str,
     pub name: String,
     /// `bundled`, `user`, `user_copy`, `project`, or `project_copy` (a copy
@@ -50,15 +50,18 @@ pub struct DefinitionItem {
     /// A role's details in the list; absent for flows.
     #[serde(flatten)]
     pub role: Option<RoleDetails>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct RoleDetails {
-    /// The role file's frontmatter `title` and `description`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<spark_common::settings::ModelSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RoleDetails {
     /// The flow nodes that name this role.
     pub usage: Vec<RoleUsage>,
     /// Whether the role file declares `standing: true`; false when it does not parse.
@@ -103,7 +106,7 @@ impl WorkspaceDefinitionService {
         ))
     }
 
-    /// The project's flows and roles, flows first, each sorted by name.
+    /// The project's definitions, grouped by kind and sorted by name.
     pub fn list(&self, project: &str) -> WorkspaceResult<Value> {
         let roots = self.roots(project)?;
         let mut items = Vec::new();
@@ -140,15 +143,16 @@ impl WorkspaceDefinitionService {
                 .role_text(&role.name)
                 .and_then(|(_, text)| attractor_dsl::parse_role(&role.name, &text))
                 .ok();
+            role.title = file.as_ref().and_then(|file| file.title.clone());
+            role.description = file.as_ref().and_then(|file| file.description.clone());
             role.role = Some(RoleDetails {
-                title: file.as_ref().and_then(|file| file.title.clone()),
-                description: file.as_ref().and_then(|file| file.description.clone()),
                 usage: usage.remove(&role.name).unwrap_or_default(),
                 standing: file.is_some_and(|file| file.standing),
                 live: live.remove(&role.name),
             });
             items.push(role);
         }
+        items.extend(model_profiles(&roots)?);
         Ok(json!({ "items": items }))
     }
 
@@ -174,7 +178,7 @@ impl WorkspaceDefinitionService {
     /// shadowing a bundled file, also its diff from bundled.
     pub fn role_file(&self, project: &str, name: &str) -> WorkspaceResult<RoleFileDetail> {
         let roots = self.roots(project)?;
-        if !valid_role_name(name) {
+        if !valid_definition_name(name) {
             return Err(invalid(format!("Invalid role name: {name}")));
         }
         let item = item(&roots, "role", name.to_string())?;
@@ -206,7 +210,7 @@ impl WorkspaceDefinitionService {
     /// when `file` is given.
     pub fn memory(&self, project: &str, role: &str, file: Option<&str>) -> WorkspaceResult<Value> {
         self.roots(project)?;
-        if !valid_role_name(role) {
+        if !valid_definition_name(role) {
             return Err(invalid(format!("Invalid role name: {role}")));
         }
         // A symlinked memory directory must not lead out of the project's
@@ -247,7 +251,7 @@ fn flow_error(error: attractor_dsl::FlowSourceError) -> WorkspaceError {
     crate::flows::flow_source_error(error, None)
 }
 
-fn valid_role_name(name: &str) -> bool {
+fn valid_definition_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')
 }
 
@@ -267,9 +271,38 @@ fn relative_path(path: &str) -> WorkspaceResult<PathBuf> {
     Ok(path.to_path_buf())
 }
 
+pub fn model_profiles(roots: &FlowRoots) -> WorkspaceResult<Vec<DefinitionItem>> {
+    roots
+        .list_model_profile_names()
+        .into_iter()
+        .map(|name| model_profile(roots, name))
+        .collect()
+}
+
+/// Keep a broken profile visible so users can find and fix the winning file.
+pub fn model_profile(roots: &FlowRoots, name: String) -> WorkspaceResult<DefinitionItem> {
+    if !valid_definition_name(&name) {
+        return Err(invalid(format!("Invalid model profile name: {name}")));
+    }
+    let mut entry = item(roots, "model_profile", name)?;
+    match roots
+        .model_profile_text(&entry.name)
+        .and_then(|(_, text)| attractor_dsl::parse_model_profile(&entry.name, &text))
+    {
+        Ok(profile) => {
+            entry.title = profile.title;
+            entry.description = profile.description;
+            entry.settings = Some(profile.settings);
+        }
+        Err(error) => entry.error = Some(error),
+    }
+    Ok(entry)
+}
+
 fn item_rel_path(kind: &str, name: &str) -> String {
     match kind {
         "flow" => format!("flows/{name}"),
+        "model_profile" => format!("model-profiles/{name}.md"),
         _ => format!("roles/{name}.md"),
     }
 }
@@ -318,6 +351,10 @@ fn item(roots: &FlowRoots, kind: &'static str, name: String) -> WorkspaceResult<
         layer,
         path,
         role: None,
+        title: None,
+        description: None,
+        settings: None,
+        error: None,
     })
 }
 

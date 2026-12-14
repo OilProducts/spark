@@ -106,7 +106,7 @@ pub fn continue_launch_request(context: &mut ContextMap, request: &ExecutionConf
 }
 
 /// Resolves a launch: the run-wide settings (no node layers) and each agent
-/// node's, from its launch override, the node, its role, the launch request,
+/// node's, from its launch override, the node, its model defaults, the launch request,
 /// the flow's defaults, then the workspace settings. `context`
 /// carries the launch request (`_attractor.runtime.launch_*`, over the
 /// requests of the runs a continuation continues) and the captured workspace
@@ -114,7 +114,7 @@ pub fn continue_launch_request(context: &mut ContextMap, request: &ExecutionConf
 pub fn resolve_launch(
     flow: &FlowDefinition,
     overrides: &BTreeMap<String, ExecutionConfig>,
-    roles: &BTreeMap<String, ExecutionConfig>,
+    node_defaults: &BTreeMap<String, ExecutionConfig>,
     context: &ContextMap,
 ) -> Result<(AgentSettings, BTreeMap<String, AgentSettings>), String> {
     let work_area = context
@@ -123,13 +123,13 @@ pub fn resolve_launch(
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(Path::new);
-    resolve_launch_in(flow, overrides, roles, None, context, work_area)
+    resolve_launch_in(flow, overrides, node_defaults, None, context, work_area)
 }
 
 fn resolve_launch_in(
     flow: &FlowDefinition,
     overrides: &BTreeMap<String, ExecutionConfig>,
-    roles: &BTreeMap<String, ExecutionConfig>,
+    node_defaults: &BTreeMap<String, ExecutionConfig>,
     map_item_execution: Option<&ExecutionConfig>,
     context: &ContextMap,
     work_area: Option<&Path>,
@@ -142,7 +142,10 @@ fn resolve_launch_in(
         .map(|group| serde_json::from_value::<ModelSettings>(group.clone()))
         .transpose()
         .map_err(|error| format!("Invalid captured model settings: {error}"))?;
-    let workspace = group.as_ref().map(workspace_layer).unwrap_or_default();
+    let workspace = group
+        .as_ref()
+        .map(ExecutionConfig::from)
+        .unwrap_or_default();
     let mut below = launch;
     below.extend([defaults, workspace]);
     let chosen = below.len() - 1;
@@ -198,7 +201,7 @@ fn resolve_launch_in(
                 overrides.get(id).unwrap_or(&none),
                 node.execution.as_ref().unwrap_or(&none),
                 map_item.unwrap_or(&none),
-                roles.get(id).unwrap_or(&none),
+                node_defaults.get(id).unwrap_or(&none),
             ]
             .into_iter()
             .chain(below.iter().copied())
@@ -428,25 +431,25 @@ fn check_sessions(
 }
 
 /// Resolves a launch into `record`: its run-wide fields, each agent node's
-/// settings, and the override and role layers it resolved them from.
+/// settings, and the override and model default layers it resolved them from.
 pub fn launch_record(
     record: &mut RunRecord,
     flow: &FlowDefinition,
     overrides: BTreeMap<String, ExecutionConfig>,
-    roles: BTreeMap<String, ExecutionConfig>,
+    node_defaults: BTreeMap<String, ExecutionConfig>,
     context: &ContextMap,
 ) -> Result<AgentSettings, String> {
-    launch_record_with_map_item_execution(record, flow, overrides, roles, None, context)
+    launch_record_with_map_item_execution(record, flow, overrides, node_defaults, None, context)
 }
 
 /// Like [`launch_record`], with an optional `type: map` item flat execution
-/// layer resolved above `role` and below `node.execution` and `node_overrides`
+/// layer resolved above model defaults and below `node.execution` and `node_overrides`
 /// (callers have already layered it onto `context` via `continue_launch_request`).
 pub(crate) fn launch_record_with_map_item_execution(
     record: &mut RunRecord,
     flow: &FlowDefinition,
     overrides: BTreeMap<String, ExecutionConfig>,
-    roles: BTreeMap<String, ExecutionConfig>,
+    node_defaults: BTreeMap<String, ExecutionConfig>,
     map_item_execution: Option<&ExecutionConfig>,
     context: &ContextMap,
 ) -> Result<AgentSettings, String> {
@@ -461,7 +464,7 @@ pub(crate) fn launch_record_with_map_item_execution(
     let (run, nodes) = resolve_launch_in(
         flow,
         &overrides,
-        &roles,
+        &node_defaults,
         map_item_execution,
         context,
         work_area,
@@ -475,7 +478,7 @@ pub(crate) fn launch_record_with_map_item_execution(
     record.run_settings = Some(run.clone());
     record.agent_settings = nodes;
     record.node_overrides = overrides;
-    record.role_settings = roles;
+    record.node_defaults = node_defaults;
     Ok(run)
 }
 
@@ -541,17 +544,6 @@ fn defaults_layer(defaults: &FlowDefaults) -> ExecutionConfig {
         reasoning_summary: defaults.reasoning_summary.clone(),
         service_tier: defaults.service_tier.clone(),
         session_config: defaults.session_config.clone(),
-    }
-}
-
-fn workspace_layer(settings: &ModelSettings) -> ExecutionConfig {
-    ExecutionConfig {
-        llm_provider: settings.provider.clone(),
-        llm_model: settings.model.clone(),
-        reasoning_effort: settings.reasoning_effort.clone(),
-        reasoning_summary: settings.reasoning_summary.clone(),
-        service_tier: settings.service_tier.clone(),
-        session_config: settings.session_config.clone(),
     }
 }
 

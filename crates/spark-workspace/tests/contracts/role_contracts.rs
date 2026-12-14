@@ -336,6 +336,45 @@ fn a_conversation_model_beats_its_role_file_which_beats_the_workspace() {
 }
 
 #[test]
+fn a_standing_role_uses_the_selected_profile_and_reports_a_missing_file() {
+    let harness = Harness::new();
+    harness.org_role(
+        COORDINATOR_ROLE,
+        &COORDINATOR_FILE.replacen("---\n", "---\nmodel_profile: research\n", 1),
+    );
+    let error = harness
+        .roles
+        .start(&harness.project, COORDINATOR_ROLE)
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("unknown model profile 'research'"));
+    let dir = harness
+        .settings
+        .user_definitions_dir()
+        .join("model-profiles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("research.md");
+    std::fs::write(&path, "---\ntype: ModelProfile\nmodel: researcher\n---\n").unwrap();
+    let role = harness
+        .roles
+        .start(&harness.project, COORDINATOR_ROLE)
+        .unwrap();
+    assert_eq!(harness.request(0).model.as_deref(), Some("researcher"));
+    harness.finish_turn(COORDINATOR_ROLE);
+    std::fs::remove_file(path).unwrap();
+    let view = harness
+        .conversations()
+        .conversation_settings_view(&role.conversation_id, &harness.project)
+        .unwrap();
+    assert!(view["models"]["effective"].is_null());
+    assert!(view["models"]["validation_errors"][0]
+        .as_str()
+        .unwrap()
+        .contains("research"));
+}
+
+#[test]
 fn a_role_files_session_controls_reach_its_conversation_settings() {
     let harness = Harness::new();
     harness.org_role(

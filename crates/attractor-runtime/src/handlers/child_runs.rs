@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 pub struct ChildRunRequest {
     pub child_run_id: String,
     pub child_flow: FlowDefinition,
-    /// Each role-bearing child node's role settings.
+    /// Per-node model defaults for the child.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub child_roles: BTreeMap<String, attractor_core::ExecutionConfig>,
+    pub child_node_defaults: BTreeMap<String, attractor_core::ExecutionConfig>,
     pub child_flow_name: String,
     /// The child's flow name, resolved from its `flow_ref`.
     pub child_flow_ref: String,
@@ -30,7 +30,7 @@ pub struct ChildRunRequest {
     pub parent_node_id: String,
     pub root_run_id: String,
     /// Per-item flat execution override from a `type: map` node's
-    /// `execution_field`, resolved above child `role` and below `node.execution`
+    /// `execution_field`, resolved above child model defaults and below `node.execution`
     /// and `node_overrides`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_item_execution: Option<attractor_core::ExecutionConfig>,

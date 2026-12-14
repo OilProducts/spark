@@ -36,7 +36,7 @@ impl AttractorApiService {
         }
         let source_record = source.record.as_ref();
         let mode = request.flow_source_mode.trim().to_lowercase();
-        let (flow_name, flow, flow_files, project_path, node_overrides, roles) = if mode
+        let (flow_name, flow, flow_files, project_path, node_overrides, node_defaults) = if mode
             == "snapshot"
         {
             let flow_name = source_record
@@ -54,7 +54,7 @@ impl AttractorApiService {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
             match store.read_graph_source(&source.paths) {
-                // It also keeps the source's override and role layers.
+                // It also keeps the source's override and model default layers.
                 Ok(Some(flow)) => (
                     flow_name,
                     flow,
@@ -64,7 +64,7 @@ impl AttractorApiService {
                         .map(|record| record.node_overrides.clone())
                         .unwrap_or_default(),
                     source_record
-                        .map(|record| record.role_settings.clone())
+                        .map(|record| record.node_defaults.clone())
                         .unwrap_or_default(),
                 ),
                 Ok(None) => {
@@ -96,7 +96,7 @@ impl AttractorApiService {
                     Some(loaded.manifest),
                     project_path,
                     BTreeMap::new(),
-                    loaded.roles,
+                    loaded.node_defaults,
                 ),
                 Err(error) => {
                     return RuntimeRouteResponse::json(
@@ -176,7 +176,7 @@ impl AttractorApiService {
                 execution_lock,
                 project_work_dir,
                 node_overrides,
-                roles,
+                node_defaults,
                 captured_settings,
             },
         );

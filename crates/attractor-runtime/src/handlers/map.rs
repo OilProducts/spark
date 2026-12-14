@@ -304,7 +304,7 @@ impl RuntimeHandlerRunner {
                     let request = ChildRunRequest {
                         child_run_id: child_run_id.clone(),
                         child_flow: loaded.flow.clone(),
-                        child_roles: loaded.roles.clone(),
+                        child_node_defaults: loaded.node_defaults.clone(),
                         child_flow_name: loaded.flow_name.clone(),
                         child_flow_ref: loaded.flow_ref.clone(),
                         child_workdir: child_workdir.clone(),

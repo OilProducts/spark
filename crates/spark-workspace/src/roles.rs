@@ -126,8 +126,21 @@ pub(crate) fn role_file(
 
 /// A role file's model settings, unset fields left `None`. Returns `None` when
 /// the role sets no model fields.
-pub(crate) fn role_model_settings(role: &attractor_dsl::Role) -> Option<ModelSettings> {
-    let execution = role.execution.clone()?;
+pub(crate) fn role_model_settings(
+    settings: &SparkSettings,
+    project: &str,
+    role: &attractor_dsl::Role,
+) -> WorkspaceResult<Option<ModelSettings>> {
+    if let Some(name) = &role.model_profile {
+        let profile = attractor_api::flow_roots(settings, Some(project))
+            .model_profile_text(name)
+            .and_then(|(_, text)| attractor_dsl::parse_model_profile(name, &text))
+            .map_err(WorkspaceError::Validation)?;
+        return Ok((profile.settings != ModelSettings::default()).then_some(profile.settings));
+    }
+    let Some(execution) = role.execution.clone() else {
+        return Ok(None);
+    };
     let settings = ModelSettings {
         provider: execution.llm_provider,
         model: execution.llm_model,
@@ -136,7 +149,7 @@ pub(crate) fn role_model_settings(role: &attractor_dsl::Role) -> Option<ModelSet
         service_tier: execution.service_tier,
         session_config: execution.session_config,
     };
-    (settings != ModelSettings::default()).then_some(settings)
+    Ok((settings != ModelSettings::default()).then_some(settings))
 }
 
 #[derive(Clone)]
@@ -350,11 +363,13 @@ impl WorkspaceRoleService {
     /// for the first time gets a turn to begin its work.
     pub fn start(&self, project: &str, name: &str) -> WorkspaceResult<RoleRecord> {
         let scope = self.scope(project)?;
-        if !role_file(&self.settings, &scope.project_path, name)?.standing {
+        let file = role_file(&self.settings, &scope.project_path, name)?;
+        if !file.standing {
             return Err(invalid(format!(
                 "Role {name} cannot be started: its role file (roles/{name}.md) does not declare standing: true"
             )));
         }
+        role_model_settings(&self.settings, &scope.project_path, &file)?;
         self.locked(project, name, true, false, |record, role| {
             let begin = record
                 .stored()

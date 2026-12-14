@@ -1,8 +1,9 @@
+import type { ModelSettings } from '@/lib/api/settingsApi'
 import { workspaceUrl } from '@/lib/api/apiClient'
 import { fetchSpark } from '@/lib/fetchSpark'
 import { runHasEnded } from '@/features/runs/model/shared'
 export type DefinitionLayer = 'bundled' | 'user' | 'user_copy' | 'project' | 'project_copy'
-export type DefinitionKind = 'flow' | 'role'
+export type DefinitionKind = 'flow' | 'role' | 'model_profile'
 export type InboxEvent = { seq: number; id: string; at: string; kind: string; source: string; payload?: unknown }
 /** A started role's record and its newest inbox events. */
 export type LiveRole = {
@@ -23,6 +24,9 @@ export type DefinitionItem = {
     path: string
     title?: string
     description?: string
+    /** The chosen model profile's own defaults or its file error. */
+    settings?: ModelSettings
+    error?: string
     /** The flow steps that use the role, with each step's label as the editor shows it. */
     usage?: RoleUse[]
     /** A role file that declares `standing: true`. */
@@ -46,7 +50,7 @@ async function workspaceRequest<T>(route: string, project: string, params: Recor
 
 const rolePath = (role: string, rest: string) => `/roles/${encodeURIComponent(role)}/${rest}`
 
-/** The project's flows and roles by layer. */
+/** The project's definitions by layer. */
 export const fetchDefinitions = (project: string) => workspaceRequest<DefinitionList>('/definitions', project)
 
 /** A role's winning file and, when shadowing a bundled file, its diff from bundled. */

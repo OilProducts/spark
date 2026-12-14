@@ -164,6 +164,9 @@ pub struct FlowNode {
     /// loader merges into this `agent_task` node. Only the authored form sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// Model defaults for this agent task, from `model-profiles/<name>.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<NodeConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,6 +364,9 @@ pub struct NodeRuntimeConfig {
     /// fresh session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// Require a fresh session for every visit. Incompatible with `session`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
     /// Context key (`workdir_from: context.workspace.path`) naming the
     /// directory this agent_task node's agent runs in; same rules as
     /// `manager.child_workdir_from`. Absent means the run's working directory.
@@ -484,6 +490,19 @@ pub struct ExecutionConfig {
     /// harness this node resolves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_config: BTreeMap<String, String>,
+}
+
+impl From<&spark_common::settings::ModelSettings> for ExecutionConfig {
+    fn from(settings: &spark_common::settings::ModelSettings) -> Self {
+        ExecutionConfig {
+            llm_provider: settings.provider.clone(),
+            llm_model: settings.model.clone(),
+            reasoning_effort: settings.reasoning_effort.clone(),
+            reasoning_summary: settings.reasoning_summary.clone(),
+            service_tier: settings.service_tier.clone(),
+            session_config: settings.session_config.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -893,17 +912,33 @@ impl FlowDefinition {
                 node_id,
             ));
         }
-        if let Some(role) = node.role.as_deref() {
+        for (field, value) in [("role", &node.role), ("model_profile", &node.model_profile)] {
+            let Some(name) = value else { continue };
             if node.kind != NodeKind::AgentTask {
                 diagnostics.push(node_diagnostic(
-                    "role",
-                    format!("role '{role}' is only allowed on agent_task nodes"),
+                    field,
+                    format!("{field} '{name}' is only allowed on agent_task nodes"),
                     node_id,
                 ));
-            } else if !valid_id(role) {
+            } else if !valid_id(name) {
                 diagnostics.push(node_diagnostic(
-                    "role",
-                    format!("invalid role name '{role}'"),
+                    field,
+                    format!("invalid {field} name '{name}'"),
+                    node_id,
+                ));
+            }
+        }
+        if let Some(runtime) = node.runtime.as_ref().filter(|r| r.isolated) {
+            if node.kind != NodeKind::AgentTask {
+                diagnostics.push(node_diagnostic(
+                    "session",
+                    "runtime.isolated is only allowed on agent_task nodes".to_string(),
+                    node_id,
+                ));
+            } else if runtime.session.is_some() {
+                diagnostics.push(node_diagnostic(
+                    "session",
+                    format!("node '{node_id}' sets both runtime.isolated and runtime.session"),
                     node_id,
                 ));
             }
@@ -2541,7 +2576,7 @@ pub fn is_legacy_routing_field(key: &str) -> bool {
     )
 }
 
-fn valid_id(value: &str) -> bool {
+pub fn valid_id(value: &str) -> bool {
     let mut chars = value.chars();
     let Some(first) = chars.next() else {
         return false;

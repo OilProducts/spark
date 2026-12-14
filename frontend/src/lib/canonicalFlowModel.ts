@@ -126,6 +126,7 @@ const NODE_EXTENSION_CORE_KEYS = new Set([
     'label',
     'description',
     'role',
+    'model_profile',
     'prompt',
     'options',
     'tool.command',
@@ -150,6 +151,7 @@ const NODE_EXTENSION_CORE_KEYS = new Set([
     'session_config',
     // Flattened runtime/manager/contracts/parallel fields, serialized back into their typed sections.
     'session',
+    'isolated',
     'class',
     'timeout',
     'spark.reads_context',
@@ -422,6 +424,7 @@ function enrichNodeAttrsFromTypedPayload(
     }
     const runtime = asUnknownRecord(attrs.runtime)
     if (runtime) {
+        if (typeof runtime.isolated === 'boolean') attrs.isolated = runtime.isolated
         ;(['session', 'class', 'timeout'] as const).forEach((key) => {
             if (typeof runtime[key] === 'string') {
                 attrs[key] = runtime[key]
@@ -855,10 +858,11 @@ function executionFromAttrs(attrs: CanonicalAttrMap, baseExecution?: Record<stri
     })
 }
 
-function runtimeFromAttrs(attrs: CanonicalAttrMap, baseRuntime?: Record<string, unknown> | null): Record<string, unknown> | undefined {
+function runtimeFromAttrs(attrs: CanonicalAttrMap, kind: string, baseRuntime?: Record<string, unknown> | null): Record<string, unknown> | undefined {
     return compactObject({
         ...(baseRuntime ?? {}),
-        session: editedText(attrs, 'session', baseRuntime?.session),
+        session: kind === 'agent_task' ? editedText(attrs, 'session', baseRuntime?.session) : undefined,
+        isolated: kind === 'agent_task' && (attrs.isolated ?? baseRuntime?.isolated) === true ? true : undefined,
         class: editedText(attrs, 'class', baseRuntime?.class),
         timeout: editedText(attrs, 'timeout', baseRuntime?.timeout),
     })
@@ -917,10 +921,11 @@ function nodeFromCanonicalAttrs(
         kind,
         label: readStringAttr(attrs, 'label') || String(baseNode?.label ?? nodeId),
         description: editedText(attrs, 'description', baseNode?.description),
-        role: editedText(attrs, 'role', baseNode?.role),
+        role: kind === 'agent_task' ? editedText(attrs, 'role', baseNode?.role) : undefined,
+        model_profile: kind === 'agent_task' ? editedText(attrs, 'model_profile', baseNode?.model_profile) : undefined,
         config: nodeConfigFromAttrs(kind, attrs, asUnknownRecord(baseNode?.config), fork),
         contracts: contractsFromAttrs(attrs, kind, asUnknownRecord(baseNode?.contracts)),
-        runtime: runtimeFromAttrs(attrs, asUnknownRecord(baseNode?.runtime)),
+        runtime: runtimeFromAttrs(attrs, kind, asUnknownRecord(baseNode?.runtime)),
         manager: managerFromAttrs(attrs, asUnknownRecord(baseNode?.manager)),
         retry: retryFromAttrs(attrs, asUnknownRecord(baseNode?.retry)),
         execution: executionFromAttrs(attrs, asUnknownRecord(baseNode?.execution)),

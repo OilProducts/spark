@@ -81,9 +81,9 @@ pub(crate) fn validate_flow_dir(
         Err(error) => return json_error(error.to_string(), EXIT_GENERAL_FAILURE),
     };
     let loaded = attractor_dsl::read_flow_dir(&flow_path);
-    // Referenced roles must resolve; the preview keeps the authored form.
+    // Referenced roles and profiles must resolve; the preview keeps the authored form.
     let loaded =
-        loaded.and_then(|flow| attractor_dsl::resolve_flow_roles(&flow, &roots).map(|_| flow));
+        loaded.and_then(|flow| attractor_dsl::resolve_flow_references(&flow, &roots).map(|_| flow));
     // Subflows validate against their effective children, as at launch.
     let flow_name = flow_path.ancestors().find_map(|dir| {
         (dir.file_name()? == "flows")

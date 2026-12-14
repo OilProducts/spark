@@ -379,7 +379,7 @@ fn autostart_child_pipeline(
     };
     let LoadedChildFlow {
         flow: child_flow,
-        roles: child_roles,
+        node_defaults: child_node_defaults,
         files: child_flow_files,
         flow_ref: child_flow_name_ref,
         flow_name: child_flow_name,
@@ -417,7 +417,7 @@ fn autostart_child_pipeline(
     let request = ChildRunRequest {
         child_run_id: child_run_id.clone(),
         child_flow: child_flow.clone(),
-        child_roles,
+        child_node_defaults,
         child_flow_name: child_flow_name.clone(),
         child_flow_ref: child_flow_name_ref.clone(),
         child_workdir: child_workdir_path.clone(),
@@ -645,7 +645,7 @@ fn request_child_cancel(runtime: &HandlerRuntime, context: &ContextMap) -> bool 
 
 pub(crate) struct LoadedChildFlow {
     pub(crate) flow: attractor_core::FlowDefinition,
-    pub(crate) roles: BTreeMap<String, attractor_core::ExecutionConfig>,
+    pub(crate) node_defaults: BTreeMap<String, attractor_core::ExecutionConfig>,
     pub(crate) files: attractor_dsl::FlowManifest,
     pub(crate) flow_ref: String,
     pub(crate) flow_name: String,
@@ -691,7 +691,7 @@ pub(crate) fn load_child_flow(
         .unwrap_or_else(|| "child".to_string());
     Ok(LoadedChildFlow {
         flow: loaded.flow,
-        roles: loaded.roles,
+        node_defaults: loaded.node_defaults,
         files: loaded.manifest,
         flow_ref,
         flow_name,
@@ -979,12 +979,12 @@ pub(crate) fn launch_default_child_run(
     record.started_at = crate::events::utc_timestamp();
     // A child launch resolves its own nodes under the parent's launch request
     // and captured settings, which its context carries. A map item's flat
-    // execution layer resolves above child roles and below node overrides.
+    // execution layer resolves above child model defaults and below node overrides.
     crate::agent_settings::launch_record_with_map_item_execution(
         &mut record,
         &request.child_flow,
         request.node_overrides,
-        request.child_roles.clone(),
+        request.child_node_defaults.clone(),
         map_item_execution,
         &child_context,
     )

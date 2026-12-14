@@ -135,11 +135,7 @@ impl WorkspaceFlowService {
             Ok(resolved) => resolved,
             Err(error) => return Err(flow_source_error(error, Some(flow_name))),
         };
-        // Referenced roles must resolve; the preview keeps the authored form.
-        let preview = match attractor_dsl::read_flow_dir(&resolved.path).and_then(|flow| {
-            attractor_dsl::resolve_flow_roles(&flow, &roots)?;
-            Ok(flow)
-        }) {
+        let preview = match attractor_dsl::read_flow_dir(&resolved.path) {
             Ok(flow) => attractor_api::preview_with_roots(
                 attractor_api::PreviewRequest {
                     flow: Some(flow),

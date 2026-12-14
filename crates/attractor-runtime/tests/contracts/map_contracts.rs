@@ -1827,7 +1827,7 @@ fn map_item_flat_execution_beats_child_role_while_node_execution_and_node_overri
         &mut top_record,
         &loaded.flow,
         BTreeMap::new(),
-        loaded.roles,
+        loaded.node_defaults,
         &top_context,
     )
     .expect("top-level launch");

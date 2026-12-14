@@ -1,4 +1,4 @@
-//! Flow and playbook routes: the definitions a project can run.
+//! Project flow, model profile and playbook routes.
 
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
 use spark_common::settings::SparkSettings;
+use spark_workspace::definitions::{model_profile, model_profiles, DefinitionItem};
 use spark_workspace::{WorkspaceError, WorkspaceFlowService, WorkspaceFlowSummary};
 
 use super::extract::optional_query_payload;
@@ -17,6 +18,8 @@ use crate::{HttpAppState, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
+        .route("/model-profiles", get(list_model_profiles))
+        .route("/model-profiles/{name}", get(get_model_profile))
         .route("/playbooks", get(list_playbooks))
         .route("/playbooks/{name}", get(get_playbook))
         .route("/flows", get(list_workspace_flows))
@@ -61,6 +64,37 @@ async fn get_workspace_flow_dispatch(
         }
         let flow = service.describe_flow(flow_path, query.project_path.as_deref())?;
         Ok(Json(flow).into_response())
+    })
+    .await
+}
+
+async fn list_model_profiles(
+    State(settings): State<Arc<SparkSettings>>,
+    payload: Result<Query<FlowSurfaceQuery>, QueryRejection>,
+) -> ApiResult<Vec<DefinitionItem>> {
+    let query = optional_query_payload(payload)?;
+    blocking_json(move || {
+        model_profiles(&attractor_api::flow_roots(
+            &settings,
+            query.project_path.as_deref(),
+        ))
+    })
+    .await
+}
+
+async fn get_model_profile(
+    State(settings): State<Arc<SparkSettings>>,
+    AxumPath(name): AxumPath<String>,
+    payload: Result<Query<FlowSurfaceQuery>, QueryRejection>,
+) -> ApiResult<DefinitionItem> {
+    let query = optional_query_payload(payload)?;
+    blocking_json(move || {
+        let roots = attractor_api::flow_roots(&settings, query.project_path.as_deref());
+        let profile = model_profile(&roots, name)?;
+        if let Some(error) = profile.error {
+            return Err(WorkspaceError::Validation(error));
+        }
+        Ok(profile)
     })
     .await
 }
