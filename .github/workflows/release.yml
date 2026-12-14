@@ -1,0 +1,622 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    name: Prepare draft release
+    runs-on: ubuntu-22.04
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
+      release_body: ${{ steps.draft.outputs.release_body }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches workspace version and signing inputs exist
+        id: version
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SPARK_UPDATER_PUBKEY: ${{ vars.SPARK_UPDATER_PUBKEY }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          tag_version="${tag#v}"
+          if [[ "${tag}" == "${tag_version}" || -z "${tag_version}" ]]; then
+            echo "::error::Release tag '${tag}' must start with 'v' followed by a semver version."
+            exit 1
+          fi
+
+          workspace_version="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          text = Path("Cargo.toml").read_text(encoding="utf-8")
+          in_section = False
+          for line in text.splitlines():
+              stripped = line.strip()
+              if stripped.startswith("["):
+                  in_section = stripped == "[workspace.package]"
+                  continue
+              if in_section:
+                  m = re.match(r'^version\s*=\s*"([^"]+)"', stripped)
+                  if m:
+                      print(m.group(1))
+                      raise SystemExit(0)
+          raise SystemExit("Could not find [workspace.package].version in Cargo.toml")
+          PY
+          )"
+
+          if [[ "${workspace_version}" != "${tag_version}" ]]; then
+            echo "::error::Tag ${tag} does not match Cargo.toml [workspace.package].version (${workspace_version})."
+            exit 1
+          fi
+
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY// }" ]]; then
+            echo "::error::Required secret TAURI_SIGNING_PRIVATE_KEY is missing or empty."
+            exit 1
+          fi
+          if [[ -z "${SPARK_UPDATER_PUBKEY// }" ]]; then
+            echo "::error::Required repository variable SPARK_UPDATER_PUBKEY is missing or empty."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import base64
+          import os
+          import sys
+
+          raw_pub = os.environ["SPARK_UPDATER_PUBKEY"].strip()
+          try:
+              lines = base64.b64decode(raw_pub, validate=True).decode("utf-8").splitlines()
+              if len(lines) < 2 or not lines[0].startswith("untrusted comment:"):
+                  raise ValueError("missing minisign untrusted comment header")
+              decoded = base64.b64decode(lines[1].strip(), validate=True)
+              if len(decoded) != 42 or decoded[:2] != b"Ed":
+                  raise ValueError(f"unexpected minisign public key payload (len={len(decoded)})")
+          except Exception as exc:
+              print(f"::error::SPARK_UPDATER_PUBKEY is not a valid Tauri minisign public key: {exc}", file=sys.stderr)
+              raise SystemExit(1)
+          PY
+
+          echo "version=${workspace_version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create or reuse draft GitHub Release
+        id: draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+
+          notes="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="${tag}" \
+            --jq '.body' || true)"
+          if [[ -z "${notes// }" ]]; then
+            notes="Spark ${tag}"
+          fi
+          printf '%s\n' "${notes}" > "${RUNNER_TEMP}/release-notes.md"
+
+          existing_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
+            | jq -s --arg tag "${tag}" '[.[][] | select(.tag_name == $tag)] | .[0] // empty')"
+
+          if [[ -n "${existing_json}" ]]; then
+            is_draft="$(printf '%s' "${existing_json}" | jq -r '.draft')"
+            release_id="$(printf '%s' "${existing_json}" | jq -r '.id')"
+            if [[ "${is_draft}" != "true" ]]; then
+              echo "::error::A published release already exists for tag ${tag} (id=${release_id})."
+              exit 1
+            fi
+            echo "Reusing existing draft release id=${release_id} for ${tag}"
+            existing_body="$(printf '%s' "${existing_json}" | jq -r '.body // ""')"
+            if [[ -n "${existing_body// }" ]]; then
+              notes="${existing_body}"
+            else
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" \
+                -f body="${notes}" >/dev/null
+            fi
+          else
+            gh release create "${tag}" \
+              --draft \
+              --title "Spark ${tag}" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+            release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
+              | jq -s -r --arg tag "${tag}" '[.[][] | select(.tag_name == $tag and .draft == true)] | .[0].id // empty')"
+            if [[ -z "${release_id}" || "${release_id}" == "null" ]]; then
+              echo "::error::Failed to resolve draft release id after creating ${tag}."
+              exit 1
+            fi
+            echo "Created draft release id=${release_id} for ${tag}"
+          fi
+
+          echo "release_id=${release_id}" >> "${GITHUB_OUTPUT}"
+          delimiter="SPARK_RELEASE_BODY_EOF_${RANDOM}_${RANDOM}"
+          {
+            echo "release_body<<${delimiter}"
+            printf '%s\n' "${notes}"
+            echo "${delimiter}"
+          } >> "${GITHUB_OUTPUT}"
+
+  desktop:
+    name: Desktop (${{ matrix.target }})
+    needs: prepare-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+            bin_ext: ''
+            is_macos: true
+            is_linux: false
+            is_windows: false
+            native_verify: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+            bin_ext: ''
+            is_macos: true
+            is_linux: false
+            is_windows: false
+            native_verify: false
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage
+            bin_ext: ''
+            is_macos: false
+            is_linux: true
+            is_windows: false
+            native_verify: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+            bin_ext: '.exe'
+            is_macos: false
+            is_linux: false
+            is_windows: true
+            native_verify: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.is_linux
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            fuse
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        shell: bash
+        run: npm --prefix frontend ci
+
+      - name: Build and stage bundled spark CLI
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          BIN_EXT: ${{ matrix.bin_ext }}
+          NATIVE_VERIFY: ${{ matrix.native_verify }}
+        run: |
+          set -euo pipefail
+          cargo build --release --target "${TARGET}" -p spark-cli --bin spark
+          mkdir -p apps/spark-desktop/binaries
+          src="target/${TARGET}/release/spark${BIN_EXT}"
+          dst="apps/spark-desktop/binaries/spark-${TARGET}${BIN_EXT}"
+          cp "${src}" "${dst}"
+          if [[ "${NATIVE_VERIFY}" == "true" ]]; then
+            actual="$("${dst}" --version)"
+            actual="${actual%$'\r'}"
+            expected="spark ${EXPECTED_VERSION}"
+            if [[ "${actual}" != "${expected}" ]]; then
+              echo "::error::Bundled spark --version mismatch: expected '${expected}', got '${actual}'"
+              exit 1
+            fi
+          fi
+
+      - name: Import Windows Authenticode certificate (optional)
+        id: win_cert
+        if: matrix.is_windows
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE)) {
+            "thumbprint=" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            exit 0
+          }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+            throw "WINDOWS_CERTIFICATE is set without WINDOWS_CERTIFICATE_PASSWORD."
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "spark-signing.pfx"
+          try {
+            $bytes = [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE.Trim())
+            [System.IO.File]::WriteAllBytes($pfxPath, $bytes)
+            $securePassword = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePassword
+            "thumbprint=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } finally {
+            if (Test-Path $pfxPath) {
+              Remove-Item -Force $pfxPath
+            }
+          }
+
+      - name: Generate Tauri updater and signing overlay
+        id: overlay
+        shell: bash
+        env:
+          SPARK_UPDATER_PUBKEY: ${{ vars.SPARK_UPDATER_PUBKEY }}
+          IS_MACOS: ${{ matrix.is_macos }}
+          IS_WINDOWS: ${{ matrix.is_windows }}
+          HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          WINDOWS_CERT_THUMBPRINT: ${{ steps.win_cert.outputs.thumbprint }}
+        run: |
+          set -euo pipefail
+          overlay_path="$(node - <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+
+          const overlayPath = path.join(process.env.RUNNER_TEMP, 'tauri.ci.overlay.json')
+          const repo = process.env.GITHUB_REPOSITORY
+          const pubkey = (process.env.SPARK_UPDATER_PUBKEY || '').trim()
+
+          const config = {
+              plugins: {
+                  updater: {
+                      pubkey,
+                      endpoints: [
+                          `https://github.com/${repo}/releases/latest/download/latest.json`,
+                      ],
+                  },
+              },
+          }
+
+          if (process.env.IS_MACOS === 'true' && process.env.HAS_APPLE_CERT !== 'true') {
+              config.bundle = config.bundle || {}
+              config.bundle.macOS = { signingIdentity: '-' }
+          }
+
+          const thumbprint = (process.env.WINDOWS_CERT_THUMBPRINT || '').trim()
+          if (process.env.IS_WINDOWS === 'true' && thumbprint) {
+              config.bundle = config.bundle || {}
+              config.bundle.windows = {
+                  certificateThumbprint: thumbprint,
+                  digestAlgorithm: 'sha256',
+                  timestampUrl: 'http://timestamp.digicert.com',
+              }
+          }
+
+          fs.writeFileSync(overlayPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
+          process.stdout.write(overlayPath.replace(/\\/g, '/'))
+          JS
+          )"
+          echo "path=${overlay_path}" >> "${GITHUB_OUTPUT}"
+
+      - name: Export optional Apple signing environment
+        if: matrix.is_macos
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # Only export non-empty Apple secrets; setting APPLE_*="" overrides
+          # bundle.macOS.signingIdentity="-" and makes tauri-bundler attempt to
+          # import an empty .p12 certificate.
+          for name in \
+            APPLE_CERTIFICATE \
+            APPLE_CERTIFICATE_PASSWORD \
+            APPLE_SIGNING_IDENTITY \
+            APPLE_ID \
+            APPLE_PASSWORD \
+            APPLE_TEAM_ID
+          do
+            value="${!name:-}"
+            if [[ -n "${value}" ]]; then
+              delimiter="SPARK_APPLE_ENV_${name}_${RANDOM}_${RANDOM}"
+              {
+                echo "${name}<<${delimiter}"
+                printf '%s\n' "${value}"
+                echo "${delimiter}"
+              } >> "${GITHUB_ENV}"
+            fi
+          done
+
+      - name: Build and upload desktop bundle via tauri-action
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPARK_REQUIRE_BUILT_FRONTEND: '1'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/spark-desktop
+          tagName: ${{ github.ref_name }}
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          releaseName: Spark ${{ github.ref_name }}
+          releaseBody: ${{ needs.prepare-release.outputs.release_body }}
+          releaseDraft: true
+          uploadUpdaterJson: true
+          retryAttempts: 3
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config tauri.release.conf.json --config ${{ steps.overlay.outputs.path }}
+
+  headless:
+    name: Headless (${{ matrix.target }})
+    needs: prepare-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build production frontend
+        shell: bash
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+
+      - name: Build, package, and upload headless archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPARK_REQUIRE_BUILT_FRONTEND: '1'
+          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo build --release --target "${TARGET}" -p spark-server --bin spark-server -p spark-cli --bin spark
+
+          bin_dir="target/${TARGET}/release"
+          actual_cli="$("${bin_dir}/spark" --version)"
+          actual_srv="$("${bin_dir}/spark-server" --version)"
+          if [[ "${actual_cli}" != "spark ${EXPECTED_VERSION}" ]]; then
+            echo "::error::spark --version mismatch: ${actual_cli}"
+            exit 1
+          fi
+          if [[ "${actual_srv}" != "spark-server ${EXPECTED_VERSION}" ]]; then
+            echo "::error::spark-server --version mismatch: ${actual_srv}"
+            exit 1
+          fi
+
+          stage="${RUNNER_TEMP}/headless-stage"
+          rm -rf "${stage}"
+          mkdir -p "${stage}/bin"
+          cp "${bin_dir}/spark-server" "${stage}/bin/spark-server"
+          cp "${bin_dir}/spark" "${stage}/bin/spark"
+
+          archive="spark-headless-${GITHUB_REF_NAME}-${TARGET}.tar.gz"
+          tar -C "${stage}" -czf "${RUNNER_TEMP}/${archive}" bin
+          (
+            cd "${RUNNER_TEMP}"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${archive}" > "${archive}.sha256"
+            else
+              shasum -a 256 "${archive}" > "${archive}.sha256"
+            fi
+          )
+
+          gh release upload "${GITHUB_REF_NAME}" \
+            "${RUNNER_TEMP}/${archive}" \
+            "${RUNNER_TEMP}/${archive}.sha256" \
+            --clobber
+
+  publish:
+    name: Validate assets and publish release
+    needs: [prepare-release, desktop, headless]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Verify latest.json and attached release assets, then publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
+          TAG_NAME: ${{ github.ref_name }}
+          SPARK_UPDATER_PUBKEY: ${{ vars.SPARK_UPDATER_PUBKEY }}
+        run: |
+          set -euo pipefail
+          release_json="${RUNNER_TEMP}/release.json"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > "${release_json}"
+
+          latest_asset_url="$(jq -r '.assets[] | select(.name == "latest.json") | .url' "${release_json}")"
+          if [[ -z "${latest_asset_url}" ]]; then
+            echo "::error::Draft release ${RELEASE_ID} is missing latest.json."
+            exit 1
+          fi
+
+          latest_json="${RUNNER_TEMP}/latest.json"
+          gh api -H "Accept: application/octet-stream" "${latest_asset_url}" > "${latest_json}"
+
+          python3 - "${release_json}" "${latest_json}" "${EXPECTED_VERSION}" "${TAG_NAME}" <<'PY'
+          import base64
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          release = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          latest = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+          expected_version = sys.argv[3]
+          tag_name = sys.argv[4]
+
+          errors = []
+
+          def parse_pubkey_key_id(b64_pub: str) -> bytes:
+              lines = base64.b64decode(b64_pub.strip(), validate=True).decode("utf-8").splitlines()
+              if len(lines) < 2 or not lines[0].startswith("untrusted comment:"):
+                  raise ValueError("missing minisign header")
+              raw = base64.b64decode(lines[1].strip(), validate=True)
+              if len(raw) != 42 or raw[:2] != b"Ed":
+                  raise ValueError(f"unexpected pubkey payload len={len(raw)}")
+              return raw[2:10]
+
+          def parse_sig_key_id(b64_sig: str) -> bytes:
+              lines = base64.b64decode(b64_sig.strip(), validate=True).decode("utf-8").splitlines()
+              if len(lines) < 4 or not lines[0].startswith("untrusted comment:") or not lines[2].startswith("trusted comment:"):
+                  raise ValueError("missing minisign signature headers")
+              raw = base64.b64decode(lines[1].strip(), validate=True)
+              if len(raw) != 74 or raw[:2] not in (b"Ed", b"ED"):
+                  raise ValueError(f"unexpected signature payload len={len(raw)}")
+              return raw[2:10]
+
+          try:
+              expected_key_id = parse_pubkey_key_id(os.environ["SPARK_UPDATER_PUBKEY"])
+          except Exception as exc:
+              errors.append(f"Invalid SPARK_UPDATER_PUBKEY: {exc}")
+              expected_key_id = None
+
+          if latest.get("version") != expected_version:
+              errors.append(
+                  f"latest.json version mismatch: expected {expected_version!r}, got {latest.get('version')!r}"
+              )
+          if not isinstance(latest.get("notes"), str) or not latest["notes"].strip():
+              errors.append("latest.json notes must be a non-empty string")
+
+          platforms = latest.get("platforms")
+          if not isinstance(platforms, dict):
+              errors.append("latest.json missing platforms object")
+              platforms = {}
+
+          required_platforms = [
+              "darwin-aarch64",
+              "darwin-x86_64",
+              "linux-x86_64",
+              "windows-x86_64",
+          ]
+          for key in required_platforms:
+              entry = platforms.get(key)
+              if not isinstance(entry, dict):
+                  errors.append(f"latest.json missing required platform key: {key}")
+                  continue
+              if not isinstance(entry.get("url"), str) or not entry["url"].strip():
+                  errors.append(f"latest.json platform {key} missing non-empty url")
+              sig = entry.get("signature")
+              if not isinstance(sig, str) or not sig.strip():
+                  errors.append(f"latest.json platform {key} missing non-empty signature")
+              elif expected_key_id is not None:
+                  try:
+                      sig_key_id = parse_sig_key_id(sig)
+                      if sig_key_id != expected_key_id:
+                          errors.append(
+                              f"latest.json platform {key} signature key id ({sig_key_id.hex()}) does not match SPARK_UPDATER_PUBKEY ({expected_key_id.hex()})"
+                          )
+                  except Exception as exc:
+                      errors.append(f"latest.json platform {key} has invalid minisign signature: {exc}")
+
+          asset_names = [a["name"] for a in release.get("assets", [])]
+
+          def has_any(predicate, description):
+              if not any(predicate(name) for name in asset_names):
+                  errors.append(f"Missing release asset: {description}")
+
+          # macOS arm64 & x64 DMGs
+          has_any(
+              lambda n: n.endswith(".dmg") and ("aarch64" in n or "arm64" in n),
+              "macOS Apple Silicon .dmg",
+          )
+          has_any(
+              lambda n: n.endswith(".dmg") and ("x64" in n or "x86_64" in n),
+              "macOS Intel .dmg",
+          )
+          # macOS updater bundles & signatures (both architectures)
+          mac_updater_archives = [n for n in asset_names if n.endswith(".app.tar.gz")]
+          mac_updater_sigs = [n for n in asset_names if n.endswith(".app.tar.gz.sig")]
+          if len(mac_updater_archives) < 2:
+              errors.append(f"Expected at least 2 macOS .app.tar.gz updater bundles, found {mac_updater_archives}")
+          if len(mac_updater_sigs) < 2:
+              errors.append(f"Expected at least 2 macOS .app.tar.gz.sig files, found {mac_updater_sigs}")
+
+          # Linux x64 AppImage & signature
+          has_any(lambda n: n.endswith(".AppImage"), "Linux .AppImage")
+          has_any(lambda n: n.endswith(".AppImage.sig"), "Linux .AppImage.sig")
+
+          # Windows x64 NSIS installer & signature
+          has_any(lambda n: n.endswith(".exe"), "Windows NSIS .exe installer")
+          has_any(lambda n: n.endswith(".exe.sig"), "Windows NSIS .exe.sig")
+
+          # Standalone headless archives & sha256 checksums
+          for triple in ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin"):
+              tar_name = f"spark-headless-{tag_name}-{triple}.tar.gz"
+              sha_name = f"{tar_name}.sha256"
+              if tar_name not in asset_names:
+                  errors.append(f"Missing headless archive: {tar_name}")
+              if sha_name not in asset_names:
+                  errors.append(f"Missing headless checksum: {sha_name}")
+
+          if errors:
+              print("Release publish gate failed:", file=sys.stderr)
+              for err in errors:
+                  print(f"  - {err}", file=sys.stderr)
+              print("Attached assets:", ", ".join(sorted(asset_names)), file=sys.stderr)
+              raise SystemExit(1)
+
+          print("Verified latest.json (all 4 platform keys) and all expected release assets.")
+          PY
+
+          published_draft="$(gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false \
+            --jq '.draft')"
+          if [[ "${published_draft}" != "false" ]]; then
+            echo "::error::Expected published release ${RELEASE_ID} to have draft=false, got '${published_draft}'."
+            exit 1
+          fi
+          echo "Published Spark release ${TAG_NAME} (id=${RELEASE_ID})."

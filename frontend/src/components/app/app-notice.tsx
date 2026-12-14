@@ -1,22 +1,38 @@
 import { useState, type ComponentProps, type ReactNode } from 'react'
-import { TriangleAlert, X } from 'lucide-react'
+import { ArrowDownToLine, TriangleAlert, X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
 /**
- * A problem with the whole app, such as settings that couldn't load, as a banner above the open
- * view; several stack. Its close button hides it, telling `onDismiss`; give it a new `key` to show a new problem again.
+ * A problem or informational banner for the whole app above the open view; several stack.
+ * Its close button hides it, telling `onDismiss`; give it a new `key` to show a new notice again.
  */
-export function AppNotice({ title, actions, onDismiss, className, children, ...props }: ComponentProps<'div'> & { title?: ReactNode; actions?: ReactNode; onDismiss?: () => void }) {
+export function AppNotice({
+    title,
+    actions,
+    onDismiss,
+    tone = 'error',
+    className,
+    children,
+    ...props
+}: ComponentProps<'div'> & {
+    title?: ReactNode
+    actions?: ReactNode
+    onDismiss?: () => void
+    tone?: 'error' | 'info'
+}) {
     const [dismissed, setDismissed] = useState(false)
     if (dismissed) return null
+    const isInfo = tone === 'info'
     return (
         <div
-            role="alert"
+            role={isInfo ? 'status' : 'alert'}
             className={cn('flex w-full gap-3 rounded-lg border border-border bg-background p-3 text-sm', className)}
             {...props}
         >
-            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+            {isInfo
+                ? <ArrowDownToLine aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+                : <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />}
             <div className="flex min-w-0 flex-1 flex-col gap-2">
                 <div className="flex flex-col gap-0.5">
                     {title ? <p className="break-words font-medium text-foreground">{title}</p> : null}

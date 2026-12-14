@@ -24,8 +24,8 @@ import { ViewLayout } from '@/components/app/view-layout'
 import { Well } from '@/components/app/well'
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
-
-type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
+import { getTauriInvoke } from '@/lib/tauri'
+import { DesktopUpdatesCard } from './DesktopUpdatesCard'
 
 type DesktopServerSettings = {
     remote_access_enabled: boolean
@@ -34,20 +34,6 @@ type DesktopServerSettings = {
     requires_restart: boolean
     revision: string
     remote_access_warning: string
-}
-
-declare global {
-    interface Window {
-        __TAURI__?: {
-            core?: {
-                invoke?: TauriInvoke
-            }
-        }
-    }
-}
-
-function getTauriInvoke(): TauriInvoke | null {
-    return window.__TAURI__?.core?.invoke ?? null
 }
 
 // Each category's heading and intro open the main pane.
@@ -208,6 +194,8 @@ export function SettingsPanel() {
                 <TabsContent value="system" forceMount hidden={category !== 'system'} className="space-y-6">
                 <EnvironmentLinksCard active={category === 'system'} />
                 {getTauriInvoke() && !isRemoteEnvironment ? (
+                    <>
+                    <DesktopUpdatesCard active={category === 'system'} />
                     <details className="rounded-xl bg-muted/60 px-3 py-1">
                         <DisclosureSummary>Advanced desktop access</DisclosureSummary>
                         <div className="mb-2 mt-1">
@@ -246,6 +234,7 @@ export function SettingsPanel() {
                             </Card>
                         </div>
                     </details>
+                    </>
                 ) : null}
                 <details className="rounded-xl bg-muted/60 px-3 py-1">
                     <DisclosureSummary>Advanced connections and delegated work</DisclosureSummary>

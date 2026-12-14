@@ -7,6 +7,7 @@ import { resetActiveEnvironmentForTests } from '@/lib/activeEnvironment'
 import { useStore } from '@/store'
 import { fetchModelSettings, saveModelSettings, type ModelSettings } from '@/lib/api/settingsApi'
 import { fetchClientPreferences } from '../services/clientPreferences'
+import { resetDesktopUpdaterForTests } from '../services/desktopUpdater'
 import { useModelOptions } from '@/components/model-chooser/useModelOptions'
 import { SettingsPanel } from '../SettingsPanel'
 
@@ -34,6 +35,7 @@ afterEach(() => {
     delete window.__TAURI__
     vi.unstubAllGlobals()
     resetActiveEnvironmentForTests()
+    resetDesktopUpdaterForTests()
 })
 
 it('leaves the System cards unfetched on other tabs and loads them on entering System', async () => {
@@ -294,6 +296,9 @@ it('tucks legacy Desktop server remote access inside a collapsed disclosure belo
                 requires_restart: false,
                 remote_access_warning: 'Other devices can reach this server.',
             }
+        }
+        if (command === 'desktop_updater_status') {
+            return { current_version: '0.1.0', state: { kind: 'up_to_date' } }
         }
         return 'desktop-test'
     })

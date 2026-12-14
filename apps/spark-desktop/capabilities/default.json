@@ -9,6 +9,7 @@
   "permissions": [
     "core:default",
     "allow-desktop-settings",
+    "allow-desktop-updater",
     {
       "identifier": "opener:allow-open-url",
       "allow": [

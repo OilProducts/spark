@@ -1,6 +1,7 @@
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { fetchWorkspaceJsonValidated } from '@/lib/api/apiClient'
 import { ApiSchemaError, expectObjectRecord, expectString } from '@/lib/api/shared'
+import { getTauriInvoke } from '@/lib/tauri'
 import type { Appearance } from '@/lib/theme'
 import { randomHexId } from '@/lib/utils'
 import type { EditorMode } from '@/state/store-types'
@@ -9,7 +10,7 @@ const ID_KEY = 'spark.client_id'
 const validId = (value: string) => /^[A-Za-z0-9_-]{1,80}$/.test(value)
 
 export async function clientIdentity(): Promise<string> {
-    const invoke = window.__TAURI__?.core?.invoke
+    const invoke = getTauriInvoke()
     if (invoke) {
         const id = await invoke<string>('desktop_client_identity')
         if (typeof id !== 'string' || !validId(id)) throw new Error('Invalid Desktop client identity.')

@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::Mutex;
+use std::thread;
 
 use desktop_core::{
     bootstrap_desktop_runtime, load_desktop_settings, read_desktop_settings_view, start_app_server,
@@ -8,8 +11,15 @@ use desktop_core::{
 };
 use spark_common::paths::ProcessEnvironment;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_updater::UpdaterExt;
+use updater::{
+    configured_updater_endpoints, install_update_with_hooks, DesktopUpdaterStatus,
+    InstallUpdateOutcome, UpdaterRuntime,
+};
 
 pub mod desktop_core;
+pub mod gui_path;
+pub mod updater;
 
 struct DesktopAppState {
     paths: DesktopPaths,
@@ -17,6 +27,8 @@ struct DesktopAppState {
     server: Mutex<DesktopServer>,
     current_bind_host: String,
     server_url: String,
+    updater_endpoints: Vec<String>,
+    updater: tokio::sync::Mutex<UpdaterRuntime>,
 }
 
 #[tauri::command]
@@ -60,8 +72,77 @@ fn set_desktop_lan_sharing_enabled(
         .set_lan_sharing(enabled, confirmed_warning, port)
 }
 
+#[tauri::command]
+async fn desktop_updater_status(
+    state: tauri::State<'_, DesktopAppState>,
+) -> Result<DesktopUpdaterStatus, String> {
+    Ok(state.updater.lock().await.status())
+}
+
+#[tauri::command]
+async fn desktop_check_for_updates(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopAppState>,
+) -> Result<DesktopUpdaterStatus, String> {
+    if state.updater_endpoints.is_empty() {
+        return Ok(state.updater.lock().await.status());
+    }
+    if state.updater.lock().await.is_installing() {
+        return Err("Cannot check for updates while an update is being installed.".to_string());
+    }
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(error) => {
+            let message = format!("Unable to initialize updater: {error}");
+            state.updater.lock().await.record_error(message.clone());
+            return Err(message);
+        }
+    };
+    match updater.check().await {
+        Ok(Some(update)) => Ok(state
+            .updater
+            .lock()
+            .await
+            .record_available(update, &state.updater_endpoints)),
+        Ok(None) => Ok(state.updater.lock().await.record_up_to_date()),
+        Err(error) => {
+            let message = format!("Unable to check for updates: {error}");
+            state.updater.lock().await.record_error(message.clone());
+            Err(message)
+        }
+    }
+}
+
+#[tauri::command]
+async fn desktop_install_update_and_restart(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopAppState>,
+    force_with_active_work: bool,
+) -> Result<InstallUpdateOutcome, String> {
+    install_update_with_hooks(
+        &state.updater,
+        &state.paths.data_dir,
+        force_with_active_work,
+        |update, bytes| {
+            update
+                .install(bytes)
+                .map_err(|error| format!("Unable to install update: {error}"))
+        },
+        || {
+            if let Ok(mut server) = state.server.lock() {
+                server.request_shutdown();
+            }
+            app.restart();
+        },
+    )
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Hydrate Unix GUI PATH before Tauri spawns any runtime threads.
+    gui_path::hydrate_process_path();
+
     tauri::Builder::default()
         .plugin(
             tauri_plugin_opener::Builder::new()
@@ -72,29 +153,22 @@ pub fn run() {
             desktop_client_identity,
             desktop_server_settings,
             set_desktop_remote_access_enabled,
-            set_desktop_lan_sharing_enabled
+            set_desktop_lan_sharing_enabled,
+            desktop_updater_status,
+            desktop_check_for_updates,
+            desktop_install_update_and_restart
         ])
         .setup(|app| {
-            let paths = tauri_desktop_paths(app.handle()).map_err(boxed_error)?;
-            let client_id = desktop_core::desktop_client_identity(&paths).map_err(boxed_error)?;
-            let desktop_settings = load_desktop_settings(&paths).map_err(boxed_error)?;
-            let bootstrap = bootstrap_desktop_runtime(&desktop_settings, &ProcessEnvironment)
-                .map_err(boxed_error)?;
-            let server =
-                start_app_server(bootstrap.settings, &bootstrap.bind_host).map_err(boxed_error)?;
-            let server_url = server.url().to_string();
-            let webview_url = server
-                .bootstrap_url
-                .parse()
-                .map_err(|error| boxed_error(format!("Invalid desktop server URL: {error}")))?;
-            app.manage(DesktopAppState {
-                paths,
-                client_id,
-                server: Mutex::new(server),
-                current_bind_host: bootstrap.bind_host,
-                server_url,
-            });
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(webview_url))
+            let url = match initialize_desktop_app(app) {
+                Ok(url) => url,
+                Err(error_message) => start_startup_error_server(error_message)
+                    .and_then(|raw| {
+                        raw.parse()
+                            .map_err(|error| format!("Invalid startup error page URL: {error}"))
+                    })
+                    .map_err(boxed_error)?,
+            };
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("Spark")
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(960.0, 640.0)
@@ -106,15 +180,128 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-                let state = window.state::<DesktopAppState>();
-                let server_lock = state.server.lock();
-                if let Ok(mut server) = server_lock {
-                    server.request_shutdown();
+                if let Some(state) = window.try_state::<DesktopAppState>() {
+                    let server_lock = state.server.lock();
+                    if let Ok(mut server) = server_lock {
+                        server.request_shutdown();
+                    }
                 }
             }
         })
         .run(tauri::generate_context!())
         .expect("failed to run Spark desktop app");
+}
+
+fn initialize_desktop_app<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<tauri::Url, String> {
+    let paths = tauri_desktop_paths(app.handle())?;
+    let client_id = desktop_core::desktop_client_identity(&paths)?;
+    let desktop_settings = load_desktop_settings(&paths)?;
+    let bootstrap = bootstrap_desktop_runtime(&desktop_settings, &ProcessEnvironment)?;
+    let server = start_app_server(bootstrap.settings, &bootstrap.bind_host)?;
+    let server_url = server.url().to_string();
+    let webview_url = server
+        .bootstrap_url
+        .parse()
+        .map_err(|error| format!("Invalid desktop server URL: {error}"))?;
+
+    let current_version = app.package_info().version.to_string();
+    let (updater_endpoints, updater_runtime) = match configured_updater_endpoints(app.config()) {
+        Some(endpoints) => {
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())
+                .map_err(|error| format!("Unable to register desktop updater plugin: {error}"))?;
+            (endpoints, UpdaterRuntime::configured(current_version))
+        }
+        None => (Vec::new(), UpdaterRuntime::unconfigured(current_version)),
+    };
+
+    app.manage(DesktopAppState {
+        paths,
+        client_id,
+        server: Mutex::new(server),
+        current_bind_host: bootstrap.bind_host,
+        server_url,
+        updater_endpoints,
+        updater: tokio::sync::Mutex::new(updater_runtime),
+    });
+    Ok(webview_url)
+}
+
+/// Renders a static HTML error page displaying `error_message` verbatim
+/// (HTML-escaped) so fatal desktop startup failures are visible outside a terminal.
+pub fn render_startup_error_html(error_message: &str) -> String {
+    let escaped = escape_html(error_message);
+    format!(
+        concat!(
+            "<!doctype html>\n",
+            "<html lang=\"en\">\n",
+            "<head>\n",
+            "  <meta charset=\"utf-8\" />\n",
+            "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n",
+            "  <title>Spark failed to start</title>\n",
+            "  <style>\n",
+            "    :root {{ color-scheme: light dark; }}\n",
+            "    body {{ font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; margin: 0; padding: 32px; line-height: 1.5; }}\n",
+            "    main {{ max-width: 760px; margin: 0 auto; }}\n",
+            "    h1 {{ font-size: 20px; margin: 0 0 12px; }}\n",
+            "    p {{ margin: 0 0 16px; opacity: 0.85; }}\n",
+            "    pre {{ white-space: pre-wrap; word-break: break-word; padding: 16px; border-radius: 8px; border: 1px solid rgba(128,128,128,0.35); background: rgba(128,128,128,0.08); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }}\n",
+            "  </style>\n",
+            "</head>\n",
+            "<body>\n",
+            "  <main>\n",
+            "    <h1>Spark could not start</h1>\n",
+            "    <p>Spark Desktop encountered a startup error before the workspace could open. Close this window, resolve the issue described below, and relaunch Spark.</p>\n",
+            "    <pre>{escaped}</pre>\n",
+            "  </main>\n",
+            "</body>\n",
+            "</html>\n"
+        ),
+        escaped = escaped
+    )
+}
+
+fn escape_html(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+fn start_startup_error_server(error_message: String) -> Result<String, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("Unable to bind startup error responder: {error}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|error| format!("Unable to read startup error responder address: {error}"))?;
+    let body = render_startup_error_html(&error_message);
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    thread::Builder::new()
+        .name("spark-desktop-startup-error".to_string())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        })
+        .map_err(|error| format!("Unable to start startup error responder thread: {error}"))?;
+    Ok(format!("http://{addr}/"))
 }
 
 fn tauri_desktop_paths<R: tauri::Runtime>(
