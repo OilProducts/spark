@@ -31,12 +31,18 @@ export type InstallUpdateOutcome =
     | { kind: 'blocked_by_active_work'; active_work: ActiveWorkSummary }
     | { kind: 'restarting' }
 
+export type DesktopUpdaterNoticeError = {
+    title: string
+    message: string
+    showCheckAgain: boolean
+}
+
 export type DesktopUpdaterSnapshot = {
     status: DesktopUpdaterStatus | null
     checking: boolean
     installing: boolean
     error: string | null
-    installError: string | null
+    noticeError: DesktopUpdaterNoticeError | null
     deferredVersion: string | null
 }
 
@@ -53,7 +59,7 @@ const INITIAL_SNAPSHOT: DesktopUpdaterSnapshot = {
     checking: false,
     installing: false,
     error: null,
-    installError: null,
+    noticeError: null,
     deferredVersion: null,
 }
 
@@ -187,7 +193,7 @@ export async function checkForDesktopUpdates(): Promise<DesktopUpdaterStatus | n
     if (inFlightCheck) return inFlightCheck
 
     startupCheckScheduled = true
-    updateSnapshot({ checking: true, error: null, installError: null })
+    updateSnapshot({ checking: true, error: null, noticeError: null })
     const task = (async () => {
         try {
             const raw = await invoke<unknown>('desktop_check_for_updates')
@@ -237,19 +243,29 @@ export function deferUpdateVersion(version: string) {
     updateSnapshot({ deferredVersion: version })
 }
 
-export function dismissInstallError() {
+export function dismissNoticeError() {
     updateSnapshot({
-        installError: null,
-        error: snapshot.error === snapshot.installError ? null : snapshot.error,
+        noticeError: null,
+        error: snapshot.error === snapshot.noticeError?.message ? null : snapshot.error,
     })
 }
 
 export async function openDesktopReleaseNotes(url: string): Promise<void> {
     try {
         await openUrl(url)
+        if (snapshot.noticeError && !snapshot.noticeError.showCheckAgain) {
+            dismissNoticeError()
+        }
     } catch (error) {
         const message = extractErrorMessage(error, `Unable to open release notes (${url}).`)
-        updateSnapshot({ error: message, installError: message })
+        updateSnapshot({
+            error: message,
+            noticeError: {
+                title: 'Unable to open release notes',
+                message,
+                showCheckAgain: false,
+            },
+        })
     }
 }
 
@@ -284,7 +300,7 @@ export async function installDesktopUpdateAndRestart(
         return parsed
     }
 
-    updateSnapshot({ installing: true, error: null, installError: null })
+    updateSnapshot({ installing: true, error: null, noticeError: null })
     try {
         const outcome = await runInstall(false)
         if (outcome.kind === 'blocked_by_active_work') {
@@ -299,7 +315,7 @@ export async function installDesktopUpdateAndRestart(
             if (!confirmed) {
                 return outcome
             }
-            updateSnapshot({ installing: true, error: null, installError: null })
+            updateSnapshot({ installing: true, error: null, noticeError: null })
             const forced = await runInstall(true)
             if (forced.kind !== 'restarting') {
                 updateSnapshot({ installing: false })
@@ -315,7 +331,11 @@ export async function installDesktopUpdateAndRestart(
                 : null,
             installing: false,
             error: message,
-            installError: message,
+            noticeError: {
+                title: 'Spark update failed',
+                message,
+                showCheckAgain: true,
+            },
         })
         return null
     }

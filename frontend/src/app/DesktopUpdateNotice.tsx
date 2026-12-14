@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import {
     checkForDesktopUpdates,
     deferUpdateVersion,
-    dismissInstallError,
+    dismissNoticeError,
     installDesktopUpdateAndRestart,
     openDesktopReleaseNotes,
     scheduleStartupDesktopUpdateCheck,
@@ -36,7 +36,7 @@ function summarizeReleaseNotes(notes: string | null): string {
 export function DesktopUpdateNotice() {
     const { activeEnvironmentId } = useActiveEnvironment()
     const { confirm } = useDialogController()
-    const { status, checking, installing, installError, deferredVersion } = useDesktopUpdater()
+    const { status, checking, installing, noticeError, deferredVersion } = useDesktopUpdater()
     const isLocalDesktop = Boolean(getTauriInvoke()) && activeEnvironmentId === null
 
     useEffect(() => {
@@ -46,15 +46,15 @@ export function DesktopUpdateNotice() {
 
     if (!isLocalDesktop) return null
 
-    if (installError) {
+    if (noticeError) {
         return (
             <AppNotice
-                key={`install-error:${installError}`}
+                key={`updater-error:${noticeError.title}:${noticeError.message}`}
                 tone="error"
                 data-testid="desktop-update-error-notice"
-                title="Spark update failed"
-                onDismiss={dismissInstallError}
-                actions={(
+                title={noticeError.title}
+                onDismiss={dismissNoticeError}
+                actions={noticeError.showCheckAgain ? (
                     <Button
                         size="sm"
                         variant="outline"
@@ -63,9 +63,9 @@ export function DesktopUpdateNotice() {
                     >
                         {checking ? 'Checking…' : 'Check again'}
                     </Button>
-                )}
+                ) : undefined}
             >
-                {installError}
+                {noticeError.message}
             </AppNotice>
         )
     }
