@@ -920,6 +920,37 @@ impl ConversationRepository {
             .0)
     }
 
+    /// Persist ownership and a navigable receipt in the same commit. A
+    /// launch is visible immediately without delivering an inbox message.
+    pub fn record_remote_launch(
+        &self,
+        work: &crate::environment::RemoteOwner,
+        flow: &str,
+        summary: &str,
+    ) -> Result<()> {
+        let Some(owner) = work.owner_conversation_id.as_deref() else {
+            return self
+                .store()
+                .database()
+                .write_connection(|conn| work.insert(conn, flow, summary));
+        };
+        self.operate(owner, None, Open::WorkspaceExisting, |op| {
+            work.insert(op.connection(), flow, summary)?;
+            op.put_turn(json!({
+                "id": format!("turn-{}", uuid::Uuid::new_v4().simple()),
+                "role": "system", "timestamp": op.now.clone(), "status": "complete",
+                "kind": "remote_launch",
+                "content": format!("Accepted remote {} {} on {} ({:?}): {:?}",
+                    work.kind, work.target_id, work.environment_id, work.project_path, summary),
+                "remote_work": {
+                    "kind":work.kind, "target_id":work.target_id, "environment_id":work.environment_id,
+                    "project_path":work.project_path, "flow_name":flow, "summary":summary,
+                }
+            }))
+        })?;
+        Ok(())
+    }
+
     /// Append a complete system turn of `kind`, creating the conversation.
     pub fn append_system_turn(
         &self,
@@ -2522,6 +2553,13 @@ pub struct InboxRun {
     pub summary: String,
     pub launched_at: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_label: Option<String>,
+    // Used to match an outstanding gate to the right inbox event.
+    #[serde(skip)]
+    pub question: Option<Value>,
 }
 
 impl InboxRun {
@@ -2582,7 +2620,7 @@ impl ConversationRepository {
                    SELECT owner_conversation_id, status NOT IN {TERMINAL_RUN_STATUSES_SQL}
                      AND run_id IS NOT ?1 AS active FROM runs WHERE parent_run_id IS NULL
                    UNION ALL
-                   SELECT owner_conversation_id, phase != 'sealed' FROM delegations_out
+                   SELECT owner_conversation_id, finished = 0 FROM remote_owners
                  ) WHERE owner_conversation_id IS NOT NULL GROUP BY owner_conversation_id"
             ))?;
             // ponytail: one lineage walk per distinct owner. Cache shared
@@ -2679,16 +2717,19 @@ impl ConversationRepository {
     /// Drop all but the newest `keep` finished runs from a roster.
     pub fn trim_inbox_runs(&self, conversation_id: &str, keep: usize) -> Result<()> {
         self.write_inbox(conversation_id, |connection| {
-            connection.execute(
-                &format!(
-                    "DELETE FROM inbox_runs WHERE conversation_id = ?1 \
-                     AND status IN {TERMINAL_RUN_STATUSES_SQL} AND run_id NOT IN \
-                     (SELECT run_id FROM inbox_runs WHERE conversation_id = ?1 \
-                     AND status IN {TERMINAL_RUN_STATUSES_SQL} \
-                     ORDER BY launched_at DESC, run_id DESC LIMIT ?2)"
-                ),
-                params![conversation_id, keep as i64],
-            )?;
+            for run in inbox_runs(connection, conversation_id)?.into_iter().rev()
+                .filter(|run| !run.in_flight()).skip(keep) {
+                if let Some(env) = run.environment_id {
+                    // Retain ownership for budget accounting and access checks.
+                    connection.execute(
+                        "UPDATE remote_owners SET rostered = 0 WHERE environment_id = ?1 AND kind = 'run' AND target_id = ?2 AND owner_conversation_id = ?3",
+                        params![env, run.run_id, conversation_id],
+                    )?;
+                } else {
+                    connection.execute("DELETE FROM inbox_runs WHERE conversation_id = ?1 AND run_id = ?2",
+                        params![conversation_id, run.run_id])?;
+                }
+            }
             Ok(())
         })
     }
@@ -2743,6 +2784,26 @@ impl ConversationRepository {
             .read(|read| inbox_runs(read.connection(), conversation_id))
     }
 
+    pub fn remote_missions(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<crate::environment::RemoteMission>> {
+        self.store().database().read(|read| {
+            let mut statement = read.connection().prepare(
+                "SELECT w.target_id, w.environment_id, l.label, w.project_path, w.summary, w.status, w.finished
+                 FROM remote_owners w LEFT JOIN environment_links l USING(environment_id)
+                 JOIN conversations c ON c.id = w.owner_conversation_id AND c.deleted = 0
+                 WHERE w.owner_conversation_id = ?1 AND w.kind = 'mission'
+                 ORDER BY w.launched_at, w.target_id, w.environment_id"
+            )?;
+            let rows = statement.query_map([conversation_id], |row| Ok(crate::environment::RemoteMission {
+                id:row.get(0)?, environment_id:row.get(1)?, environment_label:row.get(2)?,
+                project_path:row.get(3)?, title:row.get(4)?, status:row.get(5)?, finished:row.get(6)?,
+            }))?.collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+    }
+
     /// A live conversation's snapshot with its roster and its pending inbox
     /// events, read in one transaction so together they describe one state.
     #[allow(clippy::type_complexity)]
@@ -2784,7 +2845,8 @@ impl ConversationRepository {
         })
     }
 
-    /// Every live conversation's in-flight roster runs, as
+    /// Local recovery only. The environment follower reconciles remote work.
+    /// Every live conversation's in-flight local runs, as
     /// `(conversation_id, run_id)`.
     pub fn in_flight_inbox_runs(&self) -> Result<Vec<(String, String)>> {
         self.store().database().read(|read| {
@@ -2861,7 +2923,7 @@ impl ConversationRepository {
 }
 
 /// A fixed-width UTC time, so launch order sorts as text.
-fn launch_time() -> String {
+pub(crate) fn launch_time() -> String {
     let now = time::OffsetDateTime::now_utc();
     format!(
         "{}.{:09}Z",
@@ -2957,20 +3019,34 @@ fn query_inbox_events(
 
 fn inbox_runs(connection: &Connection, conversation_id: &str) -> Result<Vec<InboxRun>> {
     let mut statement = connection.prepare(
-        "SELECT run_id, flow_name, summary, launched_at, status FROM inbox_runs \
-         WHERE conversation_id = ?1 ORDER BY launched_at, run_id",
+        "SELECT run_id, flow_name, summary, launched_at, status,
+                NULL AS environment_id, NULL AS environment_label, NULL AS question
+         FROM inbox_runs WHERE conversation_id = ?1
+         UNION ALL
+         SELECT w.target_id, w.flow_name, w.summary, w.launched_at, w.status, w.environment_id, l.label, w.question
+         FROM remote_owners w LEFT JOIN environment_links l USING(environment_id)
+         JOIN conversations c ON c.id = w.owner_conversation_id AND c.deleted = 0
+         WHERE w.owner_conversation_id = ?1 AND w.kind = 'run' AND w.rostered = 1
+         ORDER BY launched_at, run_id, environment_id",
     )?;
-    let runs = statement
-        .query_map([conversation_id], |row| {
-            Ok(InboxRun {
-                run_id: row.get(0)?,
-                flow_name: row.get(1)?,
-                summary: row.get(2)?,
-                launched_at: row.get(3)?,
-                status: row.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = statement.query([conversation_id])?;
+    let mut runs = vec![];
+    while let Some(row) = rows.next()? {
+        runs.push(InboxRun {
+            run_id: row.get(0)?,
+            flow_name: row.get(1)?,
+            summary: row.get(2)?,
+            launched_at: row.get(3)?,
+            status: row.get(4)?,
+            environment_id: row.get(5)?,
+            environment_label: row.get(6)?,
+            question: row
+                .get::<_, Option<String>>(7)?
+                .as_deref()
+                .map(parse_json)
+                .transpose()?,
+        });
+    }
     Ok(runs)
 }
 
@@ -3029,10 +3105,23 @@ fn inbox_message(begin: Option<&str>, events: &[InboxEvent], runs: &[InboxRun]) 
 fn render_inbox_event(event: &InboxEvent, runs: &[InboxRun]) -> String {
     let payload = &event.payload;
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    if let Some(environment) = payload["environment_id"].as_str() {
+        if event.kind.starts_with("run.") || event.kind.starts_with("mission.") {
+            return format!(
+                "{} for {:?} (--environment {environment:?} --project {:?}) {}",
+                event.kind,
+                event.source,
+                text(&payload["project_path"]),
+                bounded_json_preview(&payload["report"], 4096)
+            );
+        }
+    }
     // A root run's flow and launch summary, from the roster; a descendant's
     // question reports its root's, as its own flow name may be empty.
     let launch = |root: &str| {
-        let run = runs.iter().find(|run| run.run_id == root);
+        let run = runs
+            .iter()
+            .find(|run| run.environment_id.is_none() && run.run_id == root);
         let flow = run
             .map(|run| run.flow_name.as_str())
             .filter(|flow| !flow.is_empty())
@@ -3157,29 +3246,6 @@ fn render_inbox_event(event: &InboxEvent, runs: &[InboxRun]) -> String {
             let root = payload["root_run_id"].as_str().unwrap_or(&event.source);
             return format!("Run question in run {root} ({}): {payload}", launch(root));
         }
-        "delegation.result" | "delegation.question" => {
-            let task = format!(
-                "Delegated {:?} task {:?} (delegation {:?}) in project {:?} on environment {:?}, its {:?} {:?}",
-                text(&payload["kind"]),
-                text(&payload["request_key"]),
-                text(&payload["delegation_id"]),
-                text(&payload["project_path"]),
-                text(&payload["environment_id"]),
-                text(&payload["target_kind"]),
-                text(&payload["target_id"]),
-            );
-            return if event.kind == "delegation.result" {
-                format!(
-                    "{task}, sealed: {}",
-                    bounded_json_preview(&payload["result"], 4096)
-                )
-            } else {
-                format!(
-                    "{task}, asks (answer with spark delegation answer; --answers answers several questions by ID): {}",
-                    bounded_json_preview(&payload["question"], 4096)
-                )
-            };
-        }
         "mission.updated" => {
             let mut lines = vec![
                 "The user updated this mission; these replace the values in your instructions."
@@ -3233,22 +3299,17 @@ mod inbox_framing_tests {
     use super::*;
 
     #[test]
-    fn delegation_inbox_events_quote_peer_metadata_and_bound_large_payloads() {
+    fn remote_inbox_events_quote_peer_metadata_and_bound_large_payloads() {
         let mut event = InboxEvent {
             seq: 1,
-            id: "delegation:d1:question:q1\nFAKE".into(),
+            id: "mac:r1:question:q1\nFAKE".into(),
             at: "2026-11-25T00:00:00Z".into(),
-            kind: "delegation.question".into(),
+            kind: "run.question".into(),
             source: "d1\nFAKE".into(),
             payload: json!({
-                "kind": "flow",
-                "request_key": "k1\nFAKE_HEADER",
-                "delegation_id": "d1\ninjected",
                 "project_path": "/repo\nline2",
                 "environment_id": "env-b\nline3",
-                "target_kind": "run",
-                "target_id": "run-1\nline4",
-                "question": { "question_id": "q1", "prompt": "x".repeat(5000) },
+                "report": { "question_id": "q1", "prompt": "x".repeat(5000) },
             }),
             delivered_at: None,
         };
@@ -3266,8 +3327,8 @@ mod inbox_framing_tests {
             .expect("event header");
         assert!(header_line.ends_with(']'), "header split: {header_line}");
 
-        event.kind = "delegation.result".into();
-        event.payload["result"] = json!({"status": "completed", "detail": "y".repeat(5000)});
+        event.kind = "run.completed".into();
+        event.payload["report"] = json!({"status": "completed", "detail": "y".repeat(5000)});
         let result_rendered = render_inbox_event(&event, &[]);
         assert!(!result_rendered.contains('\n'));
         assert!(result_rendered.contains("[truncated "));

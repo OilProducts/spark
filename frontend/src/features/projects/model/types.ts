@@ -140,6 +140,7 @@ export type ConversationTimelineEntry =
     | {
         id: string
         kind: 'final_separator'
+        remoteWork?: ConversationTurnResponse['remote_work']
         role: 'system'
         timestamp: string
         label: string

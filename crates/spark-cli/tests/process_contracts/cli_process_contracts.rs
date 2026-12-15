@@ -380,7 +380,7 @@ fn process_api_token_is_sent_as_a_bearer_only_when_set() {
     for token in [Some("secret"), Some("  "), None] {
         for (args, response) in [
             (
-                &["delegation", "get", "d-1"][..],
+                &["run", "get", "d-1"][..],
                 HttpResponse::json(200, r#"{"id":"d-1"}"#),
             ),
             (&["run", "events", "run-1"][..], sse.clone()),
@@ -405,11 +405,11 @@ fn process_api_token_is_sent_as_a_bearer_only_when_set() {
     }
 }
 
-/// `spark delegation get d-1` with only `env`, at `--base-url` when given.
-fn delegation_get(base_url: Option<&str>, env: &[(&str, &str)]) -> std::process::Output {
+/// `spark run get d-1` with only `env`, at `--base-url` when given.
+fn get_run(base_url: Option<&str>, env: &[(&str, &str)]) -> std::process::Output {
     let mut command = Command::new(spark_bin());
     command
-        .args(["delegation", "get", "d-1"])
+        .args(["run", "get", "d-1"])
         .env_clear()
         .envs(env.iter().copied());
     if let Some(base_url) = base_url {
@@ -418,7 +418,7 @@ fn delegation_get(base_url: Option<&str>, env: &[(&str, &str)]) -> std::process:
     command.output().expect("run spark")
 }
 
-fn delegation_found() -> HttpResponse {
+fn run_found() -> HttpResponse {
     HttpResponse::json(200, r#"{"id":"d-1"}"#)
 }
 
@@ -429,8 +429,8 @@ fn only_unmanaged_local_commands_read_the_owner_file() {
     std::fs::create_dir(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "local-secret").unwrap();
     let home_env = ("SPARK_HOME", home.path().to_str().unwrap());
-    let (url, requests) = serve_once(delegation_found());
-    assert!(delegation_get(Some(&url), &[home_env]).status.success());
+    let (url, requests) = serve_once(run_found());
+    assert!(get_run(Some(&url), &[home_env]).status.success());
     assert_eq!(
         requests.recv().unwrap().authorization.as_deref(),
         Some("Bearer local-secret")
@@ -446,9 +446,9 @@ fn only_unmanaged_local_commands_read_the_owner_file() {
         ("SPARK_AGENT_LOOPBACK_URL", ""),
         ("SPARK_API_TOKEN", ""),
     ] {
-        let (url, requests) = serve_once(delegation_found());
+        let (url, requests) = serve_once(run_found());
         assert!(
-            delegation_get(Some(&url), &[home_env, (key, value)])
+            get_run(Some(&url), &[home_env, (key, value)])
                 .status
                 .success(),
             "{key}"
@@ -470,12 +470,12 @@ fn process_automatic_bearer_goes_only_to_its_pinned_origin() {
         ("http://localhost:{port}", "auto", "", ""),
     ] {
         for flag in [true, false] {
-            let (target, requests) = serve_once(delegation_found());
+            let (target, requests) = serve_once(run_found());
             let port = target.rsplit(':').next().expect("port");
             let origin = origin.replace("{port}", port);
             // The flag wins over a different environment target.
             let env_target: &str = if flag { "http://127.0.0.1:1" } else { &target };
-            let output = delegation_get(
+            let output = get_run(
                 flag.then_some(target.as_str()),
                 &[
                     ("SPARK_API_BASE_URL", env_target),
@@ -502,7 +502,7 @@ fn process_managed_requests_fail_on_a_redirect_without_following_it() {
     let elsewhere = TcpListener::bind("127.0.0.1:0").expect("bind");
     let location = format!("http://{}/elsewhere", elsewhere.local_addr().expect("addr"));
     let (target, requests) = serve_once(HttpResponse::redirect(&location));
-    let output = delegation_get(
+    let output = get_run(
         Some(target.as_str()),
         &[
             ("SPARK_AGENT_API_TOKEN", "auto-secret"),
@@ -523,17 +523,16 @@ fn process_managed_requests_fail_on_a_redirect_without_following_it() {
 
 #[test]
 fn process_managed_requests_skip_the_proxy_a_manual_bearer_uses() {
-    let (proxy, proxied) = serve_once(delegation_found());
+    let (proxy, proxied) = serve_once(run_found());
     let proxy_env = [
         ("HTTP_PROXY", proxy.as_str()),
         ("http_proxy", proxy.as_str()),
         ("NO_PROXY", ""),
         ("no_proxy", ""),
     ];
-    let with_proxy =
-        |env: &[(&'static str, &str)]| delegation_get(None, &[&proxy_env[..], env].concat());
+    let with_proxy = |env: &[(&'static str, &str)]| get_run(None, &[&proxy_env[..], env].concat());
 
-    let (target, requests) = serve_once(delegation_found());
+    let (target, requests) = serve_once(run_found());
     let output = with_proxy(&[
         ("SPARK_API_BASE_URL", &target),
         ("SPARK_AGENT_API_ORIGIN", &target),
@@ -560,10 +559,7 @@ fn process_managed_requests_skip_the_proxy_a_manual_bearer_uses() {
     let request = proxied
         .recv_timeout(Duration::from_secs(2))
         .expect("proxied");
-    assert_eq!(
-        request.path,
-        "http://127.0.0.1:1/workspace/api/delegations/d-1"
-    );
+    assert_eq!(request.path, "http://127.0.0.1:1/attractor/pipelines/d-1");
     assert_eq!(request.authorization.as_deref(), Some("Bearer manual"));
 }
 
@@ -578,7 +574,7 @@ fn process_managed_agent_missing_credentials_never_calls_loopback() {
         ("invalid", "secret", ""),
     ] {
         for flag in [None, Some(target.as_str())] {
-            let output = delegation_get(
+            let output = get_run(
                 flag,
                 &[
                     ("SPARK_API_BASE_URL", origin),
@@ -595,71 +591,10 @@ fn process_managed_agent_missing_credentials_never_calls_loopback() {
 }
 
 #[test]
-fn process_delegation_wait_polls_until_sealed_or_its_timeout() {
-    let (base_url, requests) = serve_sequence(vec![
-        HttpResponse::json(
-            200,
-            r#"{"phase":"accepted","timed_out":true,"result":null}"#,
-        ),
-        HttpResponse::json(
-            200,
-            r#"{"phase":"sealed","timed_out":false,"result":{"status":"completed"}}"#,
-        ),
-    ]);
-    let output = Command::new(spark_bin())
-        .args(["delegation", "wait", "d-1", "--base-url", base_url.as_str()])
-        .env_clear()
-        .output()
-        .expect("run spark");
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(
-        serde_json::from_slice::<Value>(&output.stdout).expect("record JSON"),
-        serde_json::json!({"phase":"sealed","timed_out":false,"result":{"status":"completed"}})
-    );
-    for _ in 0..2 {
-        let request = requests.recv_timeout(Duration::from_secs(2)).expect("poll");
-        assert_eq!(request.method, "GET");
-        assert_eq!(
-            request.path,
-            "/workspace/api/delegations/d-1/wait?timeout_ms=25000"
-        );
-    }
-
-    // Its own timeout ends the wait with the still-open record, not an error.
-    let (base_url, requests) = serve_once(HttpResponse::json(
-        200,
-        r#"{"phase":"accepted","timed_out":true,"result":null}"#,
-    ));
-    let output = Command::new(spark_bin())
-        .args(["delegation", "wait", "d-1", "--timeout", "0"])
-        .args(["--base-url", base_url.as_str()])
-        .env_clear()
-        .output()
-        .expect("run spark");
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let record: Value = serde_json::from_slice(&output.stdout).expect("record JSON");
-    assert_eq!(record["timed_out"], true);
-    assert_eq!(record["phase"], "accepted");
-    assert_eq!(
-        requests.recv_timeout(Duration::from_secs(2)).unwrap().path,
-        "/workspace/api/delegations/d-1/wait?timeout_ms=0"
-    );
-}
-
-#[test]
 fn process_answer_by_question_id_with_a_lost_response_is_reported_unknown_and_not_resent() {
-    let cases: [(&[&str], &str, &str); 2] = [
-        (
-            &["delegation", "answer", "d-1", "--question", "q1"],
-            "/workspace/api/delegations/d-1/questions/q1/answer",
-            "spark delegation get",
-        ),
-        (
-            &["run", "answer", "r-1", "--question", "q1"],
-            "/attractor/pipelines/r-1/questions/q1/answer",
-            "spark run questions r-1",
-        ),
-    ];
+    let command = ["run", "answer", "r-1", "--question", "q1"];
+    let path = "/attractor/pipelines/r-1/questions/q1/answer";
+    let check_command = "spark run questions r-1";
     // Closes without responding, or sends a success or error status and
     // drops the body.
     let replies: [&[u8]; 3] = [
@@ -667,10 +602,7 @@ fn process_answer_by_question_id_with_a_lost_response_is_reported_unknown_and_no
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"ans",
         b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"det",
     ];
-    for ((command, path, check_command), reply) in cases
-        .into_iter()
-        .flat_map(|case| replies.map(|reply| (case, reply)))
-    {
+    for reply in replies {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
         let server = thread::spawn(move || {
@@ -707,253 +639,75 @@ fn process_answer_by_question_id_with_a_lost_response_is_reported_unknown_and_no
 
 #[test]
 fn process_answer_by_question_id_does_not_follow_a_redirect() {
-    for (command, check_command) in [
-        (
-            ["delegation", "answer", "d-1", "--question", "q1"],
-            "spark delegation get",
-        ),
-        (
-            ["run", "answer", "r-1", "--question", "q1"],
-            "spark run questions r-1",
-        ),
-    ] {
-        for status in ["307 Temporary Redirect", "308 Permanent Redirect"] {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
-            let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
-            // Following would POST the answer again, to this same server.
-            let reply = format!(
+    let command = ["run", "answer", "r-1", "--question", "q1"];
+    let check_command = "spark run questions r-1";
+    for status in ["307 Temporary Redirect", "308 Permanent Redirect"] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
+        // Following would POST the answer again, to this same server.
+        let reply = format!(
                 "HTTP/1.1 {status}\r\nLocation: {base_url}/again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
-            let server = thread::spawn(move || {
-                let (mut stream, _addr) = listener.accept().expect("accept");
-                let request = read_http_request(&mut stream);
-                stream.write_all(reply.as_bytes()).expect("write reply");
-                drop(stream);
-                (listener, request)
-            });
+        let server = thread::spawn(move || {
+            let (mut stream, _addr) = listener.accept().expect("accept");
+            let request = read_http_request(&mut stream);
+            stream.write_all(reply.as_bytes()).expect("write reply");
+            drop(stream);
+            (listener, request)
+        });
 
-            let output = Command::new(spark_bin())
-                .args(command)
-                .args(["--option", "yes", "--base-url", base_url.as_str()])
-                .env_clear()
-                .output()
-                .expect("run spark");
-
-            assert_eq!(output.status.code(), Some(1), "{output:?}");
-            assert!(output.stdout.is_empty(), "{output:?}");
-            let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
-            assert!(stderr.contains(status), "{stderr}");
-            assert!(stderr.contains("does not follow redirects"), "{stderr}");
-            assert!(stderr.contains("it was not resent"), "{stderr}");
-            assert!(stderr.contains(check_command), "{stderr}");
-            let (listener, request) = server.join().expect("server");
-            assert_eq!(request.method, "POST");
-            assert_no_pending_connection(&listener);
-        }
-    }
-}
-
-#[test]
-fn process_answer_by_question_id_reports_a_complete_rejection_as_usual() {
-    for command in [
-        ["delegation", "answer", "d-1", "--question", "q1"],
-        ["run", "answer", "r-1", "--question", "q1"],
-    ] {
-        let (base_url, requests) = serve_once(HttpResponse::json(
-            409,
-            r#"{"detail":"Question q1 is already answered."}"#,
-        ));
         let output = Command::new(spark_bin())
             .args(command)
             .args(["--option", "yes", "--base-url", base_url.as_str()])
             .env_clear()
             .output()
             .expect("run spark");
+
         assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
         let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
-        assert!(
-            stderr.contains("Question q1 is already answered."),
-            "{stderr}"
-        );
-        assert!(!stderr.contains("outcome is unknown"), "{stderr}");
-        requests
-            .recv_timeout(Duration::from_secs(2))
-            .expect("answer");
+        assert!(stderr.contains(status), "{stderr}");
+        assert!(stderr.contains("does not follow redirects"), "{stderr}");
+        assert!(stderr.contains("it was not resent"), "{stderr}");
+        assert!(stderr.contains(check_command), "{stderr}");
+        let (listener, request) = server.join().expect("server");
+        assert_eq!(request.method, "POST");
+        assert_no_pending_connection(&listener);
     }
 }
 
 #[test]
-fn process_delegation_answer_sends_several_answers_by_question_id() {
-    let (base_url, requests) = serve_once(HttpResponse::json(200, r#"{"answered":true}"#));
-    let output = Command::new(spark_bin())
-        .args(["delegation", "answer", "d-1", "--question", "q1"])
-        .args(["--answers", r#"{"choice":"A","notes":"None"}"#])
-        .args(["--base-url", base_url.as_str()])
-        .env_clear()
-        .output()
-        .expect("run spark");
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let request = requests
-        .recv_timeout(Duration::from_secs(2))
-        .expect("answer");
-    assert_eq!(
-        serde_json::from_str::<Value>(&request.body).expect("request JSON"),
-        serde_json::json!({"answers": {"choice": "A", "notes": "None"}})
-    );
-}
-
-/// `GET /workspace/api/delegations/{id}` as the server serializes it: the
-/// target's latest view, with its open requests, sits in `last_state`.
-fn delegation_record(open_requests: &[&str]) -> String {
-    let questions: Vec<Value> = open_requests
-        .iter()
-        .map(|id| {
-            serde_json::json!({
-                "question_id": id,
-                "questions": [{"id": "choice", "question": "Which one?"}],
-            })
-        })
-        .collect();
-    serde_json::to_string(&spark_storage::environment::DelegationOut {
-        delegation_id: "d-1".to_string(),
-        environment_id: "env-b".to_string(),
-        project_path: "/repo".to_string(),
-        kind: "conversation".to_string(),
-        request: serde_json::json!({"message": "Do it."}),
-        request_sha256: String::new(),
-        caller: "cli".to_string(),
-        request_key: "key-1".to_string(),
-        owner_conversation_id: None,
-        phase: "accepted".to_string(),
-        target_id: Some("conversation-b".to_string()),
-        last_state: Some(serde_json::json!({
-            "delegation_id": "d-1",
-            "phase": "launched",
-            "target_kind": "conversation",
-            "target_id": "conversation-b",
-            "status": "waiting",
-            "questions": questions,
-        })),
-        result: None,
-        paused: None,
-        cancel_requested_at: None,
-        cancel_acknowledged_at: None,
-        created_at: "2026-11-13T00:00:00Z".to_string(),
-        updated_at: "2026-11-13T00:00:00Z".to_string(),
-        submitted_at: Some("2026-11-13T00:00:00Z".to_string()),
-    })
-    .expect("record JSON")
-}
-
-#[test]
-fn process_delegation_answer_without_a_question_answers_the_one_open_request() {
-    let (base_url, requests) = serve_sequence(vec![
-        HttpResponse::json(200, delegation_record(&["request-1"])),
-        HttpResponse::json(200, r#"{"answered":true}"#),
-    ]);
-    let output = Command::new(spark_bin())
-        .args([
-            "delegation",
-            "answer",
-            "d-1",
-            "--answers",
-            r#"{"choice":"A"}"#,
-        ])
-        .args(["--base-url", base_url.as_str()])
-        .env_clear()
-        .output()
-        .expect("run spark");
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(
-        serde_json::from_slice::<Value>(&output.stdout).expect("stdout JSON"),
-        serde_json::json!({"answered": true})
-    );
-    let read = requests.recv_timeout(Duration::from_secs(2)).expect("read");
-    assert_eq!(
-        (read.method.as_str(), read.path.as_str()),
-        ("GET", "/workspace/api/delegations/d-1")
-    );
-    let answer = requests
-        .recv_timeout(Duration::from_secs(2))
-        .expect("answer");
-    assert_eq!(
-        (answer.method.as_str(), answer.path.as_str()),
-        (
-            "POST",
-            "/workspace/api/delegations/d-1/questions/request-1/answer"
-        )
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(&answer.body).expect("request JSON"),
-        serde_json::json!({"answers": {"choice": "A"}})
-    );
-    assert!(requests.try_recv().is_err(), "the answer was sent once");
-
-    // Two open requests are ambiguous: nothing is sent.
+fn process_answer_by_question_id_reports_a_complete_rejection_as_usual() {
+    let command = ["run", "answer", "r-1", "--question", "q1"];
     let (base_url, requests) = serve_once(HttpResponse::json(
-        200,
-        delegation_record(&["request-1", "request-2"]),
+        409,
+        r#"{"detail":"Question q1 is already answered."}"#,
     ));
     let output = Command::new(spark_bin())
-        .args([
-            "delegation",
-            "answer",
-            "d-1",
-            "--answers",
-            r#"{"choice":"A"}"#,
-        ])
-        .args(["--base-url", base_url.as_str()])
+        .args(command)
+        .args(["--option", "yes", "--base-url", base_url.as_str()])
         .env_clear()
         .output()
         .expect("run spark");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(
-        stderr_error(&output),
-        "The delegation has 2 open questions (request-1, request-2); pass --question with one of them, from spark delegation get."
-    );
-    assert_eq!(
-        requests
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .method,
-        "GET"
-    );
-    assert!(requests.try_recv().is_err(), "no answer was sent");
-}
-
-#[test]
-fn process_delegation_start_requires_a_request_key_before_any_request() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
-    let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
-
-    let output = Command::new(spark_bin())
-        .args(["delegation", "start", "--environment", "env-1"])
-        .args(["--target-project", "/repo", "--kind", "conversation"])
-        .args(["--message", "Do it.", "--base-url", base_url.as_str()])
-        .env_clear()
-        .output()
-        .expect("run spark");
-
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    let error: Value = serde_json::from_slice(&output.stderr).expect("stderr JSON");
-    assert_eq!(error["exit_code"], 2);
-    let message = error["error"].as_str().expect("error");
+    let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
     assert!(
-        message.contains("the following required arguments were not provided"),
-        "{message}"
+        stderr.contains("Question q1 is already answered."),
+        "{stderr}"
     );
-    assert!(message.contains("--request-key <KEY>"), "{message}");
-    assert_no_pending_connection(&listener);
+    assert!(!stderr.contains("outcome is unknown"), "{stderr}");
+    requests
+        .recv_timeout(Duration::from_secs(2))
+        .expect("answer");
 }
 
 #[test]
-fn process_environment_show_discovery_and_delegation_list_hit_expected_routes() {
+fn process_environment_show_and_discovery_hit_expected_routes() {
     let cases: &[(&[&str], &str, &str)] = &[
         (
             &["environment", "show"],
             "/environment",
-            r#"{"environment_id":"env-a","display_name":"A","protocol_version":1}"#,
+            r#"{"environment_id":"env-a","display_name":"A","protocol_version":2}"#,
         ),
         (
             &["environment", "link", "projects", "env-b"],
@@ -985,18 +739,6 @@ fn process_environment_show_discovery_and_delegation_list_hit_expected_routes() 
             ],
             "/workspace/api/environments/links/env-b/flows/ops%2Frun/files?project_path=%2Fb%2Frepo",
             r#"{"files":[{"name":"flow.md","content":"---\ntype: Flow\nid: run\nschema_version: '2'\ninputs:\n  - key: branch\n    description: Branch name\n---\n"}]}"#,
-        ),
-        (
-            &[
-                "delegation",
-                "list",
-                "--environment",
-                "env-b",
-                "--open",
-                "--paused",
-            ],
-            "/workspace/api/delegations?environment_id=env-b&open=true&paused=true",
-            r#"{"delegations":[]}"#,
         ),
     ];
 
@@ -2053,21 +1795,11 @@ fn process_json_flags_take_inline_json_a_file_or_stdin() {
         "--summary",
         "s",
     ];
-    let cases: [(&[&str], &str, &str); 6] = [
+    let cases: [(&[&str], &str, &str); 4] = [
         (&launch, "--context", "/launch_context/k"),
         (&launch, "--node-overrides", "/node_overrides/k"),
         (
             &["run", "answer", "r-1", "--question", "q1"],
-            "--form",
-            "/form/k",
-        ),
-        (
-            &["delegation", "answer", "d-1", "--question", "q1"],
-            "--answers",
-            "/answers/k",
-        ),
-        (
-            &["delegation", "answer", "d-1", "--question", "q1"],
             "--form",
             "/form/k",
         ),

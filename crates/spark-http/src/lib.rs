@@ -7,8 +7,8 @@ mod attractor;
 mod background;
 mod claude_auth;
 mod codex_auth;
-mod delegations;
 mod environment_auth;
+mod environments;
 mod json;
 mod lan_share;
 mod live_hub;
@@ -23,8 +23,8 @@ pub use app::{
     build_app_with_runtime_handler_runner_factory_and_agent_turn_backend, build_served_app,
     listener_url, serve,
 };
-pub use delegations::ProxyTimeouts;
 pub use environment_auth::{ListenerAddr, Principal, RequirePeerToken};
+pub use environments::ProxyTimeouts;
 pub use json::WorkspaceApiError;
 pub use lan_share::{collect_lan_origins, LanShareController, LanShareRuntime, LanShareStatus};
 

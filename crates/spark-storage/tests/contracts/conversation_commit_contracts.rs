@@ -2243,6 +2243,55 @@ fn deleting_a_project_removes_its_inboxes_and_rejects_appends() {
 }
 
 #[test]
+fn remote_roster_distinguishes_identical_run_ids_and_trims_only_finished_entries() {
+    let project = "/projects/inbox-roster";
+    let (_temp, repo) = setup(project);
+    let owner = "inbox-r";
+    repo.touch_conversation(owner, project).unwrap();
+    let work = spark_storage::environment::RemoteOwner {
+        environment_id: "env-b".into(),
+        kind: "run".into(),
+        target_id: "same".into(),
+        project_path: "/other".into(),
+        caller: format!("conversation:{owner}"),
+        owner_conversation_id: Some(owner.into()),
+    };
+    repo.register_inbox_run(owner, "same", "local", "Local")
+        .unwrap();
+    repo.record_remote_launch(&work, "build", "Remote").unwrap();
+    let receipt = &snapshot(&repo, owner)["turns"][0];
+    assert_eq!(receipt["remote_work"]["environment_id"], "env-b");
+    assert_eq!(receipt["remote_work"]["target_id"], "same");
+    assert!(repo.inbox_events(owner).unwrap().is_empty());
+    assert_eq!(
+        repo.in_flight_inbox_runs().unwrap(),
+        [(owner.into(), "same".into())]
+    );
+    repo.set_inbox_run_status(owner, "same", "completed")
+        .unwrap();
+    let runs = repo.inbox_runs(owner).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs[0].environment_id.is_none());
+    assert_eq!(runs[0].status, "completed");
+    assert_eq!(runs[1].environment_id.as_deref(), Some("env-b"));
+    assert!(runs[1].in_flight());
+    repo.trim_inbox_runs(owner, 0).unwrap();
+    assert_eq!(repo.inbox_runs(owner).unwrap(), [runs[1].clone()]);
+    repo.store()
+        .database()
+        .write_connection(|conn| {
+            assert!(work.update(conn, "failed", None, true)?);
+            assert!(!work.update(conn, "running", None, false)?);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(repo.inbox_runs(owner).unwrap()[0].status, "failed");
+    repo.trim_inbox_runs(owner, 0).unwrap();
+    assert!(repo.inbox_runs(owner).unwrap().is_empty());
+    assert_eq!(repo.launch_usage(owner, None).unwrap(), (0, 1));
+}
+
+#[test]
 fn inbox_rosters_keep_final_statuses_and_the_newest_finished_runs() {
     let project_path = "/projects/inbox-roster";
     let (_temp, repo) = setup(project_path);

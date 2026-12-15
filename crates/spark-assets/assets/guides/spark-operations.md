@@ -2,7 +2,7 @@
 
 This guide is the packaged control-surface reference for agents operating Spark through its CLI and HTTP API.
 
-Use it for launch, inspection, conversation, inbox, model, provider usage and connection, project, settings, human-gate, trigger, mission, standing-role, and delegation tasks. OpenAPI remains the exhaustive schema source:
+Use it for launch, inspection, conversation, inbox, model, provider usage and connection, project, settings, human-gate, trigger, mission, standing-role, and linked environment tasks. OpenAPI remains the exhaustive schema source:
 
 - Attractor: `/attractor/docs`, `/attractor/openapi.json`
 - Workspace: `/workspace/docs`, `/workspace/openapi.json`
@@ -22,7 +22,8 @@ Within your role's authority, honor the user's choice of how to work. Otherwise 
 - **A single flow run** can isolate a change, test an assumption, iterate or provide independent review or verification. Inspect available flows with `spark flow list --text`, check inputs with `spark flow get <name> --inputs`, and launch with `spark run start`.
 - **A mission** coordinates work across runs, follows through autonomously or waits for external triggers in its own conversation with a dedicated budget and run roster. Check `spark playbook list` and attach a matching playbook when one fits (`spark mission create --title <title> --description <issue> --playbook <name> --start`), or open a plain mission otherwise (`spark mission create --title <title> --description <objective> --start`).
 - **A standing role** handles an ongoing project responsibility, keeps its own memory (`index.md`, `log.md`) and wakes on user messages, triggers, run reports and messages from other conversations. Inspect and start roles with `spark role list` and `spark role start <name>`.
-- **Linked-environment delegation** runs work in a project on another paired Spark environment, such as a remote build host. Inspect links with `spark environment link list` and delegate with `spark delegation start`.
+- **Linked environments** let you choose another machine for a conversation, run or mission. Use `--environment` and the project path on that machine.
+
 
 ## Environment And Bootstrap
 
@@ -55,9 +56,9 @@ Inside an agent session (chat, mission, standing role, or flow run), Spark pre-c
 - `SPARK_HOME` and `SPARK_API_BASE_URL`: the active Spark installation and server target.
 - `SPARK_PROJECT_PATH`: default `--project` for project-scoped commands (`flow`, `run list`, `conversation list`, `conversation create`, `models`, `mission`, `role`, `model-profile`, `playbook`, `trigger`, `settings get`, and detached `run start`), and the default `<PATH>` for `project metadata`.
 - `SPARK_PROJECT_WORK_DIR`: this project's private work area (`G/work`), shared by chats, missions, standing roles, and flow runs.
-- `SPARK_CONVERSATION_HANDLE`: default `--conversation` for `run start`, `run retry`, `run continue`, `mission create`, and `delegation start`, and default `--from` for `spark send` and `spark conversation create --message <text>` (ignored when `--message` is omitted or `--detached` is set).
+- `SPARK_CONVERSATION_HANDLE`: default `--conversation` for `run start`, `run retry`, `run continue` and `mission create`, and default `--from` for `spark send` and `spark conversation create --message <text>` (ignored when `--message` is omitted or `--detached` is set).
 - `SPARK_MISSION_ID`: set in mission conversations; default `<mission_id>` for `mission get`, `mission update`, `mission start`, `mission wait`, and `mission close`.
-- `SPARK_RUN_ID`: set in flow runs; default `<run_id>` for `run get`, `run journal`, `run context`, zero-arg `run artifacts`, `run result`, `run checkpoint`, `run transcript`, and `run steer`, and default `--run` for `spark delegation start` when neither `--conversation` nor `SPARK_CONVERSATION_HANDLE` is set.
+- `SPARK_RUN_ID`: set in flow runs; default `<run_id>` for `run get`, `run journal`, `run context`, zero-arg `run artifacts`, `run result`, `run checkpoint`, `run transcript`, and `run steer`.
 
 Override or opt out of ambient defaults explicitly when needed:
 
@@ -400,7 +401,7 @@ Updates require the revision from get/list, with only changed fields. Editable f
 {"revision":1,"fields":{"description":"Decide which document types are in scope."},"note":"Recorded the scope question","actor":"assistant"}
 ```
 
-`spark mission create` takes `--project` or `--conversation`, not both; an explicit `--project` creates the mission in that project with no source conversation, ignoring `SPARK_CONVERSATION_HANDLE`. Over HTTP, a `project_path` that names a different project than the `conversation_handle`'s is rejected.
+For local work, `spark mission create` takes `--project` or `--conversation`, not both; an explicit `--project` creates the mission in that project with no source conversation, ignoring `SPARK_CONVERSATION_HANDLE`. Over HTTP, a `project_path` that names a different project than the `conversation_handle`'s is rejected.
 
 Archive with `fields.archived: true` and restore with `false`. On a revision conflict, reread and reconcile; never blindly retry stale edits. Listing returns `missions`, ordered by creation time then ID; `spark mission list --all-projects` (or `GET /workspace/api/missions` without `project_path`) lists every project's missions.
 
@@ -475,37 +476,37 @@ spark send --to <recipient handle> --message -
 
 Pass `--message -` to read multi-line message text from stdin (empty or whitespace-only stdin is rejected). The same request is `POST /workspace/api/conversations/by-handle/{recipient handle}/messages` with `{"conversation_handle": "<your handle>", "message": "<text>"}`; it answers 202 once the message is stored, not once the recipient replies. Each call is a new message, so a repeated send arrives twice. The recipient sees your handle, your project and, for a mission or standing role, its label; it replies the same way, to your handle. Handles work across projects, and a conversation can message itself. Find a standing role's handle with `spark role list`, a mission's with `spark mission get <mission_id>`, a chat's with `spark conversation list`, and your own in your instructions.
 
-## Delegate To A Linked Environment
+## Work on a linked environment
 
-A delegation hands a whole task, a flow run or a new conversation, to a project
-in a linked environment (see Link Environments). Its questions and its result
-come back to the run or conversation that started it.
+Choose a conversation to talk with another agent, a run for a specific flow, or a mission to give the agent an objective. Use the remote project path. With `--environment`, specifying the project keeps the current conversation as the source of a run or mission. A remote conversation uses normal peer messaging and can stay idle indefinitely.
 
-```bash
+```sh
 spark environment link list
 spark environment link projects <environment_id>
 spark flow list --environment <environment_id> --project /absolute/path/there
 spark flow get examples/simple-linear --environment <environment_id> --project /absolute/path/there --inputs
-spark delegation start --environment <environment_id> --target-project /absolute/path/there --kind flow --request-key nightly-checks --flow examples/simple-linear --summary "Run the checks there."
-spark delegation list --open
-spark delegation get <delegation_id>
-spark delegation wait <delegation_id> --timeout 600
-spark delegation answer <delegation_id> --question <question_id> --option approve
-spark delegation cancel <delegation_id>
+spark conversation create --environment mac --project /absolute/path/there --message "Which builds are available?"
+spark run start --environment mac --project /absolute/path/there --flow examples/simple-linear --summary "Check the build."
+spark run get <run_id> --environment mac
+spark run questions <run_id> --environment mac
+spark run answer <run_id> --environment mac --option approve
+spark run result <run_id> --environment mac
+spark run cancel <run_id> --environment mac
+spark mission create --environment mac --project /absolute/path/there --title "Verify the build" --start
+spark mission get <mission_id> --environment mac --project /absolute/path/there
+spark conversation answer <handle> --environment mac --text "Use the signed build"
+spark mission cancel <mission_id> --environment mac --project /absolute/path/there
 ```
 
-- `--conversation` defaults to `SPARK_CONVERSATION_HANDLE` (or `--run` defaults to `SPARK_RUN_ID` in a flow run when no conversation handle is set); pass `--conversation <handle>` or `--run <run_id>` explicitly outside a session.
-- `--request-key` is your name for the task: starting again with the same key returns the same delegation, so a retried step never starts a second task.
-- For `--kind flow`, pass required inputs with repeatable `--input key=value` or `--context`. `--kind conversation` starts a conversation there with `--message` instead of running a flow.
-- `spark delegation list` lists outgoing delegations (filter with `--environment`, `--phase`, `--open`, or `--paused`).
-- `spark delegation get <delegation_id>` shows the open questions. Answer a conversation's several questions at once with `--answers`, keyed by question id. A question with a `form` takes one typed reply with `--form`, such as `{"action":"accept","content":{"count":0}}`, `{"action":"decline"}` or `{"action":"cancel"}`. Run `spark delegation answer --help` for examples.
-- `wait` prints the record once the delegation seals, or with `timed_out` when `--timeout` passes first; stopping it changes nothing on either side.
+An unreachable machine yields an error. Spark never queues or automatically resubmits a launch. If the reply is lost, check the remote list before trying again. If a mission was created but its start failed, check its ID and start that same draft if needed.
+
+After acceptance the destination runs the work. The originating conversation records the destination and ID, then receives questions and outcomes through its inbox, including after a temporary disconnection or restart. A mission lists its local and remote runs together and shows remote child missions separately. Canceling the parent asks each destination to cancel its active work. If a destination cannot confirm cancellation, the parent stays open and Spark reports which request failed. A mission reports its status and reason on explicit closure. Answer a mission's input request using its conversation handle. Keep the environment on follow-up commands.
 
 ## Link Environments
 
 Two environments link with a pairing code. On the environment to be reached,
 inspect its id or create a code (which also prints its `environment_id`); on
-the environment that will delegate, add the link with that code, the other
+the originating environment, add the link with that code, the other
 environment's address and its id:
 
 ```bash

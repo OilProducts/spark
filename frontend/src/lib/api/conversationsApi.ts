@@ -55,6 +55,15 @@ export const CONVERSATION_ATTACHMENT_LIMITS = {
     maxMessageBytes: 50 * 1024 * 1024,
 } as const
 
+export type RemoteWork = {
+    kind: 'run' | 'mission'
+    target_id: string
+    environment_id: string
+    environment_label?: string | null
+    project_path?: string
+    summary?: string
+}
+
 export interface ConversationTurnResponse {
     id: string
     role: 'user' | 'assistant' | 'system'
@@ -62,7 +71,8 @@ export interface ConversationTurnResponse {
     timestamp: string
     /** `queued`: a message sent during a turn, waiting to start after it. */
     status: 'pending' | 'streaming' | 'complete' | 'failed' | 'queued'
-    kind: 'message' | 'mode_change' | 'mission_notice' | 'flow_run_request' | 'flow_launch'
+    kind: 'message' | 'mode_change' | 'mission_notice' | 'remote_launch' | 'flow_run_request' | 'flow_launch'
+    remote_work?: RemoteWork
     artifact_id?: string | null
     parent_turn_id?: string | null
     error?: string | null
@@ -448,6 +458,7 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
         || record.kind === 'flow_launch'
         || record.kind === 'mode_change'
         || record.kind === 'mission_notice'
+        || record.kind === 'remote_launch'
         || record.kind === 'message'
         ? record.kind
         : 'message'
@@ -465,6 +476,7 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
             .map((entry) => parseConversationAttachment(entry))
             .filter((entry): entry is ConversationAttachmentResponse => entry !== null)
         : []
+    const work = asUnknownRecord(record.remote_work)
     const inboxEvents = parseConversationInboxEvents(record.inbox_events)
     return {
         id: record.id,
@@ -473,6 +485,9 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
         timestamp: record.timestamp,
         status,
         kind,
+        ...(kind === 'remote_launch' && work && (work.kind === 'run' || work.kind === 'mission')
+            && typeof work.target_id === 'string' && typeof work.environment_id === 'string' && typeof work.project_path === 'string'
+            ? { remote_work: { kind: work.kind, target_id: work.target_id, environment_id: work.environment_id, project_path: work.project_path, summary: typeof work.summary === 'string' ? work.summary : '' } } : {}),
         artifact_id: asOptionalNullableString(record.artifact_id),
         parent_turn_id: asOptionalNullableString(record.parent_turn_id),
         error: asOptionalNullableString(record.error),

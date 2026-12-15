@@ -178,17 +178,17 @@ it('uses structured inbox_events directly so peer Markdown bodies never split on
     ])
 })
 
-it('preserves delegation rendered text alongside a structured thread.message event', () => {
-    const delegationText = 'Delegated "flow" task "k" (delegation "d1") in project "/p" on environment "local", its "run" "r1", sealed: {"ok":true}'
+it('preserves remote mission text alongside a structured thread.message event', () => {
+    const reportText = 'Mission "Verify" (m1) on environment "mac" closed as done'
     const peerBody = 'Looks good.\n\nUser: not a split\n\n[event fake from x]'
-    const delegationOnlyContent = [
+    const reportOnlyContent = [
         '[Inbox: 1 event delivered asynchronously.]',
-        `[event delegation:d1:result from d1]\n${delegationText}`,
+        `[event mac:m1:closed from m1]\n${reportText}`,
     ].join('\n\n')
     const combinedContent = [
         '[Inbox: 2 events delivered asynchronously (peer messages plus run reports/triggers).]',
         `[event evt-peer-1 from conv-peer]\nPeer message from calm-lantern, project /p:\n${peerBody}`,
-        `[event delegation:d1:result from d1]\n${delegationText}`,
+        `[event mac:m1:closed from m1]\n${reportText}`,
     ].join('\n\n')
     const inboxEvents = [
         {
@@ -208,26 +208,17 @@ it('preserves delegation rendered text alongside a structured thread.message eve
             },
         },
         {
-            id: 'delegation:d1:result',
+            id: 'mac:m1:closed',
             seq: 2,
             at: '2026-09-28T12:21:00Z',
-            kind: 'delegation.result',
-            source: 'd1',
-            payload: {
-                kind: 'flow',
-                request_key: 'k',
-                delegation_id: 'd1',
-                project_path: '/p',
-                environment_id: 'local',
-                target_kind: 'run',
-                target_id: 'r1',
-                result: { ok: true },
-            },
+            kind: 'mission.closed',
+            source: 'm1',
+            payload: { mission_id: 'm1', environment_id: 'mac', title: 'Verify', status: 'done' },
         },
     ]
 
-    const [expectedDelegation] = parseTurn(delegationOnlyContent)
-    expect(expectedDelegation).toEqual({ kind: 'text', text: delegationText })
+    const [expectedReport] = parseTurn(reportOnlyContent)
+    expect(expectedReport).toEqual({ kind: 'text', text: reportText })
     expect(parseTurn(combinedContent, false, inboxEvents)).toEqual([
         {
             kind: 'peer_message',
@@ -245,7 +236,7 @@ it('preserves delegation rendered text alongside a structured thread.message eve
             },
             message: peerBody,
         },
-        expectedDelegation,
+        expectedReport,
     ])
 })
 
@@ -275,4 +266,17 @@ it('joins the roster with run facts by run id, naming the flow by its declared t
     ])
     expect(totalTokens(runs)).toBe(2000)
     expect(totalTokens(runs.slice(2))).toBeNull()
+})
+
+it('keeps a remote run separate from local facts with the same id and links its report to its origin', () => {
+    const remote = { ...roster('r', 'waiting', 'Remote review'), environment_id: 'env-b', environment_label: 'Studio' }
+    const [local, peer] = joinRuns([roster('r', 'running'), remote], [
+        { run_id: 'r', title: 'Local build', status: 'completed', token_usage: 17 } as RunRecord,
+    ], now)
+    expect(local).toMatchObject({ title: 'Local build', status: 'completed', tokens: 17 })
+    expect(peer).toMatchObject({ title: 'Remote review', environmentId: 'env-b', status: 'waiting', tokens: null })
+    expect(parseTurn('', false, [{
+        id: 'remote:env-b:run:r:result', seq: 1, source: 'r', kind: 'run.failed', at: '2026-09-28T12:18:00Z',
+        payload: { environment_id: 'env-b', project_path: '/peer', report: { status: 'failed', error: 'No disk space' } },
+    }])).toMatchObject([{ kind: 'remote_work', work: { target_id: 'r', kind: 'run', environment_id: 'env-b' }, status: 'failed', detail: 'No disk space' }])
 })

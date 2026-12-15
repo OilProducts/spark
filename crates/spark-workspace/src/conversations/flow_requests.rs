@@ -34,7 +34,6 @@ impl WorkspaceConversationService {
             llm_provider: request.llm_provider,
             reasoning_effort: request.reasoning_effort,
             node_overrides: request.node_overrides,
-            run_id: None,
         };
         self.launch_workspace_run(launch)
     }

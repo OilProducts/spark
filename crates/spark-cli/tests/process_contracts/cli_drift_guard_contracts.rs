@@ -13,7 +13,7 @@ const PROMPT_SOURCES: [&str; 6] = [
     "crates/spark-workspace/src/conversations/launch.rs",
     "crates/spark-workspace/src/missions.rs",
     "crates/spark-workspace/src/roles.rs",
-    "crates/spark-workspace/src/delegations.rs",
+    "crates/spark-workspace/src/environments.rs",
     "crates/spark-storage/src/conversation/operations.rs",
 ];
 

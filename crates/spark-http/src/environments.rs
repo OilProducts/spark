@@ -1,7 +1,6 @@
-//! Routes under `/workspace/api` for links to other environments, the
-//! delegations this environment sends, and the ones it admits.
+//! Links to other environments, the UI proxy, and owned remote work.
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
@@ -14,10 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_storage::environment::EnvironmentRepository;
 use spark_workspace::conversations::WorkspaceConversationService;
-use spark_workspace::delegations::{
-    self, DelegationAnswerRequest, DelegationListFilter, DelegationStartRequest, IncomingCancel,
-    IncomingDelegation, LinkAddRequest, MAX_WAIT,
-};
+use spark_workspace::environments::{self, LinkAddRequest};
 use spark_workspace::{WorkspaceError, WorkspaceResult};
 
 use crate::workspace::{conversation_service, json_payload, optional_query_payload};
@@ -51,24 +47,32 @@ pub(crate) fn router() -> Router<HttpAppState> {
             any(proxy_linked_environment).layer(axum::middleware::map_response(sandboxed)),
         )
         .route("/environment", get(environment))
-        .route("/delegations", get(list_delegations).post(start))
-        .route("/delegations/{delegation_id}", get(get_delegation))
-        .route("/delegations/{delegation_id}/wait", get(wait))
-        .route("/delegations/{delegation_id}/cancel", post(cancel))
         .route(
-            "/delegations/{delegation_id}/questions/{question_id}/answer",
-            post(answer),
-        )
-        .route("/delegations/incoming", post(admit))
-        .route("/delegations/incoming/{delegation_id}", get(incoming_state))
-        .route(
-            "/delegations/incoming/{delegation_id}/cancel",
-            post(cancel_incoming),
+            "/environments/links/{environment_id}/runs/launch",
+            post(launch_run),
         )
         .route(
-            "/delegations/incoming/{delegation_id}/questions/{question_id}/answer",
-            post(answer_incoming),
+            "/environments/links/{environment_id}/missions",
+            post(create_mission),
         )
+        .route(
+            "/environments/links/{environment_id}/missions/{mission}/{action}",
+            post(remote_control),
+        )
+        .route(
+            "/environments/links/{environment_id}/conversations/{mission}/request-user-input/{question}/answer",
+            post(remote_control),
+        )
+        .route(
+            "/environments/links/{environment_id}/attractor/pipelines/{run}/cancel",
+            post(remote_control),
+        )
+        .route(
+            "/environments/links/{environment_id}/attractor/pipelines/{run}/questions/{question}/answer",
+            post(remote_control),
+        )
+        .route("/runs/{id}/report", get(run_report))
+        .route("/missions/{id}/report", get(mission_report))
 }
 
 /// Runs storage and network work off the async runtime.
@@ -91,7 +95,7 @@ async fn list_links(State(state): State<HttpAppState>) -> ApiResult<Value> {
     blocking(move || {
         Ok(json!({
             "environment_id": state.conversation_store.environment_id(),
-            "links": delegations::links(&state.settings)?,
+            "links": environments::links(&state.settings)?,
         }))
     })
     .await
@@ -105,7 +109,7 @@ async fn add_link(
     principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking(move || {
-        let link = delegations::add_link(&state.settings, &state.conversation_store, request)?;
+        let link = environments::add_link(&state.settings, &state.conversation_store, request)?;
         Ok(json!(link))
     })
     .await
@@ -118,7 +122,7 @@ async fn remove_link(
 ) -> ApiResult<Value> {
     principal.reject_agent()?;
     blocking(move || {
-        delegations::remove_link(&state.settings, &environment_id)?;
+        environments::remove_link(&state.settings, &environment_id)?;
         Ok(json!({"environment_id": environment_id, "removed": true}))
     })
     .await
@@ -135,7 +139,7 @@ async fn link_projects(
     State(state): State<HttpAppState>,
     Path(environment_id): Path<String>,
 ) -> ApiResult<Value> {
-    blocking(move || delegations::link_projects(&state.settings, &environment_id)).await
+    blocking(move || environments::link_projects(&state.settings, &environment_id)).await
 }
 
 async fn link_flows(
@@ -145,7 +149,7 @@ async fn link_flows(
 ) -> ApiResult<Value> {
     let query = optional_query_payload(query)?;
     blocking(move || {
-        delegations::link_flows(
+        environments::link_flows(
             &state.settings,
             &environment_id,
             query.project_path.as_deref(),
@@ -166,25 +170,12 @@ async fn link_flow_files(
         .ok_or_else(|| WorkspaceApiError(WorkspaceError::NotFound("Not Found".to_string())))?
         .to_string();
     blocking(move || {
-        delegations::link_flow_files(
+        environments::link_flow_files(
             &state.settings,
             &environment_id,
             &flow_name,
             query.project_path.as_deref(),
         )
-    })
-    .await
-}
-
-async fn list_delegations(
-    State(state): State<HttpAppState>,
-    query: Result<Query<DelegationListFilter>, axum::extract::rejection::QueryRejection>,
-) -> ApiResult<Value> {
-    let filter = optional_query_payload(query)?;
-    blocking(move || {
-        Ok(json!({
-            "delegations": delegations::list(&state.settings, filter)?
-        }))
     })
     .await
 }
@@ -208,7 +199,7 @@ fn proxy_client(cert_sha256: Option<&str>) -> Result<reqwest::Client, WorkspaceE
                 .cloned()
         }
         Some(pin) => {
-            let tls = delegations::pinned_tls_client_config(pin)?;
+            let tls = environments::pinned_tls_client_config(pin)?;
             // ponytail: fresh async client per pinned proxy request avoids
             // cross-link or stale-socket reuse; cache per link if proxy RPS
             // ever makes TLS handshakes hot.
@@ -229,8 +220,7 @@ fn proxy_client(cert_sha256: Option<&str>) -> Result<reqwest::Client, WorkspaceE
 /// one as a request extension to shorten them; a network client cannot.
 #[derive(Clone, Copy, Debug)]
 pub struct ProxyTimeouts {
-    /// Until the response headers arrive; longer than the longest a Spark
-    /// route holds before answering, a delegation `wait` (`MAX_WAIT`).
+    /// Until the response headers arrive.
     pub headers: Duration,
     /// Between body chunks; above the live stream's 15 s keepalive.
     pub idle: Duration,
@@ -239,7 +229,7 @@ pub struct ProxyTimeouts {
 impl Default for ProxyTimeouts {
     fn default() -> Self {
         Self {
-            headers: MAX_WAIT + Duration::from_secs(15),
+            headers: Duration::from_secs(45),
             idle: Duration::from_secs(45),
         }
     }
@@ -499,7 +489,7 @@ async fn proxy_linked_environment(
                 format!(
                     "{}: {}",
                     link.origin,
-                    delegations::format_transport_error(&error)
+                    environments::format_transport_error(&error)
                 ),
             )))
         }
@@ -631,180 +621,169 @@ fn executable_hash() -> std::io::Result<u64> {
     }
 }
 
-async fn start(
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteLaunch {
+    project_path: String,
+    conversation_handle: Option<String>,
+    #[serde(default)]
+    detached: bool,
+}
+
+async fn launch_run(
     Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
-    payload: Result<Json<DelegationStartRequest>, JsonRejection>,
+    Path(env): Path<String>,
+    Query(query): Query<RemoteLaunch>,
+    Json(payload): Json<Value>,
 ) -> ApiResult<Value> {
-    let request = json_payload(payload)?;
+    launch(state, principal, env, query, payload, "run").await
+}
+
+async fn create_mission(
+    Extension(principal): Extension<Principal>,
+    State(state): State<HttpAppState>,
+    Path(env): Path<String>,
+    Query(query): Query<RemoteLaunch>,
+    Json(payload): Json<spark_workspace::missions::MissionMutation>,
+) -> ApiResult<Value> {
+    launch(state, principal, env, query, json!(payload), "mission").await
+}
+
+async fn launch(
+    state: HttpAppState,
+    principal: Principal,
+    env: String,
+    query: RemoteLaunch,
+    payload: Value,
+    kind: &'static str,
+) -> ApiResult<Value> {
     blocking(move || {
-        let mut request = request;
-        match &principal {
-            Principal::Conversation { .. } => {
-                if request.run_id.is_some()
-                    || request.conversation_handle.is_none()
-                    || request.detached
-                {
-                    return Err(crate::workspace::forbidden_caller());
-                }
-                request.conversation_handle = principal.caller_handle(
-                    &state.conversation_store,
-                    request.conversation_handle.as_deref(),
-                )?;
-            }
-            Principal::Run { run_id } => {
-                if request.conversation_handle.is_some()
-                    || request.run_id.as_ref() != Some(run_id)
-                    || request.detached
-                {
-                    return Err(crate::workspace::forbidden_caller());
-                }
-                request.run_id = Some(run_id.clone());
-            }
-            _ => {}
+        if query.detached {
+            principal.reject_agent()?;
         }
-        let record = delegations::start(&state.settings, &state.conversation_store, request)?;
-        Ok(json!(record))
+        let (conversation, run) = match &principal {
+            Principal::Run { run_id } if query.conversation_handle.is_none() => {
+                (None, Some(run_id.as_str()))
+            }
+            _ => (
+                principal.caller_handle(
+                    &state.conversation_store,
+                    query.conversation_handle.as_deref(),
+                )?,
+                None,
+            ),
+        };
+        environments::launch(
+            &state.settings,
+            &state.conversation_store,
+            &env,
+            &query.project_path,
+            conversation.as_deref(),
+            run,
+            payload,
+            kind,
+        )
     })
     .await
 }
 
-async fn get_delegation(
+async fn run_report(
     State(state): State<HttpAppState>,
-    Path(delegation_id): Path<String>,
-) -> ApiResult<Value> {
-    blocking(move || Ok(json!(delegations::get(&state.settings, &delegation_id)?))).await
+    Path(id): Path<String>,
+) -> ApiResult<environments::Report> {
+    blocking(move || environments::run_report(&conversations(&state), &id)).await
+}
+
+#[derive(Deserialize, Default)]
+struct ProjectQuery {
+    project_path: Option<String>,
+}
+
+async fn mission_report(
+    State(state): State<HttpAppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ProjectQuery>,
+) -> ApiResult<environments::Report> {
+    blocking(move || {
+        environments::mission_report(
+            &state.settings,
+            &state.conversation_store,
+            query.project_path.as_deref().unwrap_or_default(),
+            &id,
+        )
+    })
+    .await
 }
 
 #[derive(Deserialize)]
-struct WaitQuery {
-    timeout_ms: Option<u64>,
+struct Control {
+    environment_id: String,
+    run: Option<String>,
+    mission: Option<String>,
+    action: Option<String>,
+    question: Option<String>,
 }
 
-/// Holds until the delegation seals or the timeout (at most 30 s) passes;
-/// returns the record with `timed_out`.
-async fn wait(
-    State(state): State<HttpAppState>,
-    Path(delegation_id): Path<String>,
-    Query(query): Query<WaitQuery>,
-) -> ApiResult<Value> {
-    let timeout = query
-        .timeout_ms
-        .map_or(MAX_WAIT, Duration::from_millis)
-        .min(MAX_WAIT);
-    let deadline = Instant::now() + timeout;
-    loop {
-        let (settings, id) = (state.settings.clone(), delegation_id.clone());
-        let Json(record) = blocking(move || delegations::get(&settings, &id)).await?;
-        let sealed = record.phase == "sealed";
-        let now = Instant::now();
-        if sealed || now >= deadline {
-            let mut value = json!(record);
-            value["timed_out"] = json!(!sealed);
-            return Ok(Json(value));
-        }
-        tokio::time::sleep((deadline - now).min(Duration::from_millis(250))).await;
-    }
-}
-
-fn authorize_intervention(
-    principal: &Principal,
-    state: &HttpAppState,
-    id: &str,
-) -> WorkspaceResult<()> {
-    match principal {
-        Principal::LocalOwner | Principal::Peer { .. } => Ok(()),
-        Principal::Conversation { conversation_id }
-            if delegations::get(&state.settings, id)?
-                .owner_conversation_id
-                .as_ref()
-                == Some(conversation_id) =>
-        {
-            Ok(())
-        }
-        Principal::Run { run_id }
-            if delegations::get(&state.settings, id)?.caller == format!("run:{run_id}") =>
-        {
-            Ok(())
-        }
-        _ => Err(crate::workspace::forbidden_caller()),
-    }
-}
-
-async fn cancel(
+/// Agent credentials cannot write through the general proxy. Only the original
+/// caller or its owning conversation may act on an accepted remote target.
+async fn remote_control(
     Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
-    Path(delegation_id): Path<String>,
+    Path(target): Path<Control>,
+    Query(query): Query<ProjectQuery>,
+    payload: Option<Json<Value>>,
 ) -> ApiResult<Value> {
     blocking(move || {
-        authorize_intervention(&principal, &state, &delegation_id)?;
-        Ok(json!(delegations::cancel(
-            &state.settings,
-            &state.conversation_store,
-            &delegation_id,
-        )?))
-    })
-    .await
-}
-
-async fn answer(
-    Extension(principal): Extension<Principal>,
-    State(state): State<HttpAppState>,
-    Path((delegation_id, question_id)): Path<(String, String)>,
-    payload: Result<Json<DelegationAnswerRequest>, JsonRejection>,
-) -> ApiResult<Value> {
-    let request = json_payload(payload)?;
-    blocking(move || {
-        authorize_intervention(&principal, &state, &delegation_id)?;
-        delegations::answer(&state.settings, &delegation_id, &question_id, request)
-    })
-    .await
-}
-
-async fn admit(
-    Extension(principal): Extension<Principal>,
-    State(state): State<HttpAppState>,
-    payload: Result<Json<IncomingDelegation>, JsonRejection>,
-) -> ApiResult<Value> {
-    principal.reject_agent()?;
-    let request = json_payload(payload)?;
-    blocking(move || delegations::admit(&conversations(&state), request)).await
-}
-
-async fn incoming_state(
-    State(state): State<HttpAppState>,
-    Path(delegation_id): Path<String>,
-) -> ApiResult<Value> {
-    blocking(move || delegations::incoming_state(&conversations(&state), &delegation_id)).await
-}
-
-async fn cancel_incoming(
-    Extension(principal): Extension<Principal>,
-    State(state): State<HttpAppState>,
-    Path(delegation_id): Path<String>,
-    payload: Result<Json<IncomingCancel>, JsonRejection>,
-) -> ApiResult<Value> {
-    principal.reject_agent()?;
-    let request = json_payload(payload)?;
-    blocking(move || delegations::cancel_incoming(&conversations(&state), &delegation_id, request))
-        .await
-}
-
-async fn answer_incoming(
-    Extension(principal): Extension<Principal>,
-    State(state): State<HttpAppState>,
-    Path((delegation_id, question_id)): Path<(String, String)>,
-    payload: Result<Json<DelegationAnswerRequest>, JsonRejection>,
-) -> ApiResult<Value> {
-    principal.reject_agent()?;
-    let request = json_payload(payload)?;
-    blocking(move || {
-        delegations::answer_incoming(
-            &conversations(&state),
-            &delegation_id,
-            &question_id,
-            request,
-        )
+        let env = target.environment_id;
+        let (kind, id) = match (target.run, target.mission) {
+            (Some(id), None) => ("run", id),
+            (None, Some(id)) => ("mission", id),
+            _ => return Err(crate::workspace::forbidden_caller()),
+        };
+        let encoded = environments::route_id(kind, &id)?;
+        if let Some(caller) = principal.agent_id() {
+            let repo = EnvironmentRepository::new(&state.settings.data_dir);
+            let owns = |target: &str| repo.owns_remote(&env, kind, target, &caller);
+            let allowed = match owns(&id)? {
+                Some(owned) => owned,
+                // A question can belong to a child. Verify its root on the
+                // destination, never from an ID supplied by the caller.
+                None if kind == "run" && target.question.is_some() => {
+                    let path = format!("/attractor/pipelines/{encoded}");
+                    let run = environments::linked_request(&state.settings, &env, &path, None)?;
+                    match run["root_run_id"].as_str() {
+                        Some(root) if run["run_id"] == id => owns(root)? == Some(true),
+                        _ => false,
+                    }
+                }
+                None => false,
+            };
+            if !allowed {
+                return Err(crate::workspace::forbidden_caller());
+            }
+        }
+        let id = encoded;
+        let path = match (kind, target.action.as_deref(), target.question) {
+            ("run", None, None) => format!("/attractor/pipelines/{id}/cancel"),
+            ("run", None, Some(q)) => format!(
+                "/attractor/pipelines/{id}/questions/{}/answer",
+                environments::route_id("question", &q)?
+            ),
+            ("mission", None, Some(q)) => format!(
+                "/workspace/api/conversations/{id}/request-user-input/{}/answer",
+                environments::route_id("question", &q)?
+            ),
+            ("mission", Some(action @ ("start" | "cancel" | "close")), None) => format!(
+                "/workspace/api/missions/{id}/{action}{}",
+                environments::project_query(query.project_path.as_deref())
+            ),
+            _ => return Err(crate::workspace::forbidden_caller()),
+        };
+        let body = payload
+            .map(|Json(value)| value)
+            .unwrap_or_else(|| json!({}));
+        environments::linked_request(&state.settings, &env, &path, Some(&body))
     })
     .await
 }

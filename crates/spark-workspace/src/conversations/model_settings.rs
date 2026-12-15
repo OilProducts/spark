@@ -224,7 +224,7 @@ impl WorkspaceConversationService {
         };
         if let Some(env) = request.environment.take() {
             if let Some(link) =
-                crate::delegations::resolve_environment(&self.settings, &self.store, &env)?
+                crate::environments::resolve_environment(&self.settings, &self.store, &env)?
             {
                 return crate::inbox::post_remote(
                     &self.settings,

@@ -1,3 +1,4 @@
+import type { RemoteWork } from '@/lib/api/conversationsApi'
 import type { StatusTone } from '@/components/app/status'
 import type { ConversationInboxEventResponse } from '@/lib/api/workspaceApi'
 import type { ConversationPeerIdentity } from '@/features/projects/model/types'
@@ -19,7 +20,7 @@ export function missionTime(value: string | null | undefined): string {
 export const formatMissionDate = (value: string | null | undefined, now = Date.now()) => formatRunDate(missionTime(value), now)
 
 /** The question a mission that needs you is waiting on, as the run asked it. */
-export type MissionQuestion = { prompt: string; options: string[]; runId: string | null; flowName: string }
+export type MissionQuestion = { environmentId?: string; environmentLabel?: string; prompt: string; options: string[]; runId: string | null; flowName: string }
 
 /** Options arrive as `{label, value}` objects or plain strings. */
 export function readQuestion(payload: unknown): MissionQuestion | null {
@@ -27,7 +28,8 @@ export function readQuestion(payload: unknown): MissionQuestion | null {
     const value = payload as Record<string, unknown>
     const text = (key: string) => typeof value[key] === 'string' ? value[key] as string : ''
     const options = Array.isArray(value.options) ? value.options.map(option => typeof option === 'string' ? option : String((option as Record<string, unknown>)?.label ?? (option as Record<string, unknown>)?.value ?? '')).filter(Boolean) : []
-    return { prompt: text('prompt'), options, runId: text('root_run_id') || text('run_id') || null, flowName: text('flow_name') }
+    const environment = text('environment_id') ? { environmentId: text('environment_id'), environmentLabel: text('environment_label') } : {}
+    return { ...environment, prompt: text('prompt'), options, runId: text('root_run_id') || text('run_id') || null, flowName: text('flow_name') }
 }
 
 /** One short line saying where the mission is; a closed mission's reason never shows here. */
@@ -35,11 +37,16 @@ export function shortLine(mission: Mission, now = Date.now()): string {
     switch (mission.status ?? 'draft') {
         // The Drafts group already says the state; the header adds its own word.
         case 'draft': return `created ${formatMissionDate(mission.created_at ?? mission.updated_at, now)}`
-        case 'needs_you': return readQuestion(mission.question)?.prompt || 'Waiting for your reply'
+        case 'needs_you': {
+            const child = mission.remote_missions?.find(item => !item.finished && ['draft', 'needs_you'].includes(item.status))
+            return readQuestion(mission.question)?.prompt || (child ? (child.title || child.id) + (child.status === 'draft' ? ' · Draft' : ' · Needs you') : 'Waiting for your reply')
+        }
         case 'closed': return `${closedWords[mission.closed?.status ?? 'done']} · ${formatMissionDate(mission.closed?.at, now)}`
         case 'running': {
             if (mission.waiting) return `Waiting: ${mission.wait_reason}`
             const run = mission.runs?.find(entry => !runHasEnded(entry.status))
+            const child = mission.remote_missions?.find(item => !item.finished)
+            if (!run && child) return (child.title || child.id) + ' · ' + (child.environment_label || child.environment_id)
             return run ? `${run.summary || flowTitle(run.flow_name)} · ${formatDuration(missionTime(run.launched_at), null, 'running', now)}` : 'Agent is working'
         }
     }
@@ -59,6 +66,7 @@ export type PeerMessageSender = ConversationPeerIdentity
 
 export type TurnEvent =
     | { kind: 'start' }
+    | { kind: 'remote_work'; work: RemoteWork; status: string; detail: string }
     | { kind: 'result'; runId: string; flowName: string; summary: string; status: string; error: string }
     | ({ kind: 'question' } & MissionQuestion)
     | { kind: 'peer_message'; id: string; at: string; sender: PeerMessageSender; message: string }
@@ -154,7 +162,7 @@ function parseTextChunk(chunk: string): TurnEvent {
 /**
  * Reads the events a mission's or chat's user turn carries: its start, run results, run questions, peer messages, runtime events, and your replies.
  * When structured `inboxEvents` are present, locates each event's exact marker in `content` in order so multi-line peer bodies cannot split events,
- * building `thread.message` from its structured payload and delegating every other event's rendered text chunk to `parseTextChunk`.
+ * using structured payloads for peer messages and remote work and parsing the remaining text with `parseTextChunk`.
  * The conversation's first turn opens with the start, whatever its wording; older missions repeated the objective there.
  */
 export function parseTurn(
@@ -189,6 +197,19 @@ export function parseTurn(
                 events.push(parsePeerMessage(event))
                 return
             }
+            const payload = asRecord(event.payload)
+            const environment = readString(payload, 'environment_id')
+            const [kind, action] = event.kind.split('.')
+            const report = asRecord(payload?.report)
+            if (environment && report && (kind === 'run' || (kind === 'mission' && readString(payload, 'project_path')))) {
+                const work = { environment_id: environment, target_id: event.source, project_path: readString(payload, 'project_path'), summary: readString(report, 'title') }
+                events.push({
+                    kind: 'remote_work', work: { ...work, kind },
+                    status: action === 'question' ? 'Question' : readString(report, 'status') || action,
+                    detail: readString(report, 'prompt') || readString(report, 'reason') || readString(report, 'error'),
+                })
+                return
+            }
             const range = located[index]
             if (!range) {
                 events.push({ kind: 'event', text: `${event.kind} (${event.source})` })
@@ -217,7 +238,10 @@ export function parseTurn(
     })
 }
 
+export const runKey = (id: string, environment?: string) => environment ? JSON.stringify([environment, id]) : id
+
 export type MissionRun = {
+    environmentId?: string; environmentLabel?: string
     runId: string; title: string; flowTitle: string; status: string; kind: RunStatusKind
     duration: string; tokens: number | null
     /** Some of its requests reported no usage, so `tokens` leaves them out. */
@@ -228,12 +252,13 @@ export type MissionRun = {
 export function joinRuns(roster: RosterEntry[], runs: RunRecord[], now = Date.now()): MissionRun[] {
     const byId = new Map(runs.map(run => [run.run_id, run]))
     return roster.map(entry => {
-        const run = byId.get(entry.run_id)
+        const run = entry.environment_id ? undefined : byId.get(entry.run_id)
         // The roster knows about human gates; the run record's own status is fresher otherwise.
         const status = entry.status === 'waiting' ? 'waiting' : run?.status ?? entry.status
         const duration = run ? formatDuration(run.started_at, run.ended_at, run.status, now, run.idle_ms) : formatDuration(missionTime(entry.launched_at), null, status, now)
         return {
             runId: entry.run_id,
+            ...(entry.environment_id ? { environmentId: entry.environment_id, environmentLabel: entry.environment_label } : {}),
             title: run?.title?.trim() || entry.summary || (run ? runFlowTitle(run) : flowTitle(entry.flow_name)),
             // The flow's declared title, as the Runs page names it.
             flowTitle: run ? runFlowTitle(run) : flowTitle(entry.flow_name),
@@ -241,7 +266,7 @@ export function joinRuns(roster: RosterEntry[], runs: RunRecord[], now = Date.no
             kind: runStatusKind(status, false),
             duration: duration === '—' ? '' : duration,
             tokens: run?.token_usage ?? null,
-            partialTokens: run?.token_usage_breakdown?.coverage === 'partial',
+            partialTokens: Boolean(entry.environment_id) || run?.token_usage_breakdown?.coverage === 'partial',
         }
     })
 }

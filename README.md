@@ -58,7 +58,7 @@ Spark is a Cargo-built workspace workbench for AI-assisted software delivery. It
     </td>
     <td width="33%" valign="top">
       <h3>🛰️ Beyond a single run</h3>
-      Missions, standing roles, triggers, and delegation of whole tasks to linked environments.
+      Use standing roles and triggers, and start conversations, runs and missions on linked environments.
     </td>
   </tr>
 </table>

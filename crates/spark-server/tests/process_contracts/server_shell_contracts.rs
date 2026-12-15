@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use spark_assets::ResourceSource;
 use spark_common::debug::ENV_SPARK_DEBUG_CODEX_JSONRPC;
 use spark_common::paths::canonicalize_clean;
@@ -697,8 +697,6 @@ fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
         env_dumping_agent(&root, "codex"),
         env_dumping_agent(&root, "claude"),
     );
-    // A chat delegated to this home while no server ran: startup launches
-    // its turn, through Codex, before serving anything.
     let data_dir = root.join("spark-home");
     let project = root.join("project");
     fs::create_dir_all(&project).expect("project");
@@ -712,23 +710,16 @@ fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
     spark_storage::ProjectRegistry::new(&data_dir)
         .ensure_project_paths(&project)
         .expect("register project");
-    spark_storage::environment::EnvironmentRepository::new(&data_dir)
-        .admit_in(&spark_storage::environment::DelegationIn {
-            delegation_id: "00000000-0000-4000-8000-000000000001".into(),
-            origin_environment_id: "environment-a".into(),
-            project_path: project.clone(),
-            kind: "conversation".into(),
-            request: json!({"message": "Report your environment."}),
-            request_sha256: "sha".into(),
-            target_kind: "conversation".into(),
-            target_id: "00000000-0000-4000-8000-000000000002".into(),
-            phase: "accepted".into(),
-            result: None,
-            created_at: spark_storage::environment::now(),
-            sealed_at: None,
-            canceled_at: None,
-        })
-        .expect("admit delegation");
+    // Startup recovery delivers this stored message to the first agent.
+    {
+        let store = spark_storage::ConversationStore::open(&data_dir).unwrap();
+        let repo = spark_storage::ConversationRepository::new(store);
+        repo.touch_conversation("chat-startup", &project).unwrap();
+        repo.append_inbox_event("chat-startup",spark_storage::conversation::NewInboxEvent {
+            id:"startup".into(), kind:"thread.message".into(), source:"peer".into(),
+            payload:serde_json::json!({"message":"Report your environment.","sender":{"conversation_handle":"peer","project_path":project}}),
+        }).unwrap();
+    }
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_spark-server"))
             .args(["serve", "--host", "0.0.0.0", "--port", "0", "--data-dir"])

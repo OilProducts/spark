@@ -91,6 +91,7 @@ fn stored(role: &RoleRecord) -> Value {
         "state",
         "budget",
         "runs",
+        "remote_missions",
         "cursor",
         "event_seq",
     ] {

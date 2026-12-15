@@ -1,6 +1,6 @@
 //! A Spark home among environments: its identity, the peer tokens and
-//! pairing codes it issues, its links to other homes, and the delegations it
-//! sends (`delegations_out`) and admits (`delegations_in`). Rows live in the
+//! pairing codes it issues, its links to other homes, and the owners of
+//! accepted remote work. Rows live in the
 //! shared state database.
 use std::collections::BTreeMap;
 use std::fmt;
@@ -8,13 +8,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use rustls_pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use subtle::ConstantTimeEq;
 
-use crate::conversation::{StateDatabase, STATE_DATABASE_FILE_NAME};
+use crate::conversation::StateDatabase;
 use crate::error::{Result, StorageError};
 
 /// The home's environment ID, written once.
@@ -24,11 +23,11 @@ pub const ENVIRONMENT_TLS_CERT_FILE_NAME: &str = "environment_tls_cert.pem";
 /// The home's persistent self-signed TLS private key (PEM).
 pub const ENVIRONMENT_TLS_KEY_FILE_NAME: &str = "environment_tls_key.pem";
 /// Peers require an exact match.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Frontend↔backend HTTP/SSE contract version for remote UI views; bump on
-/// breaking workspace/attractor API or SSE envelope changes. v3 retired the
-/// `proposed_plans` artifact collection and its review route.
-pub const UI_API_VERSION: u32 = 3;
+/// breaking workspace/attractor API or SSE envelope changes. v4 uses native runs
+/// and missions for remote work.
+pub const UI_API_VERSION: u32 = 4;
 /// How long a pairing code stays valid.
 pub const PAIRING_CODE_TTL: time::Duration = time::Duration::minutes(10);
 /// Reserved outside the UUIDs pairing issues. Never accept a former shared bearer.
@@ -358,63 +357,67 @@ pub fn resolve_link_id<'a>(
     found.ok_or_else(|| format!("No link to environment {selector:?}."))
 }
 
-/// A delegation this home sent.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct DelegationOut {
-    pub delegation_id: String,
+/// Local ownership of an accepted remote run or mission. No launch payload is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteOwner {
     pub environment_id: String,
-    pub project_path: String,
     pub kind: String,
-    pub request: Value,
-    pub request_sha256: String,
-    pub caller: String,
-    pub request_key: String,
-    pub owner_conversation_id: Option<String>,
-    pub phase: String,
-    pub target_id: Option<String>,
-    pub last_state: Option<Value>,
-    pub result: Option<Value>,
-    pub paused: Option<String>,
-    pub cancel_requested_at: Option<String>,
-    pub cancel_acknowledged_at: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-    /// When the follower first sent the record; `None` means B never saw it.
-    pub submitted_at: Option<String>,
-}
-
-/// Which outgoing delegations a list returns; each field set narrows it.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DelegationListFilter {
-    #[serde(default)]
-    pub environment_id: Option<String>,
-    #[serde(default)]
-    pub phase: Option<String>,
-    /// Only unsealed records.
-    #[serde(default)]
-    pub open: bool,
-    #[serde(default)]
-    pub paused: bool,
-}
-
-/// A delegation this home admitted, or a cancellation tombstone.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct DelegationIn {
-    pub delegation_id: String,
-    pub origin_environment_id: String,
-    pub project_path: String,
-    pub kind: String,
-    pub request: Value,
-    pub request_sha256: String,
-    pub target_kind: String,
     pub target_id: String,
-    pub phase: String,
-    pub result: Option<Value>,
-    pub created_at: String,
-    pub sealed_at: Option<String>,
-    /// When a cancel reached this home.
-    pub canceled_at: Option<String>,
+    pub project_path: String,
+    pub caller: String,
+    pub owner_conversation_id: Option<String>,
+}
+
+impl RemoteOwner {
+    pub(crate) fn insert(&self, conn: &Connection, flow: &str, summary: &str) -> Result<()> {
+        let status = if self.kind == "mission" {
+            "draft"
+        } else {
+            "running"
+        };
+        conn.execute(
+            "INSERT INTO remote_owners (environment_id, kind, target_id, project_path, caller, owner_conversation_id,
+              flow_name, summary, launched_at, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![self.environment_id, self.kind, self.target_id, self.project_path, self.caller,
+                    self.owner_conversation_id, flow, summary, crate::conversation::operations::launch_time(), status],
+        )?;
+        Ok(())
+    }
+
+    /// Terminal status and its inbox report commit together. A stale poll
+    /// cannot reopen completed work.
+    pub fn update(
+        &self,
+        conn: &Connection,
+        status: &str,
+        question: Option<&serde_json::Value>,
+        finished: bool,
+    ) -> Result<bool> {
+        Ok(conn.execute(
+            "UPDATE remote_owners SET status = ?4, question = ?5, finished = ?6
+             WHERE environment_id = ?1 AND kind = ?2 AND target_id = ?3 AND finished = 0
+             AND (status <> ?4 OR question IS NOT ?5 OR ?6)",
+            params![
+                self.environment_id,
+                self.kind,
+                self.target_id,
+                status,
+                question.map(ToString::to_string),
+                finished
+            ],
+        )? > 0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteMission {
+    pub id: String,
+    pub environment_id: String,
+    pub environment_label: Option<String>,
+    pub project_path: String,
+    pub title: String,
+    pub status: String,
+    pub finished: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -489,81 +492,6 @@ pub fn now() -> String {
     utc(time::Duration::ZERO)
 }
 
-const OUT_COLUMNS: &str = "delegation_id, environment_id, project_path, kind, request, \
-    request_sha256, caller, request_key, owner_conversation_id, phase, target_id, last_state, \
-    result, paused, cancel_requested_at, cancel_acknowledged_at, created_at, updated_at, \
-    submitted_at";
-const IN_COLUMNS: &str = "delegation_id, origin_environment_id, project_path, kind, request, \
-    request_sha256, target_kind, target_id, phase, result, created_at, sealed_at, canceled_at";
-
-fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Value>> {
-    Ok(row
-        .get::<_, Option<String>>(index)?
-        .and_then(|text| serde_json::from_str(&text).ok()))
-}
-
-fn out_row(row: &Row<'_>) -> rusqlite::Result<DelegationOut> {
-    Ok(DelegationOut {
-        delegation_id: row.get(0)?,
-        environment_id: row.get(1)?,
-        project_path: row.get(2)?,
-        kind: row.get(3)?,
-        request: json_column(row, 4)?.unwrap_or_default(),
-        request_sha256: row.get(5)?,
-        caller: row.get(6)?,
-        request_key: row.get(7)?,
-        owner_conversation_id: row.get(8)?,
-        phase: row.get(9)?,
-        target_id: row.get(10)?,
-        last_state: json_column(row, 11)?,
-        result: json_column(row, 12)?,
-        paused: row.get(13)?,
-        cancel_requested_at: row.get(14)?,
-        cancel_acknowledged_at: row.get(15)?,
-        created_at: row.get(16)?,
-        updated_at: row.get(17)?,
-        submitted_at: row.get(18)?,
-    })
-}
-
-fn in_row(row: &Row<'_>) -> rusqlite::Result<DelegationIn> {
-    Ok(DelegationIn {
-        delegation_id: row.get(0)?,
-        origin_environment_id: row.get(1)?,
-        project_path: row.get(2)?,
-        kind: row.get(3)?,
-        request: json_column(row, 4)?.unwrap_or_default(),
-        request_sha256: row.get(5)?,
-        target_kind: row.get(6)?,
-        target_id: row.get(7)?,
-        phase: row.get(8)?,
-        result: json_column(row, 9)?,
-        created_at: row.get(10)?,
-        sealed_at: row.get(11)?,
-        canceled_at: row.get(12)?,
-    })
-}
-
-/// Seals an outgoing delegation on `connection`, inside the caller's
-/// transaction, so the seal and its inbox event commit together. A sealed
-/// record keeps its first result. With `unsubmitted`, it seals only a record
-/// paused before it was ever submitted, checked in the same statement, so a
-/// relink or submission that commits first leaves it open. Returns whether
-/// it sealed.
-pub fn seal_out_on(
-    connection: &Connection,
-    delegation_id: &str,
-    result: &Value,
-    unsubmitted: bool,
-) -> Result<bool> {
-    Ok(connection.execute(
-        "UPDATE delegations_out SET phase = 'sealed', result = ?2, paused = NULL, \
-         updated_at = ?3 WHERE delegation_id = ?1 AND phase != 'sealed' \
-         AND (NOT ?4 OR (paused IS NOT NULL AND submitted_at IS NULL))",
-        params![delegation_id, result.to_string(), now(), unsubmitted],
-    )? > 0)
-}
-
 /// The environment tables of one Spark home.
 pub struct EnvironmentRepository {
     home: PathBuf,
@@ -598,10 +526,6 @@ impl EnvironmentRepository {
 
     fn database(&self) -> Result<Arc<StateDatabase>> {
         StateDatabase::open_shared(&self.home)
-    }
-
-    fn database_path(&self) -> PathBuf {
-        self.home.join(STATE_DATABASE_FILE_NAME)
     }
 
     // ---- Pairing and tokens ----------------------------------------------
@@ -767,8 +691,7 @@ impl EnvironmentRepository {
 
     // ---- Links -----------------------------------------------------------
 
-    /// Saves the link to `link.environment_id`, replacing any earlier one,
-    /// and resumes that environment's paused delegations.
+    /// Saves the link to `link.environment_id`, replacing any earlier one.
     pub fn save_link(&self, link: &EnvironmentLink, token: &str) -> Result<()> {
         let cert_sha256 = link
             .cert_sha256
@@ -782,8 +705,7 @@ impl EnvironmentRepository {
             });
         }
         self.database()?.write_connection(|connection| {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
+            connection.execute(
                 "INSERT INTO environment_links (environment_id, origin, label, token, cert_sha256, created_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (environment_id) DO UPDATE SET \
                  origin = excluded.origin, label = excluded.label, token = excluded.token, \
@@ -797,12 +719,6 @@ impl EnvironmentRepository {
                     link.created_at
                 ],
             )?;
-            tx.execute(
-                "UPDATE delegations_out SET paused = NULL, updated_at = ?2 \
-                 WHERE environment_id = ?1 AND phase != 'sealed' AND paused IS NOT NULL",
-                params![link.environment_id, now()],
-            )?;
-            tx.commit()?;
             Ok(())
         })
     }
@@ -852,324 +768,55 @@ impl EnvironmentRepository {
         })
     }
 
-    /// Deletes the link and its token, pausing the environment's open
-    /// delegations. Returns whether a link existed.
     pub fn remove_link(&self, environment_id: &str) -> Result<bool> {
         self.database()?.write_connection(|connection| {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let removed = tx.execute(
+            Ok(connection.execute(
                 "DELETE FROM environment_links WHERE environment_id = ?1",
                 [environment_id],
-            )? > 0;
-            tx.execute(
-                "UPDATE delegations_out SET paused = 'The link to this environment was removed.', \
-                 updated_at = ?2 WHERE environment_id = ?1 AND phase != 'sealed' AND paused IS NULL",
-                params![environment_id, now()],
-            )?;
-            tx.commit()?;
-            Ok(removed)
-        })
-    }
-
-    // ---- Outgoing delegations ----------------------------------------------
-
-    /// Records `record` unless its caller already used its request key, and
-    /// returns the record stored under that key: the new one or the earlier.
-    pub fn create_out(&self, record: &DelegationOut) -> Result<DelegationOut> {
-        self.database()?.write_connection(|connection| {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                &format!(
-                    "INSERT INTO delegations_out ({OUT_COLUMNS}) VALUES \
-                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'created', NULL, NULL, NULL, NULL, NULL, \
-                     NULL, ?10, ?10, NULL) ON CONFLICT (caller, request_key) DO NOTHING"
-                ),
-                params![
-                    record.delegation_id,
-                    record.environment_id,
-                    record.project_path,
-                    record.kind,
-                    record.request.to_string(),
-                    record.request_sha256,
-                    record.caller,
-                    record.request_key,
-                    record.owner_conversation_id,
-                    now(),
-                ],
-            )?;
-            let stored = tx.query_row(
-                &format!(
-                    "SELECT {OUT_COLUMNS} FROM delegations_out WHERE caller = ?1 AND request_key = ?2"
-                ),
-                params![record.caller, record.request_key],
-                out_row,
-            )?;
-            tx.commit()?;
-            Ok(stored)
-        })
-    }
-
-    /// The record `caller` keeps under `request_key`, if any.
-    pub fn out_by_key(&self, caller: &str, request_key: &str) -> Result<Option<DelegationOut>> {
-        self.database()?.read_connection(|connection| {
-            let mut statement = connection.prepare_cached(&format!(
-                "SELECT {OUT_COLUMNS} FROM delegations_out WHERE caller = ?1 AND request_key = ?2"
-            ))?;
-            Ok(statement
-                .query_row([caller, request_key], out_row)
-                .optional()?)
-        })
-    }
-
-    pub fn out(&self, delegation_id: &str) -> Result<Option<DelegationOut>> {
-        self.database()?.read_connection(|connection| {
-            let mut statement = connection.prepare_cached(&format!(
-                "SELECT {OUT_COLUMNS} FROM delegations_out WHERE delegation_id = ?1"
-            ))?;
-            Ok(statement.query_row([delegation_id], out_row).optional()?)
-        })
-    }
-
-    /// The outgoing delegations `filter` selects, newest first. The filter
-    /// runs in SQL, so the payloads of rows it leaves out are never read.
-    pub fn list_out(&self, filter: &DelegationListFilter) -> Result<Vec<DelegationOut>> {
-        self.database()?.read_connection(|connection| {
-            let mut statement = connection.prepare_cached(&format!(
-                "SELECT {OUT_COLUMNS} FROM delegations_out \
-                 WHERE (?1 IS NULL OR environment_id = ?1) AND (?2 IS NULL OR phase = ?2) \
-                 AND (NOT ?3 OR phase != 'sealed') AND (NOT ?4 OR paused IS NOT NULL) \
-                 ORDER BY created_at DESC, delegation_id DESC"
-            ))?;
-            let records = statement
-                .query_map(
-                    params![
-                        filter.environment_id,
-                        filter.phase,
-                        filter.open,
-                        filter.paused
-                    ],
-                    out_row,
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(records)
-        })
-    }
-
-    /// Unsealed records that are not paused, oldest first.
-    /// Outgoing delegations the follower should act on: every open unpaused
-    /// record, plus any paused never-submitted record whose cancellation is
-    /// waiting to seal locally.
-    pub fn followed_out(&self) -> Result<Vec<DelegationOut>> {
-        self.database()?.read_connection(|connection| {
-            let mut statement = connection.prepare_cached(&format!(
-                "SELECT {OUT_COLUMNS} FROM delegations_out WHERE phase != 'sealed' \
-                 AND (paused IS NULL OR (cancel_requested_at IS NOT NULL AND submitted_at IS NULL)) \
-                 ORDER BY created_at, delegation_id"
-            ))?;
-            let records = statement
-                .query_map([], out_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(records)
-        })
-    }
-
-    /// Runs one update with `?1` the delegation, `?2` the value and `?3`
-    /// now; returns whether a row changed.
-    fn update_out(&self, sql: &str, delegation_id: &str, value: &str) -> Result<bool> {
-        self.database()?.write_connection(|connection| {
-            Ok(connection.execute(sql, params![delegation_id, value, now()])? > 0)
-        })
-    }
-
-    /// B acknowledged the record under `target_id`.
-    pub fn accept_out(&self, delegation_id: &str, target_id: &str) -> Result<bool> {
-        self.update_out(
-            "UPDATE delegations_out SET phase = 'accepted', target_id = ?2, updated_at = ?3 \
-             WHERE delegation_id = ?1 AND phase = 'created'",
-            delegation_id,
-            target_id,
-        )
-    }
-
-    /// Stores B's latest view; returns whether it changed.
-    pub fn set_out_state(&self, delegation_id: &str, state: &Value) -> Result<bool> {
-        self.update_out(
-            "UPDATE delegations_out SET last_state = ?2, updated_at = ?3 \
-             WHERE delegation_id = ?1 AND phase != 'sealed' AND last_state IS NOT ?2",
-            delegation_id,
-            &state.to_string(),
-        )
-    }
-
-    pub fn pause_out(&self, delegation_id: &str, reason: &str) -> Result<bool> {
-        self.update_out(
-            "UPDATE delegations_out SET paused = ?2, updated_at = ?3 \
-             WHERE delegation_id = ?1 AND phase != 'sealed'",
-            delegation_id,
-            reason,
-        )
-    }
-
-    /// Notes, before the follower sends a record, that B may now have it.
-    /// Refused, so nothing is sent, once the record is sealed, paused or
-    /// canceled.
-    pub fn submit_out(&self, delegation_id: &str) -> Result<bool> {
-        self.database()?.write_connection(|connection| {
-            Ok(connection.execute(
-                "UPDATE delegations_out SET submitted_at = coalesce(submitted_at, ?2) \
-                 WHERE delegation_id = ?1 AND phase = 'created' AND paused IS NULL \
-                 AND cancel_requested_at IS NULL",
-                params![delegation_id, now()],
             )? > 0)
         })
     }
 
-    /// Records the owner's cancellation once.
-    pub fn request_cancel_out(&self, delegation_id: &str) -> Result<bool> {
-        self.database()?.write_connection(|connection| {
-            Ok(connection.execute(
-                "UPDATE delegations_out SET cancel_requested_at = ?2, updated_at = ?2 \
-                 WHERE delegation_id = ?1 AND phase != 'sealed' AND cancel_requested_at IS NULL",
-                params![delegation_id, now()],
-            )? > 0)
-        })
-    }
-
-    pub fn acknowledge_cancel_out(&self, delegation_id: &str) -> Result<bool> {
-        self.database()?.write_connection(|connection| {
-            Ok(connection.execute(
-                "UPDATE delegations_out SET cancel_acknowledged_at = ?2, updated_at = ?2 \
-                 WHERE delegation_id = ?1 AND cancel_acknowledged_at IS NULL",
-                params![delegation_id, now()],
-            )? > 0)
-        })
-    }
-
-    /// Seals a record that has no owner conversation to tell; see
-    /// [`seal_out_on`].
-    pub fn seal_out(&self, delegation_id: &str, result: &Value, unsubmitted: bool) -> Result<bool> {
-        self.database()?.write_connection(|connection| {
-            seal_out_on(connection, delegation_id, result, unsubmitted)
-        })
-    }
-
-    // ---- Incoming delegations ----------------------------------------------
-
-    fn read_in_on(connection: &Connection, delegation_id: &str) -> Result<Option<DelegationIn>> {
-        let mut statement = connection.prepare_cached(&format!(
-            "SELECT {IN_COLUMNS} FROM delegations_in WHERE delegation_id = ?1"
-        ))?;
-        Ok(statement.query_row([delegation_id], in_row).optional()?)
-    }
-
-    /// Inserts `record` unless its ID exists, and returns the stored row:
-    /// the new one, an earlier admission, or a tombstone.
-    pub fn admit_in(&self, record: &DelegationIn) -> Result<DelegationIn> {
-        self.database()?.write_connection(|connection| {
-            connection.execute(
-                &format!(
-                    "INSERT INTO delegations_in ({IN_COLUMNS}) VALUES \
-                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
-                     ON CONFLICT (delegation_id) DO NOTHING"
-                ),
-                params![
-                    record.delegation_id,
-                    record.origin_environment_id,
-                    record.project_path,
-                    record.kind,
-                    record.request.to_string(),
-                    record.request_sha256,
-                    record.target_kind,
-                    record.target_id,
-                    record.phase,
-                    record.result.as_ref().map(Value::to_string),
-                    record.created_at,
-                    record.sealed_at,
-                    record.canceled_at,
-                ],
-            )?;
-            Self::read_in_on(connection, &record.delegation_id)?.ok_or_else(|| {
-                StorageError::InvalidConversationState {
-                    path: self.database_path(),
-                    reason: format!("Delegation {} was not stored.", record.delegation_id),
-                }
-            })
-        })
-    }
-
-    pub fn in_(&self, delegation_id: &str) -> Result<Option<DelegationIn>> {
+    pub fn record_remote_owner(&self, work: &RemoteOwner) -> Result<()> {
         self.database()?
-            .read_connection(|connection| Self::read_in_on(connection, delegation_id))
+            .write_connection(|conn| work.insert(conn, "", ""))
     }
 
-    /// Admitted rows whose target was never launched.
-    pub fn accepted_in(&self) -> Result<Vec<DelegationIn>> {
-        self.database()?.read_connection(|connection| {
-            let mut statement = connection.prepare_cached(&format!(
-                "SELECT {IN_COLUMNS} FROM delegations_in WHERE phase = 'accepted' ORDER BY created_at"
-            ))?;
-            let records = statement
-                .query_map([], in_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(records)
-        })
-    }
-
-    pub fn mark_in_launched(&self, delegation_id: &str) -> Result<bool> {
-        self.database()?.write_connection(|connection| {
-            Ok(connection.execute(
-                "UPDATE delegations_in SET phase = 'launched' WHERE delegation_id = ?1 \
-                 AND phase = 'accepted'",
-                [delegation_id],
-            )? > 0)
-        })
-    }
-
-    /// Seals the row once and returns it; an earlier seal stands.
-    pub fn seal_in(&self, delegation_id: &str, result: &Value) -> Result<Option<DelegationIn>> {
-        self.database()?.write_connection(|connection| {
-            connection.execute(
-                "UPDATE delegations_in SET phase = 'sealed', result = ?2, sealed_at = ?3 \
-                 WHERE delegation_id = ?1 AND phase != 'sealed'",
-                params![delegation_id, result.to_string(), now()],
-            )?;
-            Self::read_in_on(connection, delegation_id)
-        })
-    }
-
-    /// Records the first cancel that reaches an unsealed row.
-    pub fn cancel_in(&self, delegation_id: &str) -> Result<bool> {
-        self.database()?.write_connection(|connection| {
-            Ok(connection.execute(
-                "UPDATE delegations_in SET canceled_at = ?2 WHERE delegation_id = ?1 \
-                 AND phase != 'sealed' AND canceled_at IS NULL",
-                params![delegation_id, now()],
-            )? > 0)
-        })
-    }
-
-    /// A cancellation for an ID never admitted: a sealed `canceled` row, so
-    /// a delayed start returns it without launching. Returns the stored row.
-    pub fn tombstone_in(
+    /// An unknown run may be a descendant of a recorded launch.
+    pub fn owns_remote(
         &self,
-        delegation_id: &str,
-        origin_environment_id: &str,
-    ) -> Result<DelegationIn> {
-        let now = now();
-        self.admit_in(&DelegationIn {
-            delegation_id: delegation_id.to_string(),
-            origin_environment_id: origin_environment_id.to_string(),
-            project_path: String::new(),
-            kind: String::new(),
-            request: Value::Object(Default::default()),
-            request_sha256: String::new(),
-            target_kind: String::new(),
-            target_id: String::new(),
-            phase: "sealed".to_string(),
-            result: Some(serde_json::json!({"status": "canceled"})),
-            created_at: now.clone(),
-            sealed_at: Some(now),
-            canceled_at: None,
+        environment: &str,
+        kind: &str,
+        target: &str,
+        caller: &str,
+    ) -> Result<Option<bool>> {
+        self.database()?.read_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT caller = ?4 OR COALESCE('conversation:' || owner_conversation_id = ?4, 0)
+                 FROM remote_owners WHERE environment_id = ?1 AND kind = ?2 AND target_id = ?3",
+                params![environment, kind, target, caller], |row| row.get(0)
+            ).optional()?)
+        })
+    }
+
+    pub fn pending_reports(&self) -> Result<Vec<RemoteOwner>> {
+        self.database()?.read_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT environment_id, kind, target_id, project_path, caller, owner_conversation_id
+                 FROM remote_owners JOIN environment_links USING(environment_id)
+                 WHERE finished = 0 AND owner_conversation_id IS NOT NULL"
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(RemoteOwner {
+                    environment_id: row.get(0)?,
+                    kind: row.get(1)?,
+                    target_id: row.get(2)?,
+                    project_path: row.get(3)?,
+                    caller: row.get(4)?,
+                    owner_conversation_id: row.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 }

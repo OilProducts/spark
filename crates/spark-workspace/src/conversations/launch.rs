@@ -37,17 +37,6 @@ impl WorkspaceConversationService {
         Ok(response)
     }
 
-    /// The checks `launch_workspace_run` makes of a launch into
-    /// `project_path` before it starts anything.
-    pub(crate) fn validate_run_launch(&self, request: &RunLaunchRequest) -> WorkspaceResult<()> {
-        let payload = normalize_run_launch_request_payload(request.clone())?;
-        ensure_flow_exists(
-            &self.settings,
-            request.project_path.as_deref(),
-            &payload.flow_name,
-        )
-    }
-
     fn start_workspace_run(
         &self,
         request: RunLaunchRequest,
@@ -58,7 +47,6 @@ impl WorkspaceConversationService {
             .conversation_handle
             .as_deref()
             .and_then(non_empty_string);
-        let run_id = request.run_id.clone();
         let payload = normalize_run_launch_request_payload(request)?;
         let project_path = found
             .map(|c| c.project_path.clone())
@@ -80,10 +68,7 @@ impl WorkspaceConversationService {
             })
             .transpose()?;
 
-        let mut artifact_value = flow_launch_artifact_payload(&payload, &project_path);
-        if let Some(run_id) = run_id {
-            artifact_value["run_id"] = json!(run_id);
-        }
+        let artifact_value = flow_launch_artifact_payload(&payload, &project_path);
         let owner = launch_artifact
             .as_ref()
             .map(|artifact| artifact.conversation_id.as_str());
@@ -320,10 +305,7 @@ impl WorkspaceConversationService {
         let response = self
             .runtime_api_service()
             .start_pipeline(PipelineStartRequest {
-                run_id: artifact
-                    .get("run_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                run_id: None,
                 flow_name: Some(flow_name.to_string()),
                 working_directory: working_directory.to_string(),
                 project_path: project_path.map(str::to_string),

@@ -821,9 +821,9 @@ pub(crate) async fn create_invite(
             .map_err(spark_workspace::WorkspaceError::from)
     })
     .await?;
-    let invite = spark_workspace::delegations::encode_invite(
-        &spark_workspace::delegations::EnvironmentInvite {
-            v: spark_workspace::delegations::INVITE_VERSION,
+    let invite = spark_workspace::environments::encode_invite(
+        &spark_workspace::environments::EnvironmentInvite {
+            v: spark_workspace::environments::INVITE_VERSION,
             environment_id: environment_id.clone(),
             display_name: display_name.clone(),
             cert_sha256,

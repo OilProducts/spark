@@ -206,10 +206,6 @@ pub struct RunLaunchRequest {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub node_overrides: Option<BTreeMap<String, NodeOverride>>,
-    /// The run's ID, fixed by an admitted delegation; the public launch
-    /// route refuses it.
-    #[serde(default)]
-    pub run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

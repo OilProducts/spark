@@ -61,7 +61,7 @@ export function useMissionConversation(mission: Mission, project: string) {
         // ponytail: polls while running; subscribe the live stream to mission conversations if this is too chatty.
         const timer = running ? window.setInterval(() => void load(), 2000) : undefined
         return () => { disposed = true; window.removeEventListener('spark:conversation-live-event', onLive); window.clearInterval(timer) }
-    }, [conversationId, project, running, reloads, mission.revision, mission.event_seq, mission.cursor, mission.runs?.length])
+    }, [conversationId, project, running, reloads, mission.revision, mission.event_seq, mission.cursor, mission.runs?.length, mission.remote_missions?.length])
     // State from another conversation never shows here.
     const current = loaded && loaded.id === conversationId ? loaded : null
     const record = current?.record ?? null

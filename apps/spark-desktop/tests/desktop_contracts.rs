@@ -674,46 +674,23 @@ fn desktop_server_runs_before_build_hook_with_its_agent_api_under_the_home_lock(
         "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
     )
     .unwrap();
-    // Startup launches it, and its unknown flow seals it at once.
-    let admitted = admit(
-        &data_dir,
-        "flow",
-        serde_json::json!({"flow_name": "missing/flow", "summary": "Run it."}),
-        "/b/project",
-    );
-    let phase = {
-        let data_dir = data_dir.clone();
-        let admitted = admitted.clone();
-        move || {
-            spark_storage::environment::EnvironmentRepository::new(&data_dir)
-                .in_(&admitted)
-                .unwrap()
-                .unwrap()
-                .phase
-        }
-    };
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
     let record = seen.clone();
-    let in_hook = phase.clone();
     let mut server = spark_desktop::desktop_core::start_desktop_server_with_before_build(
         bootstrap.settings,
         LOCAL_BIND_HOST,
         move |api| {
-            // The server holds the home lock, and has not yet launched the
-            // admitted delegation, or anything else that could spawn agents.
             let locked = matches!(
                 spark_storage::ConversationStore::open(&data_dir),
                 Err(spark_storage::StorageError::HomeLocked { .. })
             );
-            *record.lock().unwrap() = Some((api, locked, in_hook()));
+            *record.lock().unwrap() = Some((api, locked));
             Ok(())
         },
     )
     .unwrap();
-    let (api, locked, phase_in_hook) = seen.lock().unwrap().take().expect("hook ran");
+    let (api, locked) = seen.lock().unwrap().take().expect("hook ran");
     assert!(locked);
-    assert_eq!(phase_in_hook, "accepted");
-    assert_eq!(phase(), "sealed", "startup launched it after the hook");
     assert_eq!(format!("{}/", api.base_url), server.url());
     assert_eq!(api.loopback_url, None);
     server.shutdown();
@@ -759,14 +736,16 @@ fn the_app_server_gives_an_agent_launched_at_startup_its_home_and_url() {
     spark_storage::ProjectRegistry::new(&data_dir)
         .ensure_project_paths(&project)
         .unwrap();
-    // A chat delegated while no server ran: its turn is startup's first agent.
-    admit(
-        &data_dir,
-        "conversation",
-        serde_json::json!({"message": "Report your environment."}),
-        &project,
-    );
-
+    // Startup recovery delivers this stored message to the first agent.
+    {
+        let store = spark_storage::ConversationStore::open(&data_dir).unwrap();
+        let repo = spark_storage::ConversationRepository::new(store);
+        repo.touch_conversation("chat-startup", &project).unwrap();
+        repo.append_inbox_event("chat-startup",spark_storage::conversation::NewInboxEvent {
+            id:"startup".into(), kind:"thread.message".into(), source:"peer".into(),
+            payload:serde_json::json!({"message":"Report your environment.","sender":{"conversation_handle":"peer","project_path":project}}),
+        }).unwrap();
+    }
     let mut server =
         spark_desktop::desktop_core::start_app_server(bootstrap.settings, LOCAL_BIND_HOST).unwrap();
     let dump = root.join("agent.env");
@@ -877,40 +856,6 @@ fn desktop_server_enforces_native_lan_sharing_confirmation_boundary() {
     assert!(!redisabled.active);
 
     server.shutdown();
-}
-
-/// Records `delegation_id` as admitted from another environment and not yet
-/// launched, as a server that stopped before launching it leaves it.
-fn admit(
-    data_dir: &std::path::Path,
-    kind: &str,
-    request: serde_json::Value,
-    project_path: &str,
-) -> String {
-    let delegation_id = "00000000-0000-4000-8000-000000000001".to_string();
-    spark_storage::environment::EnvironmentRepository::new(data_dir)
-        .admit_in(&spark_storage::environment::DelegationIn {
-            delegation_id: delegation_id.clone(),
-            origin_environment_id: "environment-a".into(),
-            project_path: project_path.into(),
-            kind: kind.into(),
-            request,
-            request_sha256: "sha".into(),
-            target_kind: if kind == "flow" {
-                "run"
-            } else {
-                "conversation"
-            }
-            .into(),
-            target_id: "00000000-0000-4000-8000-000000000002".into(),
-            phase: "accepted".into(),
-            result: None,
-            created_at: spark_storage::environment::now(),
-            sealed_at: None,
-            canceled_at: None,
-        })
-        .unwrap();
-    delegation_id
 }
 
 /// An agent that writes the environment it was launched with to

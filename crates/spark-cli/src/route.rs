@@ -1,7 +1,5 @@
 //! From a command's matches to the request it sends.
 
-use std::time::Duration;
-
 use clap::ArgMatches;
 use serde_json::{json, Map, Value};
 use spark_common::paths::Environment;
@@ -49,7 +47,7 @@ pub(crate) fn route(
     use HttpMethod::{Delete, Get, Patch, Post, Put};
     let mut id = value_of(m, "id").unwrap_or_default();
     let mut environment = value_of(m, "environment");
-    if names == ["conversation", "read"] && id.contains('@') {
+    if matches!(names, ["conversation", "read" | "answer"]) && id.contains('@') {
         if environment.is_some() {
             return Err(usage_error("Use either HANDLE@ENV or --environment."));
         }
@@ -83,6 +81,11 @@ pub(crate) fn route(
     };
     let require_project = |command: &str| {
         defaulted_project.clone().ok_or_else(|| {
+            if environment.is_some() {
+                return usage_error(format!(
+                    "{command} requires --project <PATH> on the destination."
+                ));
+            }
             usage_error(format!(
                 "{command} requires --project <PATH> (or {}).",
                 spark_common::project::PROJECT_PATH_ENV
@@ -173,16 +176,34 @@ pub(crate) fn route(
         ["run", "start"] => {
             let explicit_conversation = value_of(m, "conversation");
             let detached = switch_of(m, "detached");
-            if explicit_conversation.is_some() && explicit_project.is_some() {
+            if environment.is_none()
+                && explicit_conversation.is_some()
+                && explicit_project.is_some()
+            {
                 return Err(usage_error(
                     "spark run start takes --conversation or --project, not both: a run started from a conversation runs in that conversation's project, under its mission or role budget. Drop --project.",
                 ));
             }
             let conversation = explicit_conversation.or_else(|| {
-                (!detached && explicit_project.is_none())
+                (!detached && (environment.is_some() || explicit_project.is_none()))
                     .then(|| env_conversation_handle(env))
                     .flatten()
             });
+            if environment.is_some() {
+                let q = query(&[
+                    (
+                        "project_path",
+                        Some(require_project("run start --environment")?),
+                    ),
+                    ("conversation_handle", conversation),
+                    ("detached", detached.then(|| "true".to_string())),
+                ]);
+                return Ok(Route::Api(ApiRequestPlan {
+                    body: body(launch_body(m, stdin)?),
+                    environment,
+                    ..request(Post, format!("/workspace/api/runs/launch{q}"))
+                }));
+            }
             let launch_project = if conversation.is_some() {
                 None
             } else {
@@ -311,7 +332,14 @@ pub(crate) fn route(
         }
         ["run", leaf @ ("get" | "journal" | "context" | "artifacts" | "steer" | "transcript" | "result"
         | "checkpoint")] => {
-            let Some(run_id) = value_of(m, "id").or_else(|| env_run_id(env)) else {
+            let Some(run_id) = value_of(m, "id")
+                .or_else(|| environment.is_none().then(|| env_run_id(env)).flatten())
+            else {
+                if environment.is_some() {
+                    return Err(usage_error(format!(
+                        "spark run {leaf} requires <RUN_ID> on the destination."
+                    )));
+                }
                 return Err(usage_error(format!(
                     "spark run {leaf} requires <RUN_ID> (or {}).",
                     spark_common::project::RUN_ID_ENV
@@ -627,7 +655,14 @@ pub(crate) fn route(
         ["mission", leaf] => {
             let mut path = "/workspace/api/missions".to_string();
             if !matches!(*leaf, "list" | "create") {
-                let Some(mission_id) = value_of(m, "id").or_else(|| env_mission_id(env)) else {
+                let Some(mission_id) = value_of(m, "id")
+                    .or_else(|| environment.is_none().then(|| env_mission_id(env)).flatten())
+                else {
+                    if environment.is_some() {
+                        return Err(usage_error(format!(
+                            "spark mission {leaf} requires <MISSION_ID> on the destination."
+                        )));
+                    }
                     return Err(usage_error(format!(
                         "spark mission {leaf} requires <MISSION_ID> (or {}).",
                         spark_common::project::MISSION_ID_ENV
@@ -635,11 +670,15 @@ pub(crate) fn route(
                 };
                 path = format!("{path}/{}", encode(&mission_id));
             }
-            if matches!(*leaf, "start" | "wait" | "close") {
+            if matches!(*leaf, "start" | "wait" | "close" | "cancel") {
                 path = format!("{path}/{leaf}");
             }
             let (conversation, mission_project) = match *leaf {
                 "list" => (None, listed_project.clone()),
+                "create" if environment.is_some() => (
+                    value_of(m, "conversation").or_else(|| env_conversation_handle(env)),
+                    Some(require_project("mission create --environment")?),
+                ),
                 "create" => {
                     let explicit_conversation = value_of(m, "conversation");
                     match (explicit_conversation, explicit_project.clone()) {
@@ -656,8 +695,9 @@ pub(crate) fn route(
                                 }
                             },
                         },
-                        // `--project` and `--conversation` share an exclusive ArgGroup.
-                        (Some(conversation), Some(project)) => (Some(conversation), Some(project)),
+                        (Some(_), Some(_)) => return Err(usage_error(
+                            "For a local mission, '--project <PATH>' cannot be used with '--conversation <HANDLE>'.",
+                        )),
                     }
                 }
                 _ => (
@@ -700,7 +740,7 @@ pub(crate) fn route(
                     fields.entry("actor").or_insert(json!("assistant"));
                     body(fields)
                 }
-                "start" => Some(json!({})),
+                "start" | "cancel" => Some(json!({})),
                 "wait" => Some(json!({"reason": value_of(m, "reason"), "actor": "assistant"})),
                 "close" => Some(json!({
                     "status": value_of(m, "status"),
@@ -930,90 +970,6 @@ pub(crate) fn route(
             Delete,
             format!("/workspace/api/environments/links/{enc_id}"),
         ),
-        ["delegation", "list"] => {
-            let q = query(&[
-                ("environment_id", value_of(m, "environment")),
-                ("phase", value_of(m, "phase")),
-                ("open", switch_of(m, "open").then(|| "true".to_string())),
-                ("paused", switch_of(m, "paused").then(|| "true".to_string())),
-            ]);
-            request(Get, format!("/workspace/api/delegations{q}"))
-        }
-        ["delegation", "start"] => {
-            let mut task = match value_of(m, "kind").as_deref() {
-                Some("flow") => launch_body(m, stdin)?,
-                _ => Map::new(),
-            };
-            for (flag, key) in [
-                ("message", "message"),
-                ("kind", "kind"),
-                ("environment", "environment_id"),
-                ("target-project", "project_path"),
-                ("request-key", "request_key"),
-            ] {
-                put(&mut task, key, value_of(m, flag));
-            }
-            let explicit_conversation = value_of(m, "conversation");
-            let explicit_run = value_of(m, "run");
-            let (conversation, run_id) = match (explicit_conversation, explicit_run) {
-                (Some(conversation), None) => (Some(conversation), None),
-                (None, Some(run_id)) => (None, Some(run_id)),
-                (None, None) => match env_conversation_handle(env) {
-                    Some(conversation) => (Some(conversation), None),
-                    None => (None, env_run_id(env)),
-                },
-                // `--run` conflicts_with `conversation` in clap.
-                (Some(conversation), Some(run_id)) => (Some(conversation), Some(run_id)),
-            };
-            put(&mut task, "run_id", run_id);
-            put(&mut task, "conversation_handle", conversation);
-            ApiRequestPlan {
-                body: body(task),
-                ..request(Post, "/workspace/api/delegations".to_string())
-            }
-        }
-        ["delegation", leaf] => {
-            let path = format!("/workspace/api/delegations/{enc_id}");
-            match *leaf {
-                "get" => request(Get, path),
-                "cancel" => request(Post, format!("{path}/cancel")),
-                "wait" => ApiRequestPlan {
-                    view: View::DelegationWait {
-                        timeout: m.try_get_one::<Duration>("timeout").ok().flatten().copied(),
-                    },
-                    ..request(Get, path)
-                },
-                _ => {
-                    let answer = match (
-                        json_input(m, "answers", stdin)?,
-                        json_input(m, "form", stdin)?,
-                    ) {
-                        (Some(answers), _) => json!({ "answers": answers }),
-                        (None, Some(form)) => json!({ "form": form }),
-                        (None, None) => json!({
-                            "selected_value": value_of(m, "option").or_else(|| value_of(m, "text")),
-                        }),
-                    };
-                    match value_of(m, "question") {
-                        Some(question) => ApiRequestPlan {
-                            body: Some(answer),
-                            view: View::AnswerOnce {
-                                check_command: "spark delegation get".to_string(),
-                            },
-                            ..request(
-                                Post,
-                                format!("{path}/questions/{}/answer", encode(&question)),
-                            )
-                        },
-                        None => ApiRequestPlan {
-                            body: Some(answer),
-                            view: View::AnswerOpenQuestion,
-                            ..request(Post, path)
-                        },
-                    }
-                }
-            }
-        }
         _ => {
             return Err(usage_error(format!(
                 "Unknown command: spark {}",
@@ -1023,7 +979,7 @@ pub(crate) fn route(
     };
     if matches!(
         names,
-        ["conversation", "read" | "list"] | ["mission" | "role", "list"]
+        ["conversation", "read" | "list" | "answer"] | ["mission" | "run", _] | ["role", "list"]
     ) {
         plan.environment = environment;
     }

@@ -343,7 +343,7 @@ fn build_app_on_store(
         peer_streams: Arc::new(PeerTokenStreams::default()),
     };
 
-    // 4. Start background trigger/delegation loops and run startup recovery.
+    // 4. Start background trigger and remote report loops and run startup recovery.
     let state = state.with_trigger_source_loop();
     {
         let service = attractor_api::AttractorApiService::new_with_runtime_handler_runner_factory(
@@ -355,16 +355,6 @@ fn build_app_on_store(
             spark_workspace::inbox::recover(&state.settings, &state.conversation_store)
         {
             eprintln!("Unable to recover conversation inboxes: {error}");
-        }
-        if let Err(error) =
-            spark_workspace::delegations::launch_accepted(&workspace::conversation_service(
-                &state.settings,
-                &state.conversation_store,
-                &state.runtime_handler_runner_factory,
-                &state.agent_turn_backend,
-            ))
-        {
-            eprintln!("Unable to launch admitted delegations: {error}");
         }
     }
     let lan_router = router_from_state(state.clone());

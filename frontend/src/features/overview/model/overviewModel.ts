@@ -42,7 +42,7 @@ const missionAt = (mission: Mission) => Math.max(timeOf(mission.closed?.at), tim
 /** The runs a chat launched, the missions created from it and those missions' roster runs, each once, newest first. */
 export function startedBy(chat: Chat, runs: RunRecord[], missions: Mission[]): Started[] {
     const own = missions.filter((mission) => mission.source_conversation_id === chat.conversation_id)
-    const launched = new Set([...(chat.launched_run_ids ?? []), ...own.flatMap((mission) => mission.runs?.map((run) => run.run_id) ?? [])])
+    const launched = new Set([...(chat.launched_run_ids ?? []), ...own.flatMap((mission) => mission.runs?.filter(run => !run.environment_id).map((run) => run.run_id) ?? [])])
     return [
         ...runs.filter((run) => launched.has(run.run_id))
             .map((run): Started => ({ kind: 'run', id: run.run_id, run, mark: runMark(run), at: runAt(run) })),
@@ -76,7 +76,7 @@ export function sourceOf(item: { kind: 'run'; id: string } | { kind: 'mission'; 
     }
     const chat = chats.find((entry) => entry.launched_run_ids?.includes(item.id))
     if (chat) return { kind: 'chat', chat }
-    const mission = missions.find((entry) => entry.runs?.some((run) => run.run_id === item.id))
+    const mission = missions.find((entry) => entry.runs?.some((run) => !run.environment_id && run.run_id === item.id))
     return mission ? { kind: 'mission', mission } : null
 }
 

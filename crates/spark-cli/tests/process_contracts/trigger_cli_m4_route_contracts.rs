@@ -407,7 +407,15 @@ fn link(settings: &SparkSettings, environment_id: &str, origin: &str) {
 async fn linked_flow_discovery_prints_the_peers_flows_and_exits_nonzero_on_its_failures() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    let peer = serve(axum::Router::new().fallback(discovery_peer)).await;
+    let peer = serve(
+        axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            (
+                [("x-spark-environment-id", "env-b")],
+                discovery_peer(uri).await,
+            )
+        }),
+    )
+    .await;
     link(&settings, "env-b", &peer.base_url);
     let server = spawn_server(settings.clone()).await;
     let on_b = |args: &[&'static str]| {

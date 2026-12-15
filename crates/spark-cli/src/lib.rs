@@ -7,7 +7,6 @@
 mod cli;
 mod client;
 mod conversations;
-mod delegations;
 mod entry;
 mod flows;
 mod inbox;

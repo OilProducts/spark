@@ -1,5 +1,5 @@
 //! The loops an app runs beside its routes: due trigger sources and the
-//! delegation follower.
+//! remote report follower.
 
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::live_hub::WorkspaceLiveHub;
 use crate::run_side_effects::publish_trigger_upserts;
 
-/// The trigger source loop and, beside it, the delegation follower.
+/// The trigger source loop and, beside it, the remote report follower.
 pub(crate) struct TriggerSourceLoop {
     cancellation: CancellationToken,
     handle: JoinHandle<()>,
@@ -29,7 +29,7 @@ impl TriggerSourceLoop {
         };
         let cancellation = CancellationToken::new();
         let task_cancellation = cancellation.clone();
-        let follower = handle.spawn(run_delegation_follower(
+        let follower = handle.spawn(run_report_follower(
             settings.clone(),
             live_hub.clone(),
             cancellation.clone(),
@@ -126,15 +126,17 @@ async fn run_trigger_source_loop(
     }
 }
 
-/// Follows this environment's open delegations every few seconds.
-async fn run_delegation_follower(
+/// Checks for remote reports every few seconds.
+async fn run_report_follower(
     settings: Arc<SparkSettings>,
     live_hub: Arc<WorkspaceLiveHub>,
     cancellation: CancellationToken,
 ) {
-    let mut interval = time::interval(spark_workspace::delegations::FOLLOW_INTERVAL);
+    let mut interval = time::interval(spark_workspace::environments::FOLLOW_INTERVAL);
     interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-    let follower = Arc::new(Mutex::new(spark_workspace::delegations::Follower::default()));
+    let follower = Arc::new(Mutex::new(
+        spark_workspace::environments::Follower::default(),
+    ));
     loop {
         tokio::select! {
             _ = cancellation.cancelled() => break,

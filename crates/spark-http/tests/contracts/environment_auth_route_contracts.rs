@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use spark_agent_adapter::AgentSession;
 use spark_common::settings::SparkSettings;
 use spark_http::{Principal, ProxyTimeouts};
-use spark_storage::environment::{DelegationOut, EnvironmentLink, EnvironmentRepository};
+use spark_storage::environment::{EnvironmentLink, EnvironmentRepository};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
@@ -1011,8 +1011,8 @@ async fn public_routes_serve_untrusted_requests() {
         );
         let descriptor = json(descriptor).await;
         assert_eq!(descriptor["environment_id"], environment_id.as_str());
-        assert_eq!(descriptor["protocol_version"], 1);
-        assert_eq!(descriptor["ui_api_version"], 3);
+        assert_eq!(descriptor["protocol_version"], 2);
+        assert_eq!(descriptor["ui_api_version"], 4);
         assert!(!descriptor["spark_version"]
             .as_str()
             .expect("spark version")
@@ -1501,179 +1501,6 @@ async fn pairing_is_rate_limited_per_peer_and_caps_its_body() {
     assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
 }
 
-#[tokio::test]
-async fn delegation_list_filters_populated_records_newest_first() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let app = crate::store_app_default(settings.clone());
-    let environments = EnvironmentRepository::new(&settings.data_dir);
-    // Linked to a closed port, so the app's follower only retries them.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let unreachable = format!("http://{}", closed.local_addr().expect("address"));
-    drop(closed);
-    link(&settings, "environment-b", &unreachable, "token");
-    link(&settings, "environment-c", &unreachable, "token");
-    // Oldest first, named by request key; `b-accepted` and `c-created` are
-    // paused, so every filter keeps a different set.
-    let mut ids = Vec::new();
-    for (second, key) in [
-        "b-created",
-        "b-accepted",
-        "b-sealed",
-        "c-created",
-        "c-accepted",
-        "c-sealed",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (env, phase) = key.split_once('-').expect("key");
-        let id = environments
-            .create_out(&DelegationOut {
-                delegation_id: format!("delegation-{second}"),
-                environment_id: format!("environment-{env}"),
-                project_path: "/b/project".into(),
-                kind: "flow".into(),
-                request: json!({}),
-                request_sha256: "sha".into(),
-                caller: "owner".into(),
-                request_key: key.into(),
-                owner_conversation_id: None,
-                phase: String::new(),
-                target_id: None,
-                last_state: None,
-                result: None,
-                paused: None,
-                cancel_requested_at: None,
-                cancel_acknowledged_at: None,
-                created_at: String::new(),
-                updated_at: String::new(),
-                submitted_at: None,
-            })
-            .expect("create")
-            .delegation_id;
-        if phase != "created" {
-            environments.accept_out(&id, "target").expect("accept");
-        }
-        if phase == "sealed" {
-            environments
-                .seal_out(&id, &json!({"status": "completed"}), false)
-                .expect("seal");
-        }
-        rusqlite::Connection::open(settings.data_dir.join("state.sqlite3"))
-            .expect("state database")
-            .execute(
-                "UPDATE delegations_out SET created_at = ?2 WHERE delegation_id = ?1",
-                [&id, &format!("2026-01-01T00:00:0{second}Z")],
-            )
-            .expect("created at");
-        ids.push(id);
-    }
-    environments.pause_out(&ids[1], "Paused").expect("pause");
-    environments.pause_out(&ids[3], "Paused").expect("pause");
-
-    let list = |query: &'static str| {
-        let app = app.clone();
-        async move {
-            let response = send(
-                &app,
-                "GET",
-                &format!("/workspace/api/delegations{query}"),
-                Some(LOCAL),
-                &[],
-                None,
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK, "{query}");
-            json(response).await["delegations"]
-                .as_array()
-                .expect("delegations")
-                .iter()
-                .map(|record| record["request_key"].as_str().expect("key").to_string())
-                .collect::<Vec<_>>()
-        }
-    };
-    for (query, expected) in [
-        (
-            "",
-            &[
-                "c-sealed",
-                "c-accepted",
-                "c-created",
-                "b-sealed",
-                "b-accepted",
-                "b-created",
-            ][..],
-        ),
-        (
-            "?environment_id=environment-b",
-            &["b-sealed", "b-accepted", "b-created"],
-        ),
-        ("?phase=accepted", &["c-accepted", "b-accepted"]),
-        (
-            "?open=true",
-            &["c-accepted", "c-created", "b-accepted", "b-created"],
-        ),
-        ("?paused=true", &["c-created", "b-accepted"]),
-        ("?environment_id=environment-c&paused=true", &["c-created"]),
-        ("?environment_id=environment-b&phase=sealed", &["b-sealed"]),
-        ("?phase=created&open=true&paused=true", &["c-created"]),
-        ("?environment_id=environment-c&phase=sealed&open=true", &[]),
-    ] {
-        assert_eq!(list(query).await, expected, "{query}");
-    }
-
-    // Removing a link pauses its environment's open records; linking it
-    // again resumes them; a seal leaves the open list.
-    let removed = send(
-        &app,
-        "DELETE",
-        "/workspace/api/environments/links/environment-c",
-        Some(LOCAL),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(removed.status(), StatusCode::OK);
-    assert_eq!(
-        list("?paused=true").await,
-        ["c-accepted", "c-created", "b-accepted"]
-    );
-    link(&settings, "environment-c", &unreachable, "token");
-    assert_eq!(list("?paused=true").await, ["b-accepted"]);
-    environments
-        .seal_out(&ids[1], &json!({"status": "completed"}), false)
-        .expect("seal");
-    assert!(list("?paused=true").await.is_empty());
-    assert_eq!(
-        list("?open=true").await,
-        ["c-accepted", "c-created", "b-created"]
-    );
-
-    for query in ["?unknown=1", "?phase=bogus", "?open=maybe"] {
-        let refused = send(
-            &app,
-            "GET",
-            &format!("/workspace/api/delegations{query}"),
-            Some(LOCAL),
-            &[],
-            None,
-        )
-        .await;
-        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{query}");
-    }
-    let remote = send(
-        &app,
-        "GET",
-        "/workspace/api/delegations",
-        Some(REMOTE),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(remote.status(), StatusCode::UNAUTHORIZED);
-}
-
 /// A linked environment's discovery routes, as `env-b` answers them: each
 /// request is recorded with its bearer, and the flow named in a files
 /// request picks the answer.
@@ -1691,7 +1518,7 @@ async fn discovery_peer(
         .push((request.uri().to_string(), bearer));
     let answer = |status: StatusCode, body: Value| (status, Json(body)).into_response();
     let detail = |status: StatusCode, detail: &str| answer(status, json!({"detail": detail}));
-    match request.uri().path() {
+    let mut response = match request.uri().path() {
         "/workspace/api/projects" => answer(StatusCode::OK, json!([{"project_path": "/b/repo"}])),
         "/workspace/api/flows" => answer(
             StatusCode::OK,
@@ -1714,7 +1541,11 @@ async fn discovery_peer(
         }
         "/workspace/api/flows/plain/files" => "all good".into_response(),
         path => detail(StatusCode::IM_A_TEAPOT, path),
-    }
+    };
+    response
+        .headers_mut()
+        .insert("x-spark-environment-id", HeaderValue::from_static("env-b"));
+    response
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1915,6 +1746,9 @@ async fn fake_peer_route(State(peer): State<FakePeer>, request: Request<Body>) -
     };
     let chunk = |text: String| Ok::<_, std::io::Error>(Bytes::from(text));
     let mut response = match path.as_str() {
+        "/attractor/pipelines/child" => {
+            Json(json!({"run_id":"child","root_run_id":"root"})).into_response()
+        }
         "/environment" | "/workspace/api/anonymous" => {
             return Json(json!({"environment_id": "env-b"})).into_response()
         }
@@ -2516,9 +2350,7 @@ async fn linked_environment_proxy_times_out_silent_and_stalled_peers() {
     let cfg = settings(temp.path());
     let app = crate::store_app_default(cfg.clone());
     let _peer = fake_peer(&cfg).await;
-    // A delegation `wait` holds up to MAX_WAIT before answering; the default
-    // deadline must outlast it, so a pending poll gets its 200, not a 504.
-    assert!(ProxyTimeouts::default().headers > spark_workspace::delegations::MAX_WAIT);
+    assert!(ProxyTimeouts::default().headers > spark_workspace::environments::PEER_TIMEOUT);
     let short = ProxyTimeouts {
         headers: Duration::from_millis(200),
         idle: Duration::from_millis(200),
@@ -2691,16 +2523,11 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
     assert_eq!(identity.status(), StatusCode::OK);
     let identity = json(identity).await;
     assert_eq!(identity["environment_id"], b_id.as_str());
-    assert_eq!(identity["protocol_version"], 1);
-    // UI API v2 added this wire contract: protected routes must answer with
-    // `X-Spark-Environment-Id` (the proxied 200 above needs it), and the
-    // authenticated `GET /workspace/api/environment` exposes `build_id`
-    // (checked below). UI API v3 retired the `proposed_plans` artifact
-    // collection, so a v3 bundle rejects the conversation pages a v2 peer
-    // can still send. An older peer fails the version check rather than a
-    // protected route or a conversation page.
-    assert_eq!(spark_storage::environment::UI_API_VERSION, 3);
-    assert_eq!(identity["ui_api_version"], 3);
+    assert_eq!(identity["protocol_version"], 2);
+    // UI API v4 removes the separate delegation routes. Older browsers must
+    // fail the version check before they try to use those routes.
+    assert_eq!(spark_storage::environment::UI_API_VERSION, 4);
+    assert_eq!(identity["ui_api_version"], 4);
     for field in ["display_name", "spark_version"] {
         assert!(
             !identity[field].as_str().expect(field).is_empty(),
@@ -2786,49 +2613,6 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
     .await;
     assert_eq!(changed.status(), StatusCode::OK);
     assert_eq!(json(changed).await["fields"]["budget"]["total_runs"], 7);
-
-    // Polling a pending delegation through the link answers normally.
-    let pending = EnvironmentRepository::new(&b.data_dir)
-        .create_out(&spark_storage::environment::DelegationOut {
-            delegation_id: "delegation-pending".into(),
-            environment_id: c_id.clone(),
-            project_path: "/srv/repo".into(),
-            kind: "flow".into(),
-            request: json!({}),
-            request_sha256: "sha".into(),
-            caller: "test".into(),
-            request_key: "pending".into(),
-            owner_conversation_id: None,
-            phase: "created".into(),
-            target_id: None,
-            last_state: None,
-            result: None,
-            paused: None,
-            cancel_requested_at: None,
-            cancel_acknowledged_at: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-            submitted_at: None,
-        })
-        .expect("pending delegation");
-    let polled = send(
-        &app_a,
-        "GET",
-        &via(&format!(
-            "workspace/api/delegations/{}/wait?timeout_ms=50",
-            pending.delegation_id
-        )),
-        Some(LOCAL),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(polled.status(), StatusCode::OK);
-    let polled = json(polled).await;
-    assert_eq!(
-        (&polled["delegation_id"], &polled["timed_out"]),
-        (&json!("delegation-pending"), &json!(true))
-    );
 
     // Another environment now at B's link cannot answer for B.
     link(&a, &b_id, &c_origin, &c_token);
@@ -3019,181 +2803,15 @@ async fn active_document_artifacts_are_attachments_with_or_without_the_download_
 }
 
 #[tokio::test]
-async fn delegation_routes_refuse_dot_identifiers_before_contacting_the_peer() {
-    use spark_storage::environment::{DelegationOut, EnvironmentLink, EnvironmentRepository};
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::sync::{Arc, Mutex};
-
-    let temp = tempfile::tempdir().expect("tempdir");
+async fn remote_control_refuses_dot_segments_before_contacting_a_peer() {
+    let temp = tempfile::tempdir().unwrap();
     let cfg = settings(temp.path());
-    let app = crate::store_app_default(cfg.clone());
-    // The linked environment: it records each request line and answers.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind upstream");
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-    let recorded = seen.clone();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let mut length = 0;
-            loop {
-                let mut header = String::new();
-                reader.read_line(&mut header).unwrap();
-                if header.trim().is_empty() {
-                    break;
-                }
-                if let Some((name, value)) = header.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-            }
-            reader.read_exact(&mut vec![0; length]).unwrap();
-            recorded.lock().unwrap().push(line.trim_end().to_string());
-            let body = r#"{"ok":true}"#;
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    let environments = EnvironmentRepository::new(&cfg.data_dir);
-    environments
-        .save_link(
-            &EnvironmentLink {
-                environment_id: "env-b".into(),
-                origin,
-                label: "B".into(),
-                cert_sha256: None,
-                created_at: spark_storage::environment::now(),
-            },
-            "stored-peer-token",
-        )
-        .unwrap();
-    let id = "00000000-0000-4000-8000-000000000001";
-    environments
-        .create_out(&DelegationOut {
-            delegation_id: id.into(),
-            environment_id: "env-b".into(),
-            project_path: "/b/project".into(),
-            kind: "flow".into(),
-            request: json!({}),
-            request_sha256: "digest".into(),
-            caller: "owner".into(),
-            request_key: "ask".into(),
-            owner_conversation_id: None,
-            phase: "created".into(),
-            target_id: None,
-            last_state: None,
-            result: None,
-            paused: None,
-            cancel_requested_at: None,
-            cancel_acknowledged_at: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-            submitted_at: None,
-        })
-        .unwrap();
-    assert!(environments.accept_out(id, "run-1").unwrap());
-    // Paused, so the server's follower leaves the peer alone.
-    assert!(environments.pause_out(id, "Held by the test.").unwrap());
-
-    let answer = Some(r#"{"selected_value":"yes"}"#);
-    for (uri, body) in [
-        (
-            "/workspace/api/environments/links/env-b/flows/./files",
-            None,
-        ),
-        (
-            "/workspace/api/environments/links/env-b/flows/../files",
-            None,
-        ),
-        (
-            "/workspace/api/environments/links/env-b/flows/a/../b/files",
-            None,
-        ),
-        (
-            "/workspace/api/environments/links/env-b/flows/%2e%2e/files",
-            None,
-        ),
-        (
-            "/workspace/api/environments/links/env-b/flows/ops/%2E/run/files",
-            None,
-        ),
-        (
-            &*format!("/workspace/api/delegations/{id}/questions/./answer"),
-            answer,
-        ),
-        (
-            &*format!("/workspace/api/delegations/{id}/questions/../answer"),
-            answer,
-        ),
-        (
-            &*format!("/workspace/api/delegations/{id}/questions/%2e%2e/answer"),
-            answer,
-        ),
-        (
-            &*format!("/workspace/api/delegations/{id}/questions/a%2F..%2Fb/answer"),
-            answer,
-        ),
-        (
-            "/workspace/api/delegations/%2e%2e/questions/q-1/answer",
-            answer,
-        ),
-    ] {
-        let method = if body.is_some() { "POST" } else { "GET" };
-        let refused = send(&app, method, uri, Some(LOCAL), &[], body).await;
-        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{uri}");
+    let app = crate::store_app_default(cfg);
+    for question in [".", "..", "%2e%2e", "a%2f..%2fb"] {
+        let path=format!("/workspace/api/environments/links/env-b/attractor/pipelines/run/questions/{question}/answer");
+        let response = send(&app, "POST", &path, Some(LOCAL), &[], Some("{}")).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{question}");
     }
-    assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
-
-    let files = send(
-        &app,
-        "GET",
-        "/workspace/api/environments/links/env-b/flows/software-development/implement-change/files",
-        Some(LOCAL),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(files.status(), StatusCode::OK);
-    let answered = send(
-        &app,
-        "POST",
-        &format!("/workspace/api/delegations/{id}/questions/q-1.2/answer"),
-        Some(LOCAL),
-        &[],
-        answer,
-    )
-    .await;
-    assert_eq!(answered.status(), StatusCode::OK);
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [
-            "GET /workspace/api/flows/software-development%2Fimplement-change/files HTTP/1.1"
-                .to_string(),
-            format!(
-                "POST /workspace/api/delegations/incoming/{id}/questions/q-1.2/answer HTTP/1.1"
-            ),
-        ]
-    );
-
-    // An incoming cancel names a delegation by UUID and leaves nothing for
-    // another ID.
-    let cancel = send(
-        &app,
-        "POST",
-        "/workspace/api/delegations/incoming/not-a-uuid/cancel",
-        Some(LOCAL),
-        &[],
-        Some("{}"),
-    )
-    .await;
-    assert_eq!(cancel.status(), StatusCode::BAD_REQUEST);
-    assert!(environments.in_("not-a-uuid").unwrap().is_none());
 }
 
 fn request(
@@ -3647,8 +3265,8 @@ mod tls_proxy_pinning_contracts {
         oneshot::Sender<()>,
         tokio::task::JoinHandle<()>,
     ) {
-        let store = spark_storage::ConversationStore::open(&settings.data_dir)
-            .expect("open dedicated conversation store");
+        // Rebuild the HTTP and LAN listeners on the test home's store.
+        let store = crate::shared_store(&settings.data_dir);
         let backend =
             spark_workspace::WorkspaceConversationService::default_agent_turn_backend(settings);
         let (app, lan_share) = spark_http::build_app_with_lan_share(
@@ -3674,7 +3292,7 @@ mod tls_proxy_pinning_contracts {
     }
 
     fn pinned_async_client(cert_sha256: &str) -> reqwest::Client {
-        let tls = spark_workspace::delegations::pinned_tls_client_config(cert_sha256)
+        let tls = spark_workspace::environments::pinned_tls_client_config(cert_sha256)
             .expect("pinned tls config");
         reqwest::Client::builder()
             .no_proxy()
@@ -3700,9 +3318,9 @@ mod tls_proxy_pinning_contracts {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn lan_sharing_end_to_end_lifecycle_auth_invites_proxy_delegation_restart_abort_and_revoke(
+    async fn lan_sharing_end_to_end_lifecycle_auth_invites_proxy_remote_launch_restart_abort_and_revoke(
     ) {
-        use spark_workspace::delegations::{encode_invite, parse_invite};
+        use spark_workspace::environments::{encode_invite, parse_invite};
 
         let temp_a = tempfile::tempdir().expect("temp a");
         let temp_b = tempfile::tempdir().expect("temp b");
@@ -3712,7 +3330,7 @@ mod tls_proxy_pinning_contracts {
         let cfg_b = settings(temp_b.path());
         let wrong_tls = ensure_environment_tls_identity(temp_other.path()).expect("wrong tls");
 
-        // Configure a real project on B for delegated discovery/tasks.
+        // Configure a real project on B for remote discovery and launch.
         let project_b = temp_b.path().join("remote-project");
         fs::create_dir_all(&project_b).expect("project b dir");
         let project_b =
@@ -3949,7 +3567,7 @@ mod tls_proxy_pinning_contracts {
             assert_eq!(forbidden_invite.status(), reqwest::StatusCode::FORBIDDEN);
         }
 
-        // 7. Subsequent UI proxy requests and delegations work from A -> B over the live LAN TLS listener.
+        // 7. UI proxy requests and remote launches reach B from A over the live LAN TLS listener.
         let proxy_projects = http_a
             .get(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
@@ -3965,49 +3583,22 @@ mod tls_proxy_pinning_contracts {
                 row["project_path"].as_str() == Some(project_b.to_string_lossy().as_ref())
             })));
 
-        // Start a flow delegation (missing flow seals cleanly on B without spawning external models).
-        let started_delegation: Value = http_a
-            .post(format!("{base_a}/workspace/api/delegations"))
-            .json(&json!({
-                "environment_id": env_b,
-                "project_path": project_b,
-                "kind": "flow",
-                "request_key": "lan-tls-delegation-1",
-                "flow_name": "missing/lan-test-flow",
-                "summary": "Verify delegation over live LAN TLS"
-            }))
+        // The destination rejects the missing flow during submission over LAN TLS.
+        let rejected = http_a
+            .post(format!(
+                "{base_a}/workspace/api/environments/links/{env_b}/runs/launch"
+            ))
+            .query(&[("project_path", project_b.to_string_lossy().as_ref())])
+            .json(&json!({"flow_name":"missing/lan-test-flow","summary":"Verify LAN TLS"}))
             .send()
             .await
-            .expect("start delegation")
-            .json()
+            .unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::NOT_FOUND);
+        assert!(rejected
+            .text()
             .await
-            .expect("delegation json");
-        let delegation_id = started_delegation["delegation_id"]
-            .as_str()
-            .expect("delegation id")
-            .to_string();
-        let sealed_deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let current: Value = http_a
-                .get(format!(
-                    "{base_a}/workspace/api/delegations/{delegation_id}"
-                ))
-                .send()
-                .await
-                .expect("poll delegation")
-                .json()
-                .await
-                .expect("poll json");
-            if current["phase"] == "sealed" {
-                assert!(current["submitted_at"].is_string());
-                break;
-            }
-            assert!(
-                Instant::now() < sealed_deadline,
-                "delegation did not seal over LAN TLS: {current}"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+            .unwrap()
+            .contains("Unknown flow: missing/lan-test-flow"));
 
         // 8. Restart server B: reuses persisted sharing port and A reconnects without re-pairing.
         let _ = stop_b.send(());
@@ -5122,7 +4713,7 @@ async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_acc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_attribution_binds_run_owners_delegation_keys_and_audit_records() {
+async fn agent_attribution_binds_run_owners_remote_launches_and_audit_records() {
     let home = tempfile::tempdir().unwrap();
     let cfg = settings(home.path());
     let project = cfg.project_root.to_str().unwrap();
@@ -5209,63 +4800,20 @@ async fn agent_attribution_binds_run_owners_delegation_keys_and_audit_records() 
         StatusCode::FORBIDDEN,
     )
     .await;
-    let delegate = "/workspace/api/delegations";
     link(&cfg, "remote", "http://127.0.0.1:1", "token");
-    let task = |caller: Value| {
-        let mut body = json!({"kind":"conversation","message":"task","project_path":"/remote","request_key":"same","environment_id":"remote"});
-        body.as_object_mut()
-            .unwrap()
-            .extend(caller.as_object().unwrap().clone());
-        body
-    };
-    let from_chat = json!({"conversation_handle":"amber-fox"});
-    let from_run = json!({"run_id":"parent"});
-    for (token, caller, scope) in [
-        (&chat, &from_chat, "conversation:caller"),
-        (&run, &from_run, "run:parent"),
-    ] {
-        let record = agent_request(
-            &app,
-            token,
-            "POST",
-            delegate,
-            task(caller.clone()),
-            StatusCode::OK,
-        )
-        .await;
-        assert_eq!(record["caller"], scope);
-        assert_eq!(record["owner_conversation_id"], "caller");
-        let id = record["delegation_id"].as_str().unwrap();
-        let canceled = agent_request(
-            &app,
-            token,
-            "POST",
-            &format!("{delegate}/{id}/cancel"),
-            json!({}),
-            StatusCode::OK,
-        )
-        .await;
-        assert!(canceled["cancel_requested_at"].is_string());
-    }
-    for (token, spoof) in [
-        (&chat, from_run),
-        (&run, from_chat),
-        (&chat, json!({"conversation_handle":"blue-bird"})),
-        (&run, json!({"run_id":"other"})),
-        (
-            &chat,
-            json!({"conversation_handle":"amber-fox","detached":true}),
-        ),
-        (&run, json!({"run_id":"parent","detached":true})),
-        (&chat, json!({})),
-        (&run, json!({})),
+    let create = "/workspace/api/environments/links/remote/missions?project_path=/remote";
+    for (token, suffix) in [
+        (&chat, "&conversation_handle=blue-bird"),
+        (&run, "&conversation_handle=amber-fox"),
+        (&chat, "&detached=true"),
+        (&run, "&detached=true"),
     ] {
         agent_request(
             &app,
             token,
             "POST",
-            delegate,
-            task(spoof),
+            &format!("{create}{suffix}"),
+            json!({"fields":{"title":"task"}}),
             StatusCode::FORBIDDEN,
         )
         .await;
@@ -5397,9 +4945,6 @@ async fn agent_controls_and_proxy() {
             ("POST", "codex/login"),
             ("DELETE", "codex/login"),
             ("PATCH", "missions/test?project_path=/project"),
-            ("POST", "delegations/incoming"),
-            ("POST", "delegations/incoming/d/cancel"),
-            ("POST", "delegations/incoming/d/questions/q/answer"),
             ("PUT", "conversations/other/settings"),
         ] {
             agent_request(
@@ -5629,6 +5174,38 @@ async fn agent_run_controls_follow_root_ownership() {
     }
     let accepted = agent_request(&app, &owner, "POST", gate, answer, StatusCode::OK).await;
     assert_eq!(accepted["status"], "accepted");
+
+    // The CLI answers the question on its child, even for a remote root.
+    let (peer, _) = fake_peer(&cfg).await;
+    EnvironmentRepository::new(&cfg.data_dir)
+        .record_remote_owner(&spark_storage::environment::RemoteOwner {
+            environment_id: "env-b".into(),
+            kind: "run".into(),
+            target_id: "root".into(),
+            project_path: "/remote".into(),
+            caller: "conversation:owner".into(),
+            owner_conversation_id: Some("owner".into()),
+        })
+        .unwrap();
+    let remote_gate = format!("/workspace/api/environments/links/env-b{gate}");
+    for (token, status) in [(&other, StatusCode::FORBIDDEN), (&owner, StatusCode::OK)] {
+        agent_request(
+            &app,
+            token,
+            "POST",
+            &remote_gate,
+            json!({"selected_value":"yes"}),
+            status,
+        )
+        .await;
+    }
+    let writes: Vec<_> = peer
+        .seen()
+        .into_iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| r.target)
+        .collect();
+    assert_eq!(writes, [gate]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5726,40 +5303,25 @@ async fn agent_launch_admission_includes_descendants_and_remote_work() {
         let handle = repo.find_conversation_handle(&root).unwrap().unwrap();
         let descendant = repo.find_conversation_handle(id).unwrap().unwrap();
         link(&cfg, "remote", "http://127.0.0.1:1", "token");
-        let delegate = "/workspace/api/delegations";
-        let task = |h: &str, key: &str| {
-            json!({
-                "kind":"conversation","message":"work","environment_id":"remote",
-                "project_path":"/remote","request_key":key,"conversation_handle":h
-            })
+        let remote = "/workspace/api/environments/links/remote";
+        let accepted = spark_storage::environment::RemoteOwner {
+            environment_id: "remote".into(),
+            kind: "run".into(),
+            target_id: "r1".into(),
+            project_path: "/remote".into(),
+            caller: format!("conversation:{id}"),
+            owner_conversation_id: Some(id.into()),
         };
-        let stored = agent_request(
-            &app,
-            &grand,
-            "POST",
-            delegate,
-            task(&descendant, "first"),
-            StatusCode::OK,
-        )
-        .await;
-        let delegation = stored["delegation_id"].as_str().unwrap();
-        let replay = agent_request(
-            &app,
-            &grand,
-            "POST",
-            delegate,
-            task(&descendant, "first"),
-            StatusCode::OK,
-        )
-        .await;
-        assert_eq!(replay["delegation_id"], delegation);
+        EnvironmentRepository::new(&cfg.data_dir)
+            .record_remote_owner(&accepted)
+            .unwrap();
         for action in ["cancel", "questions/q/answer"] {
             for token in [&owner, &run] {
                 agent_request(
                     &app,
                     token,
                     "POST",
-                    &format!("{delegate}/{delegation}/{action}"),
+                    &format!("{remote}/attractor/pipelines/r1/{action}"),
                     json!({}),
                     StatusCode::FORBIDDEN,
                 )
@@ -5784,7 +5346,10 @@ async fn agent_launch_admission_includes_descendants_and_remote_work() {
                         format!("/workspace/api/runs/{source}/continue"),
                         json!({"start_node":"task","flow_source_mode":"snapshot","conversation_handle":h}),
                     ),
-                    (delegate.into(), task(h, "next")),
+                    (
+                        format!("{remote}/missions?conversation_handle={h}&project_path=/remote"),
+                        json!({"fields":{"title":"task"}}),
+                    ),
                 ] {
                     let error =
                         agent_request(&app, token, "POST", &path, body, StatusCode::CONFLICT).await;
@@ -5795,8 +5360,15 @@ async fn agent_launch_admission_includes_descendants_and_remote_work() {
                 }
             }
             if limit == "concurrent_runs" {
-                assert!(EnvironmentRepository::new(&cfg.data_dir)
-                    .seal_out(delegation, &json!({}), false)
+                let db =
+                    spark_storage::conversation::StateDatabase::open_shared(&cfg.data_dir).unwrap();
+                assert!(db
+                    .write_connection(|connection| accepted.update(
+                        connection,
+                        "completed",
+                        None,
+                        true
+                    ))
                     .unwrap());
             } else if limit == "total_runs" {
                 if role {

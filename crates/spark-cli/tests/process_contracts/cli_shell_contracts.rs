@@ -1736,31 +1736,6 @@ fn a_leading_base_url_keeps_each_commands_error_guidance() {
 }
 
 #[test]
-fn delegation_wait_rejects_an_unrepresentable_timeout_as_a_usage_error() {
-    let env = BTreeMap::new();
-    for timeout in ["1e300", "-1", "inf", "nan"] {
-        let output = run_with_args_and_env(
-            [
-                "spark",
-                "delegation",
-                "wait",
-                "d-1",
-                &format!("--timeout={timeout}"),
-                "--base-url",
-                "http://127.0.0.1:9",
-            ],
-            &env,
-        );
-        assert_eq!(output.exit_code, 2, "{timeout}: {output:?}");
-        let message = stderr_json(&output)["error"].as_str().unwrap().to_string();
-        assert!(
-            message.contains(&format!("invalid value '{timeout}' for '--timeout")),
-            "{message}"
-        );
-    }
-}
-
-#[test]
 fn mission_create_takes_a_project_or_a_conversation_not_both() {
     // No target is configured: a usage error proves the check runs before
     // the target is resolved or any request is sent.
@@ -2039,7 +2014,7 @@ fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_proje
 }
 
 #[test]
-fn run_start_continue_mission_create_and_delegation_start_handle_simultaneous_session_env() {
+fn local_and_remote_launches_handle_simultaneous_session_env() {
     let both_env = BTreeMap::from([
         (
             "SPARK_API_BASE_URL".to_string(),
@@ -2288,42 +2263,31 @@ fn run_start_continue_mission_create_and_delegation_start_handle_simultaneous_se
         "/workspace/api/missions?project_path=%2Frepo%2Fambient"
     );
 
-    // delegation start defaults to SPARK_CONVERSATION_HANDLE first, then SPARK_RUN_ID.
-    let del_args = [
-        "spark",
-        "delegation",
-        "start",
-        "--environment",
-        "env-1",
-        "--target-project",
-        "/remote/p",
-        "--kind",
-        "conversation",
-        "--request-key",
-        "req-1",
-        "--message",
-        "Hi",
-    ];
-    let del_both =
-        request_plan_with_args_env_and_stdin(del_args, &both_env, "").expect("del both env");
-    let del_both_body = del_both.body.unwrap();
-    assert_eq!(del_both_body["conversation_handle"], "amber-owl");
-    assert!(del_both_body.get("run_id").is_none());
-
-    let del_run =
-        request_plan_with_args_env_and_stdin(del_args, &flow_only_env, "").expect("del run env");
-    let del_run_body = del_run.body.unwrap();
-    assert_eq!(del_run_body["run_id"], "run-ambient");
-    assert!(del_run_body.get("conversation_handle").is_none());
-
-    let mut del_explicit_run_args = del_args.to_vec();
-    del_explicit_run_args.extend(["--run", "run-explicit"]);
-    let del_explicit_run =
-        request_plan_with_args_env_and_stdin(del_explicit_run_args, &both_env, "")
-            .expect("del explicit run");
-    let del_explicit_run_body = del_explicit_run.body.unwrap();
-    assert_eq!(del_explicit_run_body["run_id"], "run-explicit");
-    assert!(del_explicit_run_body.get("conversation_handle").is_none());
+    for args in [
+        vec![
+            "spark",
+            "run",
+            "start",
+            "--flow",
+            "ops/check",
+            "--summary",
+            "Check",
+        ],
+        vec!["spark", "mission", "create", "--title", "Check"],
+    ] {
+        let mut remote = args;
+        remote.extend(["--environment", "mac"]);
+        assert!(request_plan_with_args_env_and_stdin(remote.clone(), &both_env, "").is_err());
+        remote.extend(["--project", "/remote/p"]);
+        let plan = request_plan_with_args_env_and_stdin(remote, &both_env, "").unwrap();
+        assert_eq!(plan.environment.as_deref(), Some("mac"));
+        assert!(
+            plan.path.contains("conversation_handle=amber-owl"),
+            "{}",
+            plan.path
+        );
+        assert!(plan.path.contains("project_path=%2Fremote%2Fp"));
+    }
 }
 
 #[test]
@@ -3249,7 +3213,59 @@ fn mission_create_ergonomic_flags_stdin_and_start_behavior() {
 }
 
 #[test]
-fn run_start_and_delegation_start_input_parsing_merging_stdin_and_collisions() {
+fn remote_mission_start_failure_keeps_the_created_id_and_destination() {
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            r#"{"links":[{"environment_id":"env-b","label":"Desk"}]}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"id":"mission-42","project_path":"/repo b","status":"draft"}"#,
+        ),
+        HttpResponse::json(503, r#"{"detail":"Could not confirm acceptance"}"#),
+    ]);
+    let env = BTreeMap::from([
+        ("SPARK_PROJECT_PATH".into(), "/local".into()),
+        ("SPARK_CONVERSATION_HANDLE".into(), "amber-fox".into()),
+    ]);
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            &base,
+            "mission",
+            "create",
+            "--title",
+            "Check",
+            "--start",
+            "--environment",
+            "Desk",
+            "--project",
+            "/repo b",
+        ],
+        &env,
+    );
+    assert_ne!(output.exit_code, 0);
+    let err = stderr_json(&output);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains(r#"spark mission get mission-42 --environment env-b --project "/repo b""#),
+        "{message}"
+    );
+    for (method,path) in [
+        ("GET", "/workspace/api/environments/links"),
+        ("POST", "/workspace/api/environments/links/env-b/missions?conversation_handle=amber-fox&project_path=%2Frepo%20b"),
+        ("POST", "/workspace/api/environments/links/env-b/missions/mission-42/start?project_path=%2Frepo%20b")
+    ] {
+        let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(request.method,method);
+        assert_eq!(request.path,path);
+    }
+}
+
+#[test]
+fn local_and_remote_run_input_parsing_merging_stdin_and_collisions() {
     let env = BTreeMap::from([(
         "SPARK_API_BASE_URL".to_string(),
         "http://127.0.0.1:8010".to_string(),
@@ -3287,20 +3303,16 @@ fn run_start_and_delegation_start_input_parsing_merging_stdin_and_collisions() {
         })
     );
 
-    // Delegation `--kind flow` supports `--input` and merges with `--context`.
-    let delegation_plan = request_plan_with_args_env_and_stdin(
+    // Remote run start supports `--input` and merges with `--context`.
+    let remote_plan = request_plan_with_args_env_and_stdin(
         [
             "spark",
-            "delegation",
+            "run",
             "start",
             "--environment",
             "env-1",
-            "--target-project",
+            "--project",
             "/remote/repo",
-            "--kind",
-            "flow",
-            "--request-key",
-            "req-1",
             "--flow",
             "software-development/focused-change",
             "--summary",
@@ -3313,37 +3325,14 @@ fn run_start_and_delegation_start_input_parsing_merging_stdin_and_collisions() {
         &env,
         "Fix remote bug\n",
     )
-    .expect("delegation flow with --input");
+    .expect("remote flow with --input");
     assert_eq!(
-        delegation_plan.body.expect("body")["launch_context"],
+        remote_plan.body.expect("body")["launch_context"],
         serde_json::json!({
             "context.request.objective": "Fix remote bug",
             "context.request.validation_command": "cargo test",
         })
     );
-
-    // Delegation `--input` conflicts with `--message`.
-    let delegation_conflict = run_with_args_and_env(
-        [
-            "spark",
-            "delegation",
-            "start",
-            "--environment",
-            "env-1",
-            "--target-project",
-            "/remote/repo",
-            "--kind",
-            "conversation",
-            "--request-key",
-            "req-2",
-            "--message",
-            "Hello",
-            "--input",
-            "context.request.objective=Hi",
-        ],
-        &env,
-    );
-    assert_eq!(delegation_conflict.exit_code, 2, "{delegation_conflict:?}");
 
     // Usage errors: missing `=`, blank key, duplicate in `--input`, collision with `--context`,
     // and multiple stdin readers.

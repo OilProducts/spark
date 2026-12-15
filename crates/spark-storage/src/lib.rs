@@ -17,7 +17,7 @@ pub mod codecs;
 /// Typed conversation record model and commit boundary.
 pub mod conversation;
 
-/// Environment identity, peer tokens, links and delegations.
+/// Environment identity, peer tokens, links and remote ownership.
 pub mod environment;
 
 /// Storage error types.

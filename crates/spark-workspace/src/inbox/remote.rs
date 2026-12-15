@@ -244,7 +244,7 @@ pub(crate) fn post_remote<T: serde::de::DeserializeOwned>(
     let path = match to {
         Some(handle) => format!(
             "/workspace/api/conversations/by-handle/{}/messages/remote",
-            crate::delegations::encode(handle)
+            crate::environments::encode(handle)
         ),
         None => "/workspace/api/conversations/remote".to_owned(),
     };
@@ -254,7 +254,7 @@ pub(crate) fn post_remote<T: serde::de::DeserializeOwned>(
         body["sender"] = identity;
     }
     let id = &link.environment_id;
-    let mut accepted = crate::delegations::linked_request(settings, id, &path, Some(&body))?;
+    let mut accepted = crate::environments::linked_request(settings, id, &path, Some(&body))?;
     let handle =
         normalize_conversation_handle(accepted["conversation_handle"].as_str().unwrap_or_default());
     if handle.is_empty()

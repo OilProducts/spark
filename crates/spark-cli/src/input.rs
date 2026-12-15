@@ -45,7 +45,7 @@ impl RuntimeStdin {
     }
 }
 
-/// The launch payload `run start` and `delegation start --kind flow` share.
+/// The launch payload for local and remote runs.
 pub(crate) fn launch_body(
     m: &ArgMatches,
     stdin: &mut RuntimeStdin,

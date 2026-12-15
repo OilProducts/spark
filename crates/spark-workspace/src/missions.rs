@@ -2,7 +2,7 @@
 //! the mission's runs, fed by the mission's inbox (see `inbox`). Status is
 //! derived on read.
 use crate::conversations::WorkspaceConversationService;
-use crate::inbox::{self, decode, invalid, now, Inbox, InboxPost, RosterEntry};
+use crate::inbox::{self, decode, invalid, now, Inbox, InboxPost};
 use crate::{WorkspaceError, WorkspaceResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -160,6 +160,7 @@ fn stored(mission: &MissionRecord) -> Value {
         "question",
         "conversation_handle",
         "runs",
+        "remote_missions",
         "cursor",
         "event_seq",
     ] {
@@ -241,8 +242,11 @@ impl WorkspaceMissionService {
         } else if mission.started_at.is_none() {
             MissionStatus::Draft
         } else if mission.inbox.event_seq > mission.inbox.cursor
-            || (mission.inbox.runs.iter().any(RosterEntry::in_flight)
-                && !mission.inbox.runs.iter().any(|run| run.status == "waiting"))
+            || (mission.inbox.in_flight() > 0
+                && !mission.inbox.runs.iter().any(|run| run.status == "waiting")
+                && !mission.inbox.remote_missions.iter().any(|child| {
+                    !child.finished && matches!(child.status.as_str(), "needs_you" | "draft")
+                }))
             || mission.conversation_id.as_deref().is_some_and(|id| {
                 WorkspaceConversationService::new(self.settings.clone(), self.store.clone())
                     .turn_in_flight(id, &mission.project_path)
@@ -253,7 +257,7 @@ impl WorkspaceMissionService {
             MissionStatus::NeedsYou
         };
         mission.waiting = mission.status == MissionStatus::NeedsYou
-            && !mission.inbox.runs.iter().any(RosterEntry::in_flight)
+            && mission.inbox.in_flight() == 0
             && mission.wait_reason.is_some()
             && !self
                 .enabled_targeting_triggers(&mission)
@@ -269,7 +273,7 @@ impl WorkspaceMissionService {
                 .inbox
                 .runs
                 .iter()
-                .filter(|run| run.status == "waiting")
+                .filter(|run| run.environment_id.is_none() && run.status == "waiting")
                 .flat_map(|run| {
                     let response = runtime.list_pipeline_questions(&run.run_id);
                     response.body["questions"]
@@ -283,14 +287,32 @@ impl WorkspaceMissionService {
                 .unwrap_or_default()
                 .into_iter()
                 .rev()
-                .find(|event| {
-                    event.kind == "run.question"
-                        && pending.iter().any(|question| {
+                .filter(|event| event.kind == "run.question")
+                .find_map(|event| {
+                    if let Some(env) = event.payload["environment_id"].as_str() {
+                        let run = mission.inbox.runs.iter().find(|run| {
+                            run.environment_id.as_deref() == Some(env) && run.run_id == event.source
+                        })?;
+                        let mut question = run.question.clone()?;
+                        if question["question_id"] != event.payload["report"]["question_id"]
+                            || question["run_id"] != event.payload["report"]["run_id"]
+                        {
+                            return None;
+                        }
+                        question["root_run_id"] = json!(run.run_id);
+                        question["environment_id"] = json!(env);
+                        question["environment_label"] = json!(run.environment_label);
+                        question["flow_name"] = json!(run.flow_name);
+                        return Some(question);
+                    }
+                    pending
+                        .iter()
+                        .any(|question| {
                             question["run_id"] == event.payload["run_id"]
                                 && question["question_id"] == event.payload["question_id"]
                         })
-                })
-                .map(|event| event.payload);
+                        .then_some(event.payload)
+                });
         }
         mission
     }
@@ -664,7 +686,42 @@ impl WorkspaceMissionService {
         let mut disabled = Vec::new();
         let mission = self.with_mission(project, id, |_, mission| {
             let runtime = attractor_api::AttractorApiService::new(self.settings.clone());
-            for run in mission.inbox.runs.iter().filter(|run| run.in_flight()) {
+            // Leave the mission open if a destination cannot confirm cancellation.
+            // Never send a remote ID to the local runtime.
+            let cancel_remote = |env: &str, target: &str, path: String| {
+                crate::environments::linked_request(&self.settings, env, &path, Some(&json!({})))
+                    .map_err(|error| {
+                        WorkspaceError::ServiceUnavailable(format!(
+                            "Could not cancel {target} on {env}: {error}"
+                        ))
+                    })
+            };
+            let active = || mission.inbox.runs.iter().filter(|run| run.in_flight());
+            for run in active() {
+                if let Some(env) = &run.environment_id {
+                    let id = crate::environments::route_id("run", &run.run_id)?;
+                    cancel_remote(
+                        env,
+                        &run.run_id,
+                        format!("/attractor/pipelines/{id}/cancel"),
+                    )?;
+                }
+            }
+            for child in mission
+                .inbox
+                .remote_missions
+                .iter()
+                .filter(|child| !child.finished)
+            {
+                let id = crate::environments::route_id("mission", &child.id)?;
+                let query = crate::environments::project_query(Some(&child.project_path));
+                cancel_remote(
+                    &child.environment_id,
+                    &child.id,
+                    format!("/workspace/api/missions/{id}/cancel{query}"),
+                )?;
+            }
+            for run in active().filter(|run| run.environment_id.is_none()) {
                 runtime.cancel_pipeline_route(&run.run_id);
             }
             self.stop_agent(mission);

@@ -1,3 +1,4 @@
+import { RemoteWorkLink } from '@/components/app/transcript/RemoteWorkLink'
 import { useStore } from '@/store'
 import { openPeerConversation } from '@/app/useAttention'
 import { fetchTriggerListValidated, triggerKey, type TriggerResponse } from '@/lib/api/triggersApi'
@@ -20,7 +21,7 @@ import { formatTime, MissionTranscript, RunLink } from './MissionTranscript'
 import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
 import { conversationToolOutput } from '@/features/projects/services/conversationArtifacts'
 import { useMissionConversation } from './hooks/useMissionConversation'
-import { formatMissionDate, joinRuns, missionTone, readQuestion, runKinds, runStatusLabel, shortLine, totalTokens, type MissionRun } from './model/missionModel'
+import { formatMissionDate, joinRuns, missionTone, readQuestion, runKey, runKinds, runStatusLabel, shortLine, totalTokens, type MissionRun } from './model/missionModel'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
 import { ApiHttpError } from '@/lib/api/shared'
 import { fetchConversationPageValidated, updateConversationSettingsValidated } from '@/lib/api/conversationsApi'
@@ -106,7 +107,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
     const inherited = useInheritedModelSettings()
     const { scopedRuns } = useRunsList({ selectedRunId: null, manageSync: false })
     const runs: MissionRun[] = joinRuns(mission.runs ?? [], scopedRuns)
-    const runsById = new Map(runs.map(run => [run.runId, run]))
+    const runsById = new Map(runs.map(run => [runKey(run.runId, run.environmentId), run]))
     const tokens = totalTokens(runs)
     // Like project chats, the conversation follows new content while the operator sits at the bottom of whichever element scrolls.
     const follow = useScrollFollow(conversationId, conversation.record !== null)
@@ -169,7 +170,8 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
         return saved
     })
     const question = status === 'needs_you' ? readQuestion(mission.question) : null
-    const used = mission.runs?.length ?? 0
+    const children = mission.remote_missions ?? []
+    const used = runs.length + children.length
     const limits = mission.fields.budget ?? defaultBudget
     const stored = conversation.record?.model_settings_view?.stored
     const modelLabel = [stored?.model || stored?.provider, stored?.reasoning_effort].filter(Boolean).join(' · ') || 'Workspace default'
@@ -243,7 +245,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
                                 ? <Empty><EmptyDescription>No conversation yet. Start the mission and its agent picks up the objective.</EmptyDescription></Empty>
                                 : <MissionTranscript conversation={conversation} project={project} runs={runsById} closed={closed} onOpenPeerConversation={openPeerConversation} />}
                             {question && <Well role="region" aria-label="Waiting on you" className="flex flex-col gap-2">
-                                <p className={`text-xs font-medium ${statusTextClassName('warning')}`}>Waiting on you{question.runId && <> · from <RunLink runId={question.runId} className="text-foreground">{runsById.get(question.runId)?.title || flowTitle(question.flowName)}</RunLink></>}</p>
+                                <p className={`text-xs font-medium ${statusTextClassName('warning')}`}>Waiting on you{question.runId && <> · from <RunLink runId={question.runId} environmentId={question.environmentId} environmentLabel={question.environmentLabel} className="text-foreground">{runsById.get(runKey(question.runId, question.environmentId))?.title || flowTitle(question.flowName)}</RunLink></>}</p>
                                 <p className="font-medium whitespace-pre-wrap break-words">{question.prompt}</p>
                                 {question.options.length > 0 && <div className="mt-1 flex flex-wrap gap-2">{question.options.map(option => <Button key={option} type="button" size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" disabled={disabled} onClick={() => void send(option)}>{option}</Button>)}</div>}
                             </Well>}
@@ -267,15 +269,21 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
                         </RailSection>}
                         <RailSection label="Runs">
                             {runs.length
-                                ? <ul className="-mx-2 flex flex-col">{runs.map(run => <li key={run.runId} className="flex items-start gap-2.5 rounded-lg px-2 py-1.5">
+                                ? <ul className="-mx-2 flex flex-col">{runs.map(run => <li key={runKey(run.runId, run.environmentId)} className="flex items-start gap-2.5 rounded-lg px-2 py-1.5">
                                     <StatusDot tone={runKinds[run.kind].tone} className="mt-[7px]" />
                                     <div className="min-w-0 flex-1 leading-5">
-                                        <RunLink runId={run.runId} className="block truncate font-medium text-foreground">{run.title}</RunLink>
-                                        <div className="text-xs text-muted-foreground">{run.flowTitle}{run.duration && ` · ${run.duration}`}{(run.kind === 'failed' || run.kind === 'waiting') && <> · <span className={statusTextClassName(runKinds[run.kind].tone)}>{runStatusLabel(run)}</span></>}</div>
+                                        <RunLink runId={run.runId} environmentId={run.environmentId} environmentLabel={run.environmentLabel} className="block truncate font-medium text-foreground">{run.title}</RunLink>
+                                        <div className="text-xs text-muted-foreground">{run.flowTitle}{run.duration && ` · ${run.duration}`}{(run.environmentId || run.kind === 'failed' || run.kind === 'waiting') && <> · <span className={statusTextClassName(runKinds[run.kind].tone)}>{runStatusLabel(run)}</span></>}</div>
                                     </div>
                                 </li>)}</ul>
                                 : <p className="text-xs text-muted-foreground">None yet</p>}
                         </RailSection>
+                        {children.length > 0 && <RailSection label="Remote missions">
+                            <ul className="flex flex-col gap-2">{children.map(child => <li key={runKey(child.id, child.environment_id)}>
+                                <RemoteWorkLink work={{ ...child, kind: 'mission', target_id: child.id, summary: child.title }} className="block truncate font-medium text-foreground" />
+                                <div className="text-xs text-muted-foreground">{child.status.replace('_', ' ')}</div>
+                            </li>)}</ul>
+                        </RailSection>}
                         <RailSection label="Budget" action={!budget && <Button type="button" variant="ghost" size="xs" aria-label="Edit budget" disabled={disabled} onClick={() => setBudget(limits)}>Edit</Button>}>
                             {budget
                                 ? <form aria-label="Budget" className="grid gap-3" onSubmit={e => {
@@ -287,7 +295,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
                                     <div className="flex gap-2"><Button type="submit" size="sm" disabled={disabled}>Save budget</Button><Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setBudget(null)}>Cancel</Button></div>
                                 </form>
                                 : <>
-                                    <p className="text-xs">{used} of {limits.total_runs} runs · up to {limits.concurrent_runs} at once</p>
+                                    <p className="text-xs">{used} of {limits.total_runs} {children.length ? 'runs and missions' : 'runs'} · up to {limits.concurrent_runs} at once</p>
                                     <div role="meter" aria-label="Runs used" aria-valuemin={0} aria-valuemax={limits.total_runs} aria-valuenow={used} className="h-0.5 rounded-full bg-background"><div className="h-0.5 rounded-full bg-primary" style={{ width: `${Math.min(100, used / Math.max(1, limits.total_runs) * 100)}%` }} /></div>
                                 </>}
                         </RailSection>

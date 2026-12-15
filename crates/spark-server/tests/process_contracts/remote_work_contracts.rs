@@ -1,9 +1,4 @@
-//! Whole-task handoff between two real `spark-server` processes: A delegates
-//! flows and conversations to B through a link, and each delegation still
-//! ends with exactly one result in A's owner conversation and at most one
-//! launch on B, whichever server stops, loses its link or is canceled on the
-//! way.
-
+//! Two isolated Spark servers with a one-way link and a real owner inbox.
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -220,15 +215,7 @@ impl Pair {
         };
         let b_project = root.join("b/project");
         let flows = b_project.join(".spark/definitions/flows/tests");
-        for (name, flow) in [
-            ("gate", gate_flow()),
-            ("hold-1", hold_flow("hold-1")),
-            ("hold-3", hold_flow("hold-3")),
-            ("hold-4", hold_flow("hold-4")),
-            ("hold-5", hold_flow("hold-5")),
-            ("hold-6", hold_flow("hold-6")),
-            ("hold-7", hold_flow("hold-7")),
-        ] {
+        for (name, flow) in [("gate", gate_flow()), ("hold-1", hold_flow("hold-1"))] {
             let flow =
                 attractor_dsl::validated_flow(serde_json::from_value(flow).unwrap()).unwrap();
             attractor_dsl::write_flow_dir(&flows.join(name), &flow).unwrap();
@@ -258,271 +245,240 @@ impl Pair {
             Some(json!({"origin": self.b.origin(), "expected_id": self.b_id, "code": code})),
         );
     }
-    fn start(&self, key: &str, flow: &str) -> String {
-        self.delegate(
-            key,
-            json!({
-                "kind": "flow",
-                "flow_name": format!("tests/{flow}"),
-                "summary": format!("Delegated {key}"),
-            }),
+    fn remote(&self, path: &str) -> String {
+        format!("/environments/links/{}{}", self.b_id, path)
+    }
+    fn launch_path(&self, path: &str) -> String {
+        let query = reqwest::Url::parse_with_params(
+            "http://localhost",
+            [
+                ("project_path", self.b_project.to_str().unwrap()),
+                ("conversation_handle", self.handle.as_str()),
+            ],
         )
+        .unwrap();
+        format!("{}?{}", self.remote(path), query.query().unwrap())
     }
-    fn start_conversation(&self, key: &str) -> String {
-        self.delegate(
-            key,
-            json!({"kind": "conversation", "message": "Ask me two things."}),
-        )
+    fn launch(&self, flow: &str) -> String {
+        self.a.call(
+            "POST",
+            &self.launch_path("/runs/launch"),
+            Some(json!({"flow_name":format!("tests/{flow}"),"summary":flow})),
+        )["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     }
-    fn delegate(&self, key: &str, mut task: Value) -> String {
-        task["environment_id"] = json!(self.b_id);
-        task["project_path"] = json!(self.b_project);
-        task["request_key"] = json!(key);
-        task["conversation_handle"] = json!(self.handle);
-        let record = self.a.call("POST", "/delegations", Some(task));
-        record["delegation_id"].as_str().unwrap().to_string()
-    }
-    /// Waits until A sees `id`'s first open question, and returns it.
-    fn wait_question(&self, id: &str) -> Value {
-        let mut question = Value::Null;
-        wait_for(&format!("{id}'s question on A"), || {
-            question = self.get(id)["last_state"]["questions"][0].clone();
-            question.is_object()
-        });
-        question
-    }
-    fn get(&self, id: &str) -> Value {
-        self.a.call("GET", &format!("/delegations/{id}"), None)
-    }
-    fn wait_phase(&self, id: &str, phase: &str) -> Value {
-        let mut record = Value::Null;
-        wait_for(&format!("{id} to reach {phase} on A"), || {
-            record = self.get(id);
-            record["phase"] == phase
-        });
-        record
-    }
-    /// B's own view of `id`.
-    fn on_b(&self, id: &str) -> Value {
-        self.b
-            .call("GET", &format!("/delegations/incoming/{id}"), None)
-    }
-    /// Waits until A follows `id` and B's run for it is running.
-    fn wait_running(&self, id: &str) {
-        self.wait_phase(id, "accepted");
-        wait_for(&format!("{id}'s run to start on B"), || {
-            self.on_b(id)["status"] == "running"
-        });
-    }
-    fn release(&self, flow: &str) {
-        fs::write(self.b_project.join(flow), "").unwrap();
+    fn event(&self, id: &str, kind: &str) -> Option<Value> {
+        let db = rusqlite::Connection::open(self.a.data_dir().join("state.sqlite3")).unwrap();
+        let mut stmt=db.prepare("SELECT payload FROM inbox_events WHERE conversation_id=?1 AND source=?2 AND kind=?3").unwrap();
+        let events = stmt
+            .query_map([OWNER, id, kind], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(events.len() <= 1, "{events:?}");
+        events.first().map(|v| serde_json::from_str(v).unwrap())
     }
 }
 
 #[test]
-fn every_delegation_seals_once_whatever_stops_on_the_way() {
+fn offline_submissions_fail_while_accepted_work_reports_once_after_restart() {
     let temp = tempfile::tempdir().unwrap();
     let root = spark_common::paths::canonicalize_clean(temp.path()).unwrap();
     let mut pair = Pair::new(&root);
-
-    // B is down when A records two tasks and cancels one of them, and a third
-    // was admitted on B, which stopped before it launched it.
     pair.b.kill();
-    let sent_late = pair.start("sent-late", "hold-1");
-    let canceled_unsent = pair.start("canceled-unsent", "hold-1");
-    pair.a.call(
-        "POST",
-        &format!("/delegations/{canceled_unsent}/cancel"),
-        None,
-    );
-    let unlaunched = pair.start("unlaunched", "hold-3");
-    let record = pair.get(&unlaunched);
-    let unlaunched_target = "00000000-0000-4000-8000-000000000003";
-    spark_storage::environment::EnvironmentRepository::new(pair.b.data_dir())
-        .admit_in(&spark_storage::environment::DelegationIn {
-            delegation_id: unlaunched.clone(),
-            origin_environment_id: pair.a.environment_id(),
-            project_path: record["project_path"].as_str().unwrap().into(),
-            kind: "flow".into(),
-            request: record["request"].clone(),
-            request_sha256: record["request_sha256"].as_str().unwrap().into(),
-            target_kind: "run".into(),
-            target_id: unlaunched_target.into(),
-            phase: "accepted".into(),
-            result: None,
-            created_at: spark_storage::environment::now(),
-            sealed_at: None,
-            canceled_at: None,
-        })
-        .unwrap();
-    pair.b.start();
-    assert_eq!(
-        pair.wait_phase(&canceled_unsent, "sealed")["result"]["status"],
-        "canceled"
-    );
-    pair.wait_running(&sent_late);
-    pair.wait_running(&unlaunched);
-    assert_eq!(pair.get(&unlaunched)["target_id"], unlaunched_target);
-
-    // B finishes while A is down; A collects the outcome when it returns.
-    pair.a.kill();
-    pair.release("hold-1");
-    wait_for("B to seal sent-late", || {
-        pair.on_b(&sent_late)["phase"] == "sealed"
-    });
-    pair.a.start();
-    assert_eq!(
-        pair.wait_phase(&sent_late, "sealed")["result"]["status"],
-        "completed"
-    );
-
-    // B stops mid-run, and its recovery settles the run; A stops and returns
-    // before it collects the outcome, then follows the task to its end.
-    pair.b.kill();
-    pair.b.start();
-    pair.a.kill();
-    pair.a.start();
-    pair.release("hold-3");
-    pair.wait_phase(&unlaunched, "sealed");
-
-    // The link is cut mid-task: A pauses, and resumes when it is linked again.
-    let unlinked = pair.start("unlinked", "hold-4");
-    pair.wait_running(&unlinked);
-    pair.a.call(
-        "DELETE",
-        &format!("/environments/links/{}", pair.b_id),
-        None,
-    );
-    pair.release("hold-4");
-    wait_for("B to seal unlinked", || {
-        pair.on_b(&unlinked)["phase"] == "sealed"
-    });
-    let paused = pair.get(&unlinked);
-    assert!(paused["paused"].is_string(), "{paused}");
-    assert_eq!(paused["phase"], "accepted");
-    pair.link();
-    assert_eq!(
-        pair.wait_phase(&unlinked, "sealed")["result"]["status"],
-        "completed"
-    );
-
-    // Cancels: of a running task, racing its completion, and of one B has
-    // not admitted yet, which B never launches unless the follower's tick
-    // fell between its start and its cancel.
-    let running = pair.start("canceled-running", "hold-5");
-    let racing = pair.start("canceled-racing", "hold-6");
-    pair.wait_running(&running);
-    pair.wait_running(&racing);
-    pair.a
-        .call("POST", &format!("/delegations/{running}/cancel"), None);
-    pair.release("hold-6");
-    pair.a
-        .call("POST", &format!("/delegations/{racing}/cancel"), None);
-    let unadmitted = pair.start("canceled-unadmitted", "hold-7");
-    pair.a
-        .call("POST", &format!("/delegations/{unadmitted}/cancel"), None);
-    assert_eq!(
-        pair.wait_phase(&running, "sealed")["result"]["status"],
-        "canceled"
-    );
-    let raced = pair.wait_phase(&racing, "sealed")["result"]["status"].clone();
-    assert!(raced == "completed" || raced == "canceled", "{raced}");
-    assert_eq!(
-        pair.wait_phase(&unadmitted, "sealed")["result"]["status"],
-        "canceled"
-    );
-
-    // A question on B reaches A's owner and is answered through A.
-    let asking = pair.start("asking", "gate");
-    let question = pair.wait_question(&asking);
-    let question_id = question["question_id"].as_str().unwrap();
-    pair.a.call(
-        "POST",
-        &format!("/delegations/{asking}/questions/{question_id}/answer"),
-        Some(json!({"selected_value": "approve"})),
-    );
-    assert_eq!(
-        pair.wait_phase(&asking, "sealed")["result"]["status"],
-        "completed"
-    );
-
-    // A conversation on B asks two questions in one request, and A answers
-    // both. Another is canceled while it waits for its answers, and seals.
-    let answered = pair.start_conversation("answered");
-    let question = pair.wait_question(&answered);
-    assert_eq!(question["questions"].as_array().unwrap().len(), 2);
-    let question_id = question["question_id"].as_str().unwrap();
-    pair.a.call(
-        "POST",
-        &format!("/delegations/{answered}/questions/{question_id}/answer"),
-        Some(json!({"answers": {"choice": "A", "notes": "Nothing else."}})),
-    );
-    let sealed = pair.wait_phase(&answered, "sealed");
-    assert_eq!(sealed["result"]["status"], "complete", "{sealed}");
-    let waiting = pair.start_conversation("canceled-waiting");
-    pair.wait_question(&waiting);
-    pair.a
-        .call("POST", &format!("/delegations/{waiting}/cancel"), None);
-    let sealed = pair.wait_phase(&waiting, "sealed");
-    assert_eq!(sealed["result"]["status"], "canceled", "{sealed}");
-
-    pair.a.kill();
-    pair.b.kill();
-    let store = spark_storage::ConversationStore::open(pair.a.data_dir()).unwrap();
-    let events = spark_storage::ConversationRepository::new(store)
-        .inbox_events(OWNER)
-        .unwrap();
-    let run_store = attractor_runtime::RunStore::for_home(pair.b.data_dir());
-    let runs: Vec<_> = run_store
-        .list_run_records()
-        .unwrap()
-        .into_iter()
-        .map(|run| {
-            run_store
-                .read_run_meta(&run.run_id)
-                .unwrap()
-                .and_then(|meta| meta.record)
-                .unwrap_or(run)
-        })
-        .collect();
-    for (id, launches) in [
-        (&sent_late, 1..=1),
-        (&canceled_unsent, 0..=0),
-        (&unlaunched, 1..=1),
-        (&unlinked, 1..=1),
-        (&running, 1..=1),
-        (&racing, 1..=1),
-        (&unadmitted, 0..=1),
-        (&asking, 1..=1),
-        (&answered, 0..=0),
-        (&waiting, 0..=0),
+    for (path, body) in [
+        (
+            "/runs/launch",
+            json!({"flow_name":"tests/gate","summary":"offline"}),
+        ),
+        ("/missions", json!({"fields":{"title":"offline"}})),
     ] {
-        let results = events
-            .iter()
-            .filter(|event| event.kind == "delegation.result" && &event.source == id)
-            .count();
-        assert_eq!(results, 1, "{id}: {events:?}");
-        let launched: Vec<_> = runs
-            .iter()
-            .filter(|run| {
-                run.launch_context
-                    .as_ref()
-                    .and_then(|context| context.get("context.spark_delegation"))
-                    .is_some_and(|provenance| provenance["delegation_id"] == id.as_str())
-            })
-            .collect();
-        assert!(launches.contains(&launched.len()), "{id}: {launched:?}");
+        let response = reqwest::blocking::Client::new()
+            .post(format!(
+                "{}/workspace/api{}",
+                pair.a.origin(),
+                pair.launch_path(path)
+            ))
+            .bearer_auth(fs::read_to_string(pair.a.data_dir().join("runtime/owner.token")).unwrap())
+            .json(&body)
+            .send()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 503);
+        assert!(response.text().unwrap().contains("Cannot connect"));
     }
-    assert!(runs.iter().any(|run| run.run_id == unlaunched_target));
-    assert!(events
-        .iter()
-        .any(|event| event.kind == "delegation.question" && event.source == asking));
+    pair.b.start();
+    let gate = pair.launch("gate");
+    wait_for("remote question", || {
+        pair.event(&gate, "run.question").is_some()
+    });
+    let question = pair.event(&gate, "run.question").unwrap();
+    assert_eq!(question["environment_id"], pair.b_id);
+    let qid = question["report"]["question_id"].as_str().unwrap();
+    pair.a.call(
+        "POST",
+        &pair.remote(&format!(
+            "/attractor/pipelines/{gate}/questions/{qid}/answer"
+        )),
+        Some(json!({"selected_value":"approve"})),
+    );
+    wait_for("gate completed", || {
+        pair.event(&gate, "run.completed").is_some()
+    });
+    let canceled = pair.launch("hold-1");
+    pair.a.call(
+        "POST",
+        &pair.remote(&format!("/attractor/pipelines/{canceled}/cancel")),
+        None,
+    );
+    wait_for("cancellation", || {
+        pair.event(&canceled, "run.canceled").is_some()
+    });
+    let draft = pair.a.call(
+        "POST",
+        &pair.launch_path("/missions"),
+        Some(json!({"fields":{"title":"Check"}})),
+    );
+    let id = draft["id"].as_str().unwrap();
+    // Reopen the destination home from disk after acceptance, before starting the draft.
+    pair.b.kill();
+    pair.b.start();
+    let project = pair.b_project.to_str().unwrap();
+    let query =
+        reqwest::Url::parse_with_params("http://localhost", [("project_path", project)]).unwrap();
+    let control = |action: &str| format!("/missions/{id}/{action}?{}", query.query().unwrap());
+    pair.a.call("POST", &pair.remote(&control("start")), None);
+    wait_for("mission question", || {
+        pair.event(id, "mission.question").is_some()
+    });
+    let question = pair.event(id, "mission.question").unwrap();
+    let qid = question["report"]["question_id"].as_str().unwrap();
+    pair.a.call(
+        "POST",
+        &pair.remote(&format!(
+            "/conversations/{id}/request-user-input/{qid}/answer"
+        )),
+        Some(json!({"project_path":project,"answers":{"choice":"A","notes":"Nothing else."}})),
+    );
+    assert!(pair.event(id, "mission.closed").is_none());
+    pair.a.kill();
+    pair.b.call(
+        "POST",
+        &control("close"),
+        Some(json!({"status":"done","reason":"Verified"})),
+    );
+    pair.a.start();
+    wait_for("mission report", || {
+        pair.event(id, "mission.closed").is_some()
+    });
+    assert_eq!(
+        pair.event(id, "mission.closed").unwrap()["report"]["reason"],
+        "Verified"
+    );
+    pair.a.kill();
+    pair.a.start();
+    assert!(pair.event(id, "mission.closed").is_some());
+    assert!(pair.event(&gate, "run.completed").is_some());
+    assert!(
+        spark_storage::environment::EnvironmentRepository::new(pair.a.data_dir())
+            .pending_reports()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        pair.b.call("GET", "/missions", None)["missions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        attractor_runtime::RunStore::for_home(pair.b.data_dir())
+            .list_run_records()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
-/// A native flow on A delegates from its tool step with the `spark` CLI, which
+#[test]
+fn a_mission_tracks_remote_runs_and_child_missions_and_cancels_them_at_the_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = spark_common::paths::canonicalize_clean(temp.path()).unwrap();
+    let mut pair = Pair::new(&root);
+    let project = root.join("a/project");
+    let query = reqwest::Url::parse_with_params(
+        "http://localhost",
+        [("project_path", project.to_str().unwrap())],
+    )
+    .unwrap();
+    let query = query.query().unwrap();
+    let parent = pair.a.call(
+        "POST",
+        &format!("/missions?{query}"),
+        Some(json!({"fields":{"title":"Parent","description":"Coordinate work"}})),
+    );
+    pair.handle = parent["conversation_handle"].as_str().unwrap().to_owned();
+    let id = parent["id"].as_str().unwrap();
+    let path = format!("/missions/{id}?{query}");
+    let cancel = format!("/missions/{id}/cancel?{query}");
+    pair.a
+        .call("POST", &format!("/missions/{id}/start?{query}"), None);
+    wait_for("parent idle", || {
+        pair.a.call("GET", &path, None)["status"] == "needs_you"
+    });
+    let run = pair.launch("hold-1");
+    let launched = pair.a.call("GET", &path, None);
+    assert_eq!(launched["status"], "running");
+    assert_eq!(launched["runs"][0]["environment_id"], pair.b_id);
+    assert_eq!(launched["runs"][0]["run_id"], run);
+    assert_eq!(launched["runs"][0]["summary"], "hold-1");
+    let gate = pair.launch("gate");
+    wait_for("a question on the origin mission", || {
+        let current = pair.a.call("GET", &path, None);
+        current["status"] == "needs_you"
+            && current["question"]["environment_id"] == pair.b_id
+            && current["question"]["root_run_id"] == gate
+    });
+    let draft = pair.a.call(
+        "POST",
+        &pair.launch_path("/missions"),
+        Some(json!({"fields":{"title":"Child"}})),
+    );
+    pair.a.kill();
+    pair.a.start();
+    let current = pair.a.call("GET", &path, None);
+    assert_eq!(current["remote_missions"][0]["id"], draft["id"]);
+    assert_eq!(current["remote_missions"][0]["title"], "Child");
+    assert_eq!(current["runs"].as_array().unwrap().len(), 2);
+    pair.a.call("DELETE", &pair.remote(""), None);
+    let response = reqwest::blocking::Client::new()
+        .post(format!("{}/workspace/api{cancel}", pair.a.origin()))
+        .bearer_auth(fs::read_to_string(pair.a.data_dir().join("runtime/owner.token")).unwrap())
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 503);
+    assert!(response.text().unwrap().contains(&run));
+    assert!(pair.a.call("GET", &path, None)["closed"].is_null());
+    pair.link();
+    assert_eq!(
+        pair.a.call("POST", &cancel, None)["closed"]["status"],
+        "canceled"
+    );
+    wait_for("terminal work retained on the closed parent", || {
+        let current = pair.a.call("GET", &path, None);
+        current["remote_missions"][0]["status"] == "canceled"
+            && current["runs"][0]["status"] == "canceled"
+            && current["runs"][1]["status"] == "canceled"
+    });
+}
+
+/// A native flow on A launches a remote run from its tool step with the `spark` CLI, which
 /// reaches A although the CLI's saved target is another server.
 #[test]
-fn a_flow_tool_delegates_through_its_own_server() {
+fn a_flow_tool_launches_remote_work_through_its_own_server() {
     let temp = tempfile::tempdir().unwrap();
     let root = spark_common::paths::canonicalize_clean(temp.path()).unwrap();
     let pair = Pair::new(&root);
@@ -547,8 +503,7 @@ fn a_flow_tool_delegates_through_its_own_server() {
                 "config": {"kind": "tool",
                     "env_map": {"SPARK_RUN_ID": "internal.run_id"},
                     "command": format!(
-                        "spark delegation start --run \"$SPARK_RUN_ID\" --request-key handoff \
-                         --environment {} --target-project '{}' --kind flow --flow tests/hold-1 --summary Handoff",
+                        "spark run start --environment {} --project '{}' --flow tests/hold-1 --summary Handoff",
                         pair.b_id,
                         pair.b_project.display()
                     ),
@@ -597,10 +552,15 @@ fn a_flow_tool_delegates_through_its_own_server() {
         ["completed", "failed"].contains(&status.as_str())
     });
     assert_eq!(status, "completed");
-    let delegation = spark_storage::environment::EnvironmentRepository::new(pair.a.data_dir())
-        .out_by_key("run:handoff-run", "handoff")
-        .unwrap()
-        .expect("A records the run's delegation");
-    assert_eq!(delegation.environment_id, pair.b_id);
-    pair.wait_running(&delegation.delegation_id);
+    let runs = attractor_runtime::RunStore::for_home(pair.b.data_dir())
+        .list_run_records()
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        spark_storage::environment::EnvironmentRepository::new(pair.a.data_dir())
+            .owns_remote(&pair.b_id, "run", &runs[0].run_id, "run:handoff-run")
+            .unwrap(),
+        Some(true)
+    );
+    fs::write(pair.b_project.join("hold-1"), "").unwrap();
 }

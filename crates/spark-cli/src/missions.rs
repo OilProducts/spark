@@ -37,7 +37,7 @@ pub(crate) fn create_and_start_mission(plan: &ApiRequestPlan, token: &Tokens) ->
     else {
         return failure(
             format!(
-                "Created mission {mission_id}, but the server response omitted project_path so it could not be started automatically. Start it via `spark mission start {mission_id}`."
+                "Created mission {mission_id}, but the server response omitted project_path so it could not be started automatically. Check the created mission before trying again."
             ),
             EXIT_GENERAL_FAILURE,
             None,
@@ -64,10 +64,16 @@ pub(crate) fn create_and_start_mission(plan: &ApiRequestPlan, token: &Tokens) ->
                 Failure::Transport(message) => (None, message),
                 Failure::Http(status, message) => (Some(status), message),
             };
-            failure(
-                format!(
+            let detail = match &plan.environment {
+                Some(env) => format!(
+                    "Created mission {mission_id} on {env}, but could not confirm its start ({message}). Check `spark mission get {mission_id} --environment {env} --project {project_path:?}` before trying again."
+                ),
+                None => format!(
                     "Created mission {mission_id}, but failed to start it: {message}. Start it without creating a duplicate via `spark mission start {mission_id}`."
                 ),
+            };
+            failure(
+                detail,
                 status.map_or(EXIT_GENERAL_FAILURE, http_status_exit_code),
                 status,
                 target,

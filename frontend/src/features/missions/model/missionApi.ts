@@ -5,11 +5,12 @@ export type Budget = { concurrent_runs: number; total_runs: number }
 export type Fields = { title: string; description: string; archived: boolean; budget?: Budget; playbook?: string | null }
 export type Playbook = { name: string; title: string; description: string; text?: string }
 export type Status = 'draft' | 'running' | 'needs_you' | 'closed'
-export type RosterEntry = { run_id: string; flow_name: string; summary: string; launched_at: string; status: string }
+export type RemoteMission = { id: string; project_path: string; title: string; status: string; finished: boolean; environment_id: string; environment_label?: string | null }
+export type RosterEntry = { environment_id?: string; environment_label?: string; run_id: string; flow_name: string; summary: string; launched_at: string; status: string }
 export type Mission = {
     id: string; project_path: string; source_conversation_id?: string | null; revision: number; created_at?: string; updated_at?: string; fields: Fields; activity: { revision: number; actor: string; at: string; note: string; before?: Fields; after?: Fields }[]
     wait_reason?: string | null; waiting?: boolean
-    status?: Status; conversation_id?: string | null; runs?: RosterEntry[]; cursor?: number; event_seq?: number
+    status?: Status; conversation_id?: string | null; runs?: RosterEntry[]; remote_missions?: RemoteMission[]; cursor?: number; event_seq?: number
     closed?: { status: 'done' | 'failed' | 'canceled'; reason: string; at: string; actor?: string } | null; started_at?: string | null
     /** The playbook as it was on Start. */
     playbook?: Playbook | null

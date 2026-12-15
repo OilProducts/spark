@@ -2,7 +2,6 @@
 //! query and path encoding its paths use.
 
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use serde_json::Value;
 
@@ -76,17 +75,11 @@ pub enum View {
         text: bool,
         until_done: bool,
     },
-    /// Polls `<path>/wait` until the delegation seals or the timeout passes.
-    DelegationWait {
-        timeout: Option<Duration>,
-    },
     /// Sends the answer once; a lost response is reported, never resent,
     /// naming `check_command` to see whether the question closed.
     AnswerOnce {
         check_command: String,
     },
-    /// Reads the delegation at `path`, then answers its only open question once.
-    AnswerOpenQuestion,
     /// Reads open questions for `run_id`, then answers its only open question once.
     AnswerOpenRunQuestion {
         run_id: String,

@@ -67,7 +67,7 @@ pub fn router() -> Router<HttpAppState> {
         .merge(live::router())
         .merge(settings::router())
         .merge(crate::environment_auth::workspace_router())
-        .merge(crate::delegations::router())
+        .merge(crate::environments::router())
 }
 
 pub(crate) fn forbidden_caller() -> spark_workspace::WorkspaceError {

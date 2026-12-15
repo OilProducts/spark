@@ -23,7 +23,6 @@ const TREE: &[(&str, &[&str])] = &[
             "trigger",
             "settings",
             "environment",
-            "delegation",
         ],
     ),
     ("flow", &["list", "get", "validate"]),
@@ -67,7 +66,9 @@ const TREE: &[(&str, &[&str])] = &[
     ),
     (
         "mission",
-        &["list", "get", "create", "update", "start", "wait", "close"],
+        &[
+            "list", "get", "create", "update", "start", "cancel", "wait", "close",
+        ],
     ),
     ("role", &["list", "start", "stop", "get", "memory"]),
     ("playbook", &["list", "get"]),
@@ -84,10 +85,6 @@ const TREE: &[(&str, &[&str])] = &[
     ("environment sharing", &["show", "enable", "disable"]),
     ("environment tokens", &["list", "revoke"]),
     ("environment link", &["add", "list", "projects", "remove"]),
-    (
-        "delegation",
-        &["start", "list", "get", "wait", "cancel", "answer"],
-    ),
 ];
 
 fn help(args: &[&str]) -> String {
@@ -199,8 +196,12 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["SPARK_PROJECT_PATH", "--file", "--text"][..],
         ),
         (
-            &["delegation", "start", "--help"][..],
-            &["SPARK_CONVERSATION_HANDLE", "SPARK_RUN_ID"][..],
+            &["mission", "create", "--help"][..],
+            &["--environment", "--project", "--start"][..],
+        ),
+        (
+            &["run", "start", "--help"][..],
+            &["--environment", "--project"][..],
         ),
         (
             &["conversation", "list", "--help"][..],
@@ -387,16 +388,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "\"content\"",
             ][..],
         ),
-        (
-            &["delegation", "answer", "--help"][..],
-            &[
-                "Examples:",
-                "--answers",
-                "--form",
-                "\"action\":\"accept\"",
-                "\"content\"",
-            ][..],
-        ),
     ] {
         let text = help(args);
         for needle in expected {
@@ -430,7 +421,6 @@ fn help_examples_build_valid_request_plans() {
         &["settings", "set", "--help"],
         &["run", "start", "--help"],
         &["run", "answer", "--help"],
-        &["delegation", "answer", "--help"],
         &["conversation", "create", "--help"],
         &["conversation", "settings", "--help"],
         &["conversation", "answer", "--help"],

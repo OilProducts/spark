@@ -64,7 +64,7 @@ const LINKS = '/workspace/api/environments/links'
 const LOCAL_BOOTSTRAP = ['/environment', LINKS]
 
 const VERSIONS = { protocol_version: EXPECTED_PROTOCOL_VERSION, ui_api_version: EXPECTED_UI_API_VERSION }
-/** This Spark's proxy refusing an answer at env-win's origin that names `answeredAs`, or none, as crates/spark-http/src/delegations.rs does. */
+/** This Spark's proxy refusing an answer at env-win's origin that names `answeredAs`, or none, as crates/spark-http/src/environments.rs does. */
 const proxyRefusal = (answeredAs: string | null) => json({
     detail: `http://env-win:8000 answered as environment ${answeredAs === null ? 'None' : `Some("${answeredAs}")`}, not the linked "env-win"; link it again if it moved.`,
     answered_as: answeredAs,
@@ -153,7 +153,7 @@ async function openSystemSettings() {
         useStore.getState().setViewMode('settings')
     })
     expect(await screen.findByTestId('settings-panel')).toBeVisible()
-    const connections = screen.getByText('Advanced connections and delegated work')
+    const connections = screen.getByText('Advanced connections')
     if (!connections.closest('details')?.open) fireEvent.click(connections)
 }
 
@@ -325,14 +325,14 @@ describe('Same-window multi-environment switching', () => {
         [WIN_PUBLIC]: () => json(publicDescriptor),
     })
     it.each([
-        ['a missing ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: undefined }))), 'Version mismatch with', /unversioned UI API · protocol v1/],
+        ['a missing ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: undefined }))), 'Version mismatch with', /unversioned UI API · protocol v2/],
         ['an invalid ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: '3' }))), 'Version mismatch with', /unversioned UI API/],
-        ['a mismatched ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: 4 }))), 'Version mismatch with', /Windows Workstation runs UI API v4/],
-        ['a mismatched ui_api_version while this machine gives no descriptor', { ...remoteAnswers(json(descriptor('env-win', { ui_api_version: 4 }))), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with', /Windows Workstation runs UI API v4 · protocol v1.*, while this page was loaded for UI API v3 · protocol v1/],
-        ['a missing protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: undefined }))), 'Version mismatch with', /UI API v3 · unversioned protocol/],
+        ['a mismatched ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: 5 }))), 'Version mismatch with', /Windows Workstation runs UI API v5/],
+        ['a mismatched ui_api_version while this machine gives no descriptor', { ...remoteAnswers(json(descriptor('env-win', { ui_api_version: 5 }))), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with', /Windows Workstation runs UI API v5 · protocol v2.*, while this page was loaded for UI API v4 · protocol v2/],
+        ['a missing protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: undefined }))), 'Version mismatch with', /UI API v4 · unversioned protocol/],
         ['an invalid protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: 'v1' }))), 'Version mismatch with', /unversioned protocol/],
-        ['a mismatched protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: 2 }))), 'Version mismatch with', /UI API v3 · protocol v2/],
-        ['an older peer without the authenticated descriptor', remoteAnswers(null, descriptor('env-win', { ui_api_version: undefined, protocol_version: 1 })), 'Version mismatch with', /Windows Workstation runs unversioned UI API/],
+        ['a mismatched protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: 3 }))), 'Version mismatch with', /UI API v4 · protocol v3/],
+        ['an older peer without the authenticated descriptor', remoteAnswers(null, descriptor('env-win', { ui_api_version: undefined, protocol_version: 2 })), 'Version mismatch with', /Windows Workstation runs unversioned UI API/],
         ['an older peer the proxy refuses for its missing identity', remoteAnswers(proxyRefusal(null), descriptor('env-win', { ui_api_version: 1 })), 'Version mismatch with', /UI API v1/],
         ['another environment the proxy refuses at the link\'s origin', { [WIN_AUTH]: () => proxyRefusal('env-other'), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'Couldn’t connect to', /different machine answered/],
         ['a peer whose only compatible descriptor is the public one', remoteAnswers(null), 'Couldn’t connect to', /same network/],
@@ -362,8 +362,8 @@ describe('Same-window multi-environment switching', () => {
     })
 
     it.each([
-        ['before this page loaded', 4, 4],
-        ['after this page loaded, against a remote still on this bundle\'s versions', 3, 3],
+        ['before this page loaded', 5, 5],
+        ['after this page loaded, against a remote still on this bundle\'s versions', 4, 4],
     ])('refuses a stale UI bundle when this machine was upgraded %s', async (_when, bootstrapUi, remoteUi) => {
         const user = userEvent.setup()
         const routes: Record<string, Route> = {
@@ -373,12 +373,12 @@ describe('Same-window multi-environment switching', () => {
         stubBackend(routes)
         render(<App />)
         await waitFor(() => expect(getActiveEnvironmentState().localDescriptor?.ui_api_version).toBe(bootstrapUi))
-        routes['/environment'] = () => json({ ...LOCAL_ENV, ui_api_version: 4 })
+        routes['/environment'] = () => json({ ...LOCAL_ENV, ui_api_version: 5 })
         await user.click(await screen.findByTestId('environment-tab-env-win'))
 
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
-        expect(gate).toHaveTextContent('This page was loaded for UI API v3 · protocol v1, but this Spark now runs UI API v4')
+        expect(gate).toHaveTextContent('This page was loaded for UI API v4 · protocol v2, but this Spark now runs UI API v5')
         expect(gate).toHaveTextContent(/Reload the page/)
         expect(getActiveEnvironmentId()).toBeNull()
     })
@@ -403,10 +403,10 @@ describe('Same-window multi-environment switching', () => {
         expect(screen.getByTestId('remote-environment-indicator')).toBeVisible()
     })
 
-    const upgradedLocal = () => json({ ...LOCAL_ENV, ui_api_version: 4 })
+    const upgradedLocal = () => json({ ...LOCAL_ENV, ui_api_version: 5 })
     it.each([
         // Restarted as an upgrade: down for one reconnect, which keeps the workspace, then open again.
-        ['comes back upgraded past this bundle', WIN_AUTH, () => json(descriptor('env-win', { ui_api_version: 4 })), true, 'Version mismatch with Windows Workstation'],
+        ['comes back upgraded past this bundle', WIN_AUTH, () => json(descriptor('env-win', { ui_api_version: 5 })), true, 'Version mismatch with Windows Workstation'],
         ['comes back re-paired as another environment', WIN_AUTH, () => json(descriptor('env-other')), true, 'different machine answered'],
         ['comes back after this Spark was upgraded under the page', '/environment', upgradedLocal, true, 'Reload the page'],
         // A revoked credential refuses the reconnect's handshake itself, which never opens.
@@ -473,10 +473,10 @@ describe('Same-window multi-environment switching', () => {
 
     it.each([
         ['refuse a revoked credential, though this machine gives no descriptor', { [WIN_AUTH]: () => json({ detail: 'Unauthorized' }, 401), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'denied access'],
-        ['speak a version this bundle doesn\'t', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 4 })) }, 'Version mismatch with Windows Workstation'],
+        ['speak a version this bundle doesn\'t', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 5 })) }, 'Version mismatch with Windows Workstation'],
         ['answer as another environment', { [WIN_AUTH]: () => json(descriptor('env-other')) }, 'different machine answered'],
         ['are refused by the proxy for another environment answering', { [WIN_AUTH]: () => proxyRefusal('env-other'), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'different machine answered'],
-        ['speak a version this bundle doesn\'t, though this machine gives no descriptor', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 4 })), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with Windows Workstation'],
+        ['speak a version this bundle doesn\'t, though this machine gives no descriptor', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 5 })), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with Windows Workstation'],
         ['answer with no identity, while the public descriptor names another environment', { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => json(descriptor('env-other')) }, 'different machine answered'],
         ['answer with no identity, while the proxy refuses the public descriptor for another environment', { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'different machine answered'],
     ])('stops reconnecting a remote whose live handshakes never open and whose checks %s, until Retry passes a check', async (_finding, failures: Record<string, Route>, message) => {
@@ -516,7 +516,7 @@ describe('Same-window multi-environment switching', () => {
 
     it.each([
         ['refuses a revoked credential', () => json({ detail: 'Unauthorized' }, 401), 'denied access'],
-        ['speaks a version this bundle doesn\'t', () => json(descriptor('env-win', { ui_api_version: 4 })), 'Version mismatch with Windows Workstation'],
+        ['speaks a version this bundle doesn\'t', () => json(descriptor('env-win', { ui_api_version: 5 })), 'Version mismatch with Windows Workstation'],
         ['is refused by the proxy for another environment answering', () => proxyRefusal('env-other'), 'different machine answered'],
     ])('checks a remote a gateway outage hid again as its handshakes keep failing, and stops reconnecting once it %s, until Retry passes', async (_finding, answer, message) => {
         const routes: Record<string, Route> = {}
@@ -561,7 +561,7 @@ describe('Same-window multi-environment switching', () => {
         act(() => winLive()!.onerror?.(new Event('error')))
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
-        expect(gate).toHaveTextContent('this Spark now runs UI API v4')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
         expect(gate).toHaveTextContent('Reload the page')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(remoteShell).not.toBeVisible()
@@ -613,7 +613,7 @@ describe('Same-window multi-environment switching', () => {
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
-        expect(gate).toHaveTextContent('this Spark now runs UI API v4')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
         expect(gate).toHaveTextContent('Reload the page')
         expect(remoteShell).not.toBeVisible()
         expect(reopened.closed).toBe(true)
@@ -632,7 +632,7 @@ describe('Same-window multi-environment switching', () => {
         const { remoteShell, checks } = await mountWindows(routes)
         const connects = () => MockEventSource.instances.filter((source) => source.url.startsWith(`${WIN}/workspace/api/live/events`)).length
         const gate = () => screen.getByTestId('remote-environment-gate')
-        const peerMismatch = () => json(descriptor('env-win', { ui_api_version: 4 }))
+        const peerMismatch = () => json(descriptor('env-win', { ui_api_version: 5 }))
         const unlink = async () => {
             links = []
             act(() => { window.dispatchEvent(new Event('focus')) })
@@ -891,7 +891,7 @@ describe('Same-window multi-environment switching', () => {
         const tried = connects()
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
-        expect(gate).toHaveTextContent('this Spark now runs UI API v4')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
         expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -927,7 +927,7 @@ describe('Same-window multi-environment switching', () => {
         const tried = connects()
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
-        expect(gate).toHaveTextContent('this Spark now runs UI API v4')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
         expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -969,7 +969,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(gate).toHaveTextContent('Reload the page'))
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
-        expect(gate).toHaveTextContent('this Spark now runs UI API v4')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
         expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -1141,7 +1141,7 @@ describe('Same-window multi-environment switching', () => {
         await user.click(within(card).getByRole('button', { name: 'Refresh' }))
         const gate = await screen.findByTestId('remote-environment-gate')
         await waitFor(() => expect(gate).toHaveTextContent('Reload the page'))
-        expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: 'env-win', status: 'incompatible', localDescriptor: { ui_api_version: 4 } })
+        expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: 'env-win', status: 'incompatible', localDescriptor: { ui_api_version: 5 } })
 
         await act(async () => peer.resolve())
         await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
@@ -1178,7 +1178,7 @@ describe('Same-window multi-environment switching', () => {
 
         await act(async () => stale.resolve())
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
-        expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', localDescriptor: { ui_api_version: 4 }, status: 'incompatible', activeCheck: { status: 'incompatible' } })
+        expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', localDescriptor: { ui_api_version: 5 }, status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('Reload the page')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -1214,7 +1214,7 @@ describe('Same-window multi-environment switching', () => {
         expect(winLive()).toBeUndefined()
 
         // Only Retry checks the current link: incompatible, then passing.
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 4 }))
+        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
         await user.click(within(gate).getByRole('button', { name: 'Retry' }))
         await waitFor(() => expect(gate).toHaveTextContent('Version mismatch with Windows Workstation'))
         expect(winLive()).toBeUndefined()
@@ -1269,7 +1269,7 @@ describe('Same-window multi-environment switching', () => {
 
     const gatewayDown = { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => json({ detail: 'Bad gateway' }, 502) }
     it.each([
-        ['finds a version this bundle doesn\'t speak', 'a gateway\'s answer for no Spark', () => json(descriptor('env-win', { ui_api_version: 4 })), 'Version mismatch with Windows Workstation', gatewayDown],
+        ['finds a version this bundle doesn\'t speak', 'a gateway\'s answer for no Spark', () => json(descriptor('env-win', { ui_api_version: 5 })), 'Version mismatch with Windows Workstation', gatewayDown],
         ['finds its credential refused', 'a gateway\'s answer for no Spark', () => json({ detail: 'Unauthorized' }, 401), 'denied access', gatewayDown],
         ['finds its credential refused', 'no answer', () => json({ detail: 'Unauthorized' }, 401), 'denied access', { [WIN_AUTH]: () => json({ detail: 'connection refused' }, 503) }],
     ])('keeps a remote\'s live connection closed after a check %s, through a Retry that gets %s and a Run\'s journal, answered late, that moves it, until Retry passes', async (_finding, _inconclusive, failure, message, inconclusive: Record<string, Route>) => {
@@ -1415,7 +1415,7 @@ describe('Same-window multi-environment switching', () => {
 
     it.each([
         ['refused credential', () => json({ detail: 'Unauthorized' }, 401), 'denied access', 'refused'],
-        ['version mismatch', () => json(descriptor('env-win', { ui_api_version: 4 })), 'Version mismatch with Windows Workstation', 'incompatible'],
+        ['version mismatch', () => json(descriptor('env-win', { ui_api_version: 5 })), 'Version mismatch with Windows Workstation', 'incompatible'],
     ])('shows a mounted remote\'s %s and stops reconnecting at once, while this machine\'s descriptor is still asked for, and keeps them when that answers 503', async (_finding, answer, message, status) => {
         const routes: Record<string, Route> = {}
         const { user, remoteShell, checks } = await mountWindows(routes)
@@ -1503,7 +1503,7 @@ describe('Same-window multi-environment switching', () => {
     it('opens no live connection to a remote whose reconnect found it incompatible as you return to this machine', async () => {
         const routes: Record<string, Route> = {}
         const { user } = await mountWindows(routes)
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 4 }))
+        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
         act(() => winLive()!.onerror?.(new Event('error')))
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
@@ -1526,7 +1526,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
 
         // Back, upgraded past this bundle, while the outage's check has no answer yet.
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 4 }))
+        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
         act(() => winLive()!.onopen?.(new Event('open')))
         expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('Version mismatch with Windows Workstation')
         expect(checks()).toBe(before + 2)
@@ -1546,7 +1546,7 @@ describe('Same-window multi-environment switching', () => {
         act(() => requestRunsTransportReconnect())
         await waitFor(() => expect(winLive()).toBeDefined())
 
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 4 }))
+        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
         act(() => winLive()!.onopen?.(new Event('open')))
         expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('Version mismatch with Windows Workstation')
     })
@@ -1794,7 +1794,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(backend.sentTo('env-win')).toContain(metadataUrl))
 
         // Back upgraded past this bundle while the launch waits on its Git state, which then can't be read.
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 4 }))
+        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
         act(() => winLive()!.onerror?.(new Event('error')))
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')

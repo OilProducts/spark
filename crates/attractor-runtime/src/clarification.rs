@@ -64,7 +64,7 @@ pub struct ActiveClarification {
 
 impl ActiveClarification {
     /// Registers a standalone in-process active clarification lease without a
-    /// live harness target (used by API and delegation tests).
+    /// live harness target (used by API tests).
     pub fn new(paths: &RunRootPaths) -> Result<Self, String> {
         let id = format!("{:032x}", rand::random::<u128>());
         Ok(Self::insert(id, paths.clone(), None, None))

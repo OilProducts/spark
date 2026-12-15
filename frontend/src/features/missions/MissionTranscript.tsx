@@ -1,3 +1,4 @@
+import { RemoteWorkLink, RemoteWorkRow } from '@/components/app/transcript/RemoteWorkLink'
 import { useState, type ReactNode } from 'react'
 import { Check, CircleHelp, Flag, Pencil, Play, X, Zap } from 'lucide-react'
 import { useStore } from '@/store'
@@ -34,7 +35,8 @@ export function openRun(runId: string) {
 export const formatTime = (value: string) => formatRunDate(value, Date.now())
 
 /** A run's title linking to it on the Runs page, in the environment it is in. */
-export function RunLink({ runId, className, children }: { runId: string; className?: string; children: ReactNode }) {
+export function RunLink({ runId, environmentId, environmentLabel, className, children }: { runId: string; environmentId?: string; environmentLabel?: string; className?: string; children: string }) {
+    if (environmentId) return <RemoteWorkLink className={className} work={{ kind: 'run', target_id: runId, environment_id: environmentId, environment_label: environmentLabel, summary: children }} />
     return <a href={placeHash({ envId: getActiveEnvironmentId(), view: 'runs', runId })} className={cn('text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', className)} onClick={e => {
         if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
         e.preventDefault(); openRun(runId)
@@ -99,6 +101,7 @@ export function MissionTranscript({
         switch (entry.kind) {
             case 'message': return entry.role === 'user' ? userTurn(entry) : undefined
             case 'final_separator':
+                if (entry.remoteWork) return <RemoteWorkRow work={entry.remoteWork} at={when(entry.timestamp)} status={entry.remoteWork.kind === 'mission' ? 'Draft created' : 'Launched'} />
                 // The outcome closes the thread instead; a notice the runtime appended on its own, such as a turn that could not start, stays visible.
                 if (/^Worked(?: for .+)?$/.test(entry.label)) return undefined
                 if (entry.label.startsWith('Closed as ')) return null
@@ -159,6 +162,7 @@ export function MissionTranscript({
             const key = `${entry.id}:${index}`
             const at = when(entry.timestamp)
             switch (event.kind) {
+                case 'remote_work': return <RemoteWorkRow key={key} {...event} at={at} />
                 case 'start': return <li key={key}><EventLine data-testid="mission-event" icon={<Flag />} at={at}><b>Mission started</b></EventLine></li>
                 case 'result': {
                     const kind = runStatusKind(event.status, false)

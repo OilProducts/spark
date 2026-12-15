@@ -311,7 +311,7 @@ async fn run_launch_route_executes_codergen_through_injected_backend_factory() {
     assert_eq!(request.reasoning_effort.as_deref(), Some("high"));
 }
 
-/// Only an admitted delegation fixes a run's ID; the public launch route
+/// The server assigns the run ID. The public launch route
 /// refuses one, even null.
 #[tokio::test]
 async fn public_run_launch_rejects_a_caller_chosen_run_id() {

@@ -280,7 +280,7 @@ pub fn start_app_server(settings: SparkSettings, bind_host: &str) -> Result<Desk
 }
 
 /// Starts the embedded desktop server. With the home lock held and before
-/// startup recovery or admitted delegations can launch any agent process,
+/// startup recovery can launch any agent process,
 /// it hands `before_build` how local agents reach the server.
 pub fn start_desktop_server_with_before_build(
     mut settings: SparkSettings,

@@ -548,7 +548,7 @@ pub fn collect_lan_origins(
         origins.push(format!("https://{label}.local:{port}"));
     }
     for &ip in lan_ipv4s {
-        if origins.len() >= spark_workspace::delegations::MAX_INVITE_ORIGINS {
+        if origins.len() >= spark_workspace::environments::MAX_INVITE_ORIGINS {
             break;
         }
         if is_candidate_lan_ipv4(ip) {
@@ -892,7 +892,7 @@ en0: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
         );
         assert_eq!(
             capped.len(),
-            spark_workspace::delegations::MAX_INVITE_ORIGINS
+            spark_workspace::environments::MAX_INVITE_ORIGINS
         );
         assert_eq!(capped[0], "https://my-workstation.local:45678");
         assert_eq!(capped[7], "https://10.0.0.7:45678");

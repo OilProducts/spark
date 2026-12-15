@@ -14,7 +14,6 @@ import { Switch } from "@/components/ui/switch"
 import { useDialogController } from "@/components/app/dialog-controller"
 import { Button } from "@/components/ui/button"
 import { ConnectionSettingsEditor } from "./ConnectionSettingsEditor"
-import { DelegationsCard } from "./DelegationsCard"
 import { EnvironmentLinksCard } from "./EnvironmentLinksCard"
 import { RuntimeSettingsEditor } from "./RuntimeSettingsEditor"
 import { useSettingsNavigationProtection } from "./hooks/useSettingsNavigationProtection"
@@ -237,10 +236,9 @@ export function SettingsPanel() {
                     </>
                 ) : null}
                 <details className="rounded-xl bg-muted/60 px-3 py-1">
-                    <DisclosureSummary>Advanced connections and delegated work</DisclosureSummary>
+                    <DisclosureSummary>Advanced connections</DisclosureSummary>
                     <div className="mb-2 mt-1 space-y-3">
                         <ConnectionSettingsEditor />
-                        <DelegationsCard active={category === 'system'} />
                     </div>
                 </details>
                 <RuntimeSettingsEditor />

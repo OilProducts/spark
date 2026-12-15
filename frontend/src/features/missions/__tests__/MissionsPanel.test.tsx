@@ -140,6 +140,25 @@ it('shows a draft with its objective in the rail, Start and Edit, and the reply 
     expect(within(screen.getByRole('region', { name: 'Running' })).getByRole('button', { name: 'Deliver search' })).toBeInTheDocument()
 })
 
+it('keeps the launch and the completed remote run visible after unlinking, without opening a local namesake', async () => {
+    task = mission({ status: 'needs_you', conversation_id: 'task-1', started_at: 't', runs: [
+        { run_id: 'same', flow_name: 'work/local', summary: 'Local build', launched_at: 't', status: 'completed' },
+        { run_id: 'same', flow_name: 'work/check', summary: 'Remote check', launched_at: 't', status: 'completed', environment_id: 'env-b' },
+    ] })
+    snapshot = conversation([
+        turn('u1', 'user', 'Begin work on this mission.'),
+        { ...turn('s1', 'system', 'Accepted', 'remote_launch'), remote_work: {
+            kind: 'run', target_id: 'same', project_path: '/there', environment_id: 'env-b', summary: 'Remote check',
+        } },
+    ])
+    render(<MissionsPanel active />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Deliver search' }))
+    await waitFor(() => expect(detail().getAllByRole('button', { name: /Remote check · env-b .*unavailable/ })).toHaveLength(2))
+    const runs = within(detail().getByRole('region', { name: 'Runs' }))
+    expect(runs.getByRole('link', { name: 'Local build' })).toBeInTheDocument()
+    expect(runs.getByRole('button', { name: /Remote check/ })).toBeDisabled()
+})
+
 it('reads the thread as quiet event lines, ends with the pending question, and replies post messages', async () => {
     const question = { flow_name: 'work/review.yaml', options: [{ key: 'S', label: 'Ship it', value: 'ship' }, { key: 'H', label: 'Hold', value: 'hold' }], prompt: 'Ship the build?', question_id: 'q-1', root_run_id: 'run-build', run_id: 'run-build' }
     task = mission({ status: 'needs_you', conversation_id: 'task-1', started_at: 't', fields: { ...fields, description: 'Ship search' }, question,

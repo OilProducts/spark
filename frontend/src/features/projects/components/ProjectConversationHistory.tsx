@@ -1,3 +1,4 @@
+import { RemoteWorkRow } from '@/components/app/transcript/RemoteWorkLink'
 import { conversationThinkingKey, LiveThinkingIndicator } from '@/components/app/transcript/liveThinking'
 import { memo, useMemo, type ReactNode } from 'react'
 import type {
@@ -60,6 +61,7 @@ function InboxEventRows({
     return <>{parseTurn(entry.content, false, entry.inboxEvents).map((event, index) => {
         const key = `${entry.id}:${index}`
         switch (event.kind) {
+        case 'remote_work': return <RemoteWorkRow key={key} {...event} at={at} />
         case 'result': {
             const kind = runStatusKind(event.status, false)
             const Icon = kind === 'completed' ? Check : kind === 'waiting' ? CircleHelp : X
@@ -341,6 +343,8 @@ export function ProjectConversationHistory({
     // Their times read as the messages' do: "3:52 PM" today, a date before.
     const renderEntry = (entry: ConversationTimelineEntry): ReactNode | undefined => {
         switch (entry.kind) {
+        case 'final_separator':
+            return entry.remoteWork ? <RemoteWorkRow work={entry.remoteWork} at={formatCardTime(entry.timestamp)} status={entry.remoteWork.kind === 'mission' ? 'Draft created' : 'Launched'} /> : undefined
         case 'message':
             return entry.role === 'user' && isInboxBatch(entry.content, entry.inboxEvents)
                 ? <InboxEventRows entry={entry} onOpenFlowRun={onOpenFlowRun} onOpenPeerConversation={onOpenPeerConversation} />

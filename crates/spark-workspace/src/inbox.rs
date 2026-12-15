@@ -28,6 +28,8 @@ pub const OWNER_CONTEXT_KEY: &str = "context.spark_owner";
 #[serde(default)]
 pub struct Inbox {
     pub runs: Vec<RosterEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remote_missions: Vec<spark_storage::environment::RemoteMission>,
     /// Sequence of the newest inbox event delivered to the conversation.
     pub cursor: u64,
     /// Sequence of the newest inbox event.
@@ -36,6 +38,11 @@ pub struct Inbox {
 impl Inbox {
     pub fn in_flight(&self) -> usize {
         self.runs.iter().filter(|run| run.in_flight()).count()
+            + self
+                .remote_missions
+                .iter()
+                .filter(|child| !child.finished)
+                .count()
     }
     /// The inbox of `conversation_id`; empty while the conversation has none.
     pub(crate) fn read(
@@ -46,6 +53,7 @@ impl Inbox {
         let (event_seq, cursor) = repository.inbox_sequence(conversation_id)?;
         Ok(Self {
             runs: repository.inbox_runs(conversation_id)?,
+            remote_missions: repository.remote_missions(conversation_id)?,
             cursor: cursor as u64,
             event_seq: event_seq as u64,
         })
@@ -355,7 +363,7 @@ pub fn send_message_from(
         (to.to_owned(), None)
     };
     if let Some(env) = env {
-        if let Some(link) = crate::delegations::resolve_environment(settings, store, env)? {
+        if let Some(link) = crate::environments::resolve_environment(settings, store, env)? {
             return post_remote(
                 settings,
                 store,

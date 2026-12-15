@@ -1,7 +1,6 @@
 //! The clap command tree, and parsing arguments against it.
 
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
@@ -16,7 +15,7 @@ pub(crate) const CONNECTION_PROVIDERS: &[&str] = &["claude", "codex"];
 fn cli() -> Command {
     Command::new("spark")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Drive Spark from a shell: flows, runs, conversations, the inbox, models, provider usage and connections, projects, missions, roles, triggers, settings and delegation.")
+        .about("Drive Spark from a shell: flows, runs, conversations, the inbox, models, provider usage and connections, projects, missions, roles, triggers, settings and linked environments.")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
@@ -49,7 +48,6 @@ fn cli() -> Command {
             trigger_command(),
             settings_command(),
             environment_command(),
-            delegation_command(),
         ])
 }
 
@@ -119,7 +117,7 @@ fn run_command() -> Command {
         leaf(
             "start",
             "Start a flow run from a conversation, or in a project.",
-        )
+        ).arg(environment_arg())
         .args([
             value(
                 "conversation",
@@ -127,7 +125,7 @@ fn run_command() -> Command {
                 "Start from this conversation, in its project and under its mission or role budget; defaults to SPARK_CONVERSATION_HANDLE when neither --detached nor --project is given",
             ),
             project(
-                "Start a detached run in this project, with no conversation; defaults to SPARK_PROJECT_PATH when --detached is set or SPARK_CONVERSATION_HANDLE is unset",
+                "Local detached project, or required destination project with --environment (keeps the current conversation unless detached)",
             ),
             switch(
                 "detached",
@@ -151,12 +149,12 @@ fn run_command() -> Command {
              spark run start --flow software-development/focused-change --summary \"Fix login\" --input context.request.objective=\"Fix login timeout\"\n  \
              spark run start --flow software-development/focused-change --summary \"Fix login\" --context '{\"context.request.objective\":\"Fix login timeout\"}' --node-overrides '{\"implement\":{\"llm_provider\":\"codex\",\"llm_model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'",
         ),
-        leaf("list", "List runs.").args([
+        leaf("list", "List runs.").arg(environment_arg()).args([
             project("Only this project's runs; defaults to SPARK_PROJECT_PATH unless --all-projects is set"),
             all_projects("List runs across all projects, ignoring SPARK_PROJECT_PATH"),
         ]),
-        leaf("get", "Print a run's status and details.").arg(env_run_id()),
-        leaf("cancel", "Cancel a run.").arg(run_id()),
+        leaf("get", "Print a run's status and details.").arg(environment_arg()).arg(env_run_id()),
+        leaf("cancel", "Cancel a run.").arg(environment_arg()).arg(run_id()),
         leaf("retry", "Retry a failed run from where it failed.").args([
             run_id(),
             value(
@@ -190,7 +188,7 @@ fn run_command() -> Command {
         leaf(
             "events",
             "Print a run's events as JSON lines, for 30 seconds or until the run ends.",
-        )
+        ).arg(environment_arg())
         .args([
             run_id(),
             Arg::new("after")
@@ -201,7 +199,7 @@ fn run_command() -> Command {
             switch("text", "Print one readable line per event"),
             switch("until-done", "Keep printing until the run has ended"),
         ]),
-        leaf("journal", "Read a run's journal entries.").args([
+        leaf("journal", "Read a run's journal entries.").arg(environment_arg()).args([
             env_run_id(),
             Arg::new("limit")
                 .long("limit")
@@ -214,11 +212,11 @@ fn run_command() -> Command {
                 .value_parser(clap::value_parser!(u64))
                 .help("Only entries with sequence numbers before this one"),
         ]),
-        leaf("context", "Print a run's current context.").arg(env_run_id()),
+        leaf("context", "Print a run's current context.").arg(environment_arg()).arg(env_run_id()),
         leaf(
             "artifacts",
             "List a run's artifacts, or read one artifact file.",
-        )
+        ).arg(environment_arg())
         .args([
             env_run_id(),
             Arg::new("path")
@@ -226,8 +224,8 @@ fn run_command() -> Command {
                 .help("Artifact path to read, from spark run artifacts <RUN_ID>")
                 .value_parser(non_blank),
         ]),
-        leaf("questions", "List a run's open questions.").arg(run_id()),
-        leaf("answer", "Answer a run's open question.")
+        leaf("questions", "List a run's open questions.").arg(environment_arg()).arg(run_id()),
+        leaf("answer", "Answer a run's open question.").arg(environment_arg())
             .args([
                 run_id(),
                 value(
@@ -265,7 +263,7 @@ fn run_command() -> Command {
                 "Steer this child run when the parent has several active runs",
             ),
         ]),
-        leaf("transcript", "Read one node execution's agent transcript.").args([
+        leaf("transcript", "Read one node execution's agent transcript.").arg(environment_arg()).args([
             env_run_id(),
             value("node", "NODE", "Node id").required(true),
             Arg::new("stage")
@@ -282,11 +280,11 @@ fn run_command() -> Command {
                 .help("attempt, from the executions in spark run get"),
             switch("text", "Print a readable transcript instead of JSON"),
         ]),
-        leaf("result", "Print a run's result.").args([
+        leaf("result", "Print a run's result.").arg(environment_arg()).args([
             env_run_id(),
             switch("text", "Print the result as text instead of JSON"),
         ]),
-        leaf("checkpoint", "Print a run's checkpoint.").arg(env_run_id()),
+        leaf("checkpoint", "Print a run's checkpoint.").arg(environment_arg()).arg(env_run_id()),
     ])
 }
 
@@ -415,7 +413,7 @@ fn conversation_command() -> Command {
              spark conversation settings amber-owl --provider codex --model gpt-5.4 --effort high\n  \
              spark conversation settings amber-owl --json '{\"model_settings\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\"}}'",
         ),
-        leaf("answer", "Answer a conversation's request for user input.")
+        leaf("answer", "Answer a conversation's request for user input.").arg(environment_arg())
             .args([
                 handle(),
                 value(
@@ -566,11 +564,11 @@ fn mission_command() -> Command {
             ),
             all_projects("List missions across all projects, ignoring SPARK_PROJECT_PATH"),
         ]),
-        leaf("get", "Print a mission.").args([mission_id(), project()]),
-        leaf("create", "Create a mission.")
+        leaf("get", "Print a mission.").args([mission_id(), project(), environment_arg()]),
+        leaf("create", "Create a mission.").arg(environment_arg())
             .args([
                 self::project(
-                    "The mission's project; defaults to SPARK_PROJECT_PATH when SPARK_CONVERSATION_HANDLE is unset",
+                    "The mission's project. Required with --environment, which keeps the current conversation as the source",
                 ),
                 value(
                     "conversation",
@@ -594,7 +592,6 @@ fn mission_command() -> Command {
                     .conflicts_with("json"),
                 switch("start", "Start the mission immediately after creating it"),
             ])
-            .group(ArgGroup::new("origin").args(["project", "conversation"]))
             .group(
                 ArgGroup::new("mission-body")
                     .args(["json", "title"])
@@ -620,13 +617,14 @@ fn mission_command() -> Command {
                 "Examples:\n  \
                  spark mission update <MISSION_ID> --json '{\"revision\":1,\"fields\":{\"title\":\"Ship v2.1\",\"description\":\"Updated scope\"},\"note\":\"Clarified scope\"}'",
             ),
-        leaf("start", "Start a mission.").args([mission_id(), project()]),
+        leaf("start", "Start a mission.").args([mission_id(), project(), environment_arg()]),
+        leaf("cancel", "Cancel a mission and its running workflows.").args([mission_id(), project(), environment_arg()]),
         leaf("wait", "Mark a mission as waiting.").args([
             mission_id(),
             project(),
             text_value("reason", "TEXT", "What the mission waits for").required(true),
         ]),
-        leaf("close", "Close a mission.").args([
+        leaf("close", "Close a mission.").arg(environment_arg()).args([
             mission_id(),
             project(),
             Arg::new("status")
@@ -881,125 +879,6 @@ fn environment_command() -> Command {
     ])
 }
 
-fn delegation_command() -> Command {
-    let delegation_id = || {
-        primary(
-            "DELEGATION_ID",
-            "Delegation id, printed by spark delegation start",
-        )
-    };
-    domain("delegation", "Hand a whole task to a linked environment.").subcommands([
-        leaf(
-            "start",
-            "Start a flow run or a conversation in a linked environment's project.",
-        )
-        .args([
-            value(
-                "environment",
-                "ID",
-                "Linked environment, from spark environment link list",
-            )
-            .required(true),
-            value("target-project", "PATH", "Project path in that environment").required(true),
-            Arg::new("kind")
-                .long("kind")
-                .value_name("KIND")
-                .value_parser(["flow", "conversation"])
-                .required(true)
-                .help("Run a flow, or start a conversation with a message"),
-            value(
-                "request-key",
-                "KEY",
-                "Your key for this task; resending it never starts a second task",
-            )
-            .required(true),
-            value(
-                "run",
-                "RUN_ID",
-                "Your run the task belongs to; defaults to SPARK_RUN_ID when neither --conversation nor SPARK_CONVERSATION_HANDLE is set",
-            )
-            .conflicts_with("conversation"),
-            value(
-                "conversation",
-                "HANDLE",
-                "Your conversation the task belongs to; defaults to SPARK_CONVERSATION_HANDLE when --run is omitted",
-            ),
-            value("flow", "NAME", "Flow to run, for --kind flow")
-                .required_if_eq("kind", "flow")
-                .conflicts_with("message"),
-            text_value(
-                "summary",
-                "TEXT",
-                "One line on what the run is for, for --kind flow",
-            )
-            .required_if_eq("kind", "flow")
-            .conflicts_with("message"),
-            goal_arg().conflicts_with("message"),
-            input_arg().conflicts_with("message"),
-            context_arg().conflicts_with("message"),
-            text_value("message", "TEXT", "First message, for --kind conversation")
-                .required_if_eq("kind", "conversation"),
-        ]),
-        leaf("list", "List outgoing delegations.").args([
-            value(
-                "environment",
-                "ID",
-                "Only delegations to this linked environment",
-            ),
-            Arg::new("phase")
-                .long("phase")
-                .value_name("PHASE")
-                .value_parser(["created", "accepted", "sealed"])
-                .help("Only delegations in this phase"),
-            switch("open", "Only unsealed delegations"),
-            switch("paused", "Only paused delegations"),
-        ]),
-        leaf(
-            "get",
-            "Print a delegation's status, open questions and result.",
-        )
-        .arg(delegation_id()),
-        leaf("wait", "Wait until a delegation seals, then print it.").args([
-            delegation_id(),
-            Arg::new("timeout")
-                .long("timeout")
-                .value_name("SECONDS")
-                .value_parser(seconds)
-                .help("Stop waiting after this many seconds"),
-        ]),
-        leaf("cancel", "Cancel a delegation.").arg(delegation_id()),
-        leaf("answer", "Answer a delegation's open question.")
-            .args([
-                delegation_id(),
-                value(
-                    "question",
-                    "QUESTION_ID",
-                    "Question id, from spark delegation get; optional with --answers or --form",
-                )
-                .required_unless_present_any(["answers", "form"]),
-                value("option", "VALUE", "Value of the option to choose").requires("question"),
-                text_value("text", "TEXT", "Free-text answer").requires("question"),
-                value(
-                    "answers",
-                    "JSON",
-                    "Answers keyed by question id: inline JSON, a file path, or - for stdin",
-                ),
-                form_arg(),
-            ])
-            .group(
-                ArgGroup::new("answer")
-                    .args(["option", "text", "answers", "form"])
-                    .required(true),
-            )
-            .after_help(
-                "Examples:\n  \
-                 spark delegation answer <DELEGATION_ID> --question <QUESTION_ID> --option approve\n  \
-                 spark delegation answer <DELEGATION_ID> --answers '{\"q1\":\"Approve\",\"q2\":\"Use default\"}'\n  \
-                 spark delegation answer <DELEGATION_ID> --form '{\"action\":\"accept\",\"content\":{\"branch\":\"main\"}}'",
-            ),
-    ])
-}
-
 fn domain(name: &'static str, about: &'static str) -> Command {
     Command::new(name)
         .about(about)
@@ -1087,15 +966,6 @@ fn non_blank(value: &str) -> Result<String, String> {
         return Err("must not be empty".to_string());
     }
     Ok(value.to_string())
-}
-
-fn seconds(value: &str) -> Result<Duration, String> {
-    value
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .ok_or_else(|| "expected a number of seconds".to_string())
 }
 
 /// The matched command path (`["run", "start"]`) and the leaf's matches.

@@ -139,7 +139,7 @@ async fn launch_workspace_run(
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
     let object = run_object(&headers, &body, &principal)?;
-    // Only an admitted delegation fixes a run's ID; even a null one is refused.
+    // The server assigns run IDs. Reject even a null caller-supplied ID.
     if object.contains_key("run_id") {
         return Err(WorkspaceError::Validation("run_id is not accepted here.".into()).into());
     }

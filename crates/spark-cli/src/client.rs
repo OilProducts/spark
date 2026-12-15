@@ -10,7 +10,6 @@ use spark_common::paths::Environment;
 use crate::conversations::{
     conversation_action, conversation_list_text, conversation_read_text, transcript_text,
 };
-use crate::delegations::{answer_open_delegation_question, wait_for_delegation};
 use crate::flows::{flow_files_text, flow_inputs_output, flow_list_text, flow_validation_output};
 use crate::inbox::{inbox, inbox_text};
 use crate::input::env_value;
@@ -108,6 +107,16 @@ pub(crate) fn execute(
         manual: env_value(env, "SPARK_API_TOKEN"),
         automatic,
     };
+    let resolved;
+    let plan = if plan.environment.is_some() {
+        resolved = match resolve_environment(plan, token) {
+            Ok(plan) => plan,
+            Err(error) => return failure_output(plan, error, token),
+        };
+        &resolved
+    } else {
+        plan
+    };
     let payload = match &plan.view {
         View::RawText => return request_raw_text(plan, token),
         View::Events {
@@ -116,11 +125,9 @@ pub(crate) fn execute(
             text,
             until_done,
         } => return stream_events(plan, run_id, *after, *text, *until_done, token, out),
-        View::DelegationWait { timeout } => return wait_for_delegation(plan, *timeout, token),
         View::AnswerOnce { check_command } => {
             return submit_answer_once(plan, token, check_command)
         }
-        View::AnswerOpenQuestion => return answer_open_delegation_question(plan, token),
         View::AnswerOpenRunQuestion { run_id } => {
             return answer_open_run_question(plan, run_id, token)
         }
@@ -131,7 +138,6 @@ pub(crate) fn execute(
             endpoint,
             text,
         } => return provider_statuses(plan, providers, endpoint, *text, token),
-        _ if plan.environment.is_some() => environment_read(plan, token),
         _ => request_json(plan, token),
     };
     let payload = match payload {
@@ -200,13 +206,24 @@ pub(crate) fn execute(
     }
 }
 
-fn environment_read(plan: &ApiRequestPlan, token: &Tokens) -> Result<Value, Failure> {
+fn resolve_environment(plan: &ApiRequestPlan, token: &Tokens) -> Result<ApiRequestPlan, Failure> {
     let selector = plan.environment.as_deref().unwrap().trim();
     let mut read = plan.clone();
+    read.environment = None;
+    read.method = HttpMethod::Get;
+    read.body = None;
     read.path = "/workspace/api/environments/links".into();
     let links = request_json(&read, token)?;
     if links["environment_id"] == selector {
-        return request_json(plan, token);
+        if plan.method != HttpMethod::Get {
+            return Err(Failure::Transport(
+                "For local work omit --environment.".into(),
+            ));
+        }
+        return Ok(ApiRequestPlan {
+            environment: None,
+            ..plan.clone()
+        });
     }
     let links = links["links"]
         .as_array()
@@ -221,12 +238,13 @@ fn environment_read(plan: &ApiRequestPlan, token: &Tokens) -> Result<Value, Fail
         }),
     )
     .map_err(Failure::Transport)?;
-    read.path = format!(
-        "/workspace/api/environments/links/{}/proxy{}",
-        crate::plan::encode(id),
-        plan.path
-    );
-    let mut result = request_json(&read, token)?;
+    Ok(ApiRequestPlan {
+        environment: Some(id.to_owned()),
+        ..plan.clone()
+    })
+}
+
+fn qualify_handles(mut result: Value, id: &str) -> Value {
     let qualify = |record: &mut Value, key: &str| {
         if let Some(handle) = record[key]
             .as_str()
@@ -265,7 +283,7 @@ fn environment_read(plan: &ApiRequestPlan, token: &Tokens) -> Result<Value, Fail
             }
         }
     }
-    Ok(result)
+    result
 }
 
 /// The text with control characters other than newline and tab escaped
@@ -301,7 +319,26 @@ pub(crate) fn send(
     timeout: Option<Duration>,
     follow_redirects: bool,
 ) -> Result<reqwest::blocking::Response, Failure> {
-    let url = format!("{}{}", plan.base_url.trim_end_matches('/'), plan.path);
+    let mut url = plan.base_url.trim_end_matches('/').to_owned();
+    if let Some(id) = &plan.environment {
+        let _ = write!(
+            url,
+            "/workspace/api/environments/links/{}",
+            crate::plan::encode(id)
+        );
+        if plan.method == HttpMethod::Get {
+            url.push_str("/proxy");
+            url.push_str(&plan.path);
+        } else {
+            url.push_str(
+                plan.path
+                    .strip_prefix("/workspace/api")
+                    .unwrap_or(&plan.path),
+            );
+        }
+    } else {
+        url.push_str(&plan.path);
+    }
     let automatic = token.automatic.as_ref().filter(|(_, origin)| {
         reqwest::Url::parse(&url).is_ok_and(|url| url.origin() == origin.origin())
     });
@@ -373,7 +410,25 @@ fn read_payload(response: reqwest::blocking::Response) -> Result<Value, Failure>
 }
 
 pub(crate) fn request_json(plan: &ApiRequestPlan, token: &Tokens) -> Result<Value, Failure> {
-    read_payload(send(plan, token, Some(REQUEST_TIMEOUT), true)?)
+    let payload = send(
+        plan,
+        token,
+        Some(REQUEST_TIMEOUT),
+        plan.environment.is_none(),
+    )
+    .and_then(read_payload)
+    .map_err(|error| match (&plan.environment, error) {
+        (Some(env), Failure::Transport(detail)) if plan.method == HttpMethod::Post => {
+            Failure::Transport(format!(
+                "Could not confirm acceptance on {env} ({detail}). Check the remote before resubmitting."
+            ))
+        }
+        (_, error) => error,
+    })?;
+    Ok(match &plan.environment {
+        Some(id) if plan.path.starts_with("/workspace/api/") => qualify_handles(payload, id),
+        _ => payload,
+    })
 }
 
 fn request_raw_text(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
@@ -484,6 +539,12 @@ pub(crate) fn submit_answer_once(
     check_command: &str,
 ) -> CommandOutput {
     let unknown = |error: String| {
+        let mut check_command = check_command.to_string();
+        if let Some(env) = &plan.environment {
+            if plan.path.starts_with("/attractor/") {
+                let _ = write!(check_command, " --environment {env}");
+            }
+        }
         failure(
             format!(
                 "The answer's outcome is unknown ({error}); it was not resent. Run {check_command} to see whether the question closed."

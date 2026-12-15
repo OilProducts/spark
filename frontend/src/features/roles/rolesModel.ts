@@ -15,6 +15,7 @@ export type LiveRole = {
     conversation_handle?: string | null
     budget: { concurrent_runs: number }
     runs: { run_id: string; status: string }[]
+    remote_missions?: { finished: boolean }[]
     recent_events: InboxEvent[]
 }
 export type DefinitionItem = {
@@ -105,5 +106,6 @@ export function definitionBadges(item: Pick<DefinitionItem, 'layer'>): string[] 
 /** "2/4 concurrent": current usage against the role's limit. */
 export function budgetLine(role: LiveRole): string {
     const running = role.runs.filter((run) => !runHasEnded(run.status)).length
-    return `${running}/${role.budget.concurrent_runs} concurrent`
+    const missions = role.remote_missions?.filter(child => !child.finished).length ?? 0
+    return `${running + missions}/${role.budget.concurrent_runs} concurrent`
 }

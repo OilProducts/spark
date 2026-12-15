@@ -42,7 +42,7 @@ impl TriggerActivationSink for AcceptAllTriggerActivationSink {
 /// endpoint cannot hold up the trigger loop.
 const POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Maximum poll response body size (4 MiB, matching `delegations::MAX_RESPONSE_BYTES`).
+/// Maximum poll response body size (4 MiB, matching `environments::MAX_RESPONSE_BYTES`).
 pub const MAX_POLL_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 fn shared_poll_client() -> reqwest::Client {
