@@ -543,6 +543,9 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
 
     let assistant = role("assistant.md");
     for expected in [
+        "a consequential trade-off requires their judgment",
+        "When the user challenges a conclusion",
+        "Usage alone",
         "Work directly",
         "substantial work",
         "Use a flow",

@@ -217,6 +217,8 @@ fn missions_roles_and_ordinary_chats_each_get_their_own_frame() {
     // none gives a named role special authority or memory.
     for frame in [&role, &chat, &mission_frame] {
         for expected in [
+            "provider's native sub-agent tools",
+            "Respect restrictions on the underlying action",
             "CLI domains:",
             "spark flow list --text",
             "spark run retry",
