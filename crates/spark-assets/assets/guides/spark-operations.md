@@ -346,6 +346,7 @@ P/definitions/{flows,roles,model-profiles,playbooks,triggers}/   authored; share
 H/definitions/{flows,roles,model-profiles,playbooks}/            user definitions; shared across projects, never rewritten on start
 H/config/spark.toml                              installation settings
 H/state.sqlite3                                  private records (SQLite files beside it)
+H/state-backups/                                 private snapshots from database upgrades
 H/projects/<project-id>/
   conversations/<conversation-id>/               attachments, full tool outputs, traces
   memory/<role>/                                 standing-role memory
@@ -363,7 +364,9 @@ H/bundled/                                       rewritten on every start
 
 Removing a project (the Projects page, or `DELETE /workspace/api/projects?project_path=...`) interrupts its conversation turns, then deletes its registration and private defaults, its conversations and `G/conversations/`, its standing roles and missions, and its trigger activations and secrets. It keeps the project's files, `G/memory`, `G/work`, every run in either runs root, the milestones and anything else under `G`. Pipelines already running continue and keep writing their run files. Registering the same path again reuses the retained memory, work and runs; it restores no conversation, role, mission or activation. A standing role restarts only when started, in a new conversation with its retained memory; its removed conversation stays deleted.
 
-Spark migrates, imports and purges nothing from older layouts. Stop Spark before deleting any of these, and save authored files and uncommitted work first:
+Spark automatically upgrades supported databases starting at schema 15. Each upgrade saves a private snapshot in `state-backups/` beside the database. These snapshots include credentials and history, even for records deleted later. If startup fails, keep the database, its sidecars and the backup together. Use a compatible build for unsupported schemas. Never delete user data to complete an upgrade.
+
+For a deliberate reset, stop Spark and save authored files and uncommitted work first.
 
 | Deleted | Consequence |
 | --- | --- |

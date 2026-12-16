@@ -162,16 +162,9 @@ fn unsupported_schema_version_fails_open_without_wiping_rows() {
         "{error}"
     );
     let message = error.to_string();
-    assert!(
-        message.contains("stop every Spark server")
-            && message.contains("remove exactly")
-            && message.contains("workflow runs, checkpoints, run events")
-            && message.contains("registered projects and their model settings")
-            && message.contains(
-                "config/spark.toml, project files and on-disk run artifacts (logs/, artifacts/, result/, manifest.json) are kept"
-            ),
-        "{message}"
-    );
+    assert!(message.contains("newer Spark release"), "{message}");
+    assert!(!message.contains("remove"), "{message}");
+    assert!(!home.join("state-backups").exists());
     let rows: i64 = raw
         .query_row("SELECT count(*) FROM conversations", [], |row| row.get(0))
         .unwrap();

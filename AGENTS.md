@@ -101,7 +101,7 @@ Change requests live in `changes/CR-YYYY-NNNN-<slug>/request.md`. Number a new o
 
 ### Stored data
 
-Spark does not support older on-disk formats. Don't add compatibility code or migrations for run records, logs or other stored data written in an earlier layout, such as run logs from before `logs/<node>/executions/`; old history is wiped instead. Losing access to data in an old format is not a regression.
+Preserve user data across supported releases. Every database schema change needs a tested forward migration, starting with schema 15. Append a step in `crates/spark-storage/src/conversation/migrations/` and update the fresh schema. Test that existing data survives and that failures leave the previous version usable. Keep migration logic at the storage boundary so application code uses the current representation. Earlier development formats remain unsupported.
 
 ### Browser smoke tests
 

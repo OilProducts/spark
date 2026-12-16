@@ -105,14 +105,8 @@ fn schema_v12_drops_workflow_projection_sets_busy_timeout_and_fails_closed_on_v1
         ),
         "{error}"
     );
-    let message = error.to_string();
-    assert!(
-        message.contains("workflow runs, checkpoints, run events")
-            && message.contains(
-                "on-disk run artifacts (logs/, artifacts/, result/, manifest.json) are kept"
-            ),
-        "{message}"
-    );
+    assert!(error.to_string().contains("predates supported upgrades"));
+    assert!(!home.join("state-backups").exists());
 }
 
 #[test]

@@ -1,0 +1,158 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use spark_storage::conversation::{STATE_DATABASE_FILE_NAME, STATE_DATABASE_SCHEMA_VERSION};
+use spark_storage::{ConversationStore, StateDatabase, StorageError};
+
+fn v15(home: &Path) -> Connection {
+    drop(StateDatabase::open(home).unwrap());
+    assert!(!home.join("state-backups").exists());
+    let db = Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
+    // Only the delegation tables changed. Keep committed records in the WAL
+    // so a backup that just copies the main file will fail this test.
+    db.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0;
+         DROP TABLE remote_owners;
+         CREATE TABLE delegations_in (delegation_id TEXT PRIMARY KEY, result TEXT) WITHOUT ROWID;
+         CREATE TABLE delegations_out (delegation_id TEXT PRIMARY KEY, phase TEXT) WITHOUT ROWID;
+         INSERT INTO delegations_in VALUES ('in', 'result');
+         INSERT INTO delegations_out VALUES ('out', 'accepted');
+         INSERT INTO environment_links (environment_id, origin, label, token, created_at)
+            VALUES ('peer', 'https://example.org', 'Remote', 'secret', 'time');
+         INSERT INTO conversations (id, project_path, created_at, updated_at, revision, title,
+            preview, running, needs_attention, launched_run_ids, metadata)
+            VALUES ('c', '/p', 'time', 'time', 41, 'Saved', '', 0, 0, '[]', '{}');
+         UPDATE store_meta SET schema_version = 15, generation = 'original', next_revision = 42;",
+    )
+    .unwrap();
+    db
+}
+
+fn backups(home: &Path) -> Vec<PathBuf> {
+    fs::read_dir(home.join("state-backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect()
+}
+
+fn assert_original(db: &Connection) {
+    assert!(db
+        .query_row(
+            "SELECT schema_version = 15 AND generation = 'original' AND next_revision = 42
+          AND (SELECT token FROM environment_links) = 'secret'
+          AND (SELECT result FROM delegations_in) = 'result'
+          AND (SELECT phase FROM delegations_out) = 'accepted'
+          AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'remote_owners')
+         FROM store_meta",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap());
+}
+
+#[test]
+fn startup_upgrades_once_and_keeps_a_private_standalone_v15_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let db = v15(home.path());
+    let store = ConversationStore::open(home.path()).unwrap();
+    assert_eq!(store.database().generation(), "original");
+    assert!(db
+        .query_row(
+            "SELECT schema_version = ?1 AND next_revision = 42
+          AND (SELECT token FROM environment_links) = 'secret'
+          AND (SELECT title FROM conversations WHERE id = 'c') = 'Saved'
+          AND (SELECT result FROM archived_delegations_in) = 'result'
+          AND (SELECT phase FROM archived_delegations_out) = 'accepted'
+          AND NOT EXISTS (SELECT 1 FROM remote_owners INDEXED BY remote_roster)
+         FROM store_meta",
+            [STATE_DATABASE_SCHEMA_VERSION],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap());
+    drop(store);
+    drop(StateDatabase::open(home.path()).unwrap());
+
+    let files = backups(home.path());
+    assert_eq!(files.len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let restored = home.path().join("restored.sqlite3");
+    fs::copy(&files[0], &restored).unwrap();
+    assert_original(&Connection::open(restored).unwrap());
+}
+
+#[test]
+fn backup_failure_stops_before_changing_the_schema() {
+    let home = tempfile::tempdir().unwrap();
+    let db = v15(home.path());
+    fs::write(home.path().join("state-backups"), "occupied").unwrap();
+    let error = StateDatabase::open_shared(home.path()).err().unwrap();
+    assert!(error.to_string().contains("Could not back up"), "{error}");
+    assert_original(&db);
+}
+
+#[test]
+fn failed_upgrade_rolls_back_every_statement_and_preserves_the_backup_on_retry() {
+    let home = tempfile::tempdir().unwrap();
+    let db = v15(home.path());
+    // Fail at the last statement, after both renames and the new table.
+    db.execute_batch("CREATE INDEX remote_roster ON delegations_out(phase)")
+        .unwrap();
+    let error = ConversationStore::open(home.path()).unwrap_err();
+    let backup = backups(home.path()).pop().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains(backup.file_name().unwrap().to_str().unwrap()),
+        "{error}"
+    );
+    assert_original(&db);
+    db.execute_batch("DROP INDEX remote_roster").unwrap();
+    drop(StateDatabase::open_shared(home.path()).unwrap());
+    assert_eq!(backups(home.path()).len(), 2);
+    assert_original(&Connection::open(backup).unwrap());
+}
+
+#[test]
+fn integrity_failure_rolls_back_the_schema_version_too() {
+    let home = tempfile::tempdir().unwrap();
+    let db = v15(home.path());
+    db.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO run_checkpoints VALUES ('missing-run', '{}');",
+    )
+    .unwrap();
+    let error = ConversationStore::open(home.path()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Foreign key violation in run_checkpoints"),
+        "{error}"
+    );
+    assert_original(&db);
+}
+
+#[test]
+fn standalone_open_respects_an_older_servers_home_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let db = v15(home.path());
+    let lock = fs::File::create(
+        home.path()
+            .join(spark_storage::conversation::SERVER_LOCK_FILE_NAME),
+    )
+    .unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    assert!(matches!(
+        StateDatabase::open(home.path()),
+        Err(StorageError::HomeLocked { .. })
+    ));
+    assert!(!home.path().join("state-backups").exists());
+    assert_original(&db);
+}

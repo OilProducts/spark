@@ -1050,10 +1050,8 @@ fn startup_error_page_escapes_html_and_displays_verbatim_error() {
     assert!(html.contains("<title>Spark failed to start</title>"));
     assert!(html.contains("&lt;spark&gt;&amp;&quot;home&quot;/&#39;state.sqlite3&#39;"));
     assert!(!html.contains("<spark>"));
-    assert!(
-        html.contains("To reset it, stop every Spark server and desktop app using this Spark home")
-    );
-    assert!(html.contains("state.sqlite3&#39;-wal"));
+    assert!(html.contains("Use the Spark build that created it"));
+    assert!(html.contains("Keep the database and its backups intact"));
 }
 
 #[test]

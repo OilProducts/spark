@@ -78,7 +78,19 @@ Each headless archive embeds the production frontend and bundled assets directly
 - Spark Desktop checks for signed updates via Tauri 2's updater (`latest.json` + Ed25519/minisign signature verification). Update checks and installation are **strictly desktop-only**: never exposed over `spark-http`, never shown in browser/headless mode, and hidden while Spark Desktop is viewing a remote environment.
 - When an update is available, an unobtrusive banner appears at the top of the app (**Update and restart**, **Release notes**, and **Remind me later**). You can also check and install manually under **Settings → System → Desktop updates**.
 - Before downloading and again before installing, Spark Desktop inspects `$SPARK_HOME/state.sqlite3` for active root workflow runs (including `queued`, `running`, `waiting` human-gate waits, and `cancel_requested`) and unsettled conversations. If work is active, Spark asks for explicit confirmation showing the exact counts before restarting.
-- **Stored-data policy:** In-place updates keep `$SPARK_HOME` (default `~/.spark`) intact across compatible releases. Per repository policy, Spark does **not** migrate older on-disk formats. If a release bumps `STATE_DATABASE_SCHEMA_VERSION` or changes the `config/spark.toml` schema, Spark Desktop opens a visible startup-error window showing the exact error verbatim (including the database reset instructions: stop every Spark server and desktop app using that Spark home, then remove `state.sqlite3`, `state.sqlite3-wal`, and `state.sqlite3-shm` while keeping `config/spark.toml`, project files, and on-disk run artifacts).
+
+### Database upgrades and recovery
+
+Desktop and `spark-server` upgrade `$SPARK_HOME/state.sqlite3` automatically at startup. Schema 15 is the oldest supported version. You can skip releases. Spark makes one private SQLite backup for the whole upgrade, applies each step in order and checks integrity before committing. Fresh databases and ordinary restarts need no backup.
+
+Schema 16 keeps your conversations, runs, projects, missions and paired remotes. It archives the old delegation records in `archived_delegations_in` and `archived_delegations_out`. Finish outstanding delegations before upgrading. Spark no longer submits or tracks them. Upgrade peers to compatible versions to use the new remote commands.
+
+Backups live in `state-backups/state-v<schema>-<uuid>.sqlite3` beside the database. Keep them private. They contain conversation history and credentials, including pairing tokens. Allow space for a full copy. Spark keeps each backup until you remove it. Settings, attachments, run files and other data outside SQLite need separate backups.
+
+- **If a backup fails**, check free space and permissions, then restart Spark. Migration starts only after the backup succeeds.
+- **If a migration fails**, Spark rolls back the changes. Keep the database and the backup named in the error. Fix the reported problem and restart, or reopen the original database with the previous build.
+- **If Spark rejects the schema**, use a build that supports it. Spark refuses newer databases and development schemas below 15. Never reset the database to complete an upgrade.
+- **To restore a pre-upgrade snapshot**, stop every Spark process using the home. Move the current `state.sqlite3` and any `-wal`, `-shm` or `-journal` sidecars together to a safe, private location. Copy the chosen backup into place as `state.sqlite3` with owner-only permissions. Start a compatible build. The restored database contains only work saved by the time of the snapshot. Keep the newer files until you have verified the result.
 
 ---
 

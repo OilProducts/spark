@@ -100,13 +100,7 @@ impl std::fmt::Debug for ConversationStore {
 }
 
 impl ConversationStore {
-    /// Lock the home, open its database, and finish startup work before the
-    /// app accepts requests: the one-time wipe of pre-SQLite conversations
-    /// and any interrupted project deletion cleanup.
-    pub fn open(home_dir: impl Into<PathBuf>) -> Result<Arc<Self>> {
-        let home_dir = home_dir.into();
-        fs::create_dir_all(&home_dir)
-            .map_err(|source| StorageError::io("create directory", &home_dir, source))?;
+    pub(super) fn lock_home(home_dir: &Path) -> Result<fs::File> {
         let lock_path = home_dir.join(SERVER_LOCK_FILE_NAME);
         let lock = OpenOptions::new()
             .create(true)
@@ -123,12 +117,24 @@ impl ConversationStore {
         while lock.try_lock_exclusive().is_err() {
             attempts += 1;
             if attempts >= 50 {
-                return Err(StorageError::HomeLocked { path: home_dir });
+                return Err(StorageError::HomeLocked {
+                    path: home_dir.to_owned(),
+                });
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        Ok(lock)
+    }
+
+    /// Lock the home, upgrade its database and finish interrupted project
+    /// deletions before the app accepts requests.
+    pub fn open(home_dir: impl Into<PathBuf>) -> Result<Arc<Self>> {
+        let home_dir = home_dir.into();
+        fs::create_dir_all(&home_dir)
+            .map_err(|source| StorageError::io("create directory", &home_dir, source))?;
+        let lock = Self::lock_home(&home_dir)?;
         let environment_id = crate::environment::ensure_environment_id(&home_dir)?;
-        let database = StateDatabase::open_shared(&home_dir)?;
+        let database = StateDatabase::open_shared_with_lock(&home_dir, Some(&lock))?;
         let markers = database.read(|read| read.project_deletions())?;
         let store = Self {
             registry: ProjectRegistry::new(home_dir.clone()),

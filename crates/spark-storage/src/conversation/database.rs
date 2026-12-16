@@ -27,8 +27,11 @@ use super::store::{CommitListener, CommitNotice};
 
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
-/// Schema version written to `store_meta`; any other stored version fails closed.
-pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 16;
+const BASELINE: i64 = 15;
+// Append one step per version. The caller owns the transaction and store_meta.
+const MIGRATIONS: &[&str] = &[include_str!("migrations/015_to_016.sql")];
+/// Schema version written to `store_meta` on both creation and upgrade.
+pub const STATE_DATABASE_SCHEMA_VERSION: i64 = BASELINE + MIGRATIONS.len() as i64;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -715,7 +718,7 @@ impl StateDatabase {
     /// Open or create `$SPARK_HOME/state.sqlite3`.
     pub fn open(spark_home: impl AsRef<Path>) -> Result<Self> {
         let path = spark_home.as_ref().join(STATE_DATABASE_FILE_NAME);
-        let (connection, resolved_path) = open_state_database_with_path(spark_home.as_ref())?;
+        let (connection, resolved_path) = open_state_database_with_path(spark_home.as_ref(), None)?;
         Self::from_connection(path, resolved_path, connection)
     }
 
@@ -725,7 +728,13 @@ impl StateDatabase {
     /// `prepare_private_files`; misses hold the registry lock across open and
     /// registration so concurrent first-time openers share one handle.
     pub fn open_shared(spark_home: impl AsRef<Path>) -> Result<Arc<Self>> {
-        let spark_home = spark_home.as_ref();
+        Self::open_shared_with_lock(spark_home.as_ref(), None)
+    }
+
+    pub(super) fn open_shared_with_lock(
+        spark_home: &Path,
+        home_lock: Option<&std::fs::File>,
+    ) -> Result<Arc<Self>> {
         let db_path = spark_home.join(STATE_DATABASE_FILE_NAME);
         let normalized =
             spark_common::paths::normalize_path(&db_path).unwrap_or_else(|_| db_path.clone());
@@ -737,7 +746,7 @@ impl StateDatabase {
             return Ok(existing);
         }
 
-        let (connection, resolved_path) = open_state_database_with_path(spark_home)?;
+        let (connection, resolved_path) = open_state_database_with_path(spark_home, home_lock)?;
         let resolved_key = spark_common::paths::normalize_path(&resolved_path)
             .unwrap_or_else(|_| resolved_path.clone());
 
@@ -1225,59 +1234,154 @@ fn open_reader_connection(resolved_path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
-fn open_state_database_with_path(spark_home: &Path) -> Result<(Connection, PathBuf)> {
+fn open_state_database_with_path(
+    spark_home: &Path,
+    home_lock: Option<&std::fs::File>,
+) -> Result<(Connection, PathBuf)> {
     std::fs::create_dir_all(spark_home)
         .map_err(|source| StorageError::io("create directory", spark_home, source))?;
     let path = spark_home.join(STATE_DATABASE_FILE_NAME);
     #[cfg(windows)]
     let _private_files = prepare_private_files(&path)?;
     let (mut connection, resolved_path) = connect(&path)?;
+    let found = schema_version(&connection, &path)?;
     configure(&connection, &path)?;
-    let version = |connection: &Connection| -> Result<Option<i64>> {
-        let initialized: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_meta')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !initialized {
-            return Ok(None);
-        }
-        Ok(Some(connection.query_row(
-            "SELECT schema_version FROM store_meta WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )?))
-    };
-    // Only a missing schema takes the write lock, so opening never waits on
-    // (or deadlocks against) a writer on the same thread.
-    let found = match version(&connection)? {
-        Some(found) => found,
-        None => {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if version(&tx)?.is_none() {
+    // Current databases can open even while the calling thread holds a writer.
+    if found != Some(STATE_DATABASE_SCHEMA_VERSION) {
+        // Standalone repositories can open before a server. Never upgrade
+        // underneath an older process that still owns this home.
+        let _lock = if found.is_some() && home_lock.is_none() {
+            Some(super::store::ConversationStore::lock_home(spark_home)?)
+        } else {
+            None
+        };
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Another opener may have initialized or upgraded while we waited.
+        match schema_version(&tx, &path)? {
+            None => {
                 tx.execute_batch(SCHEMA)?;
                 tx.execute(
                     "INSERT INTO store_meta (singleton, schema_version, generation, next_revision) \
                      VALUES (1, ?1, ?2, 1)",
-                    params![
-                        STATE_DATABASE_SCHEMA_VERSION,
-                        uuid::Uuid::new_v4().to_string()
-                    ],
+                    params![STATE_DATABASE_SCHEMA_VERSION, uuid::Uuid::new_v4().to_string()],
                 )?;
+                tx.commit()?;
             }
-            let found = version(&tx)?.unwrap_or_default();
-            tx.commit()?;
-            found
+            Some(STATE_DATABASE_SCHEMA_VERSION) => {}
+            Some(version) => migrate(tx, &resolved_path, version)?,
         }
-    };
-    if found != STATE_DATABASE_SCHEMA_VERSION {
+    }
+    Ok((connection, resolved_path))
+}
+
+fn schema_version(connection: &Connection, path: &Path) -> Result<Option<i64>> {
+    let empty: bool = connection.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)",
+        [],
+        |row| row.get(0),
+    )?;
+    if empty {
+        return Ok(None);
+    }
+    let found = connection.query_row(
+        "SELECT schema_version FROM store_meta WHERE singleton = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    if !(BASELINE..=STATE_DATABASE_SCHEMA_VERSION).contains(&found) {
         return Err(StorageError::UnsupportedConversationDatabase {
-            path,
+            path: path.to_owned(),
             found,
             expected: STATE_DATABASE_SCHEMA_VERSION,
         });
     }
-    Ok((connection, resolved_path))
+    Ok(Some(found))
+}
+
+fn migrate(tx: rusqlite::Transaction<'_>, path: &Path, from: i64) -> Result<()> {
+    let backup = backup_database(path, from).map_err(|error| StorageError::InvalidConversationState {
+        path: path.to_owned(),
+        reason: format!(
+            "Could not back up {} before upgrading schema {from}. Check free space and permissions, then restart Spark. {error}",
+            path.display()
+        ),
+    })?;
+    let apply = || -> Result<()> {
+        for sql in &MIGRATIONS[(from - BASELINE) as usize..] {
+            tx.execute_batch(sql)?;
+        }
+        tx.execute(
+            "UPDATE store_meta SET schema_version = ?1 WHERE singleton = 1",
+            [STATE_DATABASE_SCHEMA_VERSION],
+        )?;
+        let check: String = tx.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if check != "ok" {
+            return Err(StorageError::InvalidConversationState {
+                path: path.to_owned(),
+                reason: format!("Database integrity check failed ({check})"),
+            });
+        }
+        if let Some(table) = tx
+            .query_row("PRAGMA foreign_key_check", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?
+        {
+            return Err(StorageError::InvalidConversationState {
+                path: path.to_owned(),
+                reason: format!("Foreign key violation in {table}"),
+            });
+        }
+        tx.commit()?;
+        Ok(())
+    };
+    apply().map_err(|error| StorageError::InvalidConversationState {
+        path: path.to_owned(),
+        reason: format!(
+            "Could not upgrade {} from schema {from} to {STATE_DATABASE_SCHEMA_VERSION}. Keep the original database and its backup at {}. {error}",
+            path.display(), backup.display()
+        ),
+    })
+}
+
+fn backup_database(path: &Path, version: i64) -> Result<PathBuf> {
+    use rusqlite::backup::{Backup, StepResult};
+
+    let dir = path.with_file_name("state-backups");
+    #[cfg(windows)]
+    let _directory = crate::private::create_dir(&dir)?;
+    #[cfg(not(windows))]
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .recursive(true)
+            .create(&dir)
+            .map_err(|source| StorageError::io("create backup directory", &dir, source))?;
+    }
+    let temp = tempfile::NamedTempFile::new_in(&dir)
+        .map_err(|source| StorageError::io("create backup in", &dir, source))?
+        .into_temp_path();
+    {
+        // BEGIN IMMEDIATE excludes competing writers. SQLite needs a separate
+        // reader to copy the committed snapshot, including uncheckpointed WAL.
+        let reader = open_reader_connection(path)?;
+        #[cfg(windows)]
+        let _private = crate::private::restrict(&[&temp])?;
+        let (mut destination, _) = connect(&temp)?;
+        let step = Backup::new(&reader, &mut destination)?.step(-1)?;
+        if !matches!(step, StepResult::Done) {
+            return Err(StorageError::InvalidConversationState {
+                path: path.to_owned(),
+                reason: format!("SQLite backup did not finish ({step:?})"),
+            });
+        }
+    }
+    let backup = dir.join(format!("state-v{version}-{}.sqlite3", uuid::Uuid::new_v4()));
+    temp.persist_noclobber(&backup)
+        .map_err(|source| StorageError::io("save backup", &backup, source.error))?;
+    Ok(backup)
 }
 
 #[cfg(windows)]
