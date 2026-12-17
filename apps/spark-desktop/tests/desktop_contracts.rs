@@ -1777,8 +1777,10 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
         .expect("current updater target")
         .to_string();
 
+    // Tauri binds the release version to the artifact's signature.
+    let installed_version = "0.0.0";
     let latest_json = serde_json::json!({
-        "version": "99.0.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "notes": "Real packaged artifact verification",
         "pub_date": "2026-12-13T12:00:00Z",
         "platforms": {
@@ -1813,6 +1815,7 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
     });
 
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.package_info_mut().version = installed_version.parse().unwrap();
     context.config_mut().plugins.0.insert(
         "updater".to_string(),
         serde_json::json!({
@@ -1842,7 +1845,7 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
         .await
         .expect("check real artifact")
         .expect("update available");
-    let runtime = tokio::sync::Mutex::new(UpdaterRuntime::configured(env!("CARGO_PKG_VERSION")));
+    let runtime = tokio::sync::Mutex::new(UpdaterRuntime::configured(installed_version));
     runtime.lock().await.record_available(update, &[]);
     let saw_exact_bytes = Arc::new(AtomicBool::new(false));
     let outcome = install_update_with_hooks(

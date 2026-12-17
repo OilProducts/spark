@@ -104,7 +104,6 @@ jobs:
           if [[ -z "${notes// }" ]]; then
             notes="Spark ${tag}"
           fi
-          printf '%s\n' "${notes}" > "${RUNNER_TEMP}/release-notes.md"
 
           existing_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
             | jq -s --arg tag "${tag}" '[.[][] | select(.tag_name == $tag)] | .[0] // empty')"
@@ -125,12 +124,9 @@ jobs:
                 -f body="${notes}" >/dev/null
             fi
           else
-            gh release create "${tag}" \
-              --draft \
-              --title "Spark ${tag}" \
-              --notes-file "${RUNNER_TEMP}/release-notes.md"
-            release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
-              | jq -s -r --arg tag "${tag}" '[.[][] | select(.tag_name == $tag and .draft == true)] | .[0].id // empty')"
+            release_id="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="${tag}" -f name="Spark ${tag}" -f body="${notes}" \
+              -F draft=true --jq '.id')"
             if [[ -z "${release_id}" || "${release_id}" == "null" ]]; then
               echo "::error::Failed to resolve draft release id after creating ${tag}."
               exit 1
@@ -231,12 +227,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --target "${TARGET}" -p spark-cli --bin spark
-          mkdir -p apps/spark-desktop/binaries
           src="target/${TARGET}/release/spark${BIN_EXT}"
-          dst="apps/spark-desktop/binaries/spark-${TARGET}${BIN_EXT}"
-          cp "${src}" "${dst}"
           if [[ "${NATIVE_VERIFY}" == "true" ]]; then
-            actual="$("${dst}" --version)"
+            # Check the installed CLI name before adding Tauri's staging suffix.
+            actual="$("${src}" --version)"
             actual="${actual%$'\r'}"
             expected="spark ${EXPECTED_VERSION}"
             if [[ "${actual}" != "${expected}" ]]; then
@@ -244,6 +238,8 @@ jobs:
               exit 1
             fi
           fi
+          mkdir -p apps/spark-desktop/binaries
+          cp "${src}" "apps/spark-desktop/binaries/spark-${TARGET}${BIN_EXT}"
 
       - name: Import Windows Authenticode certificate (optional)
         id: win_cert
