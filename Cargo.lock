@@ -359,7 +359,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "attractor-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "attractor-core",
  "attractor-dsl",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "attractor-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "indexmap 2.14.2",
  "schemars 0.8.22",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "attractor-dsl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "attractor-core",
  "serde",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "attractor-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "attractor-core",
  "attractor-dsl",
@@ -4528,7 +4528,7 @@ dependencies = [
 
 [[package]]
 name = "spark-agent-adapter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agent-client-protocol",
  "attractor-core",
@@ -4556,7 +4556,7 @@ dependencies = [
 
 [[package]]
 name = "spark-assets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "attractor-core",
  "attractor-dsl",
@@ -4569,7 +4569,7 @@ dependencies = [
 
 [[package]]
 name = "spark-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "attractor-dsl",
  "axum",
@@ -4587,7 +4587,7 @@ dependencies = [
 
 [[package]]
 name = "spark-common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "regex",
  "serde",
@@ -4604,7 +4604,7 @@ dependencies = [
 
 [[package]]
 name = "spark-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "reqwest 0.12.28",
@@ -4625,7 +4625,7 @@ dependencies = [
 
 [[package]]
 name = "spark-http"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-stream",
  "attractor-api",
@@ -4660,7 +4660,7 @@ dependencies = [
 
 [[package]]
 name = "spark-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "attractor-dsl",
  "attractor-runtime",
@@ -4679,7 +4679,7 @@ dependencies = [
 
 [[package]]
 name = "spark-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "attractor-dsl",
  "fs2",
@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "spark-triggers"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jiff",
  "rand 0.8.8",
@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "spark-workspace"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "attractor-api",
  "attractor-core",

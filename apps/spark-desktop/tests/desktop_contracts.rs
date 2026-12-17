@@ -1191,6 +1191,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     });
 
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.package_info_mut().version = env!("CARGO_PKG_VERSION").parse().unwrap();
     context.config_mut().plugins.0.insert(
         "updater".to_string(),
         serde_json::json!({
