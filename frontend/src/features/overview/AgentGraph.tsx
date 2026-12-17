@@ -1,0 +1,174 @@
+import { useEffect, useState } from 'react'
+import { Background, Controls, Handle, MarkerType, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react'
+import '@xyflow/react/dist/style.css'
+import { ArrowRight, Network } from 'lucide-react'
+
+import { openChat, openMission } from '@/app/useAttention'
+import { SegmentedControl } from '@/components/app/segmented-control'
+import { useNarrowViewport } from '@/lib/useNarrowViewport'
+import { StatusPill } from '@/components/app/status'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { useAgentGraph } from './hooks/useAgentGraph'
+import { cn } from '@/lib/utils'
+import { useStore } from '@/store'
+import { projectLabel } from '@/features/projects/model/projectChoices'
+import { formatConversationAgeShort, formatConversationTimestamp } from '@/features/projects/model/projectsHomeState'
+import { computeElkLayout } from '@/features/workflow-canvas/flowCanvasShared'
+import type { agentGraph, Agent } from './model/agentGraph'
+
+type Graph = ReturnType<typeof agentGraph>
+type Open = (agent: Agent) => void
+type Card = Node<{ agent: Agent; focus: boolean; open: Open }, 'agent'>
+
+function AgentCard({ data: { agent, focus, open } }: NodeProps<Card>) {
+    const project = useStore(state => projectLabel(state.projectRegistry, agent.project))
+    const tone = agent.state === 'Working' ? 'info' : agent.state === 'Needs you' ? 'warning' : 'muted'
+    return (
+        <>
+            <Handle type="target" position={Position.Top} className="invisible" />
+            <button type="button" onClick={() => open(agent)} title={agent.title}
+                className={cn('pointer-events-auto nodrag flex size-full cursor-pointer flex-col gap-2 rounded-xl border bg-background p-3 text-left shadow-sm hover:border-primary focus-visible:ring-2 focus-visible:ring-ring',
+                    focus && 'border-primary ring-2 ring-primary/15')}>
+                <span className="flex w-full items-center justify-between gap-2 text-xs">
+                    <StatusPill tone={tone}>{agent.state}</StatusPill>
+                    <span className="truncate text-muted-foreground">{agent.handle || (agent.missionId ? 'Mission' : project)}</span>
+                </span>
+                <strong className="line-clamp-2 w-full break-words text-sm">{agent.title}</strong>
+                <span className="line-clamp-2 w-full break-words text-xs leading-4 text-muted-foreground">{agent.preview}</span>
+                <span className="mt-auto flex w-full gap-2 text-xs text-muted-foreground">
+                    <span className="flex-1 truncate">{project}</span>
+                    <time title={formatConversationTimestamp(agent.updated)}>{formatConversationAgeShort(agent.updated)}</time>
+                </span>
+            </button>
+            <Handle type="source" position={Position.Bottom} className="invisible" />
+        </>
+    )
+}
+
+const nodeTypes = { agent: AgentCard }
+
+// The parent keys this canvas by topology. Preserve the viewport when only text or status changes.
+function Canvas({ graph, agents, open }: { graph: Graph; agents: Map<string, Agent>; open: Open }) {
+    const [edges] = useState<Edge[]>(() => graph.connections.map(({ source, target, created }) => ({
+        id: JSON.stringify([source, target]), source, target,
+        markerEnd: created ? { type: MarkerType.ArrowClosed, color: 'hsl(var(--primary))' } : undefined,
+        style: created ? { stroke: 'hsl(var(--primary))', strokeWidth: 1.8 } : { stroke: 'hsl(var(--muted-foreground))', strokeDasharray: '5 4' },
+    })))
+    const [boxes] = useState(() => [...graph.members].sort().map(id => ({
+        id, type: 'agent' as const, width: 270, height: 166, position: { x: 0, y: 0 }, data: {},
+    })))
+    const [placed, setPlaced] = useState<typeof boxes>()
+    const [failed, setFailed] = useState(false)
+    useEffect(() => {
+        let disposed = false
+        void computeElkLayout(boxes, edges).then(({ layoutMap }) => {
+            if (!disposed) setPlaced(boxes.map(box => {
+                const point = layoutMap.get(box.id)
+                return { ...box, position: { x: point?.x ?? 0, y: point?.y ?? 0 } }
+            }))
+        }).catch(() => { if (!disposed) setFailed(true) })
+        return () => { disposed = true }
+    }, [boxes, edges])
+    if (failed) return <p role="alert" className="p-4 text-destructive">Couldn’t lay out the graph.</p>
+    if (!placed) return <p role="status" className="p-4">Drawing graph…</p>
+    const nodes: Card[] = placed.map(box => ({
+        ...box, data: { agent: agents.get(box.id)!, focus: box.id === graph.focus, open },
+    }))
+    return (
+        <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.12 }}
+            minZoom={0.05} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}
+            nodesFocusable={false} edgesFocusable={false} deleteKeyCode={null}>
+            <Background gap={22} size={1} />
+            <Controls showInteractive={false} orientation="horizontal" />
+        </ReactFlow>
+    )
+}
+
+function AgentNetwork({ initial, open }: { initial?: string; open: Open }) {
+    const registry = useStore(state => state.projectRegistry)
+    const { graph, agents, links, error, setSelected, selected, loaded, failed, retry } = useAgentGraph(initial)
+    const { choices, members, focus, connections, messages } = graph
+    const narrow = useNarrowViewport()
+    const [view, setView] = useState<'graph' | 'list'>()
+    const list = view ? view === 'list' : narrow
+    const name = (id: string) => agents.get(id)?.handle || agents.get(id)?.title
+    return (
+        <>
+            <div className="flex flex-wrap items-center gap-3 px-5 pb-3 text-sm">
+                <NativeSelect aria-label="Focus conversation" className="max-w-[min(65vw,26rem)] truncate" value={focus ?? ''} onChange={e => setSelected(e.target.value)}>
+                    {!members.size && <NativeSelectOption value={focus ?? ''}>Choose a conversation</NativeSelectOption>}
+                    {choices.map(agent => <NativeSelectOption key={agent.id} value={agent.id}>
+                        {agent.title} · {agent.handle || projectLabel(registry, agent.project)} · {agent.state}
+                    </NativeSelectOption>)}
+                </NativeSelect>
+                <span>{members.size} {members.size === 1 ? 'conversation' : 'conversations'}</span>
+                <SegmentedControl aria-label="Agent view" options={[
+                    { key: 'graph', label: 'Graph', pressed: !list, onPress: () => setView('graph') },
+                    { key: 'list', label: 'List', pressed: list, onPress: () => setView('list') },
+                ]} />
+                {!list && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><ArrowRight className="size-4 text-primary" /> Created</span>}
+                {!list && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className="w-4 border-t border-dashed border-muted-foreground" /> Messaged</span>}
+            </div>
+            {failed && <p role="alert" className="px-5 pb-2 text-sm text-destructive">Chat list may be incomplete. <button className="underline" onClick={retry}>Try again</button></p>}
+            {error && <p role="alert" className="px-5 pb-2 text-sm text-destructive">Couldn’t refresh peer messages. Connections may be out of date.</p>}
+            <div className="min-h-0 flex-1 overflow-auto border-y bg-muted/30">
+                {!members.size ? (
+                    <p className="p-5 text-sm">{!loaded ? 'Loading chats…' : selected ? 'This conversation is unavailable.' : 'Start a conversation to see it here.'}</p>
+                ) : list ? (
+                    <ul className="divide-y">
+                        {[...members].map(id => {
+                            const agent = agents.get(id)!
+                            return (
+                                <li key={id}>
+                                    <button type="button" className="flex w-full cursor-pointer flex-col gap-1 px-5 py-3 text-left text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => open(agent)}>
+                                        <strong className="break-words">{agent.title}</strong>
+                                        <span className="text-xs text-muted-foreground">{agent.state} · {name(id)}{agent.parent && members.has(agent.parent) && ` · Created by ${name(agent.parent)}`}</span>
+                                        <span className="line-clamp-2 break-words">{agent.preview}</span>
+                                    </button>
+                                </li>
+                            )
+                        })}
+                    </ul>
+                ) : <Canvas key={JSON.stringify([connections, connections.length ? null : focus])} graph={graph} agents={agents} open={open} />}
+            </div>
+            <div className="max-h-[23vh] overflow-auto px-5 py-3 text-sm">
+                <h3 className="mb-1 font-medium">Peer messages</h3>
+                {!messages.length && !error && <p className="text-muted-foreground">{links ? 'No messages between these agents yet.' : 'Loading messages…'}</p>}
+                {messages.map(link => (
+                    <div key={JSON.stringify([link.source, link.target])} className="flex items-center gap-2 py-1 text-xs">
+                        <button className="cursor-pointer truncate text-primary hover:underline" onClick={() => open(agents.get(link.source)!)}>{name(link.source)}</button>
+                        <span className="text-muted-foreground">to</span>
+                        <button className="cursor-pointer truncate text-primary hover:underline" onClick={() => open(agents.get(link.target)!)}>{name(link.target)}</button>
+                        <span className="ml-auto shrink-0 text-muted-foreground">{link.count} {link.count === 1 ? 'message' : 'messages'}</span>
+                        <time className="w-10 shrink-0 text-right" title={formatConversationTimestamp(link.last_at)}>{formatConversationAgeShort(link.last_at)}</time>
+                    </div>
+                ))}
+            </div>
+        </>
+    )
+}
+
+export function AgentGraph({ conversationId }: { conversationId?: string }) {
+    const [shown, setShown] = useState(false)
+    const open = (agent: Agent) => {
+        setShown(false)
+        if (agent.missionId) openMission(agent.missionId, agent.project)
+        else openChat(agent.project, agent.id)
+    }
+    return (
+        <Dialog open={shown} onOpenChange={setShown}>
+            <DialogTrigger asChild>
+                <Button type="button" size={conversationId ? 'icon-xs' : 'default'} variant={conversationId ? 'ghost' : 'outline'} aria-label="Agent graph" title="Agent graph">
+                    <Network aria-hidden />{!conversationId && 'Agent graph'}
+                </Button>
+            </DialogTrigger>
+            <DialogContent className="flex h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(94vw,80rem)]">
+                <DialogTitle className="px-5 pt-4 font-semibold">Agent graph</DialogTitle>
+                <DialogDescription className="px-5 pb-3 pt-1">Conversations connected in this environment. Open a card to join the conversation.</DialogDescription>
+                <AgentNetwork initial={conversationId} open={open} />
+            </DialogContent>
+        </Dialog>
+    )
+}

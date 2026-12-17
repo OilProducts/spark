@@ -470,7 +470,7 @@ type ElkLayoutNodeLike = {
     y?: number
 }
 
-async function computeElkLayout(nodes: Node[], edges: Edge[]) {
+export async function computeElkLayout(nodes: Node[], edges: Edge[]) {
     const layout = await (await loadElk()).layout(buildElkLayoutGraph(nodes, edges))
     const layoutMap = new Map(
         ((layout.children ?? []) as Array<ElkLayoutNodeLike & { id?: string }>)

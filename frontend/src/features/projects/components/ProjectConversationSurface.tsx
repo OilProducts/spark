@@ -1,3 +1,4 @@
+import { AgentGraph } from '@/features/overview/AgentGraph'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import { Check, ChevronDown, Hash, ListTodo, MessageSquare, Square } from 'lucide-react'
@@ -254,6 +255,7 @@ export function ProjectConversationSurface({
                                 </>
                             ) : null}
                             {activeConversationHandle ? <CopyChatId handle={activeConversationHandle} /> : null}
+                            {hasOpenChat && activeConversationId ? <AgentGraph conversationId={activeConversationId} /> : null}
                         </p>
                     ) : null}
                 </div>

@@ -1,3 +1,4 @@
+import { AgentGraph } from './AgentGraph'
 import { cn } from '@/lib/utils'
 import { useNow } from '@/lib/useNow'
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
@@ -199,6 +200,7 @@ export function OverviewPanel() {
                         <p className="mt-1 text-sm text-muted-foreground">Across all projects</p>
                     </div>
                     <div data-testid="overview-start" className="flex flex-wrap gap-2">
+                        <AgentGraph />
                         <Button type="button" variant="outline" data-testid="overview-run-flow" onClick={() => openRunFlowDialog()}>Run a flow…</Button>
                         <ProjectPicker
                             heading="New mission in"

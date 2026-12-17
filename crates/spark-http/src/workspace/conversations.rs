@@ -35,6 +35,7 @@ pub(super) fn router() -> Router<HttpAppState> {
         .route("/projects/conversations", get(list_project_conversations))
         .route("/attention", get(pending_attention))
         .route("/conversations", post(create_conversation))
+        .route("/conversation-peer-links", get(peer_links))
         .route("/conversations/remote", post(remote_create))
         .route(
             "/conversations/by-handle/{conversation_handle}/messages/remote",
@@ -104,6 +105,14 @@ async fn list_project_conversations(
     .map_err(|error| WorkspaceError::Internal(format!("conversation list task failed: {error}")))?
     .map(Json)
     .map_err(Into::into)
+}
+
+async fn peer_links(State(store): State<Arc<ConversationStore>>) -> ApiResult<Value> {
+    blocking_json(move || {
+        let links = spark_storage::ConversationRepository::new(store).peer_links()?;
+        Ok(serde_json::json!({ "links": links }))
+    })
+    .await
 }
 
 /// A conversation read's rows, or the 409 `Reset` that invalidates the

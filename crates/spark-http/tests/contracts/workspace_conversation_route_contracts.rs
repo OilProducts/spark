@@ -1223,6 +1223,66 @@ async fn create_conversation_route_supports_idle_and_peer_thread_message_creatio
 }
 
 #[tokio::test]
+async fn peer_links_does_not_shadow_a_conversation_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    seed_history(&settings, "/projects/one", "peer-links", vec![]);
+    let app = crate::store_app_default(settings);
+    let uri = "/workspace/api/conversations/peer-links?project_path=/projects/one";
+    let (status, page, _) = request_json(app.clone(), "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["conversation_id"], "peer-links");
+    let (status, deleted, _) = request_json(app, "DELETE", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deleted["status"], "deleted");
+    assert_eq!(deleted["conversation_id"], "peer-links");
+}
+
+#[tokio::test]
+async fn peer_links_group_local_messages_by_direction_across_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let store = crate::shared_store(&settings.data_dir);
+    seed_history(&settings, "/projects/one", "a", vec![]);
+    // A local ID can equal a remote sender's qualified handle.
+    seed_history(&settings, "/projects/two", "blue-bird@remote", vec![]);
+    let app = crate::store_app_default(settings);
+    crate::conversation_seed::write_rows(&store, |tx, _| {
+        tx.execute_batch(
+            r#"INSERT INTO inbox_events (conversation_id, seq, event_id, at, kind, source, payload, delivered_at)
+             VALUES
+             ('blue-bird@remote', 1, '1', '2026-01-01T01:00:00Z', 'thread.message', 'a', '{}', '2026-01-01T01:00:01Z'),
+             ('blue-bird@remote', 2, '2', '2026-01-01T02:00:00Z', 'thread.message', 'a', '{}', NULL),
+             ('a', 1, '3', '2026-01-01T03:00:00Z', 'thread.message', 'blue-bird@remote',
+              '{"sender":{"conversation_id":"blue-bird@remote","conversation_handle":"local-bird"},"message":"Local reply"}', NULL),
+             ('a', 2, '4', '2026-01-01T04:00:00Z', 'thread.message', 'a', '{}', NULL),
+             ('a', 3, '5', '2026-01-01T05:00:00Z', 'thread.message', 'blue-bird@remote',
+              '{"sender":{"conversation_id":"remote-chat","conversation_handle":"blue-bird@remote",
+                          "conversation_kind":"chat","project_path":"/remote","environment_id":"remote"},
+                "message":"Remote reply","can_reply":true}', NULL),
+             ('a', 4, '6', '2026-01-01T06:00:00Z', 'trigger.fired', 'blue-bird@remote', '{}', NULL);"#,
+        )
+    });
+    let uri = "/workspace/api/conversation-peer-links";
+    let (status, body, _) = request_json(app.clone(), "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"links": [
+            {"source":"a","target":"blue-bird@remote","last_at":"2026-01-01T02:00:00Z","count":2},
+            {"source":"blue-bird@remote","target":"a","last_at":"2026-01-01T03:00:00Z","count":1}
+        ]})
+    );
+
+    spark_storage::ConversationRepository::new(store)
+        .delete_conversation("a", "/projects/one")
+        .unwrap();
+    let (status, body, _) = request_json(app, "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"links": []}));
+}
+
+#[tokio::test]
 async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_and_changes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());

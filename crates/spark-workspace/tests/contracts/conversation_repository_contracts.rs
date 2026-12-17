@@ -23,6 +23,7 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
             "revision": 7,
             "conversation_id": "conversation-a",
             "conversation_handle": "amber-anchor",
+            "created_by_conversation_id": "conversation-b",
             "project_path": project_path,
             "chat_mode": "chat",
             "provider": "codex",
@@ -93,6 +94,8 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
             "settings_schema_version": 1,
             "revision": 2,
             "conversation_id": "conversation-b",
+            "created_by_conversation_id": "conversation-a",
+            "created_by_environment_id": "other-environment",
             "project_path": project_path,
             "title": "Working",
             "created_at": "2025-12-01T00:00:00Z",
@@ -139,6 +142,10 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
         .iter()
         .all(|summary| summary.standing_role.is_none()));
     assert_eq!(summaries[0].conversation_id, "conversation-a");
+    assert_eq!(
+        summaries[0].created_by_conversation_id.as_deref(),
+        Some("conversation-b")
+    );
     assert_eq!(summaries[0].last_message_preview.as_deref(), Some("Done"));
     assert_eq!(summaries[0].last_message_role.as_deref(), Some("assistant"));
     assert_eq!(summaries[0].launched_run_ids, vec!["run-a".to_string()]);
@@ -148,6 +155,7 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
         .find(|summary| summary.conversation_id == "conversation-b")
         .expect("streaming conversation listed");
     assert!(running.running);
+    assert!(running.created_by_conversation_id.is_none());
     // The reply has no text yet, so the preview is the message the user typed.
     assert_eq!(running.last_message_preview.as_deref(), Some("Go"));
     assert_eq!(running.last_message_role.as_deref(), Some("user"));

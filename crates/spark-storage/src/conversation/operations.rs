@@ -2523,6 +2523,14 @@ fn launch_lineage(
     Ok(lineage)
 }
 
+#[derive(Serialize)]
+pub struct PeerLink {
+    pub source: String,
+    pub target: String,
+    pub last_at: String,
+    pub count: i64,
+}
+
 /// One event in a conversation's inbox.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InboxEvent {
@@ -2731,6 +2739,34 @@ impl ConversationRepository {
                 }
             }
             Ok(())
+        })
+    }
+
+    /// Accepted messages between live local conversations, including pending delivery.
+    pub fn peer_links(&self) -> Result<Vec<PeerLink>> {
+        self.store().database().read(|read| {
+            let mut statement = read.connection().prepare(
+                "SELECT e.source, e.conversation_id, max(e.at), count(*)
+                 FROM inbox_events e
+                 JOIN conversations s ON s.id = e.source AND s.deleted = 0
+                 JOIN conversations r ON r.id = e.conversation_id AND r.deleted = 0
+                 WHERE e.kind = 'thread.message' AND e.source <> e.conversation_id
+                   -- Only local IDs containing @ can match a remote handle@environment.
+                   AND (instr(s.id, '@') = 0 OR json_extract(e.payload, '$.sender.environment_id') IS NULL)
+                 GROUP BY e.source, e.conversation_id
+                 ORDER BY e.source, e.conversation_id",
+            )?;
+            let links = statement
+                .query_map([], |row| {
+                    Ok(PeerLink {
+                        source: row.get(0)?,
+                        target: row.get(1)?,
+                        last_at: row.get(2)?,
+                        count: row.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(links)
         })
     }
 

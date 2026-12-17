@@ -742,6 +742,21 @@ describe('conversation wire envelopes', () => {
         expect(() => parseConversationResetResponse({ code: 'window_reset', reason: 'because', generation: 'g', watermark: '12' })).toThrow()
     })
 
+    it('keeps only local conversation creators in snapshots and live changes', () => {
+        const rows = [{ created_by_conversation_id: 'parent' }, { created_by_conversation_id: 'parent', created_by_environment_id: 'remote' }]
+            .map((metadata, index) => ({
+                ...conversationRow({ ...fixture, conversation_id: `child-${index}` }),
+                payload: { project_path: fixture.project_path, metadata },
+            }))
+        const snapshot = parseConversationSummarySnapshotResponse({ ...summarySnapshot([fixture]), rows })
+        for (const batch of [snapshot, batchOf(rows)]) {
+            expect(batch.rows.map((row) => {
+                if (row.kind !== 'conversation' || !row.payload) throw new Error('expected a conversation row')
+                return conversationSummaryFromRow({ ...row, payload: row.payload }).created_by_conversation_id
+            })).toEqual(['parent', null])
+        }
+    })
+
     it('parses a summary snapshot and maps its rows to thread-list entries', () => {
         const role = { name: 'coordinator', title: 'Coordinator', state: 'working' }
         const snapshot = parseConversationSummarySnapshotResponse(summarySnapshot([

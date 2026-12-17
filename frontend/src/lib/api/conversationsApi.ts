@@ -250,6 +250,8 @@ export interface RunRecoveryResponse {
 export interface ConversationSummaryResponse {
     conversation_id: string
     conversation_handle?: string | null
+    /** The creator, if it is a conversation in this environment. */
+    created_by_conversation_id?: string | null
     project_path: string
     title: string
     created_at: string
@@ -324,6 +326,7 @@ export interface ConversationStreamDeltaEventResponse {
 export interface ConversationRowPayload {
     scope: ConversationScope
     handle: string | null
+    created_by_conversation_id?: string | null
     project_path: string
     title: string
     created_at: string
@@ -899,6 +902,9 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
     return {
         scope: record.scope === 'run_node' ? 'run_node' : 'workspace',
         handle: asOptionalNullableString(record.handle) ?? null,
+        created_by_conversation_id: metadata.created_by_environment_id == null
+            ? asOptionalNullableString(metadata.created_by_conversation_id)
+            : null,
         project_path: expectString(record.project_path, endpoint, 'project_path'),
         title: asOptionalString(record.title) || 'New thread',
         created_at: asOptionalString(record.created_at) || '',
@@ -1139,6 +1145,7 @@ export function conversationSummaryFromRow(
     return {
         conversation_id: row.id,
         conversation_handle: payload.handle,
+        created_by_conversation_id: payload.created_by_conversation_id,
         project_path: payload.project_path,
         title: payload.title,
         created_at: payload.created_at,
@@ -1501,4 +1508,25 @@ export async function interruptConversationTurnValidated(
         },
         environmentId,
     )
+}
+
+export type PeerLink = { source: string; target: string; count: number; last_at: string }
+
+export function fetchPeerLinks(signal: AbortSignal): Promise<PeerLink[]> {
+    return fetchWorkspaceJsonValidated('/conversation-peer-links', { signal }, '/workspace/api/conversation-peer-links', (value, endpoint) => {
+        const { links } = expectObjectRecord(value, endpoint)
+        if (!Array.isArray(links)) throw new ApiSchemaError(endpoint, 'Expected peer links.')
+        return links.map((entry) => {
+            const link = expectObjectRecord(entry, endpoint)
+            if (typeof link.count !== 'number' || !Number.isSafeInteger(link.count) || link.count < 1) {
+                throw new ApiSchemaError(endpoint, 'Invalid message count.')
+            }
+            return {
+                source: expectString(link.source, endpoint, 'source'),
+                target: expectString(link.target, endpoint, 'target'),
+                count: link.count,
+                last_at: expectString(link.last_at, endpoint, 'last_at'),
+            }
+        })
+    })
 }
