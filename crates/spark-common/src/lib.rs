@@ -23,9 +23,17 @@ use crate::paths::{Environment, ProcessEnvironment};
 
 pub use error::{Result, SparkCommonError};
 
-/// Launch a helper without opening a console when Spark is running as a GUI.
-pub fn background_command(program: &str) -> std::process::Command {
+/// Launch a host tool without a console window or Spark's AppImage libraries.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
+    // Capture inheritance only on a fresh command. For an already configured
+    // agent, a missing variable could mean the caller used env_clear().
+    #[cfg(unix)]
+    if std::env::var_os("APPIMAGE").is_some() {
+        if let Some(paths) = std::env::var_os("LD_LIBRARY_PATH") {
+            command.env("LD_LIBRARY_PATH", paths);
+        }
+    }
     configure_background_command(&mut command);
     command
 }
@@ -37,7 +45,31 @@ pub fn configure_background_command(command: &mut std::process::Command) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    if std::env::var_os("APPIMAGE").is_some() {
+        let Some(dir) = std::env::var_os("APPDIR").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let Some((_, Some(paths))) = command
+            .get_envs()
+            .find(|(key, _)| *key == "LD_LIBRARY_PATH")
+        else {
+            return;
+        };
+        // AppRun prepends its own libraries, which WebKit needs but which
+        // can be older than the ones required by e.g. the host's /usr/bin/env.
+        if dir.is_absolute() && std::env::split_paths(paths).any(|path| path.starts_with(&dir)) {
+            let host = std::env::split_paths(paths)
+                .filter(|path| !path.as_os_str().is_empty() && !path.starts_with(&dir));
+            let host = std::env::join_paths(host).expect("paths split on the same separator");
+            if host.is_empty() {
+                command.env_remove("LD_LIBRARY_PATH");
+            } else {
+                command.env("LD_LIBRARY_PATH", host);
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
     let _ = command;
 }
 

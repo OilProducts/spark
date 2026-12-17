@@ -1252,7 +1252,8 @@ pub fn utility_cli_command(
         }
         command.arg("-");
     } else {
-        command = std::process::Command::new(crate::claude_code::claude_program(native.as_ref()));
+        command =
+            spark_common::background_command(crate::claude_code::claude_program(native.as_ref()));
         command.envs(crate::process_env::spark_agent_environment(
             std::env::var("PATH").ok().as_deref(),
         ));

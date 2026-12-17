@@ -1973,7 +1973,7 @@ pub(crate) fn claude_program(native: Option<&NativeAgentSettings>) -> PathBuf {
 /// dir, which is where Claude Code keeps its sign-in.
 pub(crate) fn claude_command(native: Option<&NativeAgentSettings>) -> (PathBuf, Command) {
     let executable = claude_program(native);
-    let mut command = Command::new(&executable);
+    let mut command = spark_common::background_command(&executable);
     // Its own process group, so a forced stop also ends the agent's tools.
     crate::process_env::configure_process_group(&mut command);
     // The agent's shell runs the spark CLI against this Spark, as Codex sessions do.

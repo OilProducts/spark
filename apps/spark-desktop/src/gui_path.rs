@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::path::Path;
 #[cfg(unix)]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 #[cfg(unix)]
 use std::sync::mpsc;
 #[cfg(unix)]
@@ -116,7 +116,7 @@ pub fn probe_login_shell(shell: &Path, timeout: Duration) -> Option<OsString> {
         "printf '__SPARK_PATH_START__%s__SPARK_PATH_END__' \"$PATH\""
     };
 
-    let mut child = Command::new(shell)
+    let mut child = spark_common::background_command(shell)
         .args(["-ilc", command])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

@@ -5,10 +5,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+use spark_common::background_command;
 
 use super::HandlerRuntime;
 use crate::paths::RunRootPaths;
@@ -215,7 +217,7 @@ fn run_shell_command(
     mut stop: Option<&mut dyn FnMut() -> bool>,
     owner: Option<(&ToolOwner, &dyn Fn(&str))>,
 ) -> std::io::Result<ShellOutput> {
-    let mut command_line = Command::new(resolve_posix_shell()?);
+    let mut command_line = background_command(resolve_posix_shell()?);
     // Its own process group, so a timeout or cancellation stops every
     // descendant, not just the shell.
     spark_agent_adapter::process_env::configure_process_group(&mut command_line);
@@ -388,7 +390,7 @@ fn run_shell_command(
 /// A process's start time, which tells it from a later process reusing its pid.
 /// None when no such process exists; an error when `ps` itself cannot run.
 fn process_started_at(pid: u32) -> std::io::Result<Option<String>> {
-    let output = Command::new("ps")
+    let output = background_command("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()?;
     let started_at = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -434,7 +436,7 @@ impl ToolOwner {
         let failed = |error: std::io::Error| {
             std::io::Error::other(format!("tool ownership could not be recorded: {error}"))
         };
-        let mut command = Command::new("sh");
+        let mut command = background_command("sh");
         spark_agent_adapter::process_env::configure_process_group(&mut command);
         // A plain spawn: Spark's end closes its input, which ends it once its
         // group is empty, and the tool brings a lifeline into the group.
@@ -454,7 +456,7 @@ impl ToolOwner {
             let started_at = process_started_at(group)?
                 .ok_or_else(|| std::io::Error::other("ps cannot see the anchor process"))?;
             fs::create_dir_all(paths.root.join(TOOL_PROCESSES_DIR))?;
-            if !Command::new("mkfifo")
+            if !background_command("mkfifo")
                 .args([&out, &err])
                 .status()?
                 .success()
@@ -568,7 +570,7 @@ fn mark_holders(marks: &[PathBuf]) -> std::io::Result<Vec<u32>> {
     } else {
         // Scans the user's processes: macOS `lsof` does not match a FIFO by path.
         let owner = owner_uid(&marks[0])?;
-        let mut lsof = Command::new("lsof");
+        let mut lsof = background_command("lsof");
         if cfg!(target_os = "macos") {
             // Skip host/service lookups and mapped files. Darwin's -X keeps
             // every descriptor, including marks moved away from 1, 2 or 9.
@@ -614,7 +616,7 @@ fn owner_uid(_path: &Path) -> std::io::Result<String> {
 
 /// Each process's group, with whether it has not yet exited.
 fn process_groups() -> std::io::Result<Vec<(u32, u32, bool)>> {
-    let output = Command::new("ps")
+    let output = background_command("ps")
         .args(["-A", "-o", "pid=,pgid=,stat="])
         .output()?;
     if !output.status.success() {
@@ -753,7 +755,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let marks = tool_marks(&temp.path().join("123"));
-        let mut child = Command::new("sh")
+        let mut child = std::process::Command::new("sh")
             .args([
                 "-ec",
                 "touch 123; mkfifo 123.out 123.err; exec 9<123 7<>123.out 8<>123.err; \

@@ -254,7 +254,6 @@ pub fn configure_process_group(command: &mut Command) {
         command.process_group(0);
     }
 
-    #[cfg(windows)]
     spark_common::configure_background_command(command);
 }
 
@@ -394,7 +393,7 @@ fn spawn_with_lifeline(mut command: Command) -> std::io::Result<Child> {
         if group == rustix::process::getpgrp() {
             return Err(std::io::Error::other("it shares Spark's process group"));
         }
-        let status = Command::new("/bin/sh")
+        let status = spark_common::background_command("/bin/sh")
             .args(["-c", LIFELINE_SCRIPT])
             .process_group(group.as_raw_pid())
             .current_dir("/")

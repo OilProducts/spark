@@ -1256,6 +1256,50 @@ fn model_list_is_supported_and_matches_generated_schema_shape() {
 
 #[cfg(unix)]
 #[test]
+fn appimage_libraries_stay_out_of_codex_discovery_and_host_helpers() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let wrapper = temp.path().join("codex");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n[ \"$LD_LIBRARY_PATH\" = /opt/lib:/tmp/.mount_Spark2/lib ] || exit 1\nexec '{}' \"$@\"\n",
+            fake_codex_app_server_bin()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let _bin = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", &wrapper);
+    let _mode = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "model-list");
+    let _runtime = EnvVarGuard::set("ATTRACTOR_CODEX_RUNTIME_ROOT", temp.path());
+    let _image = EnvVarGuard::set("APPIMAGE", "/opt/Spark.AppImage");
+    let _dir = EnvVarGuard::set("APPDIR", "/tmp/.mount_Spark");
+    let paths =
+        "/tmp/.mount_Spark/usr/lib/:/tmp/.mount_Spark/lib64/:/opt/lib:/tmp/.mount_Spark2/lib";
+    let _libs = EnvVarGuard::set("LD_LIBRARY_PATH", paths);
+    let mut client = CodexAppServerClient::connect(temp.path().to_owned()).unwrap();
+    assert_eq!(
+        client.list_models().unwrap()["data"][0]["id"],
+        "gpt-codex-test"
+    );
+    assert_eq!(std::env::var("LD_LIBRARY_PATH").unwrap(), paths);
+
+    let mut isolated = std::process::Command::new("/bin/sh");
+    isolated.env_clear();
+    spark_common::configure_background_command(&mut isolated);
+    assert!(isolated.get_envs().all(|(key, _)| key != "LD_LIBRARY_PATH"));
+
+    let _only_bundle = EnvVarGuard::set("LD_LIBRARY_PATH", "/tmp/.mount_Spark/usr/lib/:");
+    assert!(spark_common::background_command("/bin/sh")
+        .args(["-c", "test -z \"${LD_LIBRARY_PATH+x}\""])
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[cfg(unix)]
+#[test]
 fn app_server_launch_requests_raw_reasoning_from_the_harness() {
     use std::os::unix::fs::PermissionsExt;
     let _lock = ENV_LOCK.lock().expect("env lock");
