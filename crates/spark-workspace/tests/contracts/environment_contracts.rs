@@ -656,9 +656,9 @@ mod tls_pinning_contracts {
             "/remote/proj"
         );
         repo.delete_conversation("source", project).unwrap();
-        assert_eq!(repo.launch_usage("source", None).unwrap(), (1, 1));
+        assert_eq!(home.environments().pending_reports().unwrap().len(), 1);
         environments::Follower::default().tick(&home.settings, &store);
-        assert_eq!(repo.launch_usage("source", None).unwrap(), (0, 1));
+        assert!(home.environments().pending_reports().unwrap().is_empty());
     }
 
     #[test]

@@ -108,7 +108,7 @@ pub struct MessageInput {
     /// The settings revision the caller read its settings from.
     pub expected_settings_revision: i64,
     pub settings: ConversationMetadataPatch,
-    /// A stopped standing role holds messages.
+    /// Queue the message for a later turn even if the conversation is idle.
     pub held: bool,
     pub assistant_turn_id: String,
     pub execution_settings: Value,
@@ -2506,41 +2506,6 @@ fn normalize_answers(
 pub const TERMINAL_RUN_STATUSES: &[&str] = &["completed", "failed", "validation_error", "canceled"];
 const TERMINAL_RUN_STATUSES_SQL: &str = "('completed', 'failed', 'validation_error', 'canceled')";
 
-fn launch_lineage(
-    read: &super::database::ReadTransaction<'_>,
-    id: &str,
-) -> Result<Vec<(String, String)>> {
-    let mut query = read
-        .connection()
-        .prepare_cached("SELECT project_path, metadata FROM conversations WHERE id = ?1")?;
-    let mut lineage = Vec::new();
-    let mut current = Some(id.to_owned());
-    let mut seen = std::collections::HashSet::new();
-    while let Some(id) = current {
-        if !seen.insert(id.clone()) {
-            break;
-        }
-        let Some((project, metadata)) = query
-            .query_row([&id], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
-            .optional()?
-        else {
-            break;
-        };
-        let meta = super::parse_meta(&id, &metadata)?;
-        lineage.push((id, project));
-        if meta.created_by_environment_id.is_some() {
-            break;
-        }
-        current = match meta.created_by_run_id {
-            Some(run) => read
-                .run_owner(&run)?
-                .and_then(|root| root.owner_conversation_id),
-            None => meta.created_by_conversation_id,
-        };
-    }
-    Ok(lineage)
-}
-
 #[derive(Serialize)]
 pub struct PeerLink {
     pub source: String,
@@ -2699,45 +2664,6 @@ impl ConversationRepository {
             });
         }
         Ok(saved)
-    }
-
-    /// Local creators, including tombstones so deleting a chat cannot
-    /// detach its descendants. Remote creator ids belong to another home.
-    pub fn launch_lineage(&self, id: &str) -> Result<Vec<(String, String)>> {
-        self.store()
-            .database()
-            .read(|read| launch_lineage(read, id))
-    }
-
-    /// Count root runs (even after roster trimming) and outgoing tasks.
-    /// A retry occupies its existing run's slot.
-    pub fn launch_usage(&self, id: &str, retry: Option<&str>) -> Result<(usize, usize)> {
-        self.store().database().read(|read| {
-            let mut statement = read.connection().prepare_cached(&format!(
-                "SELECT owner_conversation_id, sum(active), count(*) FROM (
-                   SELECT owner_conversation_id, status NOT IN {TERMINAL_RUN_STATUSES_SQL}
-                     AND run_id IS NOT ?1 AS active FROM runs WHERE parent_run_id IS NULL
-                   UNION ALL
-                   SELECT owner_conversation_id, finished = 0 FROM remote_owners
-                 ) WHERE owner_conversation_id IS NOT NULL GROUP BY owner_conversation_id"
-            ))?;
-            // ponytail: one lineage walk per distinct owner. Cache shared
-            // ancestors if large homes make this a bottleneck.
-            let mut rows = statement.query([retry])?;
-            let (mut active, mut total) = (0, 0);
-            while let Some(row) = rows.next()? {
-                let owner: String = row.get(0)?;
-                if owner == id
-                    || launch_lineage(read, &owner)?
-                        .iter()
-                        .any(|(ancestor, _)| ancestor == id)
-                {
-                    active += row.get::<_, i64>(1)? as usize;
-                    total += row.get::<_, i64>(2)? as usize;
-                }
-            }
-            Ok((active, total))
-        })
     }
 
     /// Add a launched run to a live conversation's roster, running. Returns
@@ -2921,52 +2847,6 @@ impl ConversationRepository {
         self.store()
             .database()
             .read(|read| inbox_runs(read.connection(), conversation_id))
-    }
-
-    pub fn remote_missions(
-        &self,
-        conversation_id: &str,
-    ) -> Result<Vec<crate::environment::RemoteMission>> {
-        self.store().database().read(|read| {
-            let mut statement = read.connection().prepare(
-                "SELECT w.target_id, w.environment_id, l.label, w.project_path, w.summary, w.status, w.finished
-                 FROM remote_owners w LEFT JOIN environment_links l USING(environment_id)
-                 JOIN conversations c ON c.id = w.owner_conversation_id AND c.deleted = 0
-                 WHERE w.owner_conversation_id = ?1 AND w.kind = 'mission'
-                 ORDER BY w.launched_at, w.target_id, w.environment_id"
-            )?;
-            let rows = statement.query_map([conversation_id], |row| Ok(crate::environment::RemoteMission {
-                id:row.get(0)?, environment_id:row.get(1)?, environment_label:row.get(2)?,
-                project_path:row.get(3)?, title:row.get(4)?, status:row.get(5)?, finished:row.get(6)?,
-            }))?.collect::<rusqlite::Result<_>>()?;
-            Ok(rows)
-        })
-    }
-
-    /// A live conversation's snapshot with its roster and its pending inbox
-    /// events, read in one transaction so together they describe one state.
-    #[allow(clippy::type_complexity)]
-    pub fn read_snapshot_with_inbox(
-        &self,
-        conversation_id: &str,
-    ) -> Result<Option<(Value, Vec<InboxRun>, Vec<InboxEvent>)>> {
-        self.store().database().read(|read| {
-            let connection = read.connection();
-            let Some(record) = crate::workspace_conversations::read_record(
-                connection,
-                conversation_id,
-                None,
-                false,
-            )?
-            else {
-                return Ok(None);
-            };
-            Ok(Some((
-                super::snapshot_from_record(&record),
-                inbox_runs(connection, conversation_id)?,
-                inbox_events(connection, conversation_id, i64::MAX, true)?,
-            )))
-        })
     }
 
     /// Live conversations with pending inbox events, with their projects.

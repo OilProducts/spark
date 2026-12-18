@@ -2472,7 +2472,7 @@ fn deleting_a_project_removes_its_inboxes_and_rejects_appends() {
 #[test]
 fn remote_roster_distinguishes_identical_run_ids_and_trims_only_finished_entries() {
     let project = "/projects/inbox-roster";
-    let (_temp, repo) = setup(project);
+    let (temp, repo) = setup(project);
     let owner = "inbox-r";
     repo.touch_conversation(owner, project).unwrap();
     let work = spark_storage::environment::RemoteOwner {
@@ -2515,7 +2515,12 @@ fn remote_roster_distinguishes_identical_run_ids_and_trims_only_finished_entries
     assert_eq!(repo.inbox_runs(owner).unwrap()[0].status, "failed");
     repo.trim_inbox_runs(owner, 0).unwrap();
     assert!(repo.inbox_runs(owner).unwrap().is_empty());
-    assert_eq!(repo.launch_usage(owner, None).unwrap(), (0, 1));
+    assert_eq!(
+        spark_storage::environment::EnvironmentRepository::new(temp.path().join("spark-home"))
+            .owns_remote("env-b", "run", "same", &work.caller)
+            .unwrap(),
+        Some(true)
+    );
 }
 
 #[test]

@@ -409,17 +409,6 @@ impl RemoteOwner {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RemoteMission {
-    pub id: String,
-    pub environment_id: String,
-    pub environment_label: Option<String>,
-    pub project_path: String,
-    pub title: String,
-    pub status: String,
-    pub finished: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentSession {
     Conversation(String),

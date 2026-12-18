@@ -14,25 +14,13 @@ const OWNER: &str = "chat-owner";
 struct Server {
     root: PathBuf,
     port: u16,
-    codex: PathBuf,
     /// An agent that fails at once.
     agent: PathBuf,
     child: Option<Child>,
 }
 
-/// The fake Codex app-server: each turn asks two questions, ends once they
-/// are answered, and ends interrupted when stopped.
-fn fake_codex() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().join(format!(
-        "spark-agent-fake-codex-app-server{}",
-        std::env::consts::EXE_SUFFIX
-    ))
-}
-
 impl Server {
-    /// A server whose agents fail at once, or run as `codex`.
-    fn new(root: PathBuf, codex: Option<PathBuf>) -> Self {
+    fn new(root: PathBuf) -> Self {
         fs::create_dir_all(root.join("ui")).unwrap();
         fs::write(root.join("ui/index.html"), "<!doctype html>\n").unwrap();
         let config_dir = root.join("spark-home/config");
@@ -50,7 +38,6 @@ impl Server {
             .unwrap()
             .port();
         let mut server = Self {
-            codex: codex.unwrap_or_else(|| agent.clone()),
             agent,
             root,
             port,
@@ -70,11 +57,7 @@ impl Server {
             .env("HOME", &self.root)
             .env_remove("SPARK_HOME")
             .env_remove("SPARK_API_BASE_URL")
-            .env("SPARK_CODEX_APP_SERVER_BIN", &self.codex)
-            .env(
-                "SPARK_FAKE_CODEX_APP_SERVER_MODE",
-                "interruptible-questions",
-            )
+            .env("SPARK_CODEX_APP_SERVER_BIN", &self.agent)
             .env("SPARK_CLAUDE_CODE_BIN", &self.agent)
             .args(["serve", "--host", "127.0.0.1", "--port"])
             .arg(self.port.to_string())
@@ -220,7 +203,7 @@ impl Pair {
                 attractor_dsl::validated_flow(serde_json::from_value(flow).unwrap()).unwrap();
             attractor_dsl::write_flow_dir(&flows.join(name), &flow).unwrap();
         }
-        let b = Server::new(root.join("b"), Some(fake_codex()));
+        let b = Server::new(root.join("b"));
         b.call(
             "POST",
             "/projects/register",
@@ -228,7 +211,7 @@ impl Pair {
         );
         let b_id = b.environment_id();
         let pair = Self {
-            a: Server::new(root.join("a"), None),
+            a: Server::new(root.join("a")),
             b,
             b_id,
             b_project,
@@ -288,28 +271,23 @@ fn offline_submissions_fail_while_accepted_work_reports_once_after_restart() {
     let root = spark_common::paths::canonicalize_clean(temp.path()).unwrap();
     let mut pair = Pair::new(&root);
     pair.b.kill();
-    for (path, body) in [
-        (
-            "/runs/launch",
-            json!({"flow_name":"tests/gate","summary":"offline"}),
-        ),
-        ("/missions", json!({"fields":{"title":"offline"}})),
-    ] {
-        let response = reqwest::blocking::Client::new()
-            .post(format!(
-                "{}/workspace/api{}",
-                pair.a.origin(),
-                pair.launch_path(path)
-            ))
-            .bearer_auth(fs::read_to_string(pair.a.data_dir().join("runtime/owner.token")).unwrap())
-            .json(&body)
-            .send()
-            .unwrap();
-        assert_eq!(response.status().as_u16(), 503);
-        assert!(response.text().unwrap().contains("Cannot connect"));
-    }
+    let response = reqwest::blocking::Client::new()
+        .post(format!(
+            "{}/workspace/api{}",
+            pair.a.origin(),
+            pair.launch_path("/runs/launch")
+        ))
+        .bearer_auth(fs::read_to_string(pair.a.data_dir().join("runtime/owner.token")).unwrap())
+        .json(&json!({"flow_name":"tests/gate","summary":"offline"}))
+        .send()
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 503);
+    assert!(response.text().unwrap().contains("Cannot connect"));
     pair.b.start();
     let gate = pair.launch("gate");
+    // Resume following a chat's remote work from disk after acceptance.
+    pair.a.kill();
+    pair.a.start();
     wait_for("remote question", || {
         pair.event(&gate, "run.question").is_some()
     });
@@ -327,6 +305,8 @@ fn offline_submissions_fail_while_accepted_work_reports_once_after_restart() {
         pair.event(&gate, "run.completed").is_some()
     });
     let canceled = pair.launch("hold-1");
+    pair.a.call("DELETE", &pair.remote(""), None);
+    pair.link();
     pair.a.call(
         "POST",
         &pair.remote(&format!("/attractor/pipelines/{canceled}/cancel")),
@@ -335,50 +315,10 @@ fn offline_submissions_fail_while_accepted_work_reports_once_after_restart() {
     wait_for("cancellation", || {
         pair.event(&canceled, "run.canceled").is_some()
     });
-    let draft = pair.a.call(
-        "POST",
-        &pair.launch_path("/missions"),
-        Some(json!({"fields":{"title":"Check"}})),
-    );
-    let id = draft["id"].as_str().unwrap();
-    // Reopen the destination home from disk after acceptance, before starting the draft.
-    pair.b.kill();
-    pair.b.start();
-    let project = pair.b_project.to_str().unwrap();
-    let query =
-        reqwest::Url::parse_with_params("http://localhost", [("project_path", project)]).unwrap();
-    let control = |action: &str| format!("/missions/{id}/{action}?{}", query.query().unwrap());
-    pair.a.call("POST", &pair.remote(&control("start")), None);
-    wait_for("mission question", || {
-        pair.event(id, "mission.question").is_some()
-    });
-    let question = pair.event(id, "mission.question").unwrap();
-    let qid = question["report"]["question_id"].as_str().unwrap();
-    pair.a.call(
-        "POST",
-        &pair.remote(&format!(
-            "/conversations/{id}/request-user-input/{qid}/answer"
-        )),
-        Some(json!({"project_path":project,"answers":{"choice":"A","notes":"Nothing else."}})),
-    );
-    assert!(pair.event(id, "mission.closed").is_none());
-    pair.a.kill();
-    pair.b.call(
-        "POST",
-        &control("close"),
-        Some(json!({"status":"done","reason":"Verified"})),
-    );
-    pair.a.start();
-    wait_for("mission report", || {
-        pair.event(id, "mission.closed").is_some()
-    });
-    assert_eq!(
-        pair.event(id, "mission.closed").unwrap()["report"]["reason"],
-        "Verified"
-    );
     pair.a.kill();
     pair.a.start();
-    assert!(pair.event(id, "mission.closed").is_some());
+    assert!(pair.event(&gate, "run.question").is_some());
+    assert!(pair.event(&canceled, "run.canceled").is_some());
     assert!(pair.event(&gate, "run.completed").is_some());
     assert!(
         spark_storage::environment::EnvironmentRepository::new(pair.a.data_dir())
@@ -387,92 +327,12 @@ fn offline_submissions_fail_while_accepted_work_reports_once_after_restart() {
             .is_empty()
     );
     assert_eq!(
-        pair.b.call("GET", "/missions", None)["missions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
         attractor_runtime::RunStore::for_home(pair.b.data_dir())
             .list_run_records()
             .unwrap()
             .len(),
         2
     );
-}
-
-#[test]
-fn a_mission_tracks_remote_runs_and_child_missions_and_cancels_them_at_the_destination() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = spark_common::paths::canonicalize_clean(temp.path()).unwrap();
-    let mut pair = Pair::new(&root);
-    let project = root.join("a/project");
-    let query = reqwest::Url::parse_with_params(
-        "http://localhost",
-        [("project_path", project.to_str().unwrap())],
-    )
-    .unwrap();
-    let query = query.query().unwrap();
-    let parent = pair.a.call(
-        "POST",
-        &format!("/missions?{query}"),
-        Some(json!({"fields":{"title":"Parent","description":"Coordinate work"}})),
-    );
-    pair.handle = parent["conversation_handle"].as_str().unwrap().to_owned();
-    let id = parent["id"].as_str().unwrap();
-    let path = format!("/missions/{id}?{query}");
-    let cancel = format!("/missions/{id}/cancel?{query}");
-    pair.a
-        .call("POST", &format!("/missions/{id}/start?{query}"), None);
-    wait_for("parent idle", || {
-        pair.a.call("GET", &path, None)["status"] == "needs_you"
-    });
-    let run = pair.launch("hold-1");
-    let launched = pair.a.call("GET", &path, None);
-    assert_eq!(launched["status"], "running");
-    assert_eq!(launched["runs"][0]["environment_id"], pair.b_id);
-    assert_eq!(launched["runs"][0]["run_id"], run);
-    assert_eq!(launched["runs"][0]["summary"], "hold-1");
-    let gate = pair.launch("gate");
-    wait_for("a question on the origin mission", || {
-        let current = pair.a.call("GET", &path, None);
-        current["status"] == "needs_you"
-            && current["question"]["environment_id"] == pair.b_id
-            && current["question"]["root_run_id"] == gate
-    });
-    let draft = pair.a.call(
-        "POST",
-        &pair.launch_path("/missions"),
-        Some(json!({"fields":{"title":"Child"}})),
-    );
-    pair.a.kill();
-    pair.a.start();
-    let current = pair.a.call("GET", &path, None);
-    assert_eq!(current["remote_missions"][0]["id"], draft["id"]);
-    assert_eq!(current["remote_missions"][0]["title"], "Child");
-    assert_eq!(current["runs"].as_array().unwrap().len(), 2);
-    pair.a.call("DELETE", &pair.remote(""), None);
-    let response = reqwest::blocking::Client::new()
-        .post(format!("{}/workspace/api{cancel}", pair.a.origin()))
-        .bearer_auth(fs::read_to_string(pair.a.data_dir().join("runtime/owner.token")).unwrap())
-        .json(&json!({}))
-        .send()
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 503);
-    assert!(response.text().unwrap().contains(&run));
-    assert!(pair.a.call("GET", &path, None)["closed"].is_null());
-    pair.link();
-    assert_eq!(
-        pair.a.call("POST", &cancel, None)["closed"]["status"],
-        "canceled"
-    );
-    wait_for("terminal work retained on the closed parent", || {
-        let current = pair.a.call("GET", &path, None);
-        current["remote_missions"][0]["status"] == "canceled"
-            && current["runs"][0]["status"] == "canceled"
-            && current["runs"][1]["status"] == "canceled"
-    });
 }
 
 /// A native flow on A launches a remote run from its tool step with the `spark` CLI, which

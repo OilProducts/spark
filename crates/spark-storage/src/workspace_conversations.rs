@@ -429,9 +429,7 @@ impl ConversationRepository {
         })
     }
 
-    /// Re-deliver a conversation's summary row to summary subscribers, when
-    /// something outside the database decorates it (a standing role's state).
-    /// A conversation with no row yet is created, so its summary is a SQL row.
+    /// Create the conversation if needed and publish its summary row.
     pub fn touch_conversation(&self, conversation_id: &str, project_path: &str) -> Result<()> {
         self.operate(
             conversation_id,
