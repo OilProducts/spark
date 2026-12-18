@@ -15,6 +15,8 @@ export type Agent = {
     preview?: string | null
     updated: string
     userRequest?: AttentionItem
+    /** Only ordinary chats support inbox delivery controls. */
+    inboxPaused?: boolean
 }
 
 export function agentsById(chats: Chat[], missions: Mission[], attention: AttentionItem[] = []) {
@@ -22,6 +24,7 @@ export function agentsById(chats: Chat[], missions: Mission[], attention: Attent
     for (const chat of chats) {
         agents.set(chat.conversation_id, {
             id: chat.conversation_id, parent: chat.created_by_conversation_id,
+            inboxPaused: chat.standing_role ? undefined : chat.inbox_paused ?? false,
             project: chat.project_path, title: chat.title, handle: chat.conversation_handle,
             state: chat.needs_attention ? 'Needs you' : chat.running ? 'Working'
                 : chat.standing_role?.state === 'stopped' ? 'Stopped' : 'Idle',

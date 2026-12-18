@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { fetchPeerLinks, fetchPeerRequests } from '@/lib/api/conversationsApi'
+import { fetchPeerLinks, fetchPeerRequests, setInboxPaused } from '@/lib/api/conversationsApi'
 import type { AttentionItem } from '@/lib/api/attentionApi'
 import { subscribePeerChanges } from '@/features/workspace/services/peerChanges'
 import { useStore } from '@/store'
-import { agentGraph, agentNetwork, agentsById } from '../model/agentGraph'
+import { agentGraph, agentNetwork, agentsById, type Agent } from '../model/agentGraph'
 import { useOverviewChats } from './useOverviewChats'
 
 function useGraphFeed<T>(fetchFeed: (signal: AbortSignal) => Promise<T>) {
@@ -64,5 +64,15 @@ export function useAgentGraph(data: AgentData, initial?: string) {
     useEffect(() => {
         if (!selected && loaded && (links || error) && graph.focus) setSelected(graph.focus)
     }, [selected, loaded, links, error, graph.focus])
-    return { ...data, graph, agents: network.agents, setSelected, selected }
+    async function changeDelivery(chats: Agent[], paused: boolean) {
+        const results = await Promise.allSettled(chats.map(chat => setInboxPaused(chat.id, paused)))
+        data.retry()
+        return results.flatMap((result, i) => {
+            if (result.status === 'fulfilled') return []
+            const chat = chats[i]
+            const message = result.reason instanceof Error ? result.reason.message : 'Couldn’t change inbox delivery.'
+            return [`${chat.title} (${chat.handle || chat.id}) — ${message}`]
+        })
+    }
+    return { ...data, graph, agents: network.agents, setSelected, selected, changeDelivery }
 }

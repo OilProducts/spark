@@ -568,6 +568,7 @@ fn conversation_summary_from_row(
     Some(ConversationSummary {
         conversation_id: row.id.clone(),
         conversation_handle: text("handle"),
+        inbox_paused: payload["metadata"]["inbox_paused"] == true,
         created_by_conversation_id: payload["metadata"]["created_by_conversation_id"]
             .as_str()
             .filter(|_| payload["metadata"]["created_by_environment_id"].is_null())

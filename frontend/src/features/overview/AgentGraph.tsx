@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Background, BaseEdge, Controls, Handle, MarkerType, Position, ReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
+import { Popover } from 'radix-ui'
+import { useActiveEnvironment } from '@/lib/activeEnvironment'
 import { ArrowRight, Network } from 'lucide-react'
 
 import { openChat, openMission, useAttentionItems } from '@/app/useAttention'
@@ -45,6 +47,7 @@ function AgentCard({ data: { agent, focus, open, due } }: NodeProps<Card>) {
                 {due ? <RequestCount count={due} /> : <span className="line-clamp-2 w-full break-words text-xs leading-4 text-muted-foreground">{agent.preview}</span>}
                 <span className="mt-auto flex w-full gap-2 text-xs text-muted-foreground">
                     <span className="flex-1 truncate">{project}</span>
+                    {agent.inboxPaused && <span className="shrink-0 font-medium text-warning">Inbox paused</span>}
                     <time title={formatConversationTimestamp(agent.updated)}>{formatConversationAgeShort(agent.updated)}</time>
                 </span>
             </button>
@@ -138,9 +141,57 @@ function ChatNetwork({ initial, open }: { initial?: string; open: Open }) {
     return <AgentNetwork initial={initial} open={open} data={data} />
 }
 
+function InboxDelivery({ chats, changeDelivery }: { chats: Agent[]; changeDelivery: ReturnType<typeof useAgentGraph>['changeDelivery'] }) {
+    const [selected, setSelected] = useState<string[]>([])
+    const [saving, setSaving] = useState(false)
+    const [outcome, setOutcome] = useState<{ message: string; errors: string[] }>()
+    const targets = chats.filter(chat => selected.includes(chat.id))
+    async function apply(paused: boolean) {
+        setSaving(true)
+        setOutcome(undefined)
+        const errors = await changeDelivery(targets, paused)
+        setOutcome({ message: `${paused ? 'Paused' : 'Resumed'} delivery for ${targets.length - errors.length} of ${targets.length}.`, errors })
+        setSelected([])
+        setSaving(false)
+    }
+    return (
+        <Popover.Root onOpenChange={() => { setSelected([]); setOutcome(undefined) }}>
+            <Popover.Trigger asChild>
+                <Button type="button" size="sm" variant="outline">Inbox delivery</Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+                <Popover.Content align="start" sideOffset={6} collisionPadding={8} aria-label="Inbox delivery"
+                    className="z-50 flex max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-1rem)] flex-col gap-3 overflow-auto rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-md">
+                    <p>Pausing queues new inbox events. Active turns continue and you can still send messages manually. Resuming allows queued events to run.</p>
+                    <fieldset disabled={saving} className="min-w-0 divide-y">
+                        <legend className="font-medium">Choose chats</legend>
+                        {chats.map(chat => (
+                            <label key={chat.id} className="flex cursor-pointer items-center gap-2 py-2">
+                                <input type="checkbox" className="accent-primary" checked={selected.includes(chat.id)}
+                                    onChange={e => setSelected(e.target.checked ? [...selected, chat.id] : selected.filter(id => id !== chat.id))} />
+                                <span className="min-w-0 flex-1 wrap-anywhere">{chat.title}
+                                    <span className="block text-xs text-muted-foreground">{chat.handle || chat.id}</span>
+                                </span>
+                                {chat.inboxPaused && <span className="text-xs text-warning">Paused</span>}
+                            </label>
+                        ))}
+                    </fieldset>
+                    <div className="flex flex-wrap gap-2">
+                        <Button type="button" size="sm" disabled={saving || !targets.length} onClick={() => apply(true)}>Pause ({targets.length})</Button>
+                        <Button type="button" size="sm" variant="outline" disabled={saving || !targets.length} onClick={() => apply(false)}>Resume ({targets.length})</Button>
+                    </div>
+                    <span role="status" className="empty:hidden">{saving ? 'Updating…' : outcome?.message}</span>
+                    {outcome?.errors.map(error => <p key={error} role="alert" className="wrap-anywhere text-destructive">{error}</p>)}
+                </Popover.Content>
+            </Popover.Portal>
+        </Popover.Root>
+    )
+}
+
 function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; data: AgentData }) {
     const registry = useStore(state => state.projectRegistry)
-    const { graph: group, agents, links, error, requestsLoading, requestsFailed, setSelected, selected, loaded, failed, retry } = useAgentGraph(data, initial)
+    const local = useActiveEnvironment().activeEnvironmentId === null
+    const { graph: group, changeDelivery, agents, links, error, requestsLoading, requestsFailed, setSelected, selected, loaded, failed, retry } = useAgentGraph(data, initial)
     const [requestsOnly, setRequestsOnly] = useState(false)
     const graph = requestsOnly ? requestGraph(group) : group
     const { choices, members, focus, connections, messages, openRequests, due } = graph
@@ -148,6 +199,8 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
     const [view, setView] = useState<'graph' | 'list'>()
     const list = view ? view === 'list' : narrow
     const requestList = requestsOnly && list && members.size > 0
+    const chats = local && focus && agents.get(focus)?.inboxPaused !== undefined
+        ? [...members].map(id => agents.get(id)!).filter(agent => agent.inboxPaused !== undefined) : []
     const name = (id: string) => agents.get(id)?.handle || agents.get(id)?.title
     return (
         <>
@@ -167,6 +220,7 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
                     <input type="checkbox" className="accent-primary" checked={requestsOnly} onChange={e => setRequestsOnly(e.target.checked)} />
                     Open requests only
                 </label>
+                {chats.length > 0 && <InboxDelivery key={focus} chats={chats} changeDelivery={changeDelivery} />}
                 {!list && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><ArrowRight className="size-4 text-primary" /> {requestsOnly ? 'Requester to assignee' : 'Created'}</span>}
                 {!list && !requestsOnly && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className="w-4 border-t border-dashed border-muted-foreground" /> Messaged</span>}
             </div>
@@ -188,6 +242,7 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
                                     <button type="button" className="flex w-full cursor-pointer flex-col gap-1 px-5 py-3 text-left text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => open(agent)}>
                                         <strong className="break-words">{agent.title}</strong>
                                         <span className="text-xs text-muted-foreground">{agent.state} · {name(id)}{agent.parent && members.has(agent.parent) && ` · Created by ${name(agent.parent)}`}</span>
+                                        {agent.inboxPaused && <span className="text-xs font-medium text-warning">Inbox paused</span>}
                                         {agent.userRequest && <span className="line-clamp-2 wrap-anywhere text-xs text-warning">Needs you · {agent.userRequest.question || agent.userRequest.title}</span>}
                                         {due.has(id) && <RequestCount count={due.get(id)!} />}
                                         <span className="line-clamp-2 break-words">{agent.preview}</span>

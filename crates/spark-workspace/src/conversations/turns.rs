@@ -9,6 +9,7 @@ use spark_storage::conversation::{
     Accepted, Admission, ChangeBatch, ConversationCommit, ConversationMetadataPatch, Delivery,
     InboxAdmission, MessageInput,
 };
+use spark_storage::workspace_records::RecordRepository;
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
 
@@ -55,6 +56,42 @@ impl WorkspaceConversationService {
         let lock = conversation_turn_lock(conversation_id);
         let _lock = lock.lock().unwrap();
         self.begin_turn(conversation_id, request, TurnStart::Send)
+    }
+
+    pub fn set_inbox_paused(&self, conversation_id: &str, paused: bool) -> WorkspaceResult<()> {
+        let repository = self.repository();
+        let project = repository
+            .conversation_project_path(conversation_id)?
+            .ok_or_else(|| {
+                WorkspaceError::NotFound(format!("Unknown conversation: {conversation_id}"))
+            })?;
+        let home = self.store.home_dir();
+        let project_id = repository.project_paths(&project)?.project_id;
+        if (conversation_id.starts_with("mission-")
+            && RecordRepository::missions(home, &project_id)
+                .read(conversation_id)?
+                .is_some())
+            || (conversation_id.starts_with("role-")
+                && crate::roles::WorkspaceRoleService::load_for_conversation(
+                    &RecordRepository::roles(home, &project_id),
+                    conversation_id,
+                )?
+                .is_some())
+        {
+            return Err(WorkspaceError::Conflict(
+                "Only ordinary chats support pausing inbox delivery.".into(),
+            ));
+        }
+        {
+            let lock = conversation_turn_lock(conversation_id);
+            let _lock = lock.lock().unwrap();
+            repository.set_inbox_paused(conversation_id, &project, paused)?;
+        }
+        // Delivery takes the same turn lock and rechecks the pause at admission.
+        if !paused {
+            crate::inbox::process_conversation(&self.settings, &self.store, conversation_id)?;
+        }
+        Ok(())
     }
 
     /// Admits the inbox's pending events through `through_seq`, after
@@ -639,7 +676,9 @@ fn queued_turns(snapshot: &Value) -> impl Iterator<Item = &Value> {
 }
 
 fn first_queued_turn(snapshot: &Value) -> Option<&Value> {
-    queued_turns(snapshot).next()
+    // An inbox batch declined by a running agent is queued as a user turn.
+    queued_turns(snapshot)
+        .find(|turn| snapshot["inbox_paused"] != true || turn.get("inbox_events").is_none())
 }
 
 fn active_assistant_turn_id(snapshot: &Value) -> Option<String> {

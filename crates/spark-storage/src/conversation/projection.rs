@@ -51,6 +51,7 @@ pub fn snapshot_from_record(record: &ConversationRecord) -> Value {
         json!(meta.settings_schema_version),
     );
     object.insert("revision".to_string(), json!(meta.revision));
+    object.insert("inbox_paused".into(), json!(meta.inbox_paused));
     object.insert(
         "conversation_id".to_string(),
         json!(meta.conversation_id.clone()),

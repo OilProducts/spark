@@ -37,6 +37,9 @@ impl AgentTurnBackend for LiveAgent {
     fn run_turn(&self, request: AgentTurnRequest) -> Result<AgentTurnOutput, AgentError> {
         self.gated.run_turn(request)
     }
+    fn interrupt_turn(&self, project_path: &str, conversation_id: &str) -> bool {
+        self.gated.interrupt_turn(project_path, conversation_id)
+    }
 }
 
 struct Harness {
@@ -238,6 +241,143 @@ fn chats_hear_every_outcome_of_the_runs_they_own_and_nothing_else() {
     assert!(!requests
         .iter()
         .any(|request| request.prompt.contains("run-unowned")));
+}
+
+#[test]
+fn inbox_pause_rejects_missions_and_standing_roles() {
+    let h = Harness::new();
+    h.agent.gated.release(10);
+    let mission = crate::missions(h.settings.clone())
+        .create(
+            &h.project,
+            serde_json::from_value(json!({"fields": {"title": "Review"}})).unwrap(),
+        )
+        .unwrap();
+    let role = crate::roles(h.settings.clone())
+        .start(&h.project, "coordinator")
+        .unwrap();
+    let service = crate::conversations(h.settings.clone());
+    for id in [mission.id, role.conversation_id] {
+        assert!(matches!(
+            service.set_inbox_paused(&id, true),
+            Err(WorkspaceError::Conflict(_))
+        ));
+    }
+}
+
+#[test]
+fn inbox_pause_holds_automatic_turns_but_allows_user_input_and_drains_on_resume() {
+    let h = Harness::new();
+    let chat = "paused";
+    let to = h.chat(chat, &h.project);
+    let from = h.chat("sender", &h.project);
+    let service = crate::conversations_with_backend(h.settings.clone(), h.agent.clone());
+    let send = |text: &str| {
+        service
+            .send_turn(
+                chat,
+                ConversationTurnRequest {
+                    project_path: h.project.clone(),
+                    message: text.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0
+            .unwrap()
+    };
+    let first = send("Direct message");
+    let runner = service.clone();
+    let active = std::thread::spawn(move || {
+        runner.complete_started_turn_with_progress_payloads(first, |_| {})
+    });
+    h.wait_prompt(chat, "Direct message");
+    // A refused live delivery is already queued when the owner pauses.
+    h.send(&from, &to, "Queued before pause").unwrap();
+    service.set_inbox_paused(chat, true).unwrap();
+    h.agent.live.store(true, Ordering::SeqCst);
+    h.send(&from, &to, "Held during pause").unwrap();
+    assert!(h.agent.taken.lock().unwrap().is_empty());
+    h.agent.gated.release(100);
+    active.join().unwrap().unwrap();
+    assert_eq!(h.requests().len(), 1);
+    service.settle_orphaned_turns().unwrap();
+    let next = send("Another direct message");
+    service
+        .complete_started_turn_with_progress_payloads(next, |_| {})
+        .unwrap();
+    h.send(&from, &to, "Idle during pause").unwrap();
+    assert_eq!(h.requests().len(), 2);
+    assert!(h.agent.gated.interrupts.lock().unwrap().is_empty());
+    assert_eq!(h.repository().pending_inbox_events(chat).unwrap().len(), 2);
+
+    service.set_inbox_paused(chat, false).unwrap();
+    h.wait_prompt(chat, "Queued before pause");
+    let batch = h.wait_prompt(chat, "Held during pause");
+    assert!(batch.prompt.contains("Idle during pause"));
+    assert!(h
+        .repository()
+        .pending_inbox_events(chat)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn inbox_pause_survives_recovery_and_resumes_into_a_live_turn() {
+    let h = Harness::new();
+    let chat = "recover";
+    h.chat(chat, &h.project);
+    crate::conversations(h.settings.clone())
+        .set_inbox_paused(chat, true)
+        .unwrap();
+    for (kind, payload) in [
+        ("trigger.fired", json!({"trigger_name": "daily"})),
+        (
+            "user.response",
+            json!({"request":{"id":"request-1"}, "question":"When?", "message":"Friday"}),
+        ),
+    ] {
+        h.repository()
+            .append_inbox_event(
+                chat,
+                spark_storage::conversation::NewInboxEvent {
+                    id: kind.into(),
+                    kind: kind.into(),
+                    source: "user".into(),
+                    payload,
+                },
+            )
+            .unwrap();
+    }
+    let store = crate::shared_store(&h.settings.data_dir);
+    spark_workspace::inbox::recover(&h.settings, &store).unwrap();
+    assert_eq!(h.repository().pending_inbox_events(chat).unwrap().len(), 2);
+    let service = crate::conversations_with_backend(h.settings.clone(), h.agent.clone());
+    let (prepared, _) = service
+        .start_turn(
+            chat,
+            ConversationTurnRequest {
+                project_path: h.project.clone(),
+                message: "User".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    h.agent.live.store(true, Ordering::SeqCst);
+    service.set_inbox_paused(chat, false).unwrap();
+    service.set_inbox_paused(chat, false).unwrap();
+    let messages = h.agent.taken.lock().unwrap().clone();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("daily") && messages[0].contains("Friday"));
+    assert!(h
+        .repository()
+        .pending_inbox_events(chat)
+        .unwrap()
+        .is_empty());
+    h.agent.gated.release(1);
+    service
+        .complete_started_turn_with_progress_payloads(prepared, |_| {})
+        .unwrap();
 }
 
 #[test]

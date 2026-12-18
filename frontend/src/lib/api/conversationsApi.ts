@@ -253,6 +253,7 @@ export interface ConversationSummaryResponse {
     conversation_handle?: string | null
     /** The creator, if it is a conversation in this environment. */
     created_by_conversation_id?: string | null
+    inbox_paused?: boolean
     project_path: string
     title: string
     created_at: string
@@ -328,6 +329,7 @@ export interface ConversationRowPayload {
     scope: ConversationScope
     handle: string | null
     created_by_conversation_id?: string | null
+    inbox_paused?: boolean
     project_path: string
     title: string
     created_at: string
@@ -903,6 +905,7 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
     return {
         scope: record.scope === 'run_node' ? 'run_node' : 'workspace',
         handle: asOptionalNullableString(record.handle) ?? null,
+        inbox_paused: metadata.inbox_paused === true,
         created_by_conversation_id: metadata.created_by_environment_id == null
             ? asOptionalNullableString(metadata.created_by_conversation_id)
             : null,
@@ -1147,6 +1150,7 @@ export function conversationSummaryFromRow(
         conversation_id: row.id,
         conversation_handle: payload.handle,
         created_by_conversation_id: payload.created_by_conversation_id,
+        inbox_paused: payload.inbox_paused ?? false,
         project_path: payload.project_path,
         title: payload.title,
         created_at: payload.created_at,
@@ -1508,6 +1512,21 @@ export async function interruptConversationTurnValidated(
             return record.interrupted
         },
         environmentId,
+    )
+}
+
+export async function setInboxPaused(conversationId: string, paused: boolean): Promise<void> {
+    if (getActiveEnvironmentId() !== null) throw new Error('Only the local owner can change inbox delivery.')
+    return fetchWorkspaceJsonValidated(
+        `/conversations/${encodeURIComponent(conversationId)}/inbox`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paused }) },
+        '/workspace/api/conversations/{id}/inbox',
+        (value, endpoint) => {
+            if (expectObjectRecord(value, endpoint).paused !== paused) {
+                throw new ApiSchemaError(endpoint, 'Inbox delivery change was not confirmed.')
+            }
+        },
+        null,
     )
 }
 

@@ -1143,8 +1143,9 @@ impl Op<'_> {
             .connection()
             .query_row(
                 "SELECT turn_id FROM turns INDEXED BY turns_status WHERE status = 'queued' \
-                 AND conversation_id = ?1 AND deleted = 0 ORDER BY position LIMIT 1",
-                [&self.conversation_id],
+                 AND conversation_id = ?1 AND deleted = 0 \
+                 AND (NOT ?2 OR json_type(payload, '$.inbox_events') IS NULL) ORDER BY position LIMIT 1",
+                params![self.conversation_id, self.meta.inbox_paused],
                 |row| row.get(0),
             )
             .optional()?;
@@ -2254,6 +2255,9 @@ impl Op<'_> {
         }
         if fail_queued {
             for mut turn in self.turns_with_status(&["queued"])? {
+                if self.meta.inbox_paused && turn.get("inbox_events").is_some() {
+                    continue;
+                }
                 set(&mut turn, "status", "failed");
                 set(&mut turn, "error", RESTARTED_QUEUED_ERROR);
                 self.put_turn(turn)?;
@@ -2593,6 +2597,30 @@ pub struct InboxAdmission {
 }
 
 impl ConversationRepository {
+    pub fn set_inbox_paused(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        paused: bool,
+    ) -> Result<()> {
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| {
+                if op.meta.revision == 0 {
+                    return Err(commit_rejected(
+                        conversation_id,
+                        "The chat has not started yet.",
+                    ));
+                }
+                op.meta.inbox_paused = paused;
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
     /// Append an event to a live conversation's inbox. Returns its sequence
     /// number, or `None` when the inbox already holds an event with its id.
     pub fn append_inbox_event(
@@ -2808,6 +2836,19 @@ impl ConversationRepository {
             .read(|read| inbox_events(read.connection(), conversation_id, i64::MAX, false))
     }
 
+    /// Read only the delivery boundary, even when a paused inbox has a large backlog.
+    pub fn inbox_delivery_boundary(&self, conversation_id: &str) -> Result<i64> {
+        self.store().database().read(|read| {
+            Ok(read.connection().query_row(
+                "SELECT CASE WHEN (SELECT json_extract(metadata, '$.inbox_paused') \
+                 FROM conversations WHERE id = ?1) THEN 0 ELSE coalesce((SELECT max(seq) \
+                 FROM inbox_events WHERE conversation_id = ?1 AND delivered_at IS NULL), 0) END",
+                [conversation_id],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     /// A conversation's pending inbox events, oldest first.
     pub fn pending_inbox_events(&self, conversation_id: &str) -> Result<Vec<InboxEvent>> {
         self.store()
@@ -2949,6 +2990,10 @@ impl ConversationRepository {
             Some(project_path),
             Open::WorkspaceExisting,
             |op| {
+                // Pause may have committed since the caller read the delivery boundary.
+                if op.meta.inbox_paused {
+                    return Ok(None);
+                }
                 let mut events = inbox_events(op.connection(), conversation_id, through_seq, true)?;
                 // A stopped role may have waited through a link change.
                 for event in events.iter_mut().filter(|event| event.kind == "thread.message") {

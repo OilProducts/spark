@@ -8,6 +8,100 @@ use spark_storage::ProjectRegistry;
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn inbox_pause_is_owner_only_and_updates_summary_detail_and_live_rows() {
+    use super::environment_auth_route_contracts::agent_request;
+    use spark_agent_adapter::AgentSession;
+    use spark_storage::environment::EnvironmentRepository;
+    use spark_workspace::live::conversations_changes_envelope;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let app = crate::store_app_default(settings.clone());
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    repo.touch_conversation("chat", "/project").unwrap();
+    let path = "/workspace/api/conversations/chat/inbox";
+    let pause = json!({"paused": true});
+    let env = EnvironmentRepository::new(&settings.data_dir);
+    let (code, _) = env.create_pairing_code("peer").unwrap();
+    let (_, peer) = env.pair(&code, "peer").unwrap().unwrap();
+    for token in [
+        peer,
+        store
+            .agent_tokens
+            .token(AgentSession::Run("run".into()))
+            .unwrap(),
+        store
+            .agent_tokens
+            .token(AgentSession::Conversation("chat".into()))
+            .unwrap(),
+    ] {
+        agent_request(
+            &app,
+            &token,
+            "PUT",
+            path,
+            pause.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    for invalid in [
+        json!({}),
+        json!({"paused":"yes"}),
+        json!({"paused":true,"extra":0}),
+    ] {
+        assert_eq!(
+            request_json(app.clone(), "PUT", path, Some(invalid))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let service = crate::conversations(settings);
+    let generation = store.database().generation();
+    for paused in [true, false] {
+        let before = service.watermark().unwrap();
+        let body = json!({"paused": paused});
+        let (status, result, _) = request_json(app.clone(), "PUT", path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result, body);
+        let (live, _) = conversations_changes_envelope(&service, None, generation, before).unwrap();
+        assert_eq!(
+            live.payload["rows"][0]["payload"]["metadata"]["inbox_paused"],
+            paused
+        );
+        for url in [
+            "/workspace/api/projects/conversations",
+            "/workspace/api/conversations/chat?project_path=/project",
+        ] {
+            let (status, page, _) = request_json(app.clone(), "GET", url, None).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert_eq!(
+                page["rows"][0]["payload"]["metadata"]["inbox_paused"],
+                paused
+            );
+        }
+    }
+    repo.start_execution_transcript("node", "/project", "Prompt", json!({}))
+        .unwrap();
+    repo.delete_conversation("chat", "/project").unwrap();
+    for (id, expected) in [
+        ("chat", StatusCode::NOT_FOUND),
+        ("unknown", StatusCode::NOT_FOUND),
+        ("node", StatusCode::CONFLICT),
+    ] {
+        let url = format!("/workspace/api/conversations/{id}/inbox");
+        assert_eq!(
+            request_json(app.clone(), "PUT", &url, Some(pause.clone()))
+                .await
+                .0,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn conversation_routes_return_snapshot_tool_output_settings_and_delete_contracts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());

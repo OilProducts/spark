@@ -2569,6 +2569,31 @@ fn inbox_rosters_keep_final_statuses_and_the_newest_finished_runs() {
 }
 
 #[test]
+fn inbox_pause_blocks_a_previously_read_batch_and_survives_reopen() {
+    let project = "/projects/paused";
+    let (temp, repo) = setup(project);
+    repo.touch_conversation("chat", project).unwrap();
+    repo.append_inbox_event("chat", inbox_event("e1")).unwrap();
+    let boundary = repo.inbox_delivery_boundary("chat").unwrap();
+    assert_eq!(boundary, 1);
+    repo.set_inbox_paused("chat", project, true).unwrap();
+    drop(repo);
+    let repo = ConversationRepository::new(
+        ConversationStore::open(temp.path().join("spark-home")).unwrap(),
+    );
+    assert_eq!(repo.inbox_delivery_boundary("chat").unwrap(), 0);
+    assert!(inbox_batch(&repo, "chat", project, "held", boundary)
+        .unwrap()
+        .is_none());
+    assert_eq!(pending_ids(&repo, "chat"), ["e1"]);
+    repo.set_inbox_paused("chat", project, false).unwrap();
+    assert!(inbox_batch(&repo, "chat", project, "resumed", boundary)
+        .unwrap()
+        .is_some());
+    assert!(pending_ids(&repo, "chat").is_empty());
+}
+
+#[test]
 fn inbox_batches_admit_exactly_the_pending_events_they_take() {
     let project_path = "/projects/inbox-batch";
     let (temp, repo) = setup(project_path);

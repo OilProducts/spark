@@ -62,6 +62,7 @@ pub(super) fn router() -> Router<HttpAppState> {
             "/conversations/{conversation_id}/settings",
             put(update_conversation_settings),
         )
+        .route("/conversations/{conversation_id}/inbox", put(update_inbox))
         .route(
             "/conversations/{conversation_id}",
             get(get_conversation).delete(delete_conversation),
@@ -360,6 +361,31 @@ async fn create_conversation(
         );
     }
     Ok(Json(created))
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct InboxState {
+    paused: bool,
+}
+
+async fn update_inbox(
+    Extension(principal): Extension<Principal>,
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Json<InboxState>, JsonRejection>,
+) -> ApiResult<InboxState> {
+    if !matches!(principal, Principal::LocalOwner) {
+        return Err(super::forbidden_caller().into());
+    }
+    let state = json_payload(payload)?;
+    blocking_json(move || {
+        WorkspaceConversationService::new((*settings).clone(), store)
+            .set_inbox_paused(&conversation_id, state.paused)?;
+        Ok(state)
+    })
+    .await
 }
 
 async fn update_conversation_settings(

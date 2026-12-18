@@ -12,10 +12,13 @@ import {
     parseConversationPageResponse,
     parseConversationResetResponse,
     parseConversationSummarySnapshotResponse,
+    setInboxPaused,
     submitConversationRequestUserInputValidated,
     type ConversationRow,
 } from '@/lib/api/conversationsApi'
-import { afterEach, vi } from 'vitest'
+import { afterEach, onTestFinished, vi } from 'vitest'
+import { resetActiveEnvironmentForTests } from '@/lib/activeEnvironment'
+import { switchEnvironment } from '@/test/environments'
 import { draftReply, formFields } from '@/lib/forms'
 import { artifactRow, conversationBatch, conversationPage, conversationRow, segmentRow, summarySnapshot, tombstoneRow, turnRow } from '@/test/conversationWire'
 
@@ -774,6 +777,15 @@ describe('conversation wire envelopes', () => {
         }
     })
 
+    it('carries paused inbox delivery through both snapshots and live changes', () => {
+        const rows = [{ ...conversationRow(fixture), payload: { project_path: fixture.project_path, metadata: { inbox_paused: true } } }]
+        for (const batch of [parseConversationSummarySnapshotResponse({ ...summarySnapshot([fixture]), rows }), batchOf(rows)]) {
+            const row = batch.rows[0]
+            if (row.kind !== 'conversation' || !row.payload) throw new Error('expected a conversation row')
+            expect(conversationSummaryFromRow({ ...row, payload: row.payload }).inbox_paused).toBe(true)
+        }
+    })
+
     it('parses a summary snapshot and maps its rows to thread-list entries', () => {
         const role = { name: 'coordinator', title: 'Coordinator', state: 'working' }
         const snapshot = parseConversationSummarySnapshotResponse(summarySnapshot([
@@ -794,6 +806,7 @@ describe('conversation wire envelopes', () => {
             last_message_role: 'assistant',
             launched_run_ids: ['run-1'],
             standing_role: role,
+            inbox_paused: false,
             running: true,
             needs_attention: true,
         })
@@ -811,6 +824,20 @@ describe('conversation reads', () => {
         vi.stubGlobal('fetch', fetchMock)
         return fetchMock
     }
+
+    it('changes only a local inbox and requires confirmation of the requested state', async () => {
+        onTestFinished(resetActiveEnvironmentForTests)
+        const mock = respond(200, { paused: true })
+        await setInboxPaused('a b', true)
+        expect(mock).toHaveBeenCalledWith('/workspace/api/conversations/a%20b/inbox', expect.objectContaining({
+            method: 'PUT', body: JSON.stringify({ paused: true }),
+        }))
+        await expect(setInboxPaused('a b', false)).rejects.toMatchObject({ name: 'ApiSchemaError' })
+        await switchEnvironment('env-other')
+        mock.mockClear()
+        await expect(setInboxPaused('a b', true)).rejects.toThrow(/local owner/)
+        expect(mock).not.toHaveBeenCalled()
+    })
 
     it('reads open requests and rejects malformed responses before assigning responsibility', async () => {
         const signal = new AbortController().signal

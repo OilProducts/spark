@@ -13,6 +13,8 @@ use spark_storage::conversation::{ChangeBatch, ConversationCommit, EntityRow};
 pub struct ConversationSummary {
     pub conversation_id: String,
     pub conversation_handle: String,
+    #[serde(default)]
+    pub inbox_paused: bool,
     /// Only creators in this environment can be identified by conversation ID alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by_conversation_id: Option<String>,

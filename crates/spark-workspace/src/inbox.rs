@@ -609,7 +609,7 @@ pub(crate) fn register_launch(
 }
 
 /// Delivers a conversation's pending inbox events through its gate: a
-/// mission or standing role under its own rules, a chat always. Takes the
+/// mission or standing role under its own rules, a chat unless paused. Takes the
 /// mission or role record lock, so callers hold no record, turn or storage
 /// lock.
 pub fn process_conversation(
@@ -652,10 +652,8 @@ pub(crate) fn deliver_inbox(
         return Ok(false);
     };
     let conversations = conversations(settings, store, &runtime);
-    let through_seq = ConversationRepository::new(store.clone())
-        .pending_inbox_events(conversation_id)?
-        .last()
-        .map_or(0, |event| event.seq);
+    let through_seq =
+        ConversationRepository::new(store.clone()).inbox_delivery_boundary(conversation_id)?;
     let delivery = if through_seq == 0 && begin.is_none() {
         InboxDelivery::Waiting
     } else {
