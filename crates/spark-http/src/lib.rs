@@ -1,9 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Axum HTTP composition for the Spark Workspace and Attractor routes.
+//! Axum HTTP composition for the Spark Workspace routes.
 
 mod app;
-mod attractor;
 mod background;
 mod claude_auth;
 mod codex_auth;
@@ -12,16 +11,13 @@ mod environments;
 mod json;
 mod lan_share;
 mod live_hub;
-mod run_side_effects;
 mod state;
 mod ui;
 mod workspace;
 
 pub use app::{
     build_app, build_app_with_agent_turn_backend, build_app_with_conversation_store,
-    build_app_with_lan_share, build_app_with_runtime_handler_runner_factory,
-    build_app_with_runtime_handler_runner_factory_and_agent_turn_backend, build_served_app,
-    listener_url, serve,
+    build_app_with_lan_share, build_served_app, listener_url, serve,
 };
 pub use environment_auth::{ListenerAddr, Principal, RequirePeerToken};
 pub use environments::ProxyTimeouts;

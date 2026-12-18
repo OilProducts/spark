@@ -6,19 +6,17 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use spark_agent_adapter::{AgentTurnBackend, RustLlmAgentTurnBackend};
 use spark_common::settings::SparkSettings;
 use tower_http::compression::CompressionLayer;
 
-use crate::attractor::attractor_dispatch;
 use crate::background::log_trigger_issues;
 use crate::environment_auth::PeerTokenStreams;
 use crate::lan_share::{LanShareController, LanShareRuntime};
 use crate::live_hub::WorkspaceLiveHub;
-use crate::run_side_effects::{RunSideEffectBatch, RunSideEffectTask};
 use crate::state::HttpAppState;
 use crate::ui::{serve_asset, serve_favicon, serve_index};
 use crate::{environment_auth, workspace, ListenerAddr};
@@ -84,7 +82,6 @@ pub fn build_served_app(
     let (app, publisher, lan_share, bootstrap) = build_app_on_store(
         settings,
         conversation_store,
-        attractor_api::harness_runtime_handler_runner_factory(),
         Arc::new(RustLlmAgentTurnBackend::new()),
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         require_native_lan_enable,
@@ -120,44 +117,14 @@ pub(crate) const ENVIRONMENT_ID_HEADER: header::HeaderName =
 pub fn build_app(settings: SparkSettings) -> Result<Router, spark_storage::StorageError> {
     let agent_turn_backend =
         spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings);
-    build_app_with_runtime_handler_runner_factory_and_agent_turn_backend(
-        settings,
-        attractor_api::default_runtime_handler_runner_factory(),
-        agent_turn_backend,
-    )
+    build_app_with_agent_turn_backend(settings, agent_turn_backend)
 }
 
 pub fn build_app_with_agent_turn_backend(
     settings: SparkSettings,
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
 ) -> Result<Router, spark_storage::StorageError> {
-    build_app_with_runtime_handler_runner_factory_and_agent_turn_backend(
-        settings,
-        attractor_api::default_runtime_handler_runner_factory(),
-        agent_turn_backend,
-    )
-}
-
-pub fn build_app_with_runtime_handler_runner_factory(
-    settings: SparkSettings,
-    runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
-) -> Result<Router, spark_storage::StorageError> {
-    let agent_turn_backend =
-        spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings);
-    build_app_with_runtime_handler_runner_factory_and_agent_turn_backend(
-        settings,
-        runtime_handler_runner_factory,
-        agent_turn_backend,
-    )
-}
-
-pub fn build_app_with_runtime_handler_runner_factory_and_agent_turn_backend(
-    settings: SparkSettings,
-    runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
-    agent_turn_backend: Arc<dyn AgentTurnBackend>,
-) -> Result<Router, spark_storage::StorageError> {
-    build_app_with_live_hub(settings, runtime_handler_runner_factory, agent_turn_backend)
-        .map(|(app, _)| app)
+    build_app_with_live_hub(settings, agent_turn_backend).map(|(app, _)| app)
 }
 
 /// Builds the app on a conversation store its caller already opened (and so
@@ -203,7 +170,6 @@ pub fn build_app_with_lan_share(
     let (app, _, lan_share, _) = build_app_on_store(
         settings,
         conversation_store,
-        attractor_api::default_runtime_handler_runner_factory(),
         agent_turn_backend,
         lan_bind_host,
         false,
@@ -213,7 +179,6 @@ pub fn build_app_with_lan_share(
 
 pub(crate) fn build_app_with_live_hub(
     settings: SparkSettings,
-    runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
 ) -> Result<(Router, Arc<WorkspaceLiveHub>), spark_storage::StorageError> {
     // Before any recovery or request: the home lock and its database.
@@ -221,7 +186,6 @@ pub(crate) fn build_app_with_live_hub(
     let (app, live_hub, _, _) = build_app_on_store(
         settings,
         conversation_store,
-        runtime_handler_runner_factory,
         agent_turn_backend,
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         false,
@@ -232,7 +196,6 @@ pub(crate) fn build_app_with_live_hub(
 fn build_app_on_store(
     settings: SparkSettings,
     conversation_store: Arc<spark_storage::ConversationStore>,
-    runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
     lan_bind_host: IpAddr,
     require_native_lan_enable: bool,
@@ -240,31 +203,6 @@ fn build_app_on_store(
     let (owner, bootstrap) = environment_auth::OwnerCredentials::new(&settings.data_dir)?;
     let live_hub = Arc::new(WorkspaceLiveHub::new(&conversation_store));
     let settings = Arc::new(settings);
-    let inner_factory = runtime_handler_runner_factory;
-    let runner_store = Arc::downgrade(&conversation_store);
-    let runner_hub = Arc::downgrade(&live_hub);
-    let transient_publisher: attractor_api::TransientEventPublisher =
-        Arc::new(move |conversation_id, project_path, payload| {
-            if let Some(hub) = runner_hub.upgrade() {
-                hub.publish(spark_workspace::live::conversation_event_envelope(
-                    conversation_id,
-                    project_path,
-                    payload,
-                ));
-            }
-        });
-    let runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory =
-        Arc::new(move || {
-            let mut runner =
-                inner_factory().with_transient_event_publisher(transient_publisher.clone());
-            if let Some(store) = runner_store.upgrade() {
-                runner = runner.with_conversation_store(store);
-            }
-            runner
-        });
-
-    // 1. Pre-recovery home setup: register Home project, reconcile triggers,
-    // and settle orphaned conversation/run_node turns before resuming runs.
     if let Err(error) =
         spark_workspace::WorkspaceProjectService::new((*settings).clone()).ensure_home_project()
     {
@@ -285,41 +223,22 @@ fn build_app_on_store(
     )
     .settle_orphaned_turns();
 
-    // 2. Install inbox runtime and ACP continuation before wiring CommitListener
-    // so no commit-triggered inbox side effect can fire before runtime install.
     {
         let inbox_hub = live_hub.clone();
         spark_workspace::inbox::install_runtime(
             &settings,
             spark_workspace::inbox::InboxRuntime {
                 agent_turn_backend: agent_turn_backend.clone(),
-                runtime_handler_runner_factory: runtime_handler_runner_factory.clone(),
                 publish: Arc::new(move |envelope| inbox_hub.publish(envelope)),
             },
         );
         spark_workspace::inbox::install_acp_continuation(&settings, &conversation_store);
     }
 
-    // 3. Spawn RunSideEffectTask and install CommitListener before starting
-    // background loops and startup recovery so no terminal/inbox/conversation
-    // commit during recovery is missed.
-    let (side_effect_tx, run_side_effects) =
-        match RunSideEffectTask::spawn(settings.clone(), live_hub.clone()) {
-            Some((tx, task)) => (Some(tx), Some(task)),
-            None => (None, None),
-        };
     let notified_hub = Arc::downgrade(&live_hub);
     conversation_store.set_commit_listener(Arc::new(move |notice| {
         if let Some(hub) = notified_hub.upgrade() {
             hub.notify_commit(notice);
-        }
-        if let Some(tx) = &side_effect_tx {
-            if !notice.terminal_run_ids.is_empty() || !notice.inbox_run_ids.is_empty() {
-                let _ = tx.send(RunSideEffectBatch {
-                    terminal_run_ids: notice.terminal_run_ids.clone(),
-                    inbox_run_ids: notice.inbox_run_ids.clone(),
-                });
-            }
         }
     }));
 
@@ -335,27 +254,16 @@ fn build_app_on_store(
         settings,
         conversation_store,
         live_hub: live_hub.clone(),
-        runtime_handler_runner_factory,
         agent_turn_backend,
         trigger_source_loop: None,
-        run_side_effects,
         lan_share: lan_share.clone(),
         peer_streams: Arc::new(PeerTokenStreams::default()),
     };
 
-    // 4. Start background trigger and remote report loops and run startup recovery.
     let state = state.with_trigger_source_loop();
+    if let Err(error) = spark_workspace::inbox::recover(&state.settings, &state.conversation_store)
     {
-        let service = attractor_api::AttractorApiService::new_with_runtime_handler_runner_factory(
-            (*state.settings).clone(),
-            state.runtime_handler_runner_factory.clone(),
-        );
-        let _ = service.recover_interrupted_runs();
-        if let Err(error) =
-            spark_workspace::inbox::recover(&state.settings, &state.conversation_store)
-        {
-            eprintln!("Unable to recover conversation inboxes: {error}");
-        }
+        eprintln!("Unable to recover conversation inboxes: {error}");
     }
     let lan_router = router_from_state(state.clone());
     let app = router_from_state(state);
@@ -396,19 +304,8 @@ pub(crate) fn router_from_state(state: HttpAppState) -> Router {
         )
         .nest(
             "/workspace/api",
-            workspace::router().fallback(workspace_api_fallback),
+            workspace::router().fallback(product_fallback),
         )
-        // The runtime's journal SSE is not part of Spark's surface; clients
-        // follow a run through /workspace/api/live/events.
-        .route(
-            "/attractor/pipelines/{pipeline_id}/events",
-            any(product_fallback),
-        )
-        .route(
-            "/attractor/pipelines/{pipeline_id}/executions/{node_id}/{identity}/transcript",
-            get(crate::attractor::get_pipeline_execution_transcript),
-        )
-        .route("/attractor/{*path}", any(attractor_dispatch))
         .fallback(product_fallback)
         .with_state(state)
         .layer(trust)
@@ -425,14 +322,7 @@ pub(crate) fn router_from_state(state: HttpAppState) -> Router {
         ))
 }
 
-async fn workspace_api_fallback() -> impl IntoResponse {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "detail": "Not Found" })),
-    )
-}
-
-pub(crate) async fn product_fallback() -> impl IntoResponse {
+async fn product_fallback() -> impl IntoResponse {
     (
         StatusCode::NOT_FOUND,
         Json(json!({ "detail": "Not Found" })),

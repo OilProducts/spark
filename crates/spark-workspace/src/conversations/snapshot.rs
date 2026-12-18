@@ -10,9 +10,7 @@ use spark_storage::{StorageError, CONVERSATION_STATE_SCHEMA_VERSION};
 use crate::errors::{WorkspaceError, WorkspaceResult};
 use crate::projects::normalize_project_path_or_400;
 
-use super::paths::{
-    normalize_optional_project_path, normalize_or_raw_project_path, normalize_project_path_string,
-};
+use super::paths::{normalize_optional_project_path, normalize_project_path_string};
 use super::titles::derive_conversation_title;
 use super::types::{empty_changes, ConversationDeleteResponse, ConversationSummary, MutationAck};
 use super::WorkspaceConversationService;
@@ -337,31 +335,6 @@ impl WorkspaceConversationService {
         );
         Ok(snapshot)
     }
-
-    /// The conversation exists and belongs to `project_path`.
-    pub(super) fn require_conversation_in_project(
-        &self,
-        conversation_id: &str,
-        project_path: &str,
-    ) -> WorkspaceResult<()> {
-        match self
-            .repository()
-            .conversation_project_path(conversation_id)?
-        {
-            None => Err(WorkspaceError::NotFound(format!(
-                "Unknown conversation: {conversation_id}"
-            ))),
-            Some(actual)
-                if normalize_or_raw_project_path(&actual)
-                    != normalize_or_raw_project_path(project_path) =>
-            {
-                Err(WorkspaceError::Validation(
-                    "Conversation not found for project.".to_string(),
-                ))
-            }
-            Some(_) => Ok(()),
-        }
-    }
 }
 
 pub(super) fn shell_snapshot(conversation_id: &str, project_path: &str) -> Value {
@@ -382,9 +355,6 @@ pub(super) fn shell_snapshot(conversation_id: &str, project_path: &str) -> Value
         "turns": [],
         "segments": [],
         "event_log": [],
-        "flow_run_requests": [],
-        "flow_launches": [],
-        "run_recoveries": [],
     })
 }
 
@@ -453,14 +423,7 @@ pub(super) fn prepare_snapshot_core_defaults(
             .to_string();
         object.insert("updated_at".to_string(), json!(fallback));
     }
-    for key in [
-        "turns",
-        "segments",
-        "event_log",
-        "flow_run_requests",
-        "flow_launches",
-        "run_recoveries",
-    ] {
+    for key in ["turns", "segments", "event_log"] {
         object.entry(key.to_string()).or_insert_with(|| json!([]));
     }
     if object
@@ -517,13 +480,6 @@ fn conversation_summary_from_row(
             .filter(|preview| !preview.is_empty())
             .map(str::to_string),
         last_message_role: payload["preview_role"].as_str().map(str::to_string),
-        launched_run_ids: payload["launched_run_ids"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect(),
         running: payload["running"].as_bool().unwrap_or(false),
     })
 }

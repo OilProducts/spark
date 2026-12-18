@@ -144,7 +144,7 @@ async fn post_peer_request(
         let actor = match &principal {
             Principal::Conversation { conversation_id } => Some(conversation_id.as_str()),
             Principal::LocalOwner => None,
-            Principal::Peer { .. } | Principal::Run { .. } => return Err(super::forbidden_caller()),
+            Principal::Peer { .. } => return Err(super::forbidden_caller()),
         };
         spark_workspace::inbox::post_request(
             &state.settings,
@@ -322,33 +322,21 @@ async fn create_conversation(
     let service = WorkspaceConversationService::new((*settings).clone(), store.clone());
     let created = tokio::task::spawn_blocking(move || {
         let mut request = request;
-        match &principal {
-            Principal::Conversation { conversation_id } => {
-                check_chat_mode(
-                    &store,
-                    conversation_id,
-                    request.chat_mode.as_deref().unwrap_or("chat"),
-                )?;
-                if request.detached {
-                    return Err(super::forbidden_caller());
-                }
-                let sender =
-                    principal.caller_handle(&store, request.from_conversation_handle.as_deref())?;
-                if request.message.is_some() {
-                    request.from_conversation_handle = sender;
-                }
-                request.created_by_conversation_id = Some(conversation_id.clone());
+        if let Principal::Conversation { conversation_id } = &principal {
+            check_chat_mode(
+                &store,
+                conversation_id,
+                request.chat_mode.as_deref().unwrap_or("chat"),
+            )?;
+            if request.detached {
+                return Err(super::forbidden_caller());
             }
-            Principal::Run { run_id } => {
-                if request.detached
-                    || request.message.is_some()
-                    || request.from_conversation_handle.is_some()
-                {
-                    return Err(super::forbidden_caller());
-                }
-                request.created_by_run_id = Some(run_id.clone());
+            let sender =
+                principal.caller_handle(&store, request.from_conversation_handle.as_deref())?;
+            if request.message.is_some() {
+                request.from_conversation_handle = sender;
             }
-            _ => {}
+            request.created_by_conversation_id = Some(conversation_id.clone());
         }
         service.create_conversation(request)
     })
@@ -426,7 +414,6 @@ async fn update_conversation_settings(
     payload: Result<Json<ConversationSettingsUpdate>, JsonRejection>,
 ) -> ApiResult<Value> {
     match &principal {
-        Principal::Run { .. } => return Err(super::forbidden_caller().into()),
         Principal::Conversation {
             conversation_id: id,
         } if id != &conversation_id => return Err(super::forbidden_caller().into()),
@@ -519,7 +506,6 @@ async fn send_conversation_message(
                     request.request_id.as_deref(),
                 )
             }
-            Principal::Run { .. } => Err(super::forbidden_caller()),
             Principal::Peer { .. } if request.request_id.is_some() => {
                 Err(super::forbidden_caller())
             }
@@ -562,18 +548,12 @@ async fn get_conversation_segment_tool_output(
 async fn pending_attention(
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
-    State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
 ) -> ApiResult<Value> {
     blocking_json(move || {
-        conversation_service(
-            &settings,
-            &store,
-            &runtime_handler_runner_factory,
-            &agent_turn_backend,
-        )
-        .pending_attention()
-        .map(|items| serde_json::json!({ "items": items }))
+        conversation_service(&settings, &store, &agent_turn_backend)
+            .pending_attention()
+            .map(|items| serde_json::json!({ "items": items }))
     })
     .await
 }

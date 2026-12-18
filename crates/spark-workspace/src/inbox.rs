@@ -1,27 +1,21 @@
-//! Every conversation's inbox. Run reports, trigger deliveries and messages
-//! are appended to the conversation store and reach the conversation as
-//! turns: one batch per turn, at most one turn in flight. A run's owner is fixed at launch in
-//! `context.spark_owner`, and child runs report to their root's owner.
+//! Messages and triggers arrive in batches, with at most one turn in flight per chat.
 use crate::conversations::{InboxDelivery, PreparedConversationTurn, WorkspaceConversationService};
 use crate::live::LiveEnvelope;
 use crate::{WorkspaceError, WorkspaceResult};
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use spark_agent_adapter::AgentTurnBackend;
 use spark_common::settings::SparkSettings;
 use spark_storage::conversation::NewInboxEvent;
 use spark_storage::{ConversationHandleMatch, ConversationRepository, ConversationStore};
 use std::sync::Arc;
 
-pub use spark_storage::conversation::{InboxEvent, InboxRun as RosterEntry, TERMINAL_RUN_STATUSES};
 mod remote;
 mod requests;
 pub(crate) use remote::post_remote;
 pub use remote::{RemoteCreate, RemoteMessage, RemotePeer};
 pub(crate) use requests::request_reminder;
 pub use requests::{list_requests, post_request, RequestPost, RequestQuery};
-
-pub const OWNER_CONTEXT_KEY: &str = "context.spark_owner";
 
 /// An event to append; a repeated `id` is dropped as a duplicate.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -36,14 +30,10 @@ pub struct InboxPost {
     pub payload: Value,
 }
 
-/// What a server installs so every conversation in its process runs inbox
-/// turns through its agent backend, launches flows (such as a trigger's)
-/// through its runner, and publishes live updates. Without one, inbox events
-/// stay pending.
+/// Without a server's agent backend and live publisher, events stay pending.
 #[derive(Clone)]
 pub struct InboxRuntime {
     pub agent_turn_backend: Arc<dyn AgentTurnBackend>,
-    pub runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
     pub publish: Arc<dyn Fn(LiveEnvelope) + Send + Sync>,
 }
 
@@ -143,10 +133,9 @@ pub(crate) fn conversations(
     store: &Arc<ConversationStore>,
     runtime: &InboxRuntime,
 ) -> WorkspaceConversationService {
-    WorkspaceConversationService::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
+    WorkspaceConversationService::new_with_agent_turn_backend(
         settings.clone(),
         store.clone(),
-        runtime.runtime_handler_runner_factory.clone(),
         runtime.agent_turn_backend.clone(),
     )
 }
@@ -427,45 +416,6 @@ pub(crate) fn trigger_post(request: &spark_triggers::TriggerActivationRequest) -
     }
 }
 
-/// A launch context with whatever owner the caller supplied replaced by the
-/// server-derived `owner` conversation; without one the run is unowned.
-pub(crate) fn owned_launch_context(
-    mut context: Map<String, Value>,
-    owner: Option<&str>,
-) -> Map<String, Value> {
-    context.remove(OWNER_CONTEXT_KEY);
-    if let Some(conversation_id) = owner {
-        context.insert(
-            OWNER_CONTEXT_KEY.into(),
-            json!({ "conversation_id": conversation_id }),
-        );
-    }
-    context
-}
-
-/// Adds a run launched from `conversation_id` to its roster, then reconciles
-/// it at once so a run that already finished still reports. Delivers
-/// nothing: the caller processes the conversation once it holds no lock.
-pub(crate) fn register_launch(
-    settings: &SparkSettings,
-    store: &Arc<ConversationStore>,
-    conversation_id: &str,
-    run_id: &str,
-    flow_name: &str,
-    summary: &str,
-) -> WorkspaceResult<()> {
-    ConversationRepository::new(store.clone()).register_inbox_run(
-        conversation_id,
-        run_id,
-        flow_name,
-        summary,
-    )?;
-    if let Some(paths) = run_paths(settings, run_id)? {
-        reconcile_run(settings, store, conversation_id, &paths, false)?;
-    }
-    Ok(())
-}
-
 /// Process pending events unless inbox delivery is paused.
 pub fn process_conversation(
     settings: &SparkSettings,
@@ -540,216 +490,13 @@ pub(crate) fn complete_in_background(
     });
 }
 
-/// A run tree's owner conversation and root record.
-#[derive(Clone)]
-pub(crate) struct RunOwner {
-    pub conversation_id: String,
-    pub paths: attractor_runtime::paths::RunRootPaths,
-}
-
-/// The reserved owner context: `{"conversation_id": ...}`.
-fn internal(error: attractor_runtime::RuntimeStorageError) -> WorkspaceError {
-    WorkspaceError::Internal(error.to_string())
-}
-
-fn run_paths(
-    settings: &SparkSettings,
-    run_id: &str,
-) -> WorkspaceResult<Option<attractor_runtime::paths::RunRootPaths>> {
-    attractor_runtime::RunStore::for_settings(settings)
-        .find_run_root(run_id)
-        .map_err(internal)
-}
-
-/// The owner recorded at the launch of `run_id`'s root, if any.
-pub(crate) fn run_owner(
-    settings: &SparkSettings,
-    run_id: &str,
-) -> WorkspaceResult<Option<RunOwner>> {
-    let store = attractor_runtime::RunStore::for_settings(settings);
-    let Some(owner) = store.run_owner(run_id).map_err(internal)? else {
-        return Ok(None);
-    };
-    Ok(owner.owner_conversation_id.map(|conversation_id| RunOwner {
-        conversation_id,
-        paths: owner.root_paths,
-    }))
-}
-
-pub fn run_owner_conversation_id(
-    settings: &SparkSettings,
-    run_id: &str,
-) -> WorkspaceResult<Option<String>> {
-    Ok(run_owner(settings, run_id)?.map(|owner| owner.conversation_id))
-}
-
-/// Hands a run tree's state to the conversation that owns it, and returns
-/// whether its inbox changed. A report whose owner no longer exists is
-/// discarded, never redirected.
-pub fn deliver_run_events(
-    settings: &SparkSettings,
-    store: &Arc<ConversationStore>,
-    run_id: &str,
-) -> WorkspaceResult<bool> {
-    let Some(owner) = run_owner(settings, run_id)? else {
-        return Ok(false);
-    };
-    if ConversationRepository::new(store.clone())
-        .conversation_project_path(&owner.conversation_id)?
-        .is_none()
-    {
-        eprintln!(
-            "Run {run_id} reports to conversation {}, which no longer exists; its report is discarded.",
-            owner.conversation_id
-        );
-        return Ok(false);
-    }
-    let changed = reconcile_run(settings, store, &owner.conversation_id, &owner.paths, false)?;
-    if changed {
-        process_conversation(settings, store, &owner.conversation_id)?;
-    }
-    Ok(changed)
-}
-
-/// Startup recovery, once orphaned turns are settled: restores owned root
-/// runs a crash left out of their roster (not finished runs already
-/// reported, which a roster may have trimmed), reconciles every in-flight
-/// roster run, then processes every live conversation with pending events.
+/// Resume pending deliveries independently so one failed chat cannot starve the others.
 pub fn recover(settings: &SparkSettings, store: &Arc<ConversationStore>) -> WorkspaceResult<()> {
     let repository = ConversationRepository::new(store.clone());
-    let runs = attractor_runtime::RunStore::for_settings(settings);
-    for (conversation_id, record) in runs.list_owned_root_runs().map_err(internal)? {
-        if record.parent_run_id.is_some() {
-            continue;
-        }
-        if repository
-            .conversation_project_path(&conversation_id)?
-            .is_some()
-        {
-            let status = attractor_runtime::normalize_run_status(record.status.trim());
-            let reported = TERMINAL_RUN_STATUSES
-                .contains(&status.as_str())
-                .then(|| report_id(&record.run_id, &status));
-            let _ = repository.restore_inbox_run(
-                &conversation_id,
-                &record.run_id,
-                &record.flow_name,
-                record.title.as_deref().unwrap_or_default(),
-                Some(record.started_at.trim()).filter(|started| !started.is_empty()),
-                reported.as_deref(),
-            );
-        }
-    }
-    for (conversation_id, run_id) in repository.in_flight_inbox_runs()? {
-        if let Some(paths) = run_paths(settings, &run_id)? {
-            let _ = reconcile_run(settings, store, &conversation_id, &paths, true);
-        }
-    }
     for (conversation_id, _) in repository.pending_inbox_conversations()? {
-        let _ = process_conversation(settings, store, &conversation_id);
+        if let Err(error) = process_conversation(settings, store, &conversation_id) {
+            eprintln!("Unable to recover inbox for {conversation_id}: {error}");
+        }
     }
     Ok(())
-}
-
-/// The id of a run tree's terminal or recovery-wait report.
-fn report_id(root_id: &str, status: &str) -> String {
-    format!("{root_id}:{status}")
-}
-
-/// Reconciles an owned run tree into its owner's inbox: appends its
-/// questions once per owning run and question id, its terminal or
-/// recovery-wait event once, and its roster status. `recovering` accepts
-/// terminal runs whose result is still pending (after a restart no executor
-/// remains to replace it). Returns whether the inbox changed.
-pub(crate) fn reconcile_run(
-    settings: &SparkSettings,
-    store: &Arc<ConversationStore>,
-    conversation_id: &str,
-    paths: &attractor_runtime::paths::RunRootPaths,
-    recovering: bool,
-) -> WorkspaceResult<bool> {
-    let runs = attractor_runtime::RunStore::for_settings(settings);
-    let root_id = &paths.run_id;
-    let mut changed = false;
-    let Some(record) = runs.read_run_record(paths).map_err(internal)? else {
-        return Ok(false);
-    };
-    let status = attractor_runtime::normalize_run_status(record.status.trim());
-    // Unanswered gates remain in the event log after termination, but can no longer block work.
-    let questions = if TERMINAL_RUN_STATUSES.contains(&status.as_str()) {
-        vec![]
-    } else {
-        let response = attractor_api::AttractorApiService::new(settings.clone())
-            .list_pipeline_questions(root_id);
-        if response.status_code != 200 {
-            return Err(WorkspaceError::Internal(response.body.to_string()));
-        }
-        response.body["questions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-    };
-    for mut question in questions.iter().cloned() {
-        question["root_run_id"] = json!(root_id);
-        let question_id = question["question_id"].as_str().unwrap_or_default();
-        let source = question["run_id"].as_str().unwrap_or(root_id).to_string();
-        changed |= append(
-            store,
-            conversation_id,
-            InboxPost {
-                id: Some(format!("question:{source}:{question_id}")),
-                kind: "run.question".into(),
-                source: Some(source.clone()),
-                payload: question,
-            },
-            &source,
-        )?;
-    }
-    // Gate records can still say waiting while their answer is being consumed.
-    // Recovery decisions are the only non-question waits.
-    let recovery_wait = status == "waiting"
-        && record.outcome_reason_code.as_deref() == Some("recovery_decision_required");
-    let roster_status = if !questions.is_empty() || recovery_wait {
-        "waiting"
-    } else if status == "waiting" {
-        "running"
-    } else {
-        &status
-    };
-    let kind = match status.as_str() {
-        "completed" => Some("run.completed"),
-        "failed" | "validation_error" => Some("run.failed"),
-        "canceled" => Some("run.canceled"),
-        "waiting" if questions.is_empty() && recovery_wait => Some("run.waiting"),
-        _ => None,
-    };
-    if let Some(kind) = kind {
-        if recovering
-            || kind == "run.waiting"
-            || !runs
-                .read_result(paths)
-                .map_err(internal)?
-                .is_some_and(|result| result.state == "pending")
-        {
-            changed |= append(
-                store,
-                conversation_id,
-                InboxPost {
-                    id: Some(report_id(root_id, &status)),
-                    kind: kind.into(),
-                    source: Some(root_id.clone()),
-                    payload: json!({"status": status, "flow_name": record.flow_name, "outcome": record.outcome, "error": record.last_error}),
-                },
-                root_id,
-            )?;
-        } else {
-            return Ok(changed);
-        }
-    }
-    changed |= ConversationRepository::new(store.clone()).set_inbox_run_status(
-        conversation_id,
-        root_id,
-        roster_status,
-    )?;
-    Ok(changed)
 }

@@ -1,35 +1,30 @@
-//! The workspace conversation service: chats, their turns, and the flow runs they launch.
+//! The workspace conversation service: chats and their turns.
 
+mod assistant;
 mod attention;
 mod backend;
 mod execution;
-mod flow_requests;
 mod frame;
 mod history;
-mod launch;
 mod model_settings;
 mod paths;
 mod questions;
-mod recovery;
 mod snapshot;
 mod titles;
 mod turns;
 mod types;
 
 pub(crate) use backend::capture_execution_settings;
-pub(crate) use paths::absolute_path_string;
 pub(crate) use turns::InboxDelivery;
 pub use types::{
     ConversationCreateResponse, ConversationDeleteResponse,
     ConversationRequestUserInputAnswerRequest, ConversationSettingsUpdate, ConversationSummary,
-    ConversationTurnRequest, CreateConversationRequest, FlowRunRequestCreateByHandleRequest,
-    FlowRunRequestReviewRequest, MutationAck, PreparedConversationTurn, RunContinueRequest,
-    RunLaunchRequest, RunRetryRequest, TurnAcceptance,
+    ConversationTurnRequest, CreateConversationRequest, MutationAck, PreparedConversationTurn,
+    TurnAcceptance,
 };
 
 use std::sync::Arc;
 
-use attractor_api::RuntimeHandlerRunnerFactory;
 use spark_agent_adapter::AgentTurnBackend;
 use spark_common::settings::SparkSettings;
 use spark_storage::{ConversationRepository, ConversationStore};
@@ -40,36 +35,18 @@ use backend::default_agent_turn_backend;
 pub struct WorkspaceConversationService {
     settings: SparkSettings,
     store: Arc<ConversationStore>,
-    runtime_handler_runner_factory: RuntimeHandlerRunnerFactory,
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
     live_publisher: Option<Arc<dyn Fn(crate::live::LiveEnvelope) + Send + Sync>>,
 }
 
 impl WorkspaceConversationService {
     pub fn new(settings: SparkSettings, store: Arc<ConversationStore>) -> Self {
-        Self::new_with_runtime_handler_runner_factory(
-            settings,
-            store,
-            attractor_api::default_runtime_handler_runner_factory(),
-        )
+        let agent_turn_backend = default_agent_turn_backend(&settings);
+        Self::new_with_agent_turn_backend(settings, store, agent_turn_backend)
     }
 
     pub fn default_agent_turn_backend(settings: &SparkSettings) -> Arc<dyn AgentTurnBackend> {
         default_agent_turn_backend(settings)
-    }
-
-    pub fn new_with_runtime_handler_runner_factory(
-        settings: SparkSettings,
-        store: Arc<ConversationStore>,
-        runtime_handler_runner_factory: RuntimeHandlerRunnerFactory,
-    ) -> Self {
-        let agent_turn_backend = default_agent_turn_backend(&settings);
-        Self::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
-            settings,
-            store,
-            runtime_handler_runner_factory,
-            agent_turn_backend,
-        )
     }
 
     pub fn new_with_agent_turn_backend(
@@ -77,24 +54,9 @@ impl WorkspaceConversationService {
         store: Arc<ConversationStore>,
         agent_turn_backend: Arc<dyn AgentTurnBackend>,
     ) -> Self {
-        Self::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
-            settings,
-            store,
-            attractor_api::default_runtime_handler_runner_factory(),
-            agent_turn_backend,
-        )
-    }
-
-    pub fn new_with_runtime_handler_runner_factory_and_agent_turn_backend(
-        settings: SparkSettings,
-        store: Arc<ConversationStore>,
-        runtime_handler_runner_factory: RuntimeHandlerRunnerFactory,
-        agent_turn_backend: Arc<dyn AgentTurnBackend>,
-    ) -> Self {
         Self {
             settings,
             store,
-            runtime_handler_runner_factory,
             agent_turn_backend,
             live_publisher: None,
         }
@@ -121,12 +83,5 @@ impl WorkspaceConversationService {
     /// The app's conversation store this service writes through.
     pub fn store(&self) -> &Arc<ConversationStore> {
         &self.store
-    }
-
-    pub(crate) fn runtime_api_service(&self) -> attractor_api::AttractorApiService {
-        attractor_api::AttractorApiService::new_with_runtime_handler_runner_factory(
-            self.settings.clone(),
-            self.runtime_handler_runner_factory.clone(),
-        )
     }
 }

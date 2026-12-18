@@ -1,4 +1,4 @@
-//! Utility-generated titles for conversations and runs.
+//! Utility-generated titles for conversations.
 
 use serde_json::{json, Map, Value};
 use spark_common::segments::non_empty_string;
@@ -65,97 +65,11 @@ impl WorkspaceConversationService {
             .set_generated_title(conversation_id, project_path, &title)?
             .then_some(title))
     }
-
-    /// Titles a root run in the background after launch; launch does not
-    /// wait. Every launch path here starts a root run; child runs start inside
-    /// the runtime and get no title. The record write reaches live clients as
-    /// a run-record update through the run event observer.
-    pub(super) fn spawn_run_title_generation(&self, run_id: String, request: Option<String>) {
-        let service = self.clone();
-        std::thread::spawn(move || {
-            // Off or failed: nothing is stored and nothing retries.
-            let _ = service.generate_run_title(&run_id, request.as_deref());
-        });
-    }
-
-    /// Stores a utility-generated title on a root run from its flow's title
-    /// and goal, the launch request's summary, and its labelled launch inputs.
-    /// With utility inference off or failing, the summary's first line is the
-    /// title, so a run reads as the request that launched it. Returns the
-    /// updated record, or `None` when no title was stored or the run already
-    /// has one.
-    pub fn generate_run_title(
-        &self,
-        run_id: &str,
-        request: Option<&str>,
-    ) -> WorkspaceResult<Option<attractor_core::RunRecord>> {
-        let internal = |error: attractor_runtime::RuntimeStorageError| {
-            WorkspaceError::Internal(error.to_string())
-        };
-        let store = attractor_runtime::RunStore::for_settings(&self.settings);
-        let Some(paths) = store.find_run_root(run_id).map_err(internal)? else {
-            return Err(WorkspaceError::NotFound(format!("Unknown run: {run_id}")));
-        };
-        let Some(record) = store.read_run_record(&paths).map_err(internal)? else {
-            return Err(WorkspaceError::NotFound(format!("Unknown run: {run_id}")));
-        };
-        if record.title.is_some() || record.parent_run_id.is_some() {
-            return Ok(None);
-        }
-        let flow = store
-            .read_graph_source(&paths)
-            .map_err(internal)?
-            .ok_or_else(|| {
-                WorkspaceError::Internal(format!("Run {run_id} has no flow snapshot"))
-            })?;
-        let launch_context = record.launch_context.unwrap_or_default();
-        let mut input = format!("Flow: {}\nGoal: {}\n", flow.title, flow.goal);
-        if let Some(request) = request {
-            input.push_str(&format!(
-                "Request: {}\n",
-                truncate_text(request, TITLE_INPUT_CHARS)
-            ));
-        }
-        input.push_str("\nInputs:");
-        for flow_input in &flow.inputs {
-            let value = match launch_context.get(&flow_input.key) {
-                Some(Value::String(text)) => text.clone(),
-                Some(Value::Null) | None => continue,
-                Some(value) => value.to_string(),
-            };
-            if value.trim().is_empty() {
-                continue;
-            }
-            let label = non_empty_string(&flow_input.label).unwrap_or(flow_input.key.clone());
-            input.push_str(&format!(
-                "\n- {label}: {}",
-                truncate_text(&value, TITLE_INPUT_CHARS)
-            ));
-        }
-        let generated =
-            crate::utility::utility_complete(&self.settings, RUN_TITLE_INSTRUCTIONS, &input)
-                .and_then(|text| text.as_deref().map(clean_generated_title).transpose());
-        let title = match (
-            generated,
-            request.and_then(|request| clean_generated_title(request).ok()),
-        ) {
-            (Ok(Some(title)), _) | (_, Some(title)) => title,
-            (Ok(None), None) => return Ok(None),
-            (Err(error), None) => return Err(error),
-        };
-        store
-            .update_run_record(run_id, |record| {
-                record.title.get_or_insert(title);
-            })
-            .map_err(internal)
-    }
 }
 
 const TITLE_INSTRUCTIONS: &str = "You name chat threads. Given the first message and reply of a conversation, write a short title of at most six words that says what it is about. Reply with the title only: plain text, no quotes, no trailing punctuation.";
 
 const TITLE_INPUT_CHARS: usize = 2000;
-
-const RUN_TITLE_INSTRUCTIONS: &str = "You name workflow runs. Given the flow that ran, the request that launched it and its inputs, write a short title of at most six words that says what this run is doing. Reply with the title only: plain text, no quotes, no trailing punctuation.";
 
 /// The first non-empty line of a utility reply, stripped of quoting and
 /// markdown, as a title.

@@ -11,7 +11,6 @@ use crate::codex_auth;
 use crate::environment_auth::PeerTokenStreams;
 use crate::lan_share::LanShareController;
 use crate::live_hub::WorkspaceLiveHub;
-use crate::run_side_effects::RunSideEffectTask;
 
 #[derive(Clone)]
 pub(crate) struct HttpAppState {
@@ -22,12 +21,9 @@ pub(crate) struct HttpAppState {
     pub(crate) settings: Arc<SparkSettings>,
     pub(crate) conversation_store: Arc<spark_storage::ConversationStore>,
     pub(crate) live_hub: Arc<WorkspaceLiveHub>,
-    pub(crate) runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
     pub(crate) agent_turn_backend: Arc<dyn AgentTurnBackend>,
     #[allow(dead_code)]
     pub(crate) trigger_source_loop: Option<Arc<TriggerSourceLoop>>,
-    #[allow(dead_code)]
-    pub(crate) run_side_effects: Option<Arc<RunSideEffectTask>>,
     pub(crate) lan_share: Arc<LanShareController>,
     pub(crate) peer_streams: Arc<PeerTokenStreams>,
 }
@@ -47,12 +43,6 @@ impl FromRef<HttpAppState> for Arc<spark_storage::ConversationStore> {
 impl FromRef<HttpAppState> for Arc<WorkspaceLiveHub> {
     fn from_ref(input: &HttpAppState) -> Self {
         input.live_hub.clone()
-    }
-}
-
-impl FromRef<HttpAppState> for attractor_api::RuntimeHandlerRunnerFactory {
-    fn from_ref(input: &HttpAppState) -> Self {
-        input.runtime_handler_runner_factory.clone()
     }
 }
 

@@ -1,33 +1,25 @@
 #![forbid(unsafe_code)]
 
-//! Spark Workspace services: projects, conversations, runs, triggers
+//! Spark Workspace services: projects, conversations, triggers
 //! and settings, behind the HTTP routes.
 
 pub mod attachments;
 pub mod conversations;
-pub mod definitions;
 pub mod environments;
 pub mod errors;
-pub mod flows;
 pub mod live;
 pub mod models;
 pub mod projects;
 pub mod settings;
 pub mod triggers;
 pub mod utility;
-pub mod workflow_log;
 
 pub use conversations::{
     ConversationDeleteResponse, ConversationRequestUserInputAnswerRequest,
     ConversationSettingsUpdate, ConversationSummary, ConversationTurnRequest,
-    FlowRunRequestCreateByHandleRequest, FlowRunRequestReviewRequest, PreparedConversationTurn,
-    RunContinueRequest, RunLaunchRequest, RunRetryRequest, WorkspaceConversationService,
+    PreparedConversationTurn, WorkspaceConversationService,
 };
 pub use errors::{WorkspaceError, WorkspaceResult};
-pub use flows::{
-    WorkspaceFlowDescription, WorkspaceFlowFeatures, WorkspaceFlowFiles, WorkspaceFlowService,
-    WorkspaceFlowSummary,
-};
 pub use live::{LiveCursor, LiveEnvelope, LiveQuery, LiveResource, RawLiveQuery};
 pub use models::chat_models;
 pub use projects::{
@@ -41,8 +33,4 @@ pub use spark_triggers::{
     WebhookHandleRequest, WebhookHandleResponse,
 };
 pub use triggers::WorkspaceTriggerService;
-pub use workflow_log::{
-    read_workflow_log_after, read_workflow_log_tail, workflow_log_envelope, WorkflowLogEntry,
-    WORKFLOW_LOG_TAIL_LIMIT,
-};
 pub mod inbox;

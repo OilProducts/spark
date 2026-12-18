@@ -297,7 +297,6 @@ impl WorkspaceConversationService {
                     .map(Some);
                 let mut patch = ConversationMetadataPatch {
                     created_by_conversation_id: request.created_by_conversation_id,
-                    created_by_run_id: request.created_by_run_id,
                     created_by_environment_id: request.created_by_environment_id,
 
                     model_settings: group_patch,

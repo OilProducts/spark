@@ -9,10 +9,6 @@ members = [
     "crates/spark-workspace",
     "crates/spark-triggers",
     "crates/spark-http",
-    "crates/attractor-core",
-    "crates/attractor-dsl",
-    "crates/attractor-runtime",
-    "crates/attractor-api",
     "crates/spark-agent-adapter",
 ]
 resolver = "2"

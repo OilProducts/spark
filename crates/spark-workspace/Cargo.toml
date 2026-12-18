@@ -9,10 +9,6 @@ doctest = false
 path = "src/lib.rs"
 
 [dependencies]
-attractor-core = { path = "../attractor-core" }
-attractor-api = { path = "../attractor-api" }
-attractor-dsl = { path = "../attractor-dsl" }
-attractor-runtime = { path = "../attractor-runtime" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1", features = ["std"] }
