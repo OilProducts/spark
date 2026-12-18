@@ -7,8 +7,6 @@ const TREE: &[(&str, &[&str])] = &[
     (
         "",
         &[
-            "flow",
-            "run",
             "conversation",
             "send",
             "request",
@@ -17,32 +15,9 @@ const TREE: &[(&str, &[&str])] = &[
             "usage",
             "connection",
             "project",
-            "model-profile",
             "trigger",
             "settings",
             "environment",
-        ],
-    ),
-    ("flow", &["list", "get", "validate"]),
-    (
-        "run",
-        &[
-            "start",
-            "list",
-            "get",
-            "cancel",
-            "retry",
-            "continue",
-            "events",
-            "journal",
-            "context",
-            "artifacts",
-            "questions",
-            "answer",
-            "steer",
-            "transcript",
-            "result",
-            "checkpoint",
         ],
     ),
     (
@@ -64,7 +39,6 @@ const TREE: &[(&str, &[&str])] = &[
         "project",
         &["list", "register", "delete", "metadata", "state"],
     ),
-    ("model-profile", &["list", "get"]),
     (
         "trigger",
         &["list", "get", "issues", "create", "update", "delete"],
@@ -121,7 +95,7 @@ fn domains_list_their_commands_and_help_exits_zero() {
     for args in [
         vec!["--help"],
         vec!["-h"],
-        vec!["run", "start", "--help"],
+        vec!["conversation", "create", "--help"],
         vec!["environment", "tokens", "revoke", "-h"],
     ] {
         let help = help(&args);
@@ -129,22 +103,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
     }
 
     for (args, expected) in [
-        (
-            &["run", "start", "--help"][..],
-            &[
-                "--detached",
-                "SPARK_CONVERSATION_HANDLE",
-                "SPARK_PROJECT_PATH",
-            ][..],
-        ),
-        (
-            &["run", "list", "--help"][..],
-            &["--all-projects", "SPARK_PROJECT_PATH"][..],
-        ),
-        (
-            &["run", "continue", "--help"][..],
-            &["--detached", "SPARK_CONVERSATION_HANDLE"][..],
-        ),
         (
             &["trigger", "list", "--help"][..],
             &["--all-projects", "SPARK_PROJECT_PATH"][..],
@@ -170,10 +128,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
         (
             &["project", "state", "--help"][..],
             &["--favorite", "Examples:"][..],
-        ),
-        (
-            &["run", "start", "--help"][..],
-            &["--environment", "--project"][..],
         ),
         (
             &["conversation", "list", "--help"][..],
@@ -247,36 +201,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["conversation", "instructions", "--help"][..],
             &["--message", "--clear", "stdin", "Examples:"][..],
         ),
-        (&["run", "get", "--help"][..], &["SPARK_RUN_ID"][..]),
-        (
-            &["run", "journal", "--help"][..],
-            &["SPARK_RUN_ID", "--limit", "--before"][..],
-        ),
-        (&["run", "context", "--help"][..], &["SPARK_RUN_ID"][..]),
-        (
-            &["run", "artifacts", "--help"][..],
-            &["SPARK_RUN_ID", "[PATH]"][..],
-        ),
-        (
-            &["run", "steer", "--help"][..],
-            &["SPARK_RUN_ID", "--message", "--node"][..],
-        ),
-        (
-            &["run", "transcript", "--help"][..],
-            &[
-                "SPARK_RUN_ID",
-                "--node",
-                "--stage",
-                "--attempt",
-                "from the executions in spark run get",
-                "--text",
-            ][..],
-        ),
-        (
-            &["run", "result", "--help"][..],
-            &["SPARK_RUN_ID", "--text"][..],
-        ),
-        (&["run", "checkpoint", "--help"][..], &["SPARK_RUN_ID"][..]),
         (
             &["models", "--help"][..],
             &["--project", "--refresh", "--text"][..],
@@ -299,8 +223,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "\"source_type\"",
                 "\"interval_seconds\"",
                 "\"action\"",
-                "\"flow_name\"",
-                "\"static_context\"",
                 "\"conversation_id\"",
             ][..],
         ),
@@ -333,30 +255,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "\"reasoning_effort\"",
             ][..],
         ),
-        (
-            &["run", "start", "--help"][..],
-            &[
-                "Examples:",
-                "--input",
-                "--context",
-                "--node-overrides",
-                "\"llm_provider\"",
-                "\"llm_model\"",
-                "\"reasoning_effort\"",
-            ][..],
-        ),
-        (
-            &["run", "answer", "--help"][..],
-            &[
-                "Examples:",
-                "--option",
-                "--text",
-                "--form",
-                "--note",
-                "\"action\":\"accept\"",
-                "\"content\"",
-            ][..],
-        ),
     ] {
         let text = help(args);
         for needle in expected {
@@ -386,8 +284,6 @@ fn help_examples_build_valid_request_plans() {
         &["settings", "get", "--help"],
         &["settings", "validate", "--help"],
         &["settings", "set", "--help"],
-        &["run", "start", "--help"],
-        &["run", "answer", "--help"],
         &["conversation", "create", "--help"],
         &["conversation", "settings", "--help"],
         &["conversation", "answer", "--help"],
@@ -411,8 +307,8 @@ fn help_examples_build_valid_request_plans() {
         }
     }
     assert!(
-        checked >= 20,
-        "expected at least 20 examples, got {checked}"
+        checked >= 15,
+        "expected at least 15 examples, got {checked}"
     );
 }
 

@@ -20,11 +20,33 @@ fn spark_bin() -> &'static str {
 async fn trigger_cli_exercises_real_m4_routes_and_storage_effects() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    write_flow(&settings, "ops/run");
     let project_dir = registered_project(&settings, &temp.path().join("project"));
     let project = project_dir.as_str();
     let org = spark_common::project::definitions_dir(Path::new(project));
     let server = spawn_server(settings.clone()).await;
+
+    let created_chat = run_spark(
+        temp.path(),
+        [
+            "conversation",
+            "create",
+            "--project",
+            project,
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(
+        created_chat.status.code(),
+        Some(0),
+        "{}",
+        stderr(&created_chat)
+    );
+    let chat: Value = serde_json::from_slice(&created_chat.stdout).expect("chat json");
+    let conversation_id = chat["conversation_id"]
+        .as_str()
+        .expect("conversation id")
+        .to_string();
 
     let create_payload = temp.path().join("trigger-create.json");
     fs::write(
@@ -33,8 +55,9 @@ async fn trigger_cli_exercises_real_m4_routes_and_storage_effects() {
             "name": "Compat webhook",
             "source_type": "webhook",
             "action": {
-                "flow_name": "ops/run",
-                "static_context": {"origin": "compat"}
+                "mode": "conversation",
+                "conversation_id": conversation_id,
+                "message": "Compat webhook fired"
             },
             "source": {}
         })
@@ -180,7 +203,6 @@ async fn trigger_cli_exercises_real_m4_routes_and_storage_effects() {
 async fn trigger_cli_real_routes_preserve_protected_and_validation_errors() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    write_flow(&settings, "ops/run");
     let project_dir = registered_project(&settings, &temp.path().join("project"));
     let project = project_dir.as_str();
     let definitions = TriggerRepositories::from_settings(&settings)
@@ -218,7 +240,15 @@ async fn trigger_cli_real_routes_preserve_protected_and_validation_errors() {
     let protected_update_payload = temp.path().join("protected-update.json");
     fs::write(
         &protected_update_payload,
-        json!({"expected_revision": definitions.get("trigger-protected").unwrap().unwrap().revision, "action": {"static_context": {"changed": true}}}).to_string(),
+        json!({
+            "expected_revision": definitions.get("trigger-protected").unwrap().unwrap().revision,
+            "action": {
+                "mode": "conversation",
+                "conversation_id": "conversation-other",
+                "message": "Changed"
+            }
+        })
+        .to_string(),
     )
     .expect("write protected update payload");
     let protected_update = run_spark(
@@ -241,24 +271,28 @@ async fn trigger_cli_real_routes_preserve_protected_and_validation_errors() {
     assert_eq!(
         stderr(&protected_update),
         format!(
-            "{{\"ok\": false, \"error\": \"Protected triggers do not allow static context changes.\", \"exit_code\": 1, \"status_code\": 400, \"target\": \"{}\", \"target_source\": \"flag\"}}\n",
+            "{{\"ok\": false, \"error\": \"Protected triggers do not allow conversation target or message changes.\", \"exit_code\": 1, \"status_code\": 400, \"target\": \"{}\", \"target_source\": \"flag\"}}\n",
             server.base_url
         )
     );
 
-    let unknown_flow_payload = temp.path().join("unknown-flow.json");
+    let unknown_chat_payload = temp.path().join("unknown-chat.json");
     fs::write(
-        &unknown_flow_payload,
+        &unknown_chat_payload,
         json!({
-            "name": "Unknown flow",
+            "name": "Unknown chat",
             "source_type": "webhook",
-            "action": {"flow_name": "missing"},
+            "action": {
+                "mode": "conversation",
+                "conversation_id": "missing-chat",
+                "message": "Ping"
+            },
             "source": {}
         })
         .to_string(),
     )
-    .expect("write unknown flow payload");
-    let unknown_flow = run_spark(
+    .expect("write unknown chat payload");
+    let unknown_chat = run_spark(
         temp.path(),
         [
             "trigger",
@@ -266,23 +300,23 @@ async fn trigger_cli_real_routes_preserve_protected_and_validation_errors() {
             "--project",
             project,
             "--json",
-            unknown_flow_payload.to_str().expect("unknown flow path"),
+            unknown_chat_payload.to_str().expect("unknown chat path"),
             "--base-url",
             server.base_url.as_str(),
         ],
     );
     // Saved but not activated: the reason is in its state.
     assert_eq!(
-        unknown_flow.status.code(),
+        unknown_chat.status.code(),
         Some(0),
         "{}",
-        stderr(&unknown_flow)
+        stderr(&unknown_chat)
     );
-    let unknown_flow: Value = serde_json::from_slice(&unknown_flow.stdout).unwrap();
-    assert_eq!(unknown_flow["enabled"], false);
+    let unknown_chat: Value = serde_json::from_slice(&unknown_chat.stdout).unwrap();
+    assert_eq!(unknown_chat["enabled"], false);
     assert_eq!(
-        unknown_flow["state"]["activation_error"],
-        "Unknown flow: missing"
+        unknown_chat["state"]["activation_error"],
+        "Choose an existing conversation in this trigger's project."
     );
     assert!(definitions
         .get("trigger-protected")
@@ -302,85 +336,33 @@ async fn trigger_cli_real_routes_preserve_protected_and_validation_errors() {
     assert_ne!(missing_project.status.code(), Some(0));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn flow_validate_through_the_api_reports_an_invalid_project_copy_without_bundled_fallback() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    write_flow(&settings, "ops/run");
-    let project = registered_project(&settings, &temp.path().join("project"));
-    let copy = spark_common::project::definitions_dir(Path::new(&project)).join("flows/ops/run");
-    fs::create_dir_all(&copy).expect("copy dir");
-    fs::write(
-        copy.join("flow.md"),
-        "---\ntype: Flow\nid: old\nschema_version: '1'\n---\n",
-    )
-    .expect("flow.md");
-    fs::write(
-        copy.join("start.md"),
-        "---\ntype: start\nroutes:\n- to: done\n  condition: outcome=success\n---\n",
-    )
-    .expect("start.md");
-    let copy = copy
-        .canonicalize()
-        .expect("canonical")
-        .display()
-        .to_string();
-    let server = spawn_server(settings).await;
-    let validate = |extra: &[&str]| {
-        let mut args = vec![
-            "flow",
-            "validate",
-            "ops/run",
-            "--project",
-            project.as_str(),
-            "--base-url",
-            server.base_url.as_str(),
-        ];
-        args.extend_from_slice(extra);
-        let output = run_spark(temp.path(), args);
-        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-        stdout(&output)
-    };
-
-    let payload: Value = serde_json::from_str(&validate(&[])).expect("validation JSON");
-    assert_eq!(payload["status"], "validation_error", "{payload}");
-    assert_eq!(payload["path"], copy.as_str());
-    let error = payload["error"].as_str().expect("error");
-    assert!(error.contains(&copy), "{payload}");
-    assert!(error.contains("convert this flow's routes"), "{payload}");
-
-    let text = validate(&["--text"]);
-    assert!(text.contains(&format!("Path: {copy}")), "{text}");
-    assert!(text.contains("convert this flow's routes"), "{text}");
-}
-
-/// How `env-b` answers discovery: only for `/b/repo`, and by flow name.
+/// How `env-b` answers remote chat reads: only for `/b/repo`, and by handle.
 async fn discovery_peer(uri: axum::http::Uri) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
-    let flow_md = "---\ntype: Flow\nid: implement-change\ntitle: Implement Change\nschema_version: '2'\ninputs:\n- key: context.request.change\n  label: Change\n  description: What to change.\n  required: true\n---\n";
     let detail = |status: StatusCode, detail: &str| {
         (status, axum::Json(json!({"detail": detail}))).into_response()
     };
     let target = uri.to_string();
-    if target == "/workspace/api/flows?project_path=%2Fb%2Frepo" {
-        return axum::Json(json!([
-            {"name": "software-development/implement-change", "title": "Implement Change",
-             "description": "Builds one change."},
-            {"name": "ops/run", "title": "ops/run", "description": ""},
-        ]))
+    if target == "/workspace/api/projects/conversations?project_path=%2Fb%2Frepo" {
+        return axum::Json(json!({
+            "rows": [
+                {"kind": "conversation", "id": "c-1", "payload": {"handle": "blue-fox", "title": "Remote Review"}},
+                {"kind": "conversation", "id": "c-2", "payload": {"handle": "quiet-lark", "title": ""}},
+            ]
+        }))
         .into_response();
     }
-    let flow = target
-        .strip_prefix("/workspace/api/flows/")
-        .and_then(|rest| rest.strip_suffix("/files?project_path=%2Fb%2Frepo"));
-    match flow {
-        Some("software-development%2Fimplement-change") => axum::Json(json!({
-            "name": "software-development/implement-change",
-            "files": [{"name": "flow.md", "content": flow_md}],
+    let handle = target.strip_prefix("/workspace/api/conversations/by-handle/");
+    match handle {
+        Some("blue-fox") => axum::Json(json!({
+            "rows": [
+                {"kind": "conversation", "id": "c-1", "payload": {"handle": "blue-fox", "title": "Remote Review"}},
+                {"kind": "turn", "id": "t-1", "position": "1", "payload": {"role": "user", "kind": "message", "content": "Hello from peer"}},
+            ]
         }))
         .into_response(),
-        Some("missing") => detail(StatusCode::NOT_FOUND, "Unknown flow: missing"),
+        Some("missing") => detail(StatusCode::NOT_FOUND, "Unknown conversation handle: missing"),
         Some("revoked") => detail(StatusCode::FORBIDDEN, "Revoked token."),
         Some("starting") => detail(StatusCode::SERVICE_UNAVAILABLE, "Peer is starting."),
         Some("plain") => "all good".into_response(),
@@ -404,7 +386,7 @@ fn link(settings: &SparkSettings, environment_id: &str, origin: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn linked_flow_discovery_prints_the_peers_flows_and_exits_nonzero_on_its_failures() {
+async fn linked_conversation_discovery_prints_the_peers_chats_and_exits_nonzero_on_its_failures() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let peer = serve(
@@ -418,56 +400,85 @@ async fn linked_flow_discovery_prints_the_peers_flows_and_exits_nonzero_on_its_f
     .await;
     link(&settings, "env-b", &peer.base_url);
     let server = spawn_server(settings.clone()).await;
-    let on_b = |args: &[&'static str]| {
-        let mut args = args.to_vec();
-        args.extend(["--environment", "env-b", "--project", "/b/repo"]);
-        args.extend(["--base-url", server.base_url.as_str()]);
-        run_spark(temp.path(), args)
-    };
 
-    let listed = on_b(&["flow", "list", "--text"]);
+    let listed = run_spark(
+        temp.path(),
+        [
+            "conversation",
+            "list",
+            "--environment",
+            "env-b",
+            "--project",
+            "/b/repo",
+            "--text",
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
     assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
     assert_eq!(
         stdout(&listed),
-        "software-development/implement-change: Implement Change\n  Builds one change.\nops/run\n"
-    );
-    let inputs = on_b(&[
-        "flow",
-        "get",
-        "software-development/implement-change",
-        "--inputs",
-    ]);
-    assert_eq!(inputs.status.code(), Some(0), "{}", stderr(&inputs));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&inputs.stdout).expect("inputs json"),
-        json!([{
-            "key": "context.request.change",
-            "label": "Change",
-            "type": "string",
-            "description": "What to change.",
-            "required": true,
-        }])
+        "blue-fox@env-b: Remote Review\nquiet-lark@env-b\n"
     );
 
-    for (flow, exit, status, says) in [
-        ("missing", 3, 404, "Unknown flow: missing"),
-        ("revoked", 1, 403, "link it again"),
-        ("starting", 1, 503, "Peer is starting."),
-        ("plain", 1, 503, "answered 200 with a body that is not JSON"),
+    let read = run_spark(
+        temp.path(),
+        [
+            "conversation",
+            "read",
+            "blue-fox@env-b",
+            "--text",
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+    assert!(stdout(&read).contains("Conversation: blue-fox@env-b — Remote Review"));
+    assert!(stdout(&read).contains("Hello from peer"));
+
+    for (handle, exit, status, says) in [
+        (
+            "missing",
+            3,
+            Some(404),
+            "Unknown conversation handle: missing",
+        ),
+        ("revoked", 1, Some(403), "Revoked token."),
+        ("starting", 1, Some(503), "Peer is starting."),
+        (
+            "plain",
+            1,
+            None,
+            "answered 200 OK with a body that is not JSON",
+        ),
     ] {
-        let failed = on_b(&["flow", "get", flow, "--inputs"]);
+        let failed = run_spark(
+            temp.path(),
+            [
+                "conversation",
+                "read",
+                handle,
+                "--environment",
+                "env-b",
+                "--base-url",
+                server.base_url.as_str(),
+            ],
+        );
         assert_eq!(
             failed.status.code(),
             Some(exit),
-            "{flow}: {}",
+            "{handle}: {}",
             stderr(&failed)
         );
-        assert!(failed.stdout.is_empty(), "{flow}: {}", stdout(&failed));
+        assert!(failed.stdout.is_empty(), "{handle}: {}", stdout(&failed));
         let error: Value = serde_json::from_slice(&failed.stderr).expect("stderr json");
-        assert_eq!(error["status_code"], status, "{flow}: {error}");
+        match status {
+            Some(code) => assert_eq!(error["status_code"], code, "{handle}: {error}"),
+            None => assert!(error["status_code"].is_null(), "{handle}: {error}"),
+        }
         assert!(
             error["error"].as_str().expect("error").contains(says),
-            "{flow}: {error}"
+            "{handle}: {error}"
         );
     }
 }
@@ -493,11 +504,10 @@ async fn a_stalled_linked_environment_is_reported_before_the_cli_gives_up() {
         run_spark(
             &home,
             [
-                "flow",
-                "list",
-                "--environment",
+                "environment",
+                "link",
+                "projects",
                 "env-b",
-                "--text",
                 "--base-url",
                 &base_url,
             ],
@@ -579,9 +589,9 @@ fn protected_definition(id: &str) -> TriggerDefinition {
             conversation_id: None,
             message: None,
             role: None,
-            mode: "static".to_string(),
-            flow_name: "ops/run".to_string(),
-            static_context: Map::from_iter([("origin".to_string(), json!("compat"))]),
+            mode: "conversation".to_string(),
+            flow_name: String::new(),
+            static_context: Map::new(),
         },
         source: Map::new(),
         created_at: "2026-06-22T16:16:08Z".to_string(),
@@ -596,28 +606,6 @@ fn registered_project(settings: &SparkSettings, project: &Path) -> String {
         .ensure_project_paths(&project.to_string_lossy())
         .expect("register project")
         .project_path
-}
-
-fn write_flow(settings: &SparkSettings, name: &str) {
-    crate::write_flow_json(
-        &settings.bundled_dir().join("flows").join(name),
-        json!({
-            "schema_version": "2",
-            "id": "trigger-flow",
-            "title": "Trigger Flow",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "done", "description": "Enter the first workflow step."}},
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}},
-                },
-            },
-        }),
-    );
 }
 
 fn settings(root: &Path) -> SparkSettings {
@@ -743,206 +731,6 @@ fn final_answer(text: &str) -> spark_agent_adapter::AgentTurnOutput {
         final_assistant_text: Some(text.into()),
         ..Default::default()
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn run_start_from_a_conversation_suggests_flows_its_project_defines() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    let project = temp.path().join("chat-project");
-    fs::create_dir_all(&project).unwrap();
-    let paths = spark_storage::ProjectRegistry::new(&settings.data_dir)
-        .ensure_project_paths(project.to_str().unwrap())
-        .unwrap();
-    // Created through a store that closes before the server opens its own.
-    {
-        let repository = spark_storage::ConversationRepository::new(
-            spark_storage::ConversationStore::open(&settings.data_dir).unwrap(),
-        );
-        repository
-            .conversation_handle("conversation-chat", Some("amber-anchor"))
-            .unwrap();
-        repository
-            .touch_conversation("conversation-chat", &paths.project_path)
-            .unwrap();
-    }
-    // Only the project defines the flow.
-    let name = crate::install_org_flow(
-        &project,
-        json!({
-            "schema_version": "2",
-            "id": "design_change",
-            "title": "Design Change",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "done", "description": "Enter the first workflow step."}},
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}},
-                },
-            },
-        }),
-    );
-    let server = serve(build_app(settings.clone()).expect("app")).await;
-
-    let output = run_spark(
-        temp.path(),
-        [
-            "run",
-            "start",
-            "--conversation",
-            "amber-anchor",
-            "--flow",
-            "design-change",
-            "--summary",
-            "Design it",
-            "--base-url",
-            &server.base_url,
-        ],
-    );
-
-    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(
-        error["error"],
-        format!("Unknown flow: design-change; did you mean {name}?")
-    );
-    assert_eq!(error["status_code"], 404);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn run_events_until_done_ends_when_a_queued_run_is_canceled() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    let project = registered_project(&settings, &temp.path().join("locked-project"));
-    let release = temp.path().join("release");
-    // Each run holds the project's lock until `release` exists.
-    let name = crate::install_org_flow(
-        Path::new(&project),
-        json!({
-            "schema_version": "2",
-            "id": "locked_wait",
-            "title": "Locked Wait",
-            "execution_lock": {"scope": "project", "key": "tail", "conflict_policy": "queue"},
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "work", "description": "Enter the first workflow step."}},
-                },
-                "work": {
-                    "kind": "tool",
-                    "config": {
-                        "kind": "tool",
-                        "command": format!(
-                            "for i in $(seq 1 1200); do [ -f '{}' ] && exit 0; sleep 0.05; done; exit 1",
-                            release.display()
-                        ),
-                        "exit_codes": {"0": "done"},
-                    },
-                    "routes": {"done": {"to": "done", "description": "The step is complete."}},
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}},
-                },
-            },
-        }),
-    );
-    let server = spawn_server(settings.clone()).await;
-    let base_url = server.base_url.as_str();
-    let spark = |args: &[&str]| -> Value {
-        let output = run_spark(
-            temp.path(),
-            args.iter().copied().chain(["--base-url", base_url]),
-        );
-        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
-        serde_json::from_slice(&output.stdout).unwrap()
-    };
-    let start = |summary: &str| {
-        let started = spark(&[
-            "run",
-            "start",
-            "--project",
-            &project,
-            "--flow",
-            &name,
-            "--summary",
-            summary,
-        ]);
-        started["run_id"].as_str().expect("run id").to_string()
-    };
-    start("Hold the lock");
-    let queued = start("Wait for the lock");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while spark(&["run", "get", &queued])["status"] != "queued" {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{queued} never queued"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-
-    let mut tail = Command::new(spark_bin())
-        .args([
-            "run",
-            "events",
-            &queued,
-            "--until-done",
-            "--base-url",
-            base_url,
-        ])
-        .env_clear()
-        .env("HOME", temp.path())
-        .env("SPARK_HOME", temp.path().join("spark-home"))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn tail");
-    let (lines_tx, lines) = std::sync::mpsc::channel();
-    let tail_stdout = tail.stdout.take().unwrap();
-    std::thread::spawn(move || {
-        for line in std::io::BufRead::lines(std::io::BufReader::new(tail_stdout)) {
-            let _ = lines_tx.send(line.expect("tail line"));
-        }
-    });
-    let mut events = vec![lines
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .expect("the tail replays the queued run's history")];
-    spark(&["run", "cancel", &queued]);
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = tail.try_wait().unwrap() {
-            break status;
-        }
-        if std::time::Instant::now() > deadline {
-            let _ = tail.kill();
-            panic!("the tail of canceled run {queued} never ended");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    fs::write(&release, "").unwrap();
-    let mut tail_stderr = String::new();
-    std::io::Read::read_to_string(&mut tail.stderr.take().unwrap(), &mut tail_stderr).unwrap();
-    assert_eq!(status.code(), Some(0), "{tail_stderr}");
-    events.extend(lines.iter());
-    let events: Vec<Value> = events
-        .iter()
-        .map(|line| serde_json::from_str(line).expect("event JSON"))
-        .collect();
-    let raw_types: Vec<&str> = events
-        .iter()
-        .map(|event| event["payload"]["raw_type"].as_str().unwrap_or_default())
-        .collect();
-    assert!(raw_types.contains(&"CancelRequested"), "{raw_types:?}");
-    let last = events.last().unwrap();
-    assert_eq!(last["payload"]["raw_type"], "runtime", "{raw_types:?}");
-    assert_eq!(last["payload"]["payload"]["status"], "canceled");
-    assert_eq!(spark(&["run", "get", &queued])["status"], "canceled");
 }
 
 /// `conversation create`, `settings`, `retry`, `answer`, `interrupt` and

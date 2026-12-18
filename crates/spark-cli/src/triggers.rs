@@ -4,12 +4,16 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-/// The action field naming a trigger's target: its conversation or flow.
-fn action_target_key(action: &serde_json::Map<String, Value>) -> &'static str {
-    match action.get("mode").and_then(Value::as_str) {
-        Some("conversation") => "conversation_id",
-        _ => "flow_name",
-    }
+/// The conversation a trigger targets.
+fn action_target(action: Option<&serde_json::Map<String, Value>>) -> &str {
+    let Some(action) = action else {
+        return "";
+    };
+    action
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
 }
 
 pub(crate) fn trigger_list_text(payload: &Value) -> String {
@@ -39,20 +43,14 @@ pub(crate) fn trigger_list_text(payload: &Value) -> String {
             .get("protected")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let flow_name = row
-            .get("action")
-            .and_then(Value::as_object)
-            .and_then(|action| action.get(action_target_key(action)))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
+        let target = action_target(row.get("action").and_then(Value::as_object));
         let project_path = row
             .get("project_path")
             .and_then(Value::as_str)
             .unwrap_or_default();
         writeln!(
             &mut text,
-            "{trigger_id}: {name} [{source_type}] -> {flow_name}"
+            "{trigger_id}: {name} [{source_type}] -> {target}"
         )
         .expect("writing to String cannot fail");
         writeln!(
@@ -129,19 +127,8 @@ pub(crate) fn trigger_text(payload: &Value) -> String {
     .expect("writing to String cannot fail");
     writeln!(&mut text, "Enabled: {}", enabled).expect("writing to String cannot fail");
     writeln!(&mut text, "Protected: {}", protected).expect("writing to String cannot fail");
-    writeln!(
-        &mut text,
-        "{} Target: {}",
-        match action.and_then(|a| a.get("mode")).and_then(Value::as_str) {
-            Some("conversation") => "Conversation",
-            _ => "Flow",
-        },
-        action
-            .and_then(|action| action.get(action_target_key(action)))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    )
-    .expect("writing to String cannot fail");
+    writeln!(&mut text, "Conversation Target: {}", action_target(action))
+        .expect("writing to String cannot fail");
     writeln!(&mut text, "Last Fired: {last_fired_at}").expect("writing to String cannot fail");
     writeln!(&mut text, "Last Result: {last_result}").expect("writing to String cannot fail");
     writeln!(&mut text, "Next Run: {next_run_at}").expect("writing to String cannot fail");

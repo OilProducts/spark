@@ -15,7 +15,7 @@ pub(crate) const CONNECTION_PROVIDERS: &[&str] = &["claude", "codex"];
 fn cli() -> Command {
     Command::new("spark")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Drive Spark from a shell: flows, runs, conversations, the inbox, models, provider usage and connections, projects, triggers, settings and linked environments.")
+        .about("Drive Spark from a shell: conversations, the inbox, models, provider usage and connections, projects, triggers, settings and linked environments.")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
@@ -24,8 +24,6 @@ fn cli() -> Command {
                 .global(true),
         )
         .subcommands([
-            flow_command(),
-            run_command(),
             conversation_command(),
             send_command(),
             request_command(),
@@ -34,264 +32,10 @@ fn cli() -> Command {
             provider_command("usage", "Print providers' usage windows.", USAGE_PROVIDERS),
             provider_command("connection", "Print providers' sign-in status.", CONNECTION_PROVIDERS),
             project_command(),
-            domain("model-profile", "Inspect reusable model settings.").subcommands([
-                leaf("list", "List model profiles and their settings.").arg(project(
-                    "Include this project's profiles; defaults to SPARK_PROJECT_PATH",
-                )),
-                leaf("get", "Print a model profile.").args([
-                    primary("NAME", "Profile name, from spark model-profile list"),
-                    project("Resolve this project's profile; defaults to SPARK_PROJECT_PATH"),
-                ]),
-            ]),
             trigger_command(),
             settings_command(),
             environment_command(),
         ])
-}
-
-fn flow_command() -> Command {
-    domain("flow", "Find, read and validate flows.").subcommands([
-        leaf("list", "List the flows this Spark can run.").args([
-            project(
-                "Include this project's flows; defaults to SPARK_PROJECT_PATH unless --environment is set",
-            ),
-            value(
-                "environment",
-                "ID",
-                "Linked environment to list flows on, from spark environment link list",
-            ),
-            switch("text", "Print a readable list instead of JSON"),
-        ]),
-        leaf(
-            "get",
-            "Print a flow's files, or only the inputs it declares.",
-        )
-        .args([
-            primary(
-                "NAME",
-                "Flow name as spark flow list shows it, e.g. team/work",
-            ),
-            project(
-                "Resolve the flow through this project's definitions; defaults to SPARK_PROJECT_PATH unless --environment is set",
-            ),
-            value(
-                "environment",
-                "ID",
-                "Linked environment to read the flow from, from spark environment link list",
-            ),
-            switch("text", "Print the files as text instead of JSON"),
-            switch(
-                "inputs",
-                "Print only the inputs flow.md declares; read them before launching",
-            )
-            .conflicts_with("text"),
-        ]),
-        leaf(
-            "validate",
-            "Validate a flow by name, or a flow directory on disk.",
-        )
-        .args([
-            Arg::new("id")
-                .value_name("NAME")
-                .help("Flow name as spark flow list shows it")
-                .value_parser(non_blank),
-            value("dir", "DIR", "Flow directory to validate locally instead"),
-            project(
-                "Resolve flows and model profiles through this project's definitions; defaults to SPARK_PROJECT_PATH (with --dir, to the project whose .spark/definitions holds DIR first)",
-            ),
-            switch("text", "Print a readable report instead of JSON"),
-        ])
-        .group(
-            ArgGroup::new("flow-source")
-                .args(["id", "dir"])
-                .required(true),
-        ),
-    ])
-}
-
-fn run_command() -> Command {
-    let run_id = || primary("RUN_ID", "Run id, from spark run list");
-    domain("run", "Start, follow and control flow runs.").subcommands([
-        leaf(
-            "start",
-            "Start a flow run from a conversation, or in a project.",
-        ).arg(environment_arg())
-        .args([
-            value(
-                "conversation",
-                "HANDLE",
-                "Start from this conversation, in its project; defaults to SPARK_CONVERSATION_HANDLE when neither --detached nor --project is given",
-            ),
-            project(
-                "Local detached project, or required destination project with --environment (keeps the current conversation unless detached)",
-            ),
-            switch(
-                "detached",
-                "Start an unowned run instead of using SPARK_CONVERSATION_HANDLE; uses --project or SPARK_PROJECT_PATH",
-            )
-            .conflicts_with("conversation"),
-            value("flow", "NAME", "Flow to run, from spark flow list").required(true),
-            text_value("summary", "TEXT", "One line on what this run is for").required(true),
-            goal_arg(),
-            input_arg(),
-            context_arg(),
-            value(
-                "node-overrides",
-                "JSON",
-                "Per-node overrides keyed by node id: inline JSON, a file path, or - for stdin",
-            ),
-        ])
-        .args(model_args())
-        .after_help(
-            "Examples:\n  \
-             spark run start --flow software-development/focused-change --summary \"Fix login\" --input context.request.objective=\"Fix login timeout\"\n  \
-             spark run start --flow software-development/focused-change --summary \"Fix login\" --context '{\"context.request.objective\":\"Fix login timeout\"}' --node-overrides '{\"implement\":{\"llm_provider\":\"codex\",\"llm_model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'",
-        ),
-        leaf("list", "List runs.").arg(environment_arg()).args([
-            project("Only this project's runs; defaults to SPARK_PROJECT_PATH unless --all-projects is set"),
-            all_projects("List runs across all projects, ignoring SPARK_PROJECT_PATH"),
-        ]),
-        leaf("get", "Print a run's status and details.").arg(environment_arg()).arg(env_run_id()),
-        leaf("cancel", "Cancel a run.").arg(environment_arg()).arg(run_id()),
-        leaf("retry", "Retry a failed run from where it failed.").args([
-            run_id(),
-            value(
-                "conversation",
-                "HANDLE",
-                "Conversation that asks for the retry; defaults to SPARK_CONVERSATION_HANDLE",
-            ),
-        ]),
-        leaf("continue", "Start a new run from a node of an earlier run.")
-            .args([
-                run_id(),
-                value("from", "NODE", "Node to start from").required(true),
-                value(
-                    "flow",
-                    "NAME",
-                    "Run this flow's current definition instead of the run's snapshot",
-                ),
-                value(
-                    "conversation",
-                    "HANDLE",
-                    "Conversation that asks for the run; defaults to SPARK_CONVERSATION_HANDLE when neither --detached nor --project is given",
-                ),
-                project("Override the project to run in"),
-                switch(
-                    "detached",
-                    "Continue without a conversation instead of using SPARK_CONVERSATION_HANDLE",
-                )
-                .conflicts_with("conversation"),
-            ])
-            .args(model_args()),
-        leaf(
-            "events",
-            "Print a run's events as JSON lines, for 30 seconds or until the run ends.",
-        ).arg(environment_arg())
-        .args([
-            run_id(),
-            Arg::new("after")
-                .long("after")
-                .value_name("N")
-                .value_parser(clap::value_parser!(u64))
-                .help("Only events after this sequence number"),
-            switch("text", "Print one readable line per event"),
-            switch("until-done", "Keep printing until the run has ended"),
-        ]),
-        leaf("journal", "Read a run's journal entries.").arg(environment_arg()).args([
-            env_run_id(),
-            Arg::new("limit")
-                .long("limit")
-                .value_name("N")
-                .value_parser(clap::value_parser!(u64))
-                .help("Maximum number of journal entries to return"),
-            Arg::new("before")
-                .long("before")
-                .value_name("SEQ")
-                .value_parser(clap::value_parser!(u64))
-                .help("Only entries with sequence numbers before this one"),
-        ]),
-        leaf("context", "Print a run's current context.").arg(environment_arg()).arg(env_run_id()),
-        leaf(
-            "artifacts",
-            "List a run's artifacts, or read one artifact file.",
-        ).arg(environment_arg())
-        .args([
-            env_run_id(),
-            Arg::new("path")
-                .value_name("PATH")
-                .help("Artifact path to read, from spark run artifacts <RUN_ID>")
-                .value_parser(non_blank),
-        ]),
-        leaf("questions", "List a run's open questions.").arg(environment_arg()).arg(run_id()),
-        leaf("answer", "Answer a run's open question.").arg(environment_arg())
-            .args([
-                run_id(),
-                value(
-                    "question",
-                    "QUESTION_ID",
-                    "Question id, from spark run questions; optional when only one question is open",
-                ),
-                value("option", "VALUE", "Value of the option to choose"),
-                text_value("text", "TEXT", "Free-text answer"),
-                form_arg(),
-                text_value("note", "TEXT", "Note recorded with the answer"),
-            ])
-            .group(
-                ArgGroup::new("answer")
-                    .args(["option", "text", "form"])
-                    .required(true),
-            )
-            .after_help(
-                "Examples:\n  \
-                 spark run answer <RUN_ID> --option approve\n  \
-                 spark run answer <RUN_ID> --question <QUESTION_ID> --text \"Use the existing retry policy.\"\n  \
-                 spark run answer <RUN_ID> --form '{\"action\":\"accept\",\"content\":{\"branch\":\"main\"}}'",
-            ),
-        leaf("steer", "Send a message to a run's live agent session.").args([
-            env_run_id(),
-            text_value("message", "TEXT", "Message for the agent").required(true),
-            value(
-                "node",
-                "NODE",
-                "Steer the agent of this node when several are live",
-            ),
-            value(
-                "target-run",
-                "RUN_ID",
-                "Steer this child run when the parent has several active runs",
-            ),
-        ]),
-        leaf("transcript", "Read one node execution's agent transcript.").arg(environment_arg()).args([
-            env_run_id(),
-            value("node", "NODE", "Node id").required(true),
-            Arg::new("stage")
-                .long("stage")
-                .value_name("N")
-                .value_parser(clap::value_parser!(u64))
-                .required(true)
-                .help("stage_index, from the executions in spark run get"),
-            Arg::new("attempt")
-                .long("attempt")
-                .value_name("N")
-                .value_parser(clap::value_parser!(u64))
-                .required(true)
-                .help("attempt, from the executions in spark run get"),
-            switch("text", "Print a readable transcript instead of JSON"),
-        ]),
-        leaf("result", "Print a run's result.").arg(environment_arg()).args([
-            env_run_id(),
-            switch("text", "Print the result as text instead of JSON"),
-        ]),
-        leaf("checkpoint", "Print a run's checkpoint.").arg(environment_arg()).arg(env_run_id()),
-    ])
-}
-
-/// A run id that defaults to SPARK_RUN_ID.
-fn env_run_id() -> Arg {
-    Arg::new("id")
-        .value_name("RUN_ID")
-        .help("Run id, from spark run list; defaults to SPARK_RUN_ID")
-        .value_parser(non_blank)
 }
 
 /// Model and mode flags a conversation's turn or settings take.
@@ -487,7 +231,7 @@ fn models_command() -> Command {
 fn inbox_command() -> Command {
     leaf(
         "inbox",
-        "List what waits on a human: run gates, chat questions, flow-run requests and user requests.",
+        "List what waits on a human: chat questions and user requests.",
     )
     .args([
         project("Only items in this project, by its path exactly as spark project list shows it; every project's when omitted"),
@@ -524,7 +268,7 @@ fn project_command() -> Command {
         leaf("register", "Register a project directory.").arg(path()),
         leaf(
             "delete",
-            "Remove a project and its conversations from Spark; its directory, memory and runs stay.",
+            "Remove a project and its conversations from Spark; its directory and files stay.",
         )
         .arg(path()),
         leaf(
@@ -538,20 +282,23 @@ fn project_command() -> Command {
                 .value_parser(non_blank),
             switch("text", "Print a readable summary instead of JSON"),
         ]),
-        leaf("state", "Change a registered project's favorite flag or execution profile.")
-            .args([
-                path(),
-                Arg::new("favorite")
-                    .long("favorite")
-                    .value_name("BOOL")
-                    .value_parser(clap::value_parser!(bool))
-                    .required(true)
-                    .help("Mark the project a favorite (true) or not (false)"),
-            ])
-            .after_help(
-                "Examples:\n  \
+        leaf(
+            "state",
+            "Change a registered project's favorite flag or execution profile.",
+        )
+        .args([
+            path(),
+            Arg::new("favorite")
+                .long("favorite")
+                .value_name("BOOL")
+                .value_parser(clap::value_parser!(bool))
+                .required(true)
+                .help("Mark the project a favorite (true) or not (false)"),
+        ])
+        .after_help(
+            "Examples:\n  \
                  spark project state /path/to/repo --favorite true",
-            ),
+        ),
     ])
 }
 
@@ -658,7 +405,7 @@ fn trigger_command() -> Command {
             ])
             .after_help(
                 "Examples:\n  \
-                 spark trigger create --json '{\"name\":\"Hourly check\",\"source_type\":\"schedule\",\"source\":{\"kind\":\"interval\",\"interval_seconds\":3600},\"action\":{\"mode\":\"static\",\"flow_name\":\"ops/check\",\"static_context\":{\"context.request.env\":\"prod\"}}}'\n  \
+                 spark trigger create --json '{\"name\":\"Hourly check\",\"source_type\":\"schedule\",\"source\":{\"kind\":\"interval\",\"interval_seconds\":3600},\"action\":{\"mode\":\"conversation\",\"conversation_id\":\"<CONVERSATION_ID>\",\"message\":\"Check status\"}}'\n  \
                  spark trigger create --json '{\"name\":\"Weekly check-in\",\"source_type\":\"schedule\",\"source\":{\"kind\":\"weekly\",\"weekdays\":[\"mon\"],\"hour\":9,\"minute\":0},\"action\":{\"mode\":\"conversation\",\"conversation_id\":\"<CONVERSATION_ID>\",\"message\":\"Review status\"}}'",
             ),
         leaf("update", "Change a trigger.")
@@ -872,40 +619,12 @@ fn all_projects(help: &'static str) -> Arg {
     switch("all-projects", help).conflicts_with("project")
 }
 
-fn goal_arg() -> Arg {
-    text_value("goal", "TEXT", "The run's goal; - reads it from stdin")
-}
-
-fn input_arg() -> Arg {
-    Arg::new("input")
-        .long("input")
-        .value_name("KEY=VALUE")
-        .action(ArgAction::Append)
-        .help("Launch input as KEY=VALUE (repeatable); use KEY=- to read value from stdin")
-}
-
-fn context_arg() -> Arg {
-    value(
-        "context",
-        "JSON",
-        "Launch context: inline JSON, a file path, or - for stdin",
-    )
-}
-
 fn form_arg() -> Arg {
     value(
         "form",
         "JSON",
         "A form question's reply, such as {\"action\":\"accept\",\"content\":{...}} or {\"action\":\"decline\"}: inline JSON, a file path, or - for stdin",
     )
-}
-
-fn model_args() -> [Arg; 3] {
-    [
-        value("model", "MODEL", "Model for agent nodes"),
-        value("provider", "PROVIDER", "LLM provider, e.g. codex"),
-        value("reasoning-effort", "EFFORT", "Reasoning effort, e.g. high"),
-    ]
 }
 
 fn non_blank(value: &str) -> Result<String, String> {
@@ -916,7 +635,7 @@ fn non_blank(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// The matched command path (`["run", "start"]`) and the leaf's matches.
+/// The matched command path (`["conversation", "list"]`) and the leaf's matches.
 pub(crate) fn parse(args: &[String]) -> Result<(Vec<String>, ArgMatches), CommandOutput> {
     let mut command = cli();
     let argv = std::iter::once("spark".to_string()).chain(args.iter().cloned());

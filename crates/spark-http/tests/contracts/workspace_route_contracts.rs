@@ -710,35 +710,11 @@ async fn home_project_is_default_and_lists_span_projects() {
 }
 
 #[tokio::test]
-async fn a_chat_without_a_project_belongs_to_home_and_so_do_its_runs() {
+async fn a_chat_without_a_project_belongs_to_home() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().canonicalize().expect("canonical tempdir");
     let settings = settings(&root);
     write_default_model(&settings);
-    let flow_name = crate::install_flow(
-        &settings,
-        json!({
-            "schema_version": "2",
-            "id": "review",
-            "title": "Review",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {
-                        "next": {"to": "done", "description": "Enter the first workflow step."}
-                    }
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {
-                        "kind": "exit",
-                        "result": {"name": "completed", "outcome": "success"}
-                    }
-                }
-            }
-        }),
-    );
     let project = root.join("bound-project");
     fs::create_dir_all(&project).unwrap();
     let project = project.to_string_lossy().into_owned();
@@ -803,35 +779,6 @@ async fn a_chat_without_a_project_belongs_to_home_and_so_do_its_runs() {
     assert_eq!(
         crate::conversation_payload(&rebound.1["changes"])["project_path"],
         project.as_str()
-    );
-
-    let handle = turn_chat_row["handle"].as_str().unwrap();
-    let run = request_json(
-        app.clone(),
-        "POST",
-        &format!("/workspace/api/conversations/by-handle/{handle}/flow-run-requests"),
-        Some(json!({"flow_name": flow_name, "summary": "Run from Home."})),
-    )
-    .await;
-    assert_eq!(run.0, StatusCode::OK, "{}", run.1);
-    let runs = request_json(
-        app,
-        "GET",
-        &format!(
-            "/attractor/runs?project_path={}",
-            crate::encode_query(&home)
-        ),
-        None,
-    )
-    .await;
-    assert!(
-        runs.1["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|listed| listed["run_id"] == run.1["run_id"]),
-        "{}",
-        runs.1
     );
 }
 
@@ -939,56 +886,6 @@ fn settings(root: &Path) -> SparkSettings {
     }
 }
 
-struct ScriptedChatAgent {
-    app: std::sync::OnceLock<axum::Router>,
-    runtime: tokio::runtime::Handle,
-    prompts: std::sync::Mutex<Vec<String>>,
-}
-impl ScriptedChatAgent {
-    fn call(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value, String) {
-        let app = self.app.get().expect("app").clone();
-        self.runtime
-            .block_on(request_json(app, method, uri, Some(body)))
-    }
-}
-impl spark_agent_adapter::AgentTurnBackend for ScriptedChatAgent {
-    fn run_turn(
-        &self,
-        request: spark_agent_adapter::AgentTurnRequest,
-    ) -> Result<spark_agent_adapter::AgentTurnOutput, spark_agent_adapter::AgentError> {
-        let frame = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
-            .as_str()
-            .expect("pinned frame");
-        let handle = frame
-            .lines()
-            .find_map(|line| line.strip_prefix("Conversation handle: "))
-            .expect("conversation handle");
-        let mut prompts = self.prompts.lock().unwrap();
-        prompts.push(request.prompt.clone());
-        let reported = prompts
-            .iter()
-            .map(|prompt| prompt.matches("Run run-").count())
-            .sum::<usize>();
-        drop(prompts);
-        let reply = if request.prompt == "Launch both runs." {
-            for (flow, summary) in [("tests/ok", "Build it"), ("tests/ok", "Test it")] {
-                let launched = self.call(
-                    "POST",
-                    &format!("/workspace/api/conversations/by-handle/{handle}/flow-run-requests"),
-                    json!({"flow_name": flow, "summary": summary}),
-                );
-                assert_eq!(launched.0, StatusCode::OK, "{}", launched.1);
-            }
-            "Launched both runs."
-        } else if reported == 2 {
-            "Both runs completed."
-        } else {
-            "Waiting for the other run."
-        };
-        Ok(final_answer(reply))
-    }
-}
-
 #[derive(Default)]
 struct GatedAgent {
     released: std::sync::Mutex<bool>,
@@ -1018,109 +915,6 @@ impl spark_agent_adapter::AgentTurnBackend for GatedAgent {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_chat_agent_launches_runs_and_hears_each_report_once() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    write_default_model(&settings);
-    let project = temp.path().join("chat-project");
-    fs::create_dir_all(&project).unwrap();
-    // The scripted agent launches `tests/ok`.
-    assert_eq!(
-        crate::install_flow(
-            &settings,
-            json!({
-                "schema_version": "2",
-                "id": "ok",
-                "nodes": {
-                    "start": {
-                        "kind": "start",
-                        "config": {"kind": "start"},
-                        "routes": {
-                            "next": {
-                                "to": "done",
-                                "description": "Enter the first workflow step."
-                            }
-                        }
-                    },
-                    "done": {
-                        "kind": "exit",
-                        "config": {
-                            "kind": "exit",
-                            "result": {"name": "completed", "outcome": "success"}
-                        }
-                    }
-                }
-            })
-        ),
-        "tests/ok"
-    );
-    let agent = std::sync::Arc::new(ScriptedChatAgent {
-        app: std::sync::OnceLock::new(),
-        runtime: tokio::runtime::Handle::current(),
-        prompts: Default::default(),
-    });
-    let app = crate::store_app(settings.clone(), agent.clone());
-    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
-    agent.app.set(app.clone()).ok().unwrap();
-    let project = project.display().to_string();
-    let id = "chat-launcher";
-    let started = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/conversations/chat-launcher/turns",
-        Some(json!({"project_path":project,"message":"Launch both runs."})),
-    )
-    .await;
-    assert_eq!(started.0, StatusCode::OK, "{}", started.1);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let transcript =
-        loop {
-            let transcript = crate::conversation_view(app.clone(), id, &project).await;
-            if transcript["turns"].as_array().unwrap().iter().any(|turn| {
-                turn["content"] == "Both runs completed." && turn["status"] == "complete"
-            }) {
-                break transcript;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "Missing completion turn: {transcript}"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        };
-    let runs = repo.inbox_runs(id).unwrap();
-    assert_eq!(runs.len(), 2);
-    assert!(runs.iter().all(|run| run.status == "completed"));
-    let launches: Vec<_> = transcript["flow_launches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|launch| launch["run_id"].clone())
-        .collect();
-    assert_eq!(
-        launches,
-        runs.iter().map(|run| json!(run.run_id)).collect::<Vec<_>>()
-    );
-    let turns = transcript["turns"].as_array().unwrap();
-    let user_text: String = turns
-        .iter()
-        .filter(|turn| turn["role"] == "user")
-        .map(|turn| turn["content"].as_str().unwrap())
-        .collect();
-    for run in runs {
-        let run_id = run.run_id;
-        assert_eq!(
-            user_text.matches(&format!("Run {run_id} ")).count(),
-            1,
-            "{user_text}"
-        );
-    }
-    assert!(turns
-        .iter()
-        .filter(|turn| turn["role"] == "assistant")
-        .all(|turn| turn["status"] == "complete"));
-}
-
 #[tokio::test]
 async fn runtime_settings_http_preserve_sections_reject_stale_writes_and_scope_invalid_values() {
     let temp = tempfile::tempdir().unwrap();
@@ -1135,7 +929,7 @@ async fn runtime_settings_http_preserve_sections_reject_stale_writes_and_scope_i
     let app = build_app(config.clone()).expect("app");
     let first = request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
     let revision = first.1["runtime"]["revision"].clone();
-    let payload = json!({"expected_revision": revision, "section": "runtime", "value": {"runs_dir": "/new/runs", "project_roots": []}});
+    let payload = json!({"expected_revision": revision, "section": "runtime", "value": {"ui_dir": "/new/ui", "project_roots": []}});
     let valid = request_json(
         app.clone(),
         "POST",
@@ -1158,8 +952,8 @@ async fn runtime_settings_http_preserve_sections_reject_stale_writes_and_scope_i
     )
     .await;
     assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
-    assert_eq!(saved.1["runtime"]["stored"]["runs_dir"], "/new/runs");
-    assert_eq!(saved.1["runtime"]["effective"]["runs_dir"], json!(null));
+    assert_eq!(saved.1["runtime"]["stored"]["ui_dir"], "/new/ui");
+    assert_eq!(saved.1["runtime"]["effective"]["ui_dir"], json!(null));
     assert_ne!(saved.1["runtime"]["revision"], revision);
     let persisted = fs::read_to_string(&path).unwrap();
     assert!(persisted.contains("keep = 12"));
@@ -1547,7 +1341,7 @@ async fn removed_profile_routes_return_not_found_and_settings_omits_profiles() {
 }
 
 #[tokio::test]
-async fn file_edited_model_defaults_have_scoped_errors_and_workflow_rejects_before_persistence() {
+async fn file_edited_model_defaults_have_scoped_errors_and_chat_rejects_before_persistence() {
     for group in [
         "provider='nonexistent-provider'",
         "provider='openai'\nmodel='claude-sonnet-4-5'",
@@ -1559,10 +1353,9 @@ async fn file_edited_model_defaults_have_scoped_errors_and_workflow_rejects_befo
         let settings = settings(temp.path());
         let project = temp.path().join("project");
         fs::create_dir_all(&project).unwrap();
+        let project_path = project.to_string_lossy().into_owned();
         let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-        registry
-            .register_project(project.to_str().unwrap())
-            .unwrap();
+        registry.register_project(&project_path).unwrap();
         let path = settings.config_dir.join("spark.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, format!("[models]\n{group}\n")).unwrap();
@@ -1574,18 +1367,28 @@ async fn file_edited_model_defaults_have_scoped_errors_and_workflow_rejects_befo
             .as_array()
             .unwrap()
             .is_empty());
-        let launched = request_json(app, "POST", "/attractor/pipelines", Some(json!({
-            "run_id":"invalid-defaults", "working_directory":project, "wait":true,
-            "flow_name": crate::install_flow(&settings, json!({"schema_version": "2", "id": "invalid", "nodes": {"start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}}, "end": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}}}))
-        }))).await;
-        assert_eq!(
-            launched.1["status"], "validation_error",
-            "{group}: {launched:?}"
-        );
-        assert!(attractor_runtime::RunStore::for_settings(&settings)
-            .read_run_bundle("invalid-defaults")
-            .unwrap()
-            .is_none());
+        let rejected = request_json(
+            app.clone(),
+            "POST",
+            "/workspace/api/conversations/invalid-defaults/turns",
+            Some(json!({
+                "project_path": project_path,
+                "message": "Hello?"
+            })),
+        )
+        .await;
+        assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{group}: {rejected:?}");
+        let persisted = request_json(
+            app,
+            "GET",
+            &format!(
+                "/workspace/api/conversations/invalid-defaults?project_path={}",
+                crate::encode_query(&project_path)
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(persisted.0, StatusCode::NOT_FOUND, "{group}: {persisted:?}");
     }
 }
 
@@ -2053,7 +1856,7 @@ EOF
 }
 
 #[tokio::test]
-async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_is_chosen() {
+async fn fresh_install_defaults_validate_and_refuse_chat_until_a_model_is_chosen() {
     use spark_common::settings::{ModelSettings, NO_MODEL_SELECTED_ERROR};
 
     let defaults = ModelSettings::default();
@@ -2069,7 +1872,9 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     spark_storage::ProjectRegistry::new(&config.data_dir)
         .register_project(&project_path)
         .unwrap();
-    let app = build_app(config.clone()).expect("app");
+    let agent = std::sync::Arc::new(GatedAgent::default());
+    agent.release();
+    let app = crate::owner::build_app_with_agent_turn_backend(config.clone(), agent).expect("app");
 
     // Fresh install loads workspace settings without validation errors; project-only scope is rejected.
     let (status, workspace, _) =
@@ -2120,46 +1925,7 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     assert_eq!(turn_status, StatusCode::BAD_REQUEST, "{turn_body}");
     assert_eq!(turn_body["detail"], NO_MODEL_SELECTED_ERROR);
 
-    // Flow launch with no model chosen anywhere is refused with the choose-a-model error.
-    let flow_name = crate::install_flow(
-        &config,
-        json!({
-            "schema_version": "2",
-            "id": "fresh-install-flow",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "done", "description": "Enter the first step."}}
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
-                }
-            }
-        }),
-    );
-    let (launch_status, launch_body, _) = request_json(
-        app.clone(),
-        "POST",
-        "/attractor/pipelines",
-        Some(json!({
-            "run_id": "fresh-install-refused",
-            "working_directory": project_path,
-            "flow_name": flow_name,
-            "wait": true
-        })),
-    )
-    .await;
-    assert_eq!(launch_status, StatusCode::OK, "{launch_body}");
-    assert_eq!(launch_body["status"], "validation_error", "{launch_body}");
-    assert_eq!(launch_body["error"], NO_MODEL_SELECTED_ERROR);
-    assert!(attractor_runtime::RunStore::for_settings(&config)
-        .read_run_bundle("fresh-install-refused")
-        .unwrap()
-        .is_none());
-
-    // Choosing a model in workspace Settings lets the flow launch succeed; clearing it restores unset defaults cleanly.
+    // Choosing a model in workspace Settings lets chat succeed; clearing it restores unset defaults cleanly.
     let (save_status, saved, _) = request_json(
         app.clone(),
         "PATCH",
@@ -2174,23 +1940,21 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     assert_eq!(save_status, StatusCode::OK, "{saved}");
     assert_eq!(saved["models"]["effective"]["model"], "gpt-codex-test");
 
-    let (ok_status, ok_launch, _) = request_json(
+    let (ok_status, ok_turn, _) = request_json(
         app.clone(),
         "POST",
-        "/attractor/pipelines",
+        "/workspace/api/conversations/fresh-chat/turns",
         Some(json!({
-            "run_id": "fresh-install-started",
-            "working_directory": project_path,
-            "flow_name": flow_name,
-            "wait": true
+            "project_path": project_path,
+            "message": "Now it works"
         })),
     )
     .await;
-    assert_eq!(ok_status, StatusCode::OK, "{ok_launch}");
-    assert_eq!(ok_launch["status"], "started", "{ok_launch}");
+    assert_eq!(ok_status, StatusCode::OK, "{ok_turn}");
+    assert_eq!(ok_turn["status"], "accepted", "{ok_turn}");
 
     let (clear_status, cleared, _) = request_json(
-        app,
+        app.clone(),
         "PATCH",
         "/workspace/api/settings",
         Some(json!({
@@ -2204,6 +1968,23 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     assert!(cleared["models"]["stored"].is_null());
     assert!(cleared["models"]["effective"].is_null());
     assert_eq!(cleared["models"]["validation_errors"], json!([]));
+
+    let (after_clear_status, after_clear_body, _) = request_json(
+        app,
+        "POST",
+        "/workspace/api/conversations/fresh-chat-after-clear/turns",
+        Some(json!({
+            "project_path": project_path,
+            "message": "Cleared again"
+        })),
+    )
+    .await;
+    assert_eq!(
+        after_clear_status,
+        StatusCode::BAD_REQUEST,
+        "{after_clear_body}"
+    );
+    assert_eq!(after_clear_body["detail"], NO_MODEL_SELECTED_ERROR);
 }
 
 #[tokio::test]
@@ -2310,7 +2091,7 @@ async fn empty_model_settings_group_is_rejected_on_save_and_on_read() {
 }
 
 #[tokio::test]
-async fn missing_harness_refusal_wording_for_launch_and_chat() {
+async fn missing_harness_refusal_wording_for_chat() {
     use spark_common::settings::{NO_HARNESS_SELECTED_ERROR, NO_MODEL_SELECTED_ERROR};
 
     let temp = tempfile::tempdir().unwrap();
@@ -2323,43 +2104,26 @@ async fn missing_harness_refusal_wording_for_launch_and_chat() {
         .unwrap();
     let app = build_app(config.clone()).expect("app");
 
-    // 1. Flow launch sending only a model (no harness anywhere) says no harness is selected.
-    let flow_name = crate::install_flow(
-        &config,
-        json!({
-            "schema_version": "2",
-            "id": "only-model-launch",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "done", "description": "Enter the first step."}}
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
-                }
-            }
-        }),
-    );
-    let (launch_status, launch_body, _) = request_json(
+    // 1. Chat turn sending only a model (no harness anywhere) says no harness is selected.
+    let (model_only_status, model_only_body, _) = request_json(
         app.clone(),
         "POST",
-        "/attractor/pipelines",
+        "/workspace/api/conversations/chat-only-model/turns",
         Some(json!({
-            "run_id": "launch-only-model",
-            "working_directory": project_path,
-            "flow_name": flow_name,
-            "model": "gpt-5.4",
-            "wait": true
+            "project_path": project_path,
+            "message": "Hello?",
+            "model": "gpt-5.4"
         })),
     )
     .await;
-    assert_eq!(launch_status, StatusCode::OK, "{launch_body}");
-    assert_eq!(launch_body["status"], "validation_error", "{launch_body}");
-    let launch_err = launch_body["error"].as_str().unwrap();
-    assert_eq!(launch_err, NO_HARNESS_SELECTED_ERROR);
-    assert!(!launch_err.contains("No model is selected."));
+    assert_eq!(
+        model_only_status,
+        StatusCode::BAD_REQUEST,
+        "{model_only_body}"
+    );
+    let model_only_err = model_only_body["detail"].as_str().unwrap();
+    assert_eq!(model_only_err, NO_HARNESS_SELECTED_ERROR);
+    assert!(!model_only_err.contains("No model is selected."));
 
     let plain_conv_id = "chat";
     let (plain_turn_status, plain_turn_body, _) = request_json(
@@ -2409,4 +2173,127 @@ async fn missing_harness_refusal_wording_for_launch_and_chat() {
     assert_eq!(conv_status, StatusCode::OK, "{conv_view}");
     assert_eq!(conv_view["models"]["source"], "workspace");
     assert_eq!(conv_view["models"]["effective"]["model"], "gpt-codex-test");
+}
+
+/// Routes with a typed JSON body answer 415 without a JSON media type and
+/// keep 400 for a malformed body sent as JSON.
+#[tokio::test]
+async fn typed_json_routes_need_a_json_media_type() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let app = crate::store_app_default(settings(temp.path()));
+    for (method, uri) in [
+        ("POST", "/workspace/api/projects/register"),
+        ("PATCH", "/workspace/api/settings"),
+        ("POST", "/workspace/api/settings/validate"),
+    ] {
+        for content_type in [None, Some("text/plain")] {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(content_type) = content_type {
+                builder = builder.header("content-type", content_type);
+            }
+            let request = builder.body(Body::from("{}")).expect("request");
+            let response = app
+                .clone()
+                .oneshot(crate::local(request))
+                .await
+                .expect("response");
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            assert_eq!(
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).expect("json")
+                ),
+                (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    json!({"detail": "Expected Content-Type: application/json."})
+                ),
+                "{method} {uri} {content_type:?}"
+            );
+        }
+        let malformed = request_raw(app.clone(), method, uri, "{", Some("application/json")).await;
+        assert_eq!(malformed.0, StatusCode::BAD_REQUEST, "{method} {uri}");
+        assert!(malformed.1["detail"].is_string(), "{method} {uri}");
+    }
+}
+
+#[test]
+fn blocking_workspace_handlers_do_not_starve_single_worker_runtime() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("single-worker runtime");
+    runtime.block_on(async {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let settings = settings(temp.path());
+        write_default_model(&settings);
+        let app = build_app(settings.clone()).expect("app");
+
+        // A blocking `/workspace/api/settings` PATCH waiting on the exclusive
+        // settings file lock does not starve unrelated routes on a single worker.
+        let (settings_status, current_settings, _) =
+            request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+        assert_eq!(settings_status, StatusCode::OK);
+        let revision = current_settings["runtime"]["revision"]
+            .as_str()
+            .expect("runtime revision")
+            .to_string();
+        let runtime_value = current_settings["runtime"]["stored"].clone();
+
+        let lock_path = settings.config_dir.join("spark.toml.lock");
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("settings lock file");
+        lock_file.lock().expect("hold settings lock");
+
+        let blocking_patch = tokio::spawn({
+            let app = app.clone();
+            async move {
+                request_json(
+                    app,
+                    "PATCH",
+                    "/workspace/api/settings",
+                    Some(json!({
+                        "section": "runtime",
+                        "expected_revision": revision,
+                        "value": runtime_value
+                    })),
+                )
+                .await
+            }
+        });
+
+        // Give the spawned PATCH task a turn to reach `lock()`.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !blocking_patch.is_finished(),
+            "PATCH /workspace/api/settings should still be waiting on the settings lock"
+        );
+
+        for uri in ["/environment", "/workspace/api/projects"] {
+            let (status, _, _) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                request_json(app.clone(), "GET", uri, None),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{uri} starved behind blocking workspace settings PATCH"));
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
+
+        drop(lock_file);
+        let (patch_status, _, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), blocking_patch)
+                .await
+                .expect("settings PATCH finished after unlock")
+                .expect("settings PATCH join");
+        assert_eq!(patch_status, StatusCode::OK);
+    });
 }

@@ -7,21 +7,12 @@ use spark_common::paths::Environment;
 use crate::cli::{CONNECTION_PROVIDERS, USAGE_PROVIDERS};
 use crate::conversations::new_conversation_id;
 use crate::input::{
-    env_conversation_handle, env_project_path, env_run_id, json_input, launch_body, message_input,
-    model_fields, put, switch_of, text_from_flag_or_stdin, value_of, RuntimeStdin,
+    env_conversation_handle, env_project_path, json_input, message_input, put, switch_of,
+    text_from_flag_or_stdin, value_of, RuntimeStdin,
 };
 use crate::output::{usage_error, CommandOutput};
-use crate::plan::{encode, encode_path_segments, query};
-use crate::{ApiRequestPlan, ConversationAction, Hint, HttpMethod, View};
-
-pub(crate) enum Route {
-    Api(ApiRequestPlan),
-    ValidateDir {
-        dir: String,
-        project: Option<String>,
-        text: bool,
-    },
-}
+use crate::plan::{encode, query};
+use crate::{ApiRequestPlan, ConversationAction, HttpMethod, View};
 
 fn request(method: HttpMethod, path: String) -> ApiRequestPlan {
     ApiRequestPlan {
@@ -32,7 +23,6 @@ fn request(method: HttpMethod, path: String) -> ApiRequestPlan {
         path,
         body: None,
         view: View::Json,
-        hint: None,
     }
 }
 
@@ -43,7 +33,7 @@ pub(crate) fn route(
     m: &ArgMatches,
     env: &impl Environment,
     stdin: &mut RuntimeStdin,
-) -> Result<Route, CommandOutput> {
+) -> Result<ApiRequestPlan, CommandOutput> {
     use HttpMethod::{Delete, Get, Patch, Post, Put};
     let mut id = value_of(m, "id").unwrap_or_default();
     let mut environment = value_of(m, "environment");
@@ -69,16 +59,8 @@ pub(crate) fn route(
     } else {
         defaulted_project.clone()
     };
-    let in_defaulted_project = query(&[("project_path", defaulted_project.clone())]);
     let in_listed_project = query(&[("project_path", listed_project.clone())]);
     let text = switch_of(m, "text");
-    let flow_hint = |name: String, project: Option<String>, conversation: Option<String>| {
-        Some(Hint::Flow {
-            name,
-            project,
-            conversation,
-        })
-    };
     let require_project = |command: &str| {
         defaulted_project.clone().ok_or_else(|| {
             if environment.is_some() {
@@ -117,308 +99,6 @@ pub(crate) fn route(
         ..request(Get, "/workspace/api".to_string())
     };
     let mut plan = match names {
-        ["flow", "list"] => {
-            let path = match value_of(m, "environment") {
-                Some(environment) => format!(
-                    "/workspace/api/environments/links/{}/flows{}",
-                    encode(&environment),
-                    query(&[("project_path", explicit_project.clone())])
-                ),
-                None => format!("/workspace/api/flows{in_defaulted_project}"),
-            };
-            ApiRequestPlan {
-                view: if text { View::FlowListText } else { View::Json },
-                ..request(Get, path)
-            }
-        }
-        ["flow", "get"] => {
-            let environment = value_of(m, "environment");
-            let path = match environment.as_deref() {
-                Some(environment) => format!(
-                    "/workspace/api/environments/links/{}/flows/{enc_id}/files{}",
-                    encode(environment),
-                    query(&[("project_path", explicit_project.clone())])
-                ),
-                None => format!("/workspace/api/flows/{enc_id}/files{in_defaulted_project}"),
-            };
-            ApiRequestPlan {
-                view: if switch_of(m, "inputs") {
-                    View::FlowInputs
-                } else if text {
-                    View::FlowFilesText
-                } else {
-                    View::Json
-                },
-                hint: environment
-                    .is_none()
-                    .then(|| flow_hint(id.clone(), defaulted_project.clone(), None))
-                    .flatten(),
-                ..request(Get, path)
-            }
-        }
-        ["flow", "validate"] => match value_of(m, "dir") {
-            Some(dir) => {
-                return Ok(Route::ValidateDir {
-                    dir,
-                    project: explicit_project,
-                    text,
-                })
-            }
-            None => ApiRequestPlan {
-                view: View::Validation { text },
-                hint: flow_hint(id.clone(), defaulted_project.clone(), None),
-                ..request(
-                    Get,
-                    format!("/workspace/api/flows/{enc_id}/validate{in_defaulted_project}"),
-                )
-            },
-        },
-        ["run", "start"] => {
-            let explicit_conversation = value_of(m, "conversation");
-            let detached = switch_of(m, "detached");
-            if environment.is_none()
-                && explicit_conversation.is_some()
-                && explicit_project.is_some()
-            {
-                return Err(usage_error(
-                    "spark run start takes --conversation or --project, not both: a run started from a conversation runs in that conversation's project. Drop --project.",
-                ));
-            }
-            let conversation = explicit_conversation.or_else(|| {
-                (!detached && (environment.is_some() || explicit_project.is_none()))
-                    .then(|| env_conversation_handle(env))
-                    .flatten()
-            });
-            if environment.is_some() {
-                let q = query(&[
-                    (
-                        "project_path",
-                        Some(require_project("run start --environment")?),
-                    ),
-                    ("conversation_handle", conversation),
-                    ("detached", detached.then(|| "true".to_string())),
-                ]);
-                return Ok(Route::Api(ApiRequestPlan {
-                    body: body(launch_body(m, stdin)?),
-                    environment,
-                    ..request(Post, format!("/workspace/api/runs/launch{q}"))
-                }));
-            }
-            let launch_project = if conversation.is_some() {
-                None
-            } else {
-                defaulted_project.clone()
-            };
-            if conversation.is_none() && launch_project.is_none() {
-                return Err(usage_error(if detached {
-                    "spark run start --detached requires --project <PATH> (or SPARK_PROJECT_PATH)."
-                } else {
-                    "spark run start requires --conversation <HANDLE> (or SPARK_CONVERSATION_HANDLE) or --project <PATH> (or SPARK_PROJECT_PATH)."
-                }));
-            }
-            let mut launch = launch_body(m, stdin)?;
-            let path = match &conversation {
-                Some(handle) => format!(
-                    "/workspace/api/conversations/by-handle/{}/flow-run-requests",
-                    encode(handle)
-                ),
-                None => {
-                    put(&mut launch, "project_path", launch_project.clone());
-                    "/workspace/api/runs/launch".to_string()
-                }
-            };
-            ApiRequestPlan {
-                body: body(launch),
-                hint: flow_hint(
-                    value_of(m, "flow").unwrap_or_default(),
-                    launch_project,
-                    conversation,
-                ),
-                ..request(Post, path)
-            }
-        }
-        ["run", "list"] => request(Get, format!("/attractor/runs{in_listed_project}")),
-        ["run", "cancel"] => request(Post, format!("/attractor/pipelines/{enc_id}/cancel")),
-        ["run", "retry"] => {
-            let mut retry = Map::new();
-            put(
-                &mut retry,
-                "conversation_handle",
-                value_of(m, "conversation").or_else(|| env_conversation_handle(env)),
-            );
-            ApiRequestPlan {
-                body: body(retry),
-                hint: Some(Hint::Retry { run_id: id.clone() }),
-                ..request(Post, format!("/workspace/api/runs/{enc_id}/retry"))
-            }
-        }
-        ["run", "continue"] => {
-            let flow = value_of(m, "flow");
-            let mode = if flow.is_some() {
-                "flow_name"
-            } else {
-                "snapshot"
-            };
-            let detached = switch_of(m, "detached");
-            let conversation = value_of(m, "conversation").or_else(|| {
-                (!detached && explicit_project.is_none())
-                    .then(|| env_conversation_handle(env))
-                    .flatten()
-            });
-            let mut resume = Map::new();
-            put(&mut resume, "start_node", value_of(m, "from"));
-            put(&mut resume, "flow_source_mode", Some(mode.to_string()));
-            put(&mut resume, "flow_name", flow.clone());
-            put(&mut resume, "project_path", explicit_project.clone());
-            put(&mut resume, "conversation_handle", conversation.clone());
-            model_fields(&mut resume, m);
-            ApiRequestPlan {
-                body: body(resume),
-                hint: flow.and_then(|name| flow_hint(name, explicit_project.clone(), conversation)),
-                ..request(Post, format!("/workspace/api/runs/{enc_id}/continue"))
-            }
-        }
-        ["run", "events"] => {
-            let after = m.try_get_one::<u64>("after").ok().flatten().copied();
-            let cursor = after
-                .map(|after| format!("&run_sequence={after}"))
-                .unwrap_or_default();
-            ApiRequestPlan {
-                view: View::Events {
-                    run_id: id.clone(),
-                    after,
-                    text,
-                    until_done: switch_of(m, "until-done"),
-                },
-                ..request(
-                    Get,
-                    format!("/workspace/api/live/events?run_id={enc_id}{cursor}"),
-                )
-            }
-        }
-        ["run", "questions"] => request(Get, format!("/attractor/pipelines/{enc_id}/questions")),
-        ["run", "answer"] => {
-            let mut answer = Map::new();
-            if let Some(form) = json_input(m, "form", stdin)? {
-                answer.insert("form".to_string(), Value::Object(form));
-            } else {
-                put(
-                    &mut answer,
-                    "selected_value",
-                    value_of(m, "option").or_else(|| value_of(m, "text")),
-                );
-            }
-            put(&mut answer, "note", value_of(m, "note"));
-            match value_of(m, "question") {
-                Some(question) => ApiRequestPlan {
-                    body: body(answer),
-                    view: View::AnswerOnce {
-                        check_command: format!("spark run questions {id}"),
-                    },
-                    ..request(
-                        Post,
-                        format!(
-                            "/attractor/pipelines/{enc_id}/questions/{}/answer",
-                            encode(&question)
-                        ),
-                    )
-                },
-                None => ApiRequestPlan {
-                    body: body(answer),
-                    view: View::AnswerOpenRunQuestion { run_id: id.clone() },
-                    ..request(Post, format!("/attractor/pipelines/{enc_id}/questions"))
-                },
-            }
-        }
-        ["run", leaf @ ("get" | "journal" | "context" | "artifacts" | "steer" | "transcript" | "result"
-        | "checkpoint")] => {
-            let Some(run_id) = value_of(m, "id")
-                .or_else(|| environment.is_none().then(|| env_run_id(env)).flatten())
-            else {
-                if environment.is_some() {
-                    return Err(usage_error(format!(
-                        "spark run {leaf} requires <RUN_ID> on the destination."
-                    )));
-                }
-                return Err(usage_error(format!(
-                    "spark run {leaf} requires <RUN_ID> (or {}).",
-                    spark_common::project::RUN_ID_ENV
-                )));
-            };
-            let path = format!("/attractor/pipelines/{}", encode(&run_id));
-            match *leaf {
-                "get" => request(Get, path),
-                "journal" => {
-                    let q = query(&[
-                        (
-                            "limit",
-                            m.try_get_one::<u64>("limit")
-                                .ok()
-                                .flatten()
-                                .map(|limit| limit.to_string()),
-                        ),
-                        (
-                            "before_sequence",
-                            m.try_get_one::<u64>("before")
-                                .ok()
-                                .flatten()
-                                .map(|before| before.to_string()),
-                        ),
-                    ]);
-                    request(Get, format!("{path}/journal{q}"))
-                }
-                "context" => request(Get, format!("{path}/context")),
-                "artifacts" => match value_of(m, "path") {
-                    Some(artifact_path) => ApiRequestPlan {
-                        view: View::RawText,
-                        ..request(
-                            Get,
-                            format!("{path}/artifacts/{}", encode_path_segments(&artifact_path)),
-                        )
-                    },
-                    None => request(Get, format!("{path}/artifacts")),
-                },
-                "steer" => {
-                    let mut steer = Map::new();
-                    put(&mut steer, "message", value_of(m, "message"));
-                    put(&mut steer, "target_node_id", value_of(m, "node"));
-                    put(&mut steer, "target_run_id", value_of(m, "target-run"));
-                    ApiRequestPlan {
-                        body: body(steer),
-                        view: View::RunSteer,
-                        ..request(Post, format!("{path}/steer"))
-                    }
-                }
-                "transcript" => {
-                    let number = |id: &str| m.try_get_one::<u64>(id).ok().flatten().copied();
-                    ApiRequestPlan {
-                        view: if text {
-                            View::RunTranscriptText
-                        } else {
-                            View::Json
-                        },
-                        ..request(
-                            Get,
-                            format!(
-                                "{path}/executions/{}/{}-{}/transcript",
-                                encode(&value_of(m, "node").unwrap_or_default()),
-                                number("stage").unwrap_or_default(),
-                                number("attempt").unwrap_or_default()
-                            ),
-                        )
-                    }
-                }
-                "result" => ApiRequestPlan {
-                    view: if text {
-                        View::RunResultText
-                    } else {
-                        View::Json
-                    },
-                    ..request(Get, format!("{path}/result"))
-                },
-                _ => request(Get, format!("{path}/checkpoint")),
-            }
-        }
         ["conversation", "list"] => ApiRequestPlan {
             view: if text {
                 View::ConversationListText
@@ -793,14 +473,6 @@ pub(crate) fn route(
                 ..request(Post, path)
             }
         }
-        ["model-profile", "list"] => request(
-            Get,
-            format!("/workspace/api/model-profiles{in_defaulted_project}"),
-        ),
-        ["model-profile", "get"] => request(
-            Get,
-            format!("/workspace/api/model-profiles/{enc_id}{in_defaulted_project}"),
-        ),
         ["trigger", "list"] => ApiRequestPlan {
             view: if text {
                 View::TriggerListText
@@ -959,11 +631,8 @@ pub(crate) fn route(
             )))
         }
     };
-    if matches!(
-        names,
-        ["conversation", "read" | "list" | "answer"] | ["run", _]
-    ) {
+    if matches!(names, ["conversation", "read" | "list" | "answer"]) {
         plan.environment = environment;
     }
-    Ok(Route::Api(plan))
+    Ok(plan)
 }

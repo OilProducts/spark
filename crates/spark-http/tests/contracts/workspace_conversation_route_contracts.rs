@@ -30,10 +30,6 @@ async fn inbox_pause_and_pinned_instructions_require_an_existing_chat_and_owner(
         peer,
         store
             .agent_tokens
-            .token(AgentSession::Run("run".into()))
-            .unwrap(),
-        store
-            .agent_tokens
             .token(AgentSession::Conversation("chat".into()))
             .unwrap(),
     ] {
@@ -68,7 +64,7 @@ async fn inbox_pause_and_pinned_instructions_require_an_existing_chat_and_owner(
             StatusCode::BAD_REQUEST
         );
     }
-    let service = crate::conversations(settings);
+    let service = crate::conversations(settings.clone());
     let generation = store.database().generation();
     for paused in [true, false] {
         let before = service.watermark().unwrap();
@@ -93,8 +89,7 @@ async fn inbox_pause_and_pinned_instructions_require_an_existing_chat_and_owner(
             );
         }
     }
-    repo.start_execution_transcript("node", "/project", "Prompt", json!({}))
-        .unwrap();
+    crate::seed_historical_run_node(&settings.data_dir, "node", "/project", None);
     repo.delete_conversation("chat", "/project").unwrap();
     for (id, expected) in [
         ("chat", StatusCode::NOT_FOUND),
@@ -1656,14 +1651,10 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
                 .unwrap(),
         )
     });
-    let run = store
-        .agent_tokens
-        .token(AgentSession::Run("run-tests".into()))
-        .unwrap();
     let path = "/workspace/api/conversation-requests";
     let open =
         json!({"conversation_handle":editor, "to":archivist, "message":"Check the catalogue"});
-    for token in [&run, &b] {
+    for token in [&b, &c] {
         agent_request(
             &app,
             token,

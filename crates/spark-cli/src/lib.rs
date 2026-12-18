@@ -1,14 +1,12 @@
 #![forbid(unsafe_code)]
 
 //! The `spark` command. Each leaf of the clap command tree sends one Spark
-//! HTTP request, except `flow validate --dir`, which checks a flow directory
-//! locally.
+//! HTTP request.
 
 mod cli;
 mod client;
 mod conversations;
 mod entry;
-mod flows;
 mod inbox;
 mod input;
 mod models;
@@ -16,7 +14,6 @@ mod output;
 mod plan;
 mod projects;
 mod route;
-mod runs;
 mod target;
 mod triggers;
 
@@ -25,7 +22,7 @@ pub use entry::{
     run_with_args_env_and_stdin,
 };
 pub use output::CommandOutput;
-pub use plan::{ApiRequestPlan, ConversationAction, Hint, HttpMethod, View};
+pub use plan::{ApiRequestPlan, ConversationAction, HttpMethod, View};
 
 pub const EXIT_GENERAL_FAILURE: i32 = 1;
 pub const EXIT_USAGE_ERROR: i32 = 2;

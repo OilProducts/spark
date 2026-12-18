@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use spark_cli::{request_plan_with_args_env_and_stdin, EXIT_USAGE_ERROR};
 
 /// The Rust sources whose prompt strings teach `spark` commands.
-const PROMPT_SOURCES: [&str; 4] = [
+const PROMPT_SOURCES: [&str; 3] = [
     "crates/spark-workspace/src/conversations/frame.rs",
-    "crates/spark-workspace/src/conversations/launch.rs",
     "crates/spark-workspace/src/environments.rs",
     "crates/spark-storage/src/conversation/operations.rs",
 ];
@@ -38,10 +37,6 @@ fn every_taught_spark_command_parses() {
             spark_common::project::PROJECT_PATH_ENV.to_string(),
             "/tmp/project".to_string(),
         ),
-        (
-            spark_common::project::RUN_ID_ENV.to_string(),
-            "run-1".to_string(),
-        ),
     ]);
     let mut checked = 0;
     let mut broken = Vec::new();
@@ -64,7 +59,7 @@ fn every_taught_spark_command_parses() {
             }
         }
     }
-    assert!(checked > 50, "found only {checked} taught commands");
+    assert!(checked > 20, "found only {checked} taught commands");
     assert!(
         broken.is_empty(),
         "taught commands that do not parse:\n{}",
@@ -75,7 +70,7 @@ fn every_taught_spark_command_parses() {
 #[test]
 fn the_drift_guard_rejects_a_command_that_does_not_parse() {
     let env = BTreeMap::new();
-    let text = "Launch with `spark convo run-request --conversation {handle} --flow <name>`, `spark convo start`, or `spark run bogus`.";
+    let text = "Launch with `spark convo run-request --conversation {handle} --flow <name>`, `spark convo start`, or `spark conversation bogus`.";
     let commands = taught_commands(text);
     assert_eq!(
         commands
@@ -85,7 +80,7 @@ fn the_drift_guard_rejects_a_command_that_does_not_parse() {
         [
             "spark convo run-request --conversation {handle} --flow <name>",
             "spark convo start",
-            "spark run bogus",
+            "spark conversation bogus",
         ]
     );
     assert_eq!(
@@ -94,7 +89,7 @@ fn the_drift_guard_rejects_a_command_that_does_not_parse() {
     );
     assert_eq!(
         sample_arguments(&commands[2]),
-        ["spark", "run", "bogus", "--help"]
+        ["spark", "conversation", "bogus", "--help"]
     );
     for command in &commands {
         let output = request_plan_with_args_env_and_stdin(sample_arguments(command), &env, "")
@@ -177,7 +172,7 @@ fn frame_cli_domain_map_lists_literal_subcommands() {
             rest = after_subs;
         }
     }
-    assert!(checked >= 50, "expected full CLI domain map, got {checked}");
+    assert!(checked >= 30, "expected full CLI domain map, got {checked}");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,7 +248,7 @@ fn sample_arguments(command: &TaughtCommand) -> Vec<String> {
         args.push("--help".to_string());
         return args;
     }
-    let command = command.text.replace("spark <domain>", "spark run");
+    let command = command.text.replace("spark <domain>", "spark conversation");
     let mut sample = String::new();
     let mut closing = None;
     let mut placeholder = String::new();

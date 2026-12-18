@@ -18,14 +18,7 @@ pub fn authenticated(app: Router, home: &std::path::Path) -> Router {
     ))
 }
 
-pub fn build_app_with_runtime_handler_runner_factory(
-    settings: SparkSettings,
-    factory: attractor_api::RuntimeHandlerRunnerFactory,
-) -> Result<Router, StorageError> {
-    spark_http::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
-        .map(|app| authenticated(app, &settings.data_dir))
-}
-
+#[allow(dead_code)]
 pub fn build_app_with_agent_turn_backend(
     settings: SparkSettings,
     backend: Arc<dyn spark_agent_adapter::AgentTurnBackend>,

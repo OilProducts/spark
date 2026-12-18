@@ -798,21 +798,19 @@ async fn request_user_input_answer_route_continues_pending_requests() {
     let path =
         "/workspace/api/conversations/conversation-http-input/request-user-input/decision/answer";
     let body = json!({"project_path": "/projects/http-input", "answers": {"decision": "Approve"}});
-    for session in [
-        AgentSession::Conversation("conversation-http-input".into()),
-        AgentSession::Run("run".into()),
-    ] {
-        let token = store.agent_tokens.token(session).unwrap();
-        agent_request(
-            &app,
-            &token,
-            "POST",
-            path,
-            body.clone(),
-            StatusCode::FORBIDDEN,
-        )
-        .await;
-    }
+    let token = store
+        .agent_tokens
+        .token(AgentSession::Conversation("conversation-http-input".into()))
+        .unwrap();
+    agent_request(
+        &app,
+        &token,
+        "POST",
+        path,
+        body.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
     spark_storage::ConversationRepository::new(store.clone())
         .touch_conversation("peer", "/projects/other")
         .unwrap();
@@ -903,16 +901,12 @@ async fn workspace_request_user_input_answer_route_rejects_run_node_conversation
         .expect("project paths")
         .project_path;
     let run_node_id = "run-1:work:0:0";
-    repo.start_execution_transcript(run_node_id, &project_path, "Work prompt", json!({}))
-        .expect("start run_node transcript");
-    repo.record_provider_event(
+    crate::seed_historical_run_node(
+        &settings.data_dir,
         run_node_id,
         &project_path,
-        "response",
-        &request_user_input_event(),
-        &std::collections::BTreeMap::new(),
-    )
-    .expect("record pending clarification segment");
+        Some("input-1"),
+    );
 
     let (status, body, _) = request_json(
         app,

@@ -54,7 +54,7 @@ pub(crate) fn conversation_action(
     };
     let page = match request_json(&read, token) {
         Ok(page) => page,
-        Err(error) => return failure_output(&read, error, token),
+        Err(error) => return failure_output(&read, error),
     };
     let rows = page["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let conversation = rows.iter().find(|row| row["kind"] == "conversation");
@@ -101,7 +101,7 @@ pub(crate) fn conversation_action(
                         rows.iter().any(is_failed_turn)
                     }) {
                         Ok(rows) => rows,
-                        Err((plan, error)) => return failure_output(&plan, error, token),
+                        Err((plan, error)) => return failure_output(&plan, error),
                     };
                     // Older pages hold lower positions, so the newest is the max.
                     let newest = rows
@@ -160,7 +160,7 @@ pub(crate) fn conversation_action(
                         }
                     }) {
                         Ok(rows) => rows,
-                        Err((plan, error)) => return failure_output(&plan, error, token),
+                        Err((plan, error)) => return failure_output(&plan, error),
                     };
                     let request = match user_input_request(&rows, request_id.as_deref(), handle) {
                         Ok(request) => request,
@@ -234,7 +234,7 @@ pub(crate) fn conversation_action(
             };
             return match request_json(&send, token) {
                 Ok(payload) => scheduled_trigger_output(&send, &payload),
-                Err(error) => failure_output(&send, error, token),
+                Err(error) => failure_output(&send, error),
             };
         }
         ConversationAction::Instructions => (format!("{base}/instructions"), plan.body.clone()),
@@ -246,7 +246,7 @@ pub(crate) fn conversation_action(
     };
     match request_json(&send, token) {
         Ok(payload) => success_json(&payload),
-        Err(error) => failure_output(&send, error, token),
+        Err(error) => failure_output(&send, error),
     }
 }
 
@@ -370,19 +370,6 @@ fn user_input_request(
             EXIT_GENERAL_FAILURE,
         )),
     }
-}
-
-/// A node execution's transcript, rendered as a conversation's turns.
-pub(crate) fn transcript_text(payload: &Value) -> String {
-    let mut text = format!(
-        "Run {} node {} (stage {}, attempt {})\n\n",
-        payload["run_id"].as_str().unwrap_or("?"),
-        payload["node_id"].as_str().unwrap_or("?"),
-        payload["stage_index"],
-        payload["attempt"]
-    );
-    text.push_str(&conversation_read_text(payload));
-    text
 }
 
 pub(crate) fn conversation_list_text(payload: &Value) -> String {
