@@ -1,4 +1,0 @@
----
-type: ModelProfile
-title: Review
----

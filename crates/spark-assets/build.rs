@@ -36,10 +36,8 @@ fn main() {
         "../../frontend/dist/index.html",
         "../../frontend/index.html",
         "../../frontend/public/assets/spark-app-icon.png",
-        "assets/flows",
         "assets/guides",
         "assets/skills",
-        "assets/model-profiles",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
