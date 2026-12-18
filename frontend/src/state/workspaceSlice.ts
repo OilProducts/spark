@@ -30,12 +30,7 @@ export const initialWorkspaceState = (route: RouteState = DEFAULT_ROUTE_STATE) =
     chatOriginProjectPath: null,
     projectPagePath: route.projectPagePath,
     projectPageSettingsRequest: null,
-    selectedMission: route.selectedMission,
-    pendingPeerMission: null,
-    selectedRole: null,
     settingsCategory: route.settingsCategory,
-    missionBoard: [],
-    missionBoardLoaded: false,
     activeProjectPath: route.activeProjectPath,
     projectRegistry: {},
     projectSessionsByPath: route.activeProjectPath
@@ -82,10 +77,7 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
         projectPagePath: projectPath,
         projectPageSettingsRequest: section === 'settings' ? {} : null,
     }),
-    setSelectedMission: (selection) => set({ selectedMission: selection, pendingPeerMission: null }),
-    setSelectedRole: (selection) => set({ selectedRole: selection }),
     setSettingsCategory: (category) => set({ settingsCategory: category }),
-    setMissionBoard: (update) => rawSet((state) => ({ missionBoard: update(state.missionBoard) })),
     hydrateProjectRegistry: (projects) =>
         set(
             (state) => buildHydrateProjectRegistryTransition(state, projects),

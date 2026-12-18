@@ -196,7 +196,6 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
                 conversationId: segment.recipient.conversation_id.trim(),
                 conversationHandle: segment.recipient.conversation_handle.trim(),
                 projectPath: segment.recipient.project_path.trim(),
-                conversationKind: segment.recipient.conversation_kind.trim(),
                 environmentId: segment.recipient.environment_id?.trim() || undefined,
                 environmentLabel: segment.recipient.environment_label?.trim() || undefined,
                 title: segment.recipient.title?.trim() || null,

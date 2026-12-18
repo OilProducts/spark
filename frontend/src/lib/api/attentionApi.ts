@@ -9,9 +9,7 @@ export const notifyAttentionChanged = (environmentId: string | null) => <T,>(val
     return value
 }
 
-export type AttentionKind = 'run_gate' | 'chat_question' | 'flow_run_request' | 'mission' | 'user_request'
-
-export type AttentionConversationKind = 'chat' | 'mission' | 'role'
+export type AttentionKind = 'run_gate' | 'chat_question' | 'flow_run_request' | 'user_request'
 
 export interface AttentionItem {
     kind: AttentionKind
@@ -23,21 +21,12 @@ export interface AttentionItem {
     flow_name?: string
     project_path: string
     run_id?: string
-    mission_id?: string
     conversation_id?: string
     conversation_handle?: string
-    conversation_kind?: AttentionConversationKind
     updated_at: string
 }
 
-const ATTENTION_KINDS: ReadonlySet<string> = new Set(['run_gate', 'chat_question', 'flow_run_request', 'mission', 'user_request'])
-const ATTENTION_CONVERSATION_KINDS: ReadonlySet<string> = new Set(['chat', 'mission', 'role'])
-
-function asConversationKind(value: unknown): AttentionConversationKind | undefined {
-    const kind = asOptionalString(value)
-    return kind && ATTENTION_CONVERSATION_KINDS.has(kind) ? (kind as AttentionConversationKind) : undefined
-}
-
+const ATTENTION_KINDS: ReadonlySet<string> = new Set(['run_gate', 'chat_question', 'flow_run_request', 'user_request'])
 function parseAttentionItems(payload: unknown, endpoint: string): AttentionItem[] {
     const record = expectObjectRecord(payload, endpoint)
     if (!Array.isArray(record.items)) throw new Error(`Invalid attention list from ${endpoint}`)
@@ -55,10 +44,8 @@ function parseAttentionItems(payload: unknown, endpoint: string): AttentionItem[
             flow_name: asOptionalString(item.flow_name),
             project_path: asOptionalString(item.project_path) ?? '',
             run_id: asOptionalString(item.run_id),
-            mission_id: asOptionalString(item.mission_id),
             conversation_id: asOptionalString(item.conversation_id),
             conversation_handle: asOptionalString(item.conversation_handle),
-            conversation_kind: asConversationKind(item.conversation_kind),
             updated_at: asOptionalString(item.updated_at) ?? '',
         }]
     })

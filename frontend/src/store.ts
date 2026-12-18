@@ -31,7 +31,6 @@ export const selectRouteState = (state: AppState): RouteState => ({
     projectPagePath: state.projectPagePath,
     selectedRunId: state.runsListSession.selectedRunId,
     selectedTriggerId: state.triggersSession.selectedTriggerId,
-    selectedMission: state.selectedMission,
     activeFlow: state.activeFlow,
     settingsCategory: state.settingsCategory,
 })

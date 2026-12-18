@@ -1,46 +1,31 @@
 import type { AttentionItem } from '@/lib/api/attentionApi'
 import type { PeerLink, PeerRequest } from '@/lib/api/conversationsApi'
-import type { Mission } from '@/features/missions/model/missionApi'
-import { missionTime, shortLine } from '@/features/missions/model/missionModel'
 import { timeOf, type Chat } from './overviewModel'
 
 export type Agent = {
     id: string
     parent?: string | null
-    missionId?: string
     project: string
     title: string
     handle?: string | null
-    state: 'Working' | 'Needs you' | 'Idle' | 'Stopped' | 'Waiting' | 'Closed' | 'Draft'
+    state: 'Working' | 'Needs you' | 'Idle'
     preview?: string | null
     updated: string
     userRequest?: AttentionItem
-    /** Only ordinary chats support inbox delivery controls. */
-    inboxPaused?: boolean
+    inboxPaused: boolean
 }
 
-export function agentsById(chats: Chat[], missions: Mission[], attention: AttentionItem[] = []) {
+export function agentsById(chats: Chat[], attention: AttentionItem[] = []) {
     const agents = new Map<string, Agent>()
     for (const chat of chats) {
         agents.set(chat.conversation_id, {
             id: chat.conversation_id, parent: chat.created_by_conversation_id,
-            inboxPaused: chat.standing_role ? undefined : chat.inbox_paused ?? false,
+            inboxPaused: chat.inbox_paused ?? false,
             project: chat.project_path, title: chat.title, handle: chat.conversation_handle,
-            state: chat.needs_attention ? 'Needs you' : chat.running ? 'Working'
-                : chat.standing_role?.state === 'stopped' ? 'Stopped' : 'Idle',
+            state: chat.needs_attention ? 'Needs you' : chat.running ? 'Working' : 'Idle',
             preview: chat.last_message_role === 'user' && chat.last_message_preview
                 ? `You · ${chat.last_message_preview}` : chat.last_message_preview,
             updated: chat.updated_at,
-        })
-    }
-    for (const mission of missions) {
-        if (!mission.conversation_id || mission.fields.archived) continue
-        agents.set(mission.conversation_id, {
-            id: mission.conversation_id, parent: mission.source_conversation_id, missionId: mission.id,
-            project: mission.project_path, title: mission.fields.title,
-            state: mission.status === 'closed' ? 'Closed' : mission.status === 'needs_you' ? 'Needs you'
-                : mission.waiting ? 'Waiting' : mission.status === 'running' ? 'Working' : 'Draft',
-            preview: shortLine(mission), updated: missionTime(mission.updated_at),
         })
     }
     for (const item of attention) {

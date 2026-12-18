@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { Flag, MessageSquare, Monitor, Network, Send } from 'lucide-react'
+import { MessageSquare, Monitor, Send } from 'lucide-react'
 import type { PeerRequestStamp } from '@/lib/api/conversationsApi'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
 import { peerEnvironment } from '@/lib/peerEnvironment'
@@ -15,19 +15,6 @@ const requestLabels = {
     failed: 'Request failed', canceled: 'Request canceled',
 }
 
-function peerKindMeta(kind: string) {
-    switch (kind) {
-        case 'mission':
-            return { label: 'Mission', variant: 'default' as const, Icon: Flag }
-        case 'role':
-            return { label: 'Role', variant: 'default' as const, Icon: Network }
-        case 'chat':
-            return { label: 'Chat', variant: 'secondary' as const, Icon: MessageSquare }
-        default:
-            return { label: null, variant: 'secondary' as const, Icon: MessageSquare }
-    }
-}
-
 function formatModelPill(provider: string | null, model: string | null): string | null {
     if (provider && model) {
         return model.startsWith(`${provider}/`) ? model : `${provider}/${model}`
@@ -37,7 +24,7 @@ function formatModelPill(provider: string | null, model: string | null): string 
 
 /**
  * A peer conversation message rendered in group-chat style: clickable peer identity,
- * direction indicator (for outgoing), kind and model badges, timestamp, copy button,
+ * direction indicator (for outgoing), model badges, timestamp, copy button,
  * and full Markdown body.
  */
 export const PeerMessageRow = memo(function PeerMessageRow({
@@ -63,7 +50,6 @@ export const PeerMessageRow = memo(function PeerMessageRow({
     const displayName = peer.title || peer.conversationHandle || peer.label || peer.conversationId || 'Peer conversation'
     const handle = peer.conversationHandle
     const showHandle = Boolean(handle && handle !== displayName)
-    const { label: kindLabel, variant: kindVariant, Icon: KindIcon } = peerKindMeta(peer.conversationKind)
     const modelPill = formatModelPill(peer.provider, peer.model)
     const environment = peerEnvironment(peer, useActiveEnvironment())
     const canOpen = Boolean(onOpenPeer && peer.conversationId && peer.projectPath && (!environment || environment.reachable))
@@ -71,7 +57,7 @@ export const PeerMessageRow = memo(function PeerMessageRow({
     const openTitle = `Open ${displayName}${showHandle ? ` (${handle})` : ''}`
     const ariaLabel = outgoing ? `Message sent to ${displayName}` : `Message from ${displayName}`
     const copyLabel = outgoing ? `Copy message sent to ${displayName}` : `Copy message from ${displayName}`
-    const HeaderIcon = outgoing ? Send : KindIcon
+    const HeaderIcon = outgoing ? Send : MessageSquare
 
     return (
         <li className="flex min-w-0 justify-start">
@@ -115,9 +101,7 @@ export const PeerMessageRow = memo(function PeerMessageRow({
                             {handle}
                         </span>
                     ) : null}
-                    {kindLabel ? (
-                        <Badge variant={kindVariant}>{kindLabel}</Badge>
-                    ) : null}
+                    <Badge variant="secondary">Chat</Badge>
                     {environment && (
                         <Badge variant="secondary" className="max-w-full" title={environment.label}>
                             <Monitor aria-hidden="true" />

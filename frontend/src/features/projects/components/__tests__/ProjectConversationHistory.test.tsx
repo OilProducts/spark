@@ -13,7 +13,7 @@ import { conversationPage } from '@/test/conversationWire'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import { TranscriptCopyButton } from '@/components/app/transcript/TranscriptCopyButton'
 import type { FormReply } from '@/lib/forms'
-import type { PeerMessageSender } from '@/features/missions/model/missionModel'
+import type { ConversationPeerIdentity } from '@/features/projects/model/types'
 import type {
     ConversationTimelineEntry,
     ProjectFlowLaunch,
@@ -71,7 +71,7 @@ const makeHistoryElement = (
         latestFlowRunRequestId?: string | null
         latestFlowLaunchId?: string | null
         onOpenFlowRun?: (request: { run_id?: string | null; flow_name: string }) => void
-        onOpenPeerConversation?: (sender: PeerMessageSender) => void
+        onOpenPeerConversation?: (sender: ConversationPeerIdentity) => void
         onReviewFlowRunRequest?: (flowRunRequest: ProjectFlowRunRequest, disposition: 'approved' | 'rejected') => void | Promise<void>
         onSubmitRequestUserInput?: (requestId: string, answers: Record<string, string>, form?: FormReply) => void | Promise<void>
         pendingFlowRunRequestId?: string | null
@@ -1399,7 +1399,7 @@ describe('ProjectConversationHistory', () => {
         expect(first).toHaveTextContent('Version 2')
         expect(within(first).getByRole('button', { name: 'Code Reviewer' })).toBeVisible()
         expect(within(first).getByText('reviewer')).toBeVisible()
-        expect(within(first).getByText('Role')).toBeVisible()
+        expect(within(first).getByText('Chat')).toBeVisible()
         expect(within(first).getByText('anthropic/claude-sonnet-4-6')).toBeVisible()
         expect(within(first).getByRole('heading', { name: 'Findings' })).toBeVisible()
         expect(within(first).getByText('Slice 3').tagName).toBe('STRONG')
@@ -1418,7 +1418,6 @@ describe('ProjectConversationHistory', () => {
             conversationId: 'conv-reviewer',
             conversationHandle: 'reviewer',
             projectPath: '/tmp/project',
-            conversationKind: 'role',
             title: 'Code Reviewer',
             label: 'standing role reviewer',
             provider: 'anthropic',
@@ -1554,7 +1553,7 @@ describe('ProjectConversationHistory', () => {
         expect(within(card).getByText('Sent to')).toBeVisible()
         expect(within(card).getByRole('button', { name: 'Code Reviewer' })).toBeVisible()
         expect(within(card).getByText('reviewer')).toBeVisible()
-        expect(within(card).getByText('Role')).toBeVisible()
+        expect(within(card).getByText('Chat')).toBeVisible()
         expect(within(card).getByText('anthropic/claude-sonnet-4-6')).toBeVisible()
         expect(within(card).getByRole('heading', { name: 'Handoff' })).toBeVisible()
         expect(within(card).getByText('Slice 4').tagName).toBe('STRONG')
@@ -1565,7 +1564,6 @@ describe('ProjectConversationHistory', () => {
             conversationId: 'conv-reviewer',
             conversationHandle: 'reviewer',
             projectPath: '/tmp/project',
-            conversationKind: 'role',
             title: 'Code Reviewer',
             label: 'standing role reviewer',
             provider: 'anthropic',

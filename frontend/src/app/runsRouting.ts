@@ -16,13 +16,12 @@ export function buildRunsHash(runId: string, nodeId?: string | null): string {
 
 /** The URL names a view by its label, where that differs from the view's name in the app. */
 const VIEW_LABELS: Partial<Record<ViewMode, string>> = { editor: 'flows', home: 'chats' }
-const VIEWS: ViewMode[] = ['overview', 'home', 'missions', 'runs', 'triggers', 'editor', 'roles', 'settings']
+const VIEWS: ViewMode[] = ['overview', 'home', 'runs', 'triggers', 'editor', 'settings']
 const viewName = (view: ViewMode) => VIEW_LABELS[view] ?? view
 
 /**
  * Where the app is, as one browser history entry: the view, plus what it has open: the run in
- * Runs, the project page in Chats, the flow in Flows, the trigger in Triggers, the mission in
- * Missions, the role in Roles. Other selections (a node) change in place. An absent field leaves that selection as it is.
+ * Runs, the project page in Chats, the flow in Flows, the trigger in Triggers. Other selections (a node) change in place. An absent field leaves that selection as it is.
  */
 export interface Place {
     /** The environment the place is in: a remote one's id, or null (or absent) for this machine. */
@@ -31,20 +30,18 @@ export interface Place {
     runId?: string | null
     nodeId?: string | null
     projectPagePath?: string | null
+    /** A legacy link may name a chat directly. */
+    conversationId?: string
     /** The project whose flows Flows shows: a flow's name only names it within its project. */
     projectPath?: string | null
     flow?: string | null
     triggerId?: string | null
-    /** The open mission, as its `missionKey`. */
-    missionId?: string | null
-    /** The open role, as its `roleKey`. */
-    roleId?: string | null
 }
 
-/** A mission's key in a place: its id only names it within its project. */
-export const missionKey = (mission: { projectPath: string; id: string } | null) => (mission ? JSON.stringify([mission.projectPath, mission.id]) : null)
-/** A role's key in a place: its name only names it within its project. */
-export const roleKey = (role: { projectPath: string; name: string } | null) => (role ? JSON.stringify([role.projectPath, role.name]) : null)
+export function historyPlace(): Place | undefined {
+    const entry = window.history.state?.sparkPlace as Place | undefined
+    return entry && VIEWS.includes(entry.view) ? entry : undefined
+}
 
 export function placeOf(state: AppState): Place {
     const envId = getActiveEnvironmentId()
@@ -52,8 +49,6 @@ export function placeOf(state: AppState): Place {
     if (view === 'home') return { envId, view, projectPagePath: state.projectPagePath }
     if (view === 'editor') return { envId, view, projectPath: state.activeProjectPath, flow: state.activeFlow }
     if (view === 'triggers') return { envId, view, triggerId: state.triggersSession.selectedTriggerId }
-    if (view === 'missions') return { envId, view, missionId: missionKey(state.selectedMission) }
-    if (view === 'roles') return { envId, view, roleId: roleKey(state.selectedRole) }
     if (view !== 'runs') return { envId, view }
     const runId = state.runsListSession.selectedRunId
     return { envId, view, runId, nodeId: runId ? state.runDetailSessionsByRunId[runId]?.selectedNodeId ?? null : null }
@@ -61,7 +56,7 @@ export function placeOf(state: AppState): Place {
 
 /** Places with the same key are one history entry; a node change only rewrites the entry. */
 const placeKey = (place: Place) =>
-    [place.envId, place.view, place.runId, place.projectPagePath, place.projectPath, place.flow, place.triggerId, place.missionId, place.roleId].join('\n')
+    [place.envId, place.view, place.runId, place.projectPagePath, place.projectPath, place.flow, place.triggerId].join('\n')
 
 /**
  * Whether moving between two places adds a history entry. In Runs, the run a desktop opens by itself
@@ -92,19 +87,16 @@ export function placeHash(place: Place): string {
     // A remote environment's place names it; this machine's links stay as they were.
     const env = place.envId ? `env=${encodeURIComponent(place.envId)}` : ''
     if (place.runId) return `${buildRunsHash(place.runId, place.nodeId)}${env ? `?${env}` : ''}`
-    // A trigger's, a mission's and a role's key is its [project, id]; the link names them as a flow's link does.
     const [triggerProject, trigger] = place.triggerId ? JSON.parse(place.triggerId) as [string, string] : []
-    const [missionProject, mission] = place.missionId ? JSON.parse(place.missionId) as [string, string] : []
-    const [roleProject, role] = place.roleId ? JSON.parse(place.roleId) as [string, string] : []
-    const item = place.flow ?? trigger ?? mission ?? role
-    const project = place.projectPath ?? triggerProject ?? missionProject ?? roleProject
+    const item = place.flow ?? trigger
+    const project = place.projectPath ?? triggerProject
     const hash = `#/${viewName(place.view)}${item ? `/${encodeURIComponent(item)}` : ''}`
     const query = [project ? `project=${encodeURIComponent(project)}` : '', env].filter(Boolean).join('&')
     return query ? `${hash}?${query}` : hash
 }
 
 /**
- * The place a link names, or null when it names none. A trigger, mission or role link without a
+ * The place a link names, or null when it names none. A trigger link without a
  * project names it in `projectInView`, the project the app shows, as a flow link without one does.
  * A link with no `env` names a place on this machine.
  */
@@ -126,12 +118,15 @@ function parseViewHash(hash: string, projectInView: string | null): Place | null
     const [name, item, nodeId] = segments
     // Older links name a view as the app does (#/editor, #/home); they still open it.
     const view = VIEWS.find((mode) => viewName(mode) === name || mode === name)
+    const projectPath = new URLSearchParams(query).get('project') ?? (view === 'editor' ? null : projectInView)
+    // Older mission links carry the chat ID. Role names alone cannot identify a chat.
+    if (name === 'missions' || name === 'roles') {
+        if (name === 'missions' && item && projectPath) return { view: 'home', projectPath, conversationId: item }
+        return { view: 'home', projectPagePath: projectPath }
+    }
     if (!view) return null
     if (view === 'runs' && item) return { view, runId: item, nodeId: nodeId ?? null }
-    const projectPath = new URLSearchParams(query).get('project') ?? (view === 'editor' ? null : projectInView)
     if (view === 'triggers' && item && projectPath) return { view, triggerId: triggerKey({ project_path: projectPath, id: item }) }
-    if (view === 'missions' && item && projectPath) return { view, missionId: missionKey({ projectPath, id: item }) }
-    if (view === 'roles' && item && projectPath) return { view, roleId: roleKey({ projectPath, name: item }) }
     // A flow link without a project opens the flow in the project Flows shows.
     if (view === 'editor' && projectPath) return { view, projectPath, flow: item ?? null }
     if (view === 'editor' && item) return { view, flow: item }

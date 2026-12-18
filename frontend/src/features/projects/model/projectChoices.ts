@@ -2,7 +2,6 @@ import type { RegisteredProject } from '@/state/store-types'
 import { formatProjectPathLabel, normalizeProjectPath } from '@/lib/projectPaths'
 import { DEFAULT_WORKING_DIRECTORY } from '@/state/store-helpers'
 
-import { pinRank } from './conversationState'
 
 type Registry = Record<string, RegisteredProject>
 
@@ -47,7 +46,7 @@ export function recentProjectPath(registry: Registry, runs: { project_path?: str
 }
 
 /**
- * The project a new chat, mission or flow run starts in: the one it came from
+ * The project a new chat or flow run starts in: the one it came from
  * (such as the chat you were in) when that is still registered, else the last used.
  */
 export function defaultProjectChoice(registry: Registry, origin?: string | null): string | null {
@@ -69,7 +68,7 @@ export type ChatGroup<Chat> = { project: RegisteredProject; chats: Chat[] }
 export const chatProjectKey = (project: RegisteredProject) => JSON.stringify([project.directoryPath, project.createdAt])
 
 /** Home, pinned projects, then the rest. New registrations lead each custom order. */
-export function groupChatsByProject<Chat extends { updated_at: string, standing_role?: { name: string } | null }>(
+export function groupChatsByProject<Chat extends { updated_at: string }>(
     registry: Registry,
     chatsByProjectPath: Record<string, Chat[]>,
     order: string[] = [],
@@ -84,7 +83,7 @@ export function groupChatsByProject<Chat extends { updated_at: string, standing_
     )).map((project) => ({
         project,
         chats: [...(chatsByProjectPath[project.directoryPath] ?? [])]
-            .sort((left, right) => pinRank(left).localeCompare(pinRank(right)) || right.updated_at.localeCompare(left.updated_at)),
+            .sort((left, right) => right.updated_at.localeCompare(left.updated_at)),
     }))
 }
 

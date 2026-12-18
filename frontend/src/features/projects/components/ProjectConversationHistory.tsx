@@ -2,6 +2,7 @@ import { RemoteWorkRow } from '@/components/app/transcript/RemoteWorkLink'
 import { conversationThinkingKey, LiveThinkingIndicator } from '@/components/app/transcript/liveThinking'
 import { memo, useMemo, type ReactNode } from 'react'
 import type {
+    ConversationPeerIdentity,
     ConversationTimelineEntry,
     ProjectFlowLaunch,
     ProjectFlowRunRequest,
@@ -23,9 +24,9 @@ import { SheetEmpty } from '@/components/app/view-layout'
 import { Check, CircleHelp, Inbox, MessageSquare, X, Zap } from 'lucide-react'
 import { EventDetail, EventLine, MessageRow, messageDelivery } from '@/components/app/transcript/SegmentRows'
 import { PeerMessageRow } from '@/components/app/transcript/PeerMessageRow'
-import { isInboxBatch, parseTurn, runKinds, type PeerMessageSender } from '@/features/missions/model/missionModel'
+import { isInboxBatch, parseTurn } from '@/features/projects/model/inboxEvents'
 import { describeFailure, flowTitle, isCancelReason, runStatusKind } from '@/features/runs/model/runOverviewModel'
-import { STATUS_LABELS } from '@/features/runs/model/shared'
+import { STATUS_LABELS, statusToneClassName } from '@/features/runs/model/shared'
 import { statusTextClassName } from '@/components/app/status'
 import { Button } from '@/components/ui/button'
 import type { FormReply } from '@/lib/forms'
@@ -49,7 +50,7 @@ function InboxEventRows({
 }: {
     entry: MessageEntry
     onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
-    onOpenPeerConversation?: (sender: PeerMessageSender) => void
+    onOpenPeerConversation?: (sender: ConversationPeerIdentity) => void
 }) {
     const at = formatCardTime(entry.timestamp)
     const runLink = (runId: string, flowName: string, label: string) => (
@@ -58,7 +59,7 @@ function InboxEventRows({
         </button>
     )
     const delivery = messageDelivery(entry)
-    return <>{parseTurn(entry.content, false, entry.inboxEvents).map((event, index) => {
+    return <>{parseTurn(entry.content, entry.inboxEvents).map((event, index) => {
         const key = `${entry.id}:${index}`
         switch (event.kind) {
         case 'remote_work': return <RemoteWorkRow key={key} {...event} at={at} />
@@ -68,7 +69,7 @@ function InboxEventRows({
             // Why it ended, in plain words and in full under the line; a cancel says so already.
             const reason = event.error && !isCancelReason(event.error) ? describeFailure(event.error).summary : ''
             return <li key={key} data-testid="project-inbox-event">
-                <EventLine icon={<Icon className={statusTextClassName(runKinds[kind].tone)} />} at={at}>
+                <EventLine icon={<Icon className={statusToneClassName(kind)} />} at={at}>
                     {runLink(event.runId, event.flowName, event.summary || flowTitle(event.flowName))}{' '}
                     {event.status === 'waiting' ? 'is waiting on a recovery decision' : `ended · ${STATUS_LABELS[event.status] || event.status}`}
                 </EventLine>
@@ -97,10 +98,8 @@ function InboxEventRows({
             )
         case 'reply':
             return <MessageRow key={key} entry={{ ...entry, id: key, content: event.text }} enableCopy formatConversationTimestamp={formatCardTime} />
-        case 'start':
-            return null
         default: {
-            // A trigger, a mission update or another chat's message: its first line, the rest under it.
+            // A trigger or another chat's message: its first line, the rest under it.
             const [first, ...rest] = event.text.split('\n')
             const body = rest.join('\n').trim()
             return <li key={key} data-testid="project-inbox-event">
@@ -147,7 +146,7 @@ interface ProjectConversationHistoryProps {
     ) => void | Promise<void>
     onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
     /** Opens the peer conversation for an incoming or outgoing peer message. */
-    onOpenPeerConversation?: (peer: PeerMessageSender) => void
+    onOpenPeerConversation?: (peer: ConversationPeerIdentity) => void
     /** Resends a failed turn's message. */
     onRetryTurn?: (turnId: string) => void | Promise<void>
     /** The chat was deleted, or is gone after a reset. */
@@ -345,7 +344,7 @@ export function ProjectConversationHistory({
     const renderEntry = (entry: ConversationTimelineEntry): ReactNode | undefined => {
         switch (entry.kind) {
         case 'final_separator':
-            return entry.remoteWork ? <RemoteWorkRow work={entry.remoteWork} at={formatCardTime(entry.timestamp)} status={entry.remoteWork.kind === 'mission' ? 'Draft created' : 'Launched'} /> : undefined
+            return entry.remoteWork ? <RemoteWorkRow work={entry.remoteWork} at={formatCardTime(entry.timestamp)} status={entry.remoteWork.kind === 'chat' ? 'Created' : 'Launched'} /> : undefined
         case 'message':
             return entry.role === 'user' && isInboxBatch(entry.content, entry.inboxEvents)
                 ? <InboxEventRows entry={entry} onOpenFlowRun={onOpenFlowRun} onOpenPeerConversation={onOpenPeerConversation} />

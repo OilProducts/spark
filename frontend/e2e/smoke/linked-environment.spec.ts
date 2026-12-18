@@ -100,7 +100,6 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         const peerProject = page.locator(`[data-testid="chats-project-group"][data-project-path="${projectPath}"]`)
         await expect(page.getByTestId('chats-project-group').first()).toBeVisible()
         await expect(peerProject).toHaveCount(0)
-        const localProject = await page.getByTestId('chats-project-group').first().getAttribute('data-project-path')
 
         // B's tab opens B's workspace, its requests and live events relayed by A.
         const proxy = `/workspace/api/environments/links/${peerId}/proxy`
@@ -136,23 +135,6 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         await expect(page.getByTestId(`trigger-row-${(await created.json()).id}`)).toContainText('Peer live trigger')
         expect((await liveEvents()).filter((event) => event.type === 'trigger.upsert').map((event) => new URL(event.url).pathname)).toEqual([liveStream])
         expect(triggerLists.sent).toBe(listedBefore)
-
-        // A mission on A can follow the child it created on B straight to its workspace.
-        const parent = await page.request.post('/workspace/api/missions', {
-            params: { project_path: localProject! }, data: { fields: { title: 'Smoke parent' } },
-        })
-        expect(parent.ok(), await parent.text()).toBe(true)
-        const child = await page.request.post('/workspace/api/environments/links/' + peerId + '/missions', {
-            params: { project_path: projectPath, conversation_handle: (await parent.json()).conversation_handle },
-            data: { fields: { title: 'Check the remote workspace' } },
-        })
-        expect(child.ok(), await child.text()).toBe(true)
-        await page.getByTestId('environment-tab-local').click()
-        await page.getByTestId('activity-missions').click()
-        await page.getByRole('button', { name: 'Smoke parent', exact: true }).click()
-        await page.getByRole('button', { name: 'Check the remote workspace · Peer B' }).first().click()
-        await expect(page.getByTestId('remote-environment-indicator')).toHaveText('Remote · Peer B')
-        await expect(page.getByRole('heading', { level: 1, name: 'Check the remote workspace' })).toBeVisible()
     } finally {
         try {
             // Later specs share A, so the link goes first; B and its home go whatever happens here.

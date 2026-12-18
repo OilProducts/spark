@@ -26,7 +26,7 @@ afterEach(() => {
 it('keeps the Overview watermarks per environment', async () => {
     const seen = (at: string) => {
         markAttentionSeen([{ updated_at: at } as AttentionItem])
-        markFinishedSeen([{ run_id: 'run-1', parent_run_id: null, status: 'completed', outcome: 'success', ended_at: at } as RunRecord], [])
+        markFinishedSeen([{ run_id: 'run-1', parent_run_id: null, status: 'completed', outcome: 'success', ended_at: at } as RunRecord])
     }
     const watermarks = () => [readAttentionWatermark(), readFinishedWatermark()]
     seen('2026-11-01T00:00:00Z')

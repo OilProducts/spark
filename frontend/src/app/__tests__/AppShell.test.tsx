@@ -523,14 +523,9 @@ describe('App shell behavior', () => {
     expect(screen.getByTestId('projects-panel')).toBeVisible()
   })
 
-  it('opens Missions and Flows from the activity bar; arrow keys move focus and Enter opens the view', async () => {
+  it('opens Flows from the activity bar; arrow keys move focus and Enter opens the view', async () => {
     const user = userEvent.setup()
     render(<App />)
-
-    await user.click(screen.getByTestId('activity-missions'))
-    expect(useStore.getState().viewMode).toBe('missions')
-    expect(screen.getByTestId('missions-view')).toBeVisible()
-    expect(screen.getByTestId('activity-missions')).toHaveAttribute('aria-current', 'page')
 
     await user.click(screen.getByTestId('activity-flows'))
     expect(useStore.getState().viewMode).toBe('editor')
@@ -539,14 +534,12 @@ describe('App shell behavior', () => {
     // The Inbox is on the way, as it is in the bar.
     screen.getByTestId('activity-flows').focus()
     await user.keyboard('{ArrowDown}')
-    expect(screen.getByTestId('activity-roles')).toHaveFocus()
-    await user.keyboard('{ArrowDown}')
     expect(screen.getByTestId('usage-meter')).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByTestId('attention-bell')).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByTestId('activity-settings')).toHaveFocus()
-    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}')
+    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}')
     expect(screen.getByTestId('activity-overview')).toHaveFocus()
     expect(useStore.getState().viewMode).toBe('editor')
     await user.keyboard('{Enter}')

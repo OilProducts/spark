@@ -11,8 +11,8 @@ import { InlineError } from '@/components/app/inline-error'
 import { FlowTree, type FlowLabel } from '@/components/app/flow-tree'
 import { ProjectPicker } from '@/features/projects/components/ProjectPicker'
 import { projectLabel } from '@/features/projects/model/projectChoices'
-import { DefinitionBadges } from '@/features/roles/RolesPanel'
-import { fetchDefinitions, type DefinitionItem } from '@/features/roles/rolesModel'
+import { Badge } from '@/components/ui/badge'
+import { fetchDefinitions, type DefinitionItem } from '@/features/editor/services/definitions'
 import { flowTitle } from '@/features/runs/model/runOverviewModel'
 
 import { deleteFlowCatalogEntry, loadFlowCatalog, loadFlowSummaries } from './services/flowCatalog'
@@ -357,7 +357,7 @@ export function FlowsPanelList({ catalog }: { catalog: ReturnType<typeof useFlow
                 renderFlowIndicator={(flow) => {
                     const item = catalog.flowDefinitions[flow]
                     return item && item.layer !== 'bundled' && item.layer !== 'project'
-                        && <span className="flex shrink-0 gap-1"><DefinitionBadges item={item} /></span>
+                        && <span className="flex shrink-0 gap-1"><Badge data-testid="definition-badge" variant="default">{item.layer === 'user' ? 'user' : 'customized'}</Badge></span>
                 }}
             />
         </div>

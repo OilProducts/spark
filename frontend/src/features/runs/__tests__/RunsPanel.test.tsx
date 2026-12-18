@@ -4,7 +4,7 @@ import { runDayLabel } from '../model/runOverviewModel'
 import { selectSelectedRunId, selectSelectedRunSession } from '@/state/runsSessionSelectors'
 import { HistoryRoutingController, RunsSessionController, WorkspaceLiveEventsController } from '@/app/AppSessionControllers'
 import { RunsPanel } from '@/features/runs/RunsPanel'
-import { openRun } from '@/features/missions/MissionTranscript'
+import { openRun } from '@/app/useAttention'
 import { RunStream } from '@/features/runs/RunStream'
 import {
   flattenRunJournalSegments,

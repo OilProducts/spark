@@ -368,22 +368,7 @@ describe('project scope store behavior', () => {
     expect(next.runDetailSessionsByRunId['run-backslash']?.freeformAnswersByGateId).toEqual({ gate: 'unsent answer' })
   })
 
-  it('drops the removed project missions and selection but keeps other projects', () => {
-    const store = useStore.getState()
-    store.registerProject('/tmp/project-a')
-    store.registerProject('/tmp/project-b')
-    const mission = (id: string, projectPath: string) => ({ id, project_path: projectPath, revision: 1, fields: { title: id, description: '', archived: false }, activity: [] })
-    store.setMissionBoard(() => [mission('m-a', '/tmp/project-a'), mission('m-b', '/tmp/project-b')])
-    store.setSelectedMission({ id: 'm-a', projectPath: '/tmp/project-a' })
-
-    store.removeProject('/tmp/project-a', '/tmp/project-b')
-
-    const next = useStore.getState()
-    expect(next.missionBoard.map((entry) => entry.id)).toEqual(['m-b'])
-    expect(next.selectedMission).toBeNull()
-  })
-
-  it('removes conversations, missions and runs recorded with the native Windows path of a removed project', () => {
+  it('removes conversations and runs recorded with the native Windows path of a removed project', () => {
     const store = useStore.getState()
     store.registerProject('C:\\Users\\alice\\repo')
     store.registerProject('C:\\Users\\alice\\other')
@@ -398,9 +383,6 @@ describe('project scope store behavior', () => {
     const listed = (projectPath: string) => useStore.getState().homeConversationCache.summariesByProjectPath[projectPath]?.map((summary) => summary.conversation_id)
     expect(listed('C:/Users/alice/repo')).toEqual(['conversation-a'])
     expect(listed('C:/Users/alice/other')).toEqual(['conversation-b'])
-    const mission = (id: string, projectPath: string) => ({ id, project_path: projectPath, revision: 1, fields: { title: id, description: '', archived: false }, activity: [] })
-    store.setMissionBoard(() => [mission('m-a', 'C:\\Users\\alice\\repo'), mission('m-b', 'C:\\Users\\alice\\other')])
-    store.setSelectedMission({ id: 'm-a', projectPath: 'C:\\Users\\alice\\repo' })
     store.updateRunsListSession({ projectFilter: 'C:/Users/alice/repo', runs: [buildRunRecord('run-a', 'C:\\Users\\alice\\repo', 'a.dot')] })
 
     store.removeProject('C:/Users/alice/repo', 'C:/Users/alice/other')
@@ -412,8 +394,6 @@ describe('project scope store behavior', () => {
     expect(listed('C:/Users/alice/other')).toEqual(['conversation-b'])
     expect(next.homeConversationSessionsById['conversation-a']).toBeUndefined()
     expect(next.homeConversationSessionsById['conversation-b']?.scrollTop).toBe(240)
-    expect(next.missionBoard.map((entry) => entry.id)).toEqual(['m-b'])
-    expect(next.selectedMission).toBeNull()
     expect(next.runsListSession.runs).toEqual([])
     expect(next.runsListSession.projectFilter).toBeNull()
   })
@@ -512,13 +492,6 @@ describe('project scope store behavior', () => {
     store.updateHomeConversationSession('conv-work', { scrollTop: 100 })
     store.updateHomeConversationSession('conv-child', { scrollTop: 200 })
 
-    const mission = (id: string, projectPath: string) => ({
-      id, project_path: projectPath, revision: 1,
-      fields: { title: id, description: '', archived: false }, activity: [],
-    })
-    store.setMissionBoard(() => [mission('m-work', '/tmp/work'), mission('m-child', '/tmp/work/child')])
-    store.setSelectedMission({ id: 'm-work', projectPath: '/tmp/work' })
-    store.setSelectedRole({ name: 'reviewer', projectPath: '/tmp/work' })
 
     const workRun = buildRunRecord('run-work', '/tmp/work', 'work.dot')
     const childRun = buildRunRecord('run-child', '/tmp/work/child', 'child.dot')
@@ -551,9 +524,6 @@ describe('project scope store behavior', () => {
     expect(next.homeConversationSessionsById['conv-work']).toBeUndefined()
     expect(next.homeConversationCache.conversationsById['conv-child']?.project_path).toBe('/tmp/work/child')
     expect(next.homeConversationSessionsById['conv-child']?.scrollTop).toBe(200)
-    expect(next.selectedMission).toBeNull()
-    expect(next.selectedRole).toBeNull()
-    expect(next.missionBoard.map((entry) => entry.id)).toEqual(['m-child'])
     expect(next.runsListSession.runs.map((run) => run.run_id)).toEqual(['run-child'])
     expect(selectSelectedRunId(next)).toBeNull()
     expect(next.runsListSession.projectFilter).toBeNull()

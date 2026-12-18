@@ -9,27 +9,18 @@ import { formatRunDate, formatRunTime } from '@/features/runs/model/runOverviewM
 const item = (kind: AttentionItem['kind']): AttentionItem => ({ kind, id: kind, title: '', project_path: '/p', updated_at: '' })
 
 it('marks a view waiting when something there needs you, else running while work is in flight', () => {
-    expect(activityDots([], [], [])).toEqual({ home: null, missions: null, runs: null })
-    expect(activityDots([], ['completed', 'running'], ['running'])).toEqual({ home: null, missions: 'running', runs: 'running' })
-    expect(activityDots([], ['queued'], ['draft', 'closed'])).toMatchObject({ missions: null, runs: 'running' })
+    expect(activityDots([], [])).toEqual({ home: null, runs: null })
+    expect(activityDots([], ['completed', 'running'])).toEqual({ home: null, runs: 'running' })
+    expect(activityDots([], ['queued'])).toMatchObject({ runs: 'running' })
     // Waiting outranks running.
-    expect(activityDots([item('run_gate')], ['running'], ['running', 'needs_you'])).toEqual({ home: null, missions: 'waiting', runs: 'waiting' })
-    expect(activityDots([item('flow_run_request')], [], [])).toMatchObject({ home: 'waiting' })
-    expect(activityDots([], [], [], true)).toMatchObject({ home: 'running' })
+    expect(activityDots([item('run_gate')], ['running'])).toEqual({ home: null, runs: 'waiting' })
+    expect(activityDots([item('flow_run_request')], [])).toMatchObject({ home: 'waiting' })
+    expect(activityDots([], [], true)).toMatchObject({ home: 'running' })
     // A chat waiting on your answer is waiting, though its turn is still in flight.
-    expect(activityDots([item('chat_question')], [], [], true)).toMatchObject({ home: 'waiting' })
-    expect(activityDots([item('flow_run_request')], [], [], true)).toMatchObject({ home: 'waiting' })
-    expect(activityDots([item('flow_run_request'), item('mission')], ['waiting'], [])).toEqual({ home: 'waiting', missions: 'waiting', runs: 'waiting' })
-    // User requests route their dot to Missions when tied to a mission, otherwise to Chats.
-    expect(activityDots([{ ...item('user_request'), conversation_id: 'c1' }], [], [])).toEqual({ home: 'waiting', missions: null, runs: null })
-    expect(activityDots([{ ...item('user_request'), conversation_id: 'c1', mission_id: 'm1' }], [], [])).toEqual({ home: null, missions: 'waiting', runs: null })
-    expect(activityDots(
-        [{ ...item('user_request'), conversation_id: 'conv-m1', project_path: '/p' }],
-        [],
-        [],
-        false,
-        [{ id: 'm1', project_path: '/p', conversation_id: 'conv-m1' }],
-    )).toEqual({ home: null, missions: 'waiting', runs: null })
+    expect(activityDots([item('chat_question')], [], true)).toMatchObject({ home: 'waiting' })
+    expect(activityDots([item('flow_run_request')], [], true)).toMatchObject({ home: 'waiting' })
+    expect(activityDots([item('flow_run_request')], ['waiting'])).toEqual({ home: 'waiting', runs: 'waiting' })
+    expect(activityDots([{ ...item('user_request'), conversation_id: 'c1' }], [])).toEqual({ home: 'waiting', runs: null })
 })
 
 it('times repeated items of one title that share a minute to the second, and others to the minute', () => {

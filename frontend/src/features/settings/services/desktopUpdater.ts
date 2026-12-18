@@ -278,7 +278,7 @@ export function formatActiveWorkWarning(activeWork: ActiveWorkSummary): string {
         parts.push(`${activeWork.active_sessions} active ${activeWork.active_sessions === 1 ? 'session' : 'sessions'}`)
     }
     const summary = parts.length > 0 ? parts.join(' and ') : 'active work'
-    return `Spark currently has ${summary} in progress (including active mission runs and turns). Installing this update now will interrupt running work and restart Spark Desktop.`
+    return `Spark currently has ${summary} in progress. Installing this update now will interrupt running work and restart Spark Desktop.`
 }
 
 export async function installDesktopUpdateAndRestart(

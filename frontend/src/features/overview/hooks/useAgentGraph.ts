@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { fetchPeerLinks, fetchPeerRequests, interruptConversationTurnValidated, setInboxPaused } from '@/lib/api/conversationsApi'
 import type { AttentionItem } from '@/lib/api/attentionApi'
 import { subscribePeerChanges } from '@/features/workspace/services/peerChanges'
-import { useStore } from '@/store'
 import { agentGraph, agentNetwork, agentsById, type Agent } from '../model/agentGraph'
 import { useOverviewChats } from './useOverviewChats'
 
@@ -46,11 +45,10 @@ function useGraphFeed<T>(fetchFeed: (signal: AbortSignal) => Promise<T>) {
 
 export function useAgentData(attention?: AttentionItem[] | null) {
     const overview = useOverviewChats()
-    const missions = useStore(state => state.missionBoard)
     const { data: links, error } = useGraphFeed(fetchPeerLinks)
     const { data: requests, error: requestsFailed } = useGraphFeed(fetchPeerRequests)
-    const network = useMemo(() => agentNetwork(agentsById(overview.chats, missions, attention ?? []), links ?? [], requestsFailed ? [] : requests),
-        [overview.chats, missions, attention, links, requests, requestsFailed])
+    const network = useMemo(() => agentNetwork(agentsById(overview.chats, attention ?? []), links ?? [], requestsFailed ? [] : requests),
+        [overview.chats, attention, links, requests, requestsFailed])
     return { ...overview, network, links, error, requestsFailed, requestsLoading: !requests && !requestsFailed }
 }
 

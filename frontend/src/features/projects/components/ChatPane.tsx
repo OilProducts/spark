@@ -41,7 +41,7 @@ export interface ChatComposer {
 
 const INTERACTIVE_COMPOSER_DESCENDANT = 'button, input, textarea, select, a, label, [role="button"], [role="menu"], [role="listbox"], [role="combobox"], [role="option"], [role="menuitemradio"]'
 
-/** A conversation's scrolling body, Jump to bottom and composer, shared by project chats and missions. */
+/** A conversation's scrolling body, Jump to bottom and composer. */
 export function ChatPane({ follow, scrolls, hasContent, children, notice, composer }: {
     follow: ReturnType<typeof useScrollFollow>
     /** Whether this pane's body is the scroller. false: the caller attaches follow.ref/onScroll to its own scroller. */

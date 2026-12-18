@@ -5,7 +5,7 @@ import { Popover } from 'radix-ui'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
 import { ArrowRight, Network } from 'lucide-react'
 
-import { openChat, openMission, useAttentionItems } from '@/app/useAttention'
+import { openChat, useAttentionItems } from '@/app/useAttention'
 import { SegmentedControl } from '@/components/app/segmented-control'
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
 import { StatusPill } from '@/components/app/status'
@@ -41,7 +41,7 @@ function AgentCard({ data: { agent, focus, open, due } }: NodeProps<Card>) {
                     focus && 'border-primary ring-2 ring-primary/15')}>
                 <span className="flex w-full items-center justify-between gap-2 text-xs">
                     <StatusPill tone={tone}>{state}</StatusPill>
-                    <span className="truncate text-muted-foreground">{agent.handle || (agent.missionId ? 'Mission' : project)}</span>
+                    <span className="truncate text-muted-foreground">{agent.handle || project}</span>
                 </span>
                 <strong className="line-clamp-2 w-full break-words text-sm">{agent.title}</strong>
                 {due ? <RequestCount count={due} /> : <span className="line-clamp-2 w-full break-words text-xs leading-4 text-muted-foreground">{agent.preview}</span>}
@@ -112,8 +112,7 @@ function Canvas({ graph, agents, open }: { graph: Graph; agents: Map<string, Age
 }
 
 export function openAgent(agent: Agent) {
-    if (agent.missionId) openMission(agent.missionId, agent.project)
-    else openChat(agent.project, agent.id)
+    openChat(agent.project, agent.id)
 }
 
 export function OpenRequests({ requests: openRequests, agents, open }: { requests: Graph['openRequests']; agents: Map<string, Agent>; open: Open }) {
@@ -212,8 +211,7 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
     const [view, setView] = useState<'graph' | 'list'>()
     const list = view ? view === 'list' : narrow
     const requestList = requestsOnly && list && members.size > 0
-    const chats = local
-        ? [...members].map(id => agents.get(id)!).filter(agent => agent.inboxPaused !== undefined) : []
+    const chats = local ? [...members].map(id => agents.get(id)!) : []
     const name = (id: string) => agents.get(id)?.handle || agents.get(id)?.title
     return (
         <>

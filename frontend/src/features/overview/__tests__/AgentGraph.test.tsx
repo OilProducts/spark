@@ -8,15 +8,11 @@ import { AgentGraph } from '../AgentGraph'
 import { agentNetwork, agentsById } from '../model/agentGraph'
 
 function renderGraph() {
-    const chats = ['editor', 'artist', 'guide', 'role'].map(id => ({
+    const chats = ['editor', 'artist', 'guide'].map(id => ({
         conversation_id: id, title: id, created_by_conversation_id: id === 'editor' ? null : 'editor',
         project_path: '/museum', revision: '1', created_at: '', updated_at: '', inbox_paused: id === 'guide', running: id === 'artist',
-        standing_role: id === 'role' ? { name: 'role', title: 'role', state: 'idle' as const } : null,
     }))
-    const agents = agentsById(chats, [{
-        id: 'mission', conversation_id: 'mission', source_conversation_id: 'editor', project_path: '/museum',
-        fields: { title: 'Mission', description: '', archived: false }, activity: [], revision: 1,
-    }])
+    const agents = agentsById(chats)
     const retry = vi.fn()
     render(<AgentGraph conversationId="editor" data={{
         chats, network: agentNetwork(agents, []), links: [], error: false, requestsFailed: false,
@@ -54,12 +50,6 @@ it('changes only explicitly chosen chats, reports partial failure and supports r
     expect(put).toHaveBeenLastCalledWith('guide', false)
     expect(menu.queryByRole('alert')).toBeNull()
     await user.keyboard('{Escape}')
-    // Focusing the mission still lets its operator control ordinary chats in the group.
-    await user.selectOptions(screen.getByLabelText('Focus conversation'), 'mission')
-    await user.click(screen.getByRole('button', { name: 'Chat controls' }))
-    const members = within(screen.getByRole('dialog', { name: 'Chat controls' }))
-    expect(members.getAllByRole('checkbox')).toHaveLength(3)
-    expect(members.queryByRole('checkbox', { name: /role|mission/i })).toBeNull()
 })
 
 it('confirms interruption of selected working chats and reports a declined stop', async () => {

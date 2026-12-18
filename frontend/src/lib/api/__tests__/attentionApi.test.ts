@@ -28,7 +28,7 @@ describe('fetchPendingAttention', () => {
         await expect(fetchPendingAttention()).rejects.toThrow(/attention/i)
     })
 
-    it('parses user_request items including optional mission_id and conversation_kind and skips unknown kinds', async () => {
+    it('parses user_request items and skips unknown kinds', async () => {
         vi.stubGlobal('fetch', vi.fn(async () => json({
             items: [
                 {
@@ -39,8 +39,6 @@ describe('fetchPendingAttention', () => {
                     project_path: '/work/app',
                     conversation_id: 'conv-1',
                     conversation_handle: 'final-echo',
-                    mission_id: 'mission-1',
-                    conversation_kind: 'mission',
                     updated_at: '2026-12-18T10:00:00Z',
                 },
                 {
@@ -51,7 +49,6 @@ describe('fetchPendingAttention', () => {
                     project_path: '/work/app',
                     conversation_id: 'conv-role',
                     conversation_handle: 'reviewer',
-                    conversation_kind: 'role',
                     updated_at: '2026-12-18T10:01:00Z',
                 },
                 {
@@ -74,10 +71,8 @@ describe('fetchPendingAttention', () => {
                 flow_name: undefined,
                 project_path: '/work/app',
                 run_id: undefined,
-                mission_id: 'mission-1',
                 conversation_id: 'conv-1',
                 conversation_handle: 'final-echo',
-                conversation_kind: 'mission',
                 updated_at: '2026-12-18T10:00:00Z',
             },
             {
@@ -88,10 +83,8 @@ describe('fetchPendingAttention', () => {
                 flow_name: undefined,
                 project_path: '/work/app',
                 run_id: undefined,
-                mission_id: undefined,
                 conversation_id: 'conv-role',
                 conversation_handle: 'reviewer',
-                conversation_kind: 'role',
                 updated_at: '2026-12-18T10:01:00Z',
             },
         ])

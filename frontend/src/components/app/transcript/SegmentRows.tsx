@@ -17,7 +17,7 @@ import { stripShellWrapper } from './displayCommand'
 import { plural, subagentReply, type ToolGroupSummary } from './groupTranscript'
 import { TranscriptCopyButton } from './TranscriptCopyButton'
 
-// Shared presentational rows for agent transcripts. A chat turn, a mission log and a
+// Shared presentational rows for agent transcripts. A chat turn and a
 // run node are the same activity — inference, tool calls, and thinking interspersed —
 // so all three surfaces render these rows; interactivity that only makes sense in one
 // surface (lazy tool-output fetches, flow run request review) arrives through optional props.
@@ -25,7 +25,7 @@ import { TranscriptCopyButton } from './TranscriptCopyButton'
 // Grammar: consecutive tool calls fold into a ToolCallGroupRow (see groupTranscript.ts)
 // whose expanded body lists each call as a compact ToolCallRow variant="line"; thinking
 // follows the Show thinking preference and its ShowThinkingToggle; assistant turns open with an
-// AssistantTurnHeader; things that happen to a mission or chat are EventLines or RunCards.
+// AssistantTurnHeader; things that happen to a chat are EventLines or RunCards.
 
 export type SurfaceTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
@@ -618,7 +618,7 @@ export function AssistantTurnHeader({ meta, className, ...props }: ComponentProp
 }
 
 /**
- * A quiet line for something that happened to a mission or chat (started, a run ended,
+ * A quiet line for something that happened to a chat (started, a run ended,
  * a mode change). Wrap it in the list's `<li>`. Links and `<b>` inside read in the
  * foreground colour so the subject stands out from the verb.
  */

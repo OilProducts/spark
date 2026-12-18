@@ -25,12 +25,6 @@ test('Spark opens on the Overview: last chat, what needs you, what finished and 
     for (const id of [lastChat, otherChat]) {
         expect((await page.request.put(`/workspace/api/conversations/${id}/settings`, { data: { project_path: project, expected_revision: '0' } })).ok()).toBeTruthy()
     }
-    const created = await page.request.post(`/workspace/api/missions?project_path=${encodeURIComponent(project)}`, {
-        data: { fields: { title: `Overview mission ${stamp}`, description: 'Overview smoke', archived: false }, actor: 'human' },
-    })
-    expect(created.ok(), await created.text()).toBeTruthy()
-    const missionId = (await created.json()).id as string
-
     const doneRun = `run-overview-done-${stamp}`
     const failedRun = `run-overview-failed-${stamp}`
     const waitingRun = `run-overview-waiting-${stamp}`
@@ -38,10 +32,10 @@ test('Spark opens on the Overview: last chat, what needs you, what finished and 
     const doneAt = new Date().toISOString()
     await page.route('**/attractor/runs', (route) => route.fulfill({ json: { runs: [
         run(doneRun, project, 'completed', doneAt, 'Reviewed the change'),
-        run(failedRun, project, 'failed', new Date(Date.now() - 60_000).toISOString(), 'Mission build'),
+        run(failedRun, project, 'failed', new Date(Date.now() - 60_000).toISOString(), 'Archive review'),
         run(waitingRun, project, 'waiting', null, 'Waiting for approval'),
     ] } }))
-    // The chat launched the completed run; the mission's roster holds the failed one.
+    // Each chat launched a run.
     // The live snapshot has the same revisions but no mocked launch. Wait for the
     // UI to apply the HTTP rows, since route.fulfill can finish before the cache update.
     let listed = () => {}
@@ -53,14 +47,12 @@ test('Spark opens on the Overview: last chat, what needs you, what finished and 
     await page.route((url) => url.pathname === '/workspace/api/projects/conversations', async (route) => {
         const response = await route.fetch()
         const snapshot = (await response.json()) as { rows: { id: string; payload: Record<string, unknown> }[] }
-        await route.fulfill({ response, json: { ...snapshot, rows: snapshot.rows.map((row) => row.id === lastChat ? { ...row, payload: { ...row.payload, launched_run_ids: [doneRun] } } : row) } })
-    })
-    await page.route('**/workspace/api/missions', async (route) => {
-        const response = await route.fetch()
-        const board = (await response.json()) as { missions: { id: string }[] }
-        await route.fulfill({ response, json: { ...board, missions: board.missions.map((mission) => mission.id === missionId
-            ? { ...mission, runs: [{ run_id: failedRun, flow_name: 'smoke/overview-review.yaml', summary: '', launched_at: '', status: 'failed' }] }
-            : mission) } })
+        const rows = snapshot.rows.map((row) => {
+            if (row.id !== lastChat && row.id !== otherChat) return row
+            const launched = row.id === lastChat ? doneRun : failedRun
+            return { ...row, payload: { ...row.payload, title: row.id, launched_run_ids: [launched] } }
+        })
+        await route.fulfill({ response, json: { ...snapshot, rows } })
     })
     let attention = [{ kind: 'run_gate', id: `gate-${stamp}`, title: 'Approve the deploy?', project_path: project, run_id: waitingRun, updated_at: new Date(Date.now() - 120_000).toISOString() }]
     await page.route('**/workspace/api/attention', (route) => route.fulfill({ json: { items: attention } }))
@@ -80,9 +72,9 @@ test('Spark opens on the Overview: last chat, what needs you, what finished and 
     const failed = finished.locator(`[data-item-id="${failedRun}"]`)
     await expect(done.locator('[data-mark="completed"]')).toBeVisible()
     await expect(failed.locator('[data-mark="failed"]')).toBeVisible()
-    await expect(done.getByTestId('overview-source-link')).toBeVisible()
+    await expect(done.getByTestId('overview-source-link')).toHaveText(lastChat)
+    await expect(failed.getByTestId('overview-source-link')).toHaveText(otherChat)
     listed()
-    await expect(failed.getByTestId('overview-source-link')).toHaveText(`Overview mission ${stamp}`)
     await expect(page.getByTestId('overview-failure-count')).toContainText('1 failed')
     const doneIndex = await finished.getByTestId('overview-finished-item').evaluateAll((rows, id) => rows.findIndex((row) => row.getAttribute('data-item-id') === id), doneRun)
     const failedIndex = await finished.getByTestId('overview-finished-item').evaluateAll((rows, id) => rows.findIndex((row) => row.getAttribute('data-item-id') === id), failedRun)
@@ -190,59 +182,4 @@ test('an open Overview follows a background chat that launches a run', async ({ 
     await expect(done.locator('[data-mark="completed"]')).toBeVisible()
     await expect(done.getByTestId('overview-source-link')).toHaveText(await title.innerText())
     await expect(page.getByTestId('activity-overview')).toHaveAttribute('aria-current', 'page')
-})
-
-test('a mission launching a flow credits the chat that started it, not its own conversation', async ({ page }, testInfo) => {
-    const stamp = Date.now()
-    const project = testInfo.outputPath('overview-mission-project')
-    mkdirSync(project, { recursive: true })
-    expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
-    const flowName = 'overview-mission-smoke'
-    expect((await page.request.post('/attractor/api/flows', { data: { name: flowName, flow: smokeFlow, project_path: project } })).ok()).toBeTruthy()
-    mkdirSync(path.join(tmpRoot, 'gates'), { recursive: true })
-    for (const gate of ['continue', 'finish']) writeFileSync(path.join(tmpRoot, 'gates', gate), '')
-    const pageOf = async (id: string) => (await page.request.get(`/workspace/api/conversations/${id}?project_path=${encodeURIComponent(project)}`)).json()
-    const handleOf = async (id: string) => conversationRowOf(await pageOf(id))!.payload.handle as string
-
-    // The user's chat starts a mission; the mission's agent runs in its own conversation.
-    const userChat = `conversation-overview-mission-source-${stamp}`
-    expect((await page.request.put(`/workspace/api/conversations/${userChat}/settings`, { data: { project_path: project, expected_revision: '0' } })).ok()).toBeTruthy()
-    const created = await page.request.post(`/workspace/api/missions?conversation_handle=${await handleOf(userChat)}`, {
-        data: { fields: { title: `Overview mission ${stamp}`, description: 'Overview mission smoke', archived: false }, actor: 'human' },
-    })
-    expect(created.ok(), await created.text()).toBeTruthy()
-    const missionId = (await created.json()).id as string
-    const started = await page.request.post(`/workspace/api/missions/${missionId}/start?project_path=${encodeURIComponent(project)}`)
-    expect(started.ok(), await started.text()).toBeTruthy()
-    await expect.poll(async () => pageTurns(await pageOf(missionId)).at(-1)?.status, { timeout: 15_000 }).toBe('complete')
-    // Chat times are stored to the second.
-    await page.waitForTimeout(1_100)
-    const otherChat = `conversation-overview-mission-other-${stamp}`
-    expect((await page.request.put(`/workspace/api/conversations/${otherChat}/settings`, { data: { project_path: project, expected_revision: '0' } })).ok()).toBeTruthy()
-
-    await page.goto('/')
-    await expect(page.getByTestId('overview-view')).toBeVisible()
-    const title = page.getByTestId('overview-last-chat-title')
-    await expect(title).toHaveAttribute('data-conversation-id', otherChat)
-
-    // The mission's agent launches a flow through its conversation handle, as the spark CLI does.
-    const launched = await page.request.post(`/workspace/api/conversations/by-handle/${await handleOf(missionId)}/flow-run-requests`, {
-        data: { flow_name: flowName, summary: 'Launch from a mission.' },
-    })
-    expect(launched.ok(), await launched.text()).toBeTruthy()
-    const runId = (await launched.json()).run_id as string
-
-    // The finished run links to its mission, and the user's chat gets the credit through the roster.
-    const done = page.getByTestId('overview-finished').locator(`[data-item-id="${runId}"]`)
-    await expect(done.locator('[data-mark="completed"]')).toBeVisible()
-    await expect(done.getByTestId('overview-source-link')).toHaveText(`Overview mission ${stamp}`)
-    await expect(title).toHaveAttribute('data-conversation-id', userChat)
-    await expect(title).not.toHaveAttribute('data-conversation-id', missionId)
-
-    // The mission's own conversation stays out of Chats.
-    await page.getByTestId('activity-chats').click()
-    const group = page.locator(`[data-testid="chats-project-group"][data-project-path="${project}"]`)
-    if ((await group.getByTestId('chats-project-toggle').getAttribute('aria-expanded')) !== 'true') await group.getByTestId('chats-project-toggle').click()
-    await expect(group.locator(`[data-conversation-id="${userChat}"]`)).toBeVisible()
-    await expect(group.locator(`[data-conversation-id="${missionId}"]`)).toHaveCount(0)
 })

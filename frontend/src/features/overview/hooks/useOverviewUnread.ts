@@ -8,9 +8,8 @@ import { hasUnread, readAttentionWatermark, readFinishedWatermark, subscribeWate
 export function useOverviewUnread(attention: AttentionItem[]) {
     const viewMode = useStore((state) => state.viewMode)
     const runs = useStore((state) => state.runsListSession.runs)
-    const missions = useStore((state) => state.missionBoard)
     const attentionWatermark = useSyncExternalStore(subscribeWatermarks, readAttentionWatermark)
     const finishedWatermark = useSyncExternalStore(subscribeWatermarks, readFinishedWatermark)
-    // eslint-disable-next-line react-hooks/purity -- the first-visit window only; the bar re-renders on run, mission and view changes
-    return viewMode !== 'overview' && hasUnread(attention, runs, missions, Date.now(), attentionWatermark, finishedWatermark)
+    // eslint-disable-next-line react-hooks/purity -- the first-visit window only; the bar re-renders on run and view changes
+    return viewMode !== 'overview' && hasUnread(attention, runs, Date.now(), attentionWatermark, finishedWatermark)
 }

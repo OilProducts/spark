@@ -36,7 +36,7 @@ import { orderProjects, projectLabel } from '@/features/projects/model/projectCh
 import { Play, Plus, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { requestRunsTransportReconnect } from './services/runsTransportReconnect'
-import { openRun } from '@/features/missions/MissionTranscript'
+import { openRun } from '@/app/useAttention'
 import { requestNavigation } from '@/state/workspaceSlice'
 
 const EMPTY_NODE_STATUSES = {}
@@ -120,7 +120,7 @@ function RunsSidebar({ selectedRunId }: { selectedRunId: string | null }) {
 function RunsProjectFilter() {
     const registry = useStore((state) => state.projectRegistry)
     const projectFilter = useStore((state) => state.runsListSession.projectFilter)
-    // Headed as the Flows and Roles lists are: whose list this is, then the project to change it.
+    // Headed as the Flows list is: whose list this is, then the project to change it.
     return (
         <label className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground [&>[data-slot=native-select-wrapper]]:min-w-0">
             <span className="shrink-0">Runs for</span>

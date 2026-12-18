@@ -30,9 +30,9 @@ import { isHydratingProjectRegistry } from '@/state/workspaceSlice'
 import { getActiveEnvironmentId, getActiveEnvironmentState, isFinalCheck, reverifyActiveEnvironment, subscribeActiveEnvironment } from '@/lib/activeEnvironment'
 import { resolveRunJournalLiveCursor, useRunJournalStore } from '@/features/runs/state/runJournalStore'
 import { reportRunsTransportLost, requestRunsTransportReconnect, useRunsTransportReconnectSignal } from '@/features/runs/services/runsTransportReconnect'
-import { addsEntry, closesTrigger, missionKey, parsePlaceHash, placeHash, placeOf, roleKey, type Place } from './runsRouting'
+import { addsEntry, closesTrigger, historyPlace, parsePlaceHash, placeHash, placeOf, type Place } from './runsRouting'
 import { defaultProjectChoice } from '@/features/projects/model/projectChoices'
-import { refreshAttention } from './useAttention'
+import { openChat as showChat, refreshAttention } from './useAttention'
 import { DesktopUpdateNotice } from './DesktopUpdateNotice'
 
 type ConversationStreamArgs = Parameters<typeof useConversationStream>[0]
@@ -319,10 +319,9 @@ export function WorkspaceLiveEventsController() {
         if (selectedRunId && selectedRunLiveReady) {
             params.set('run_id', selectedRunId)
         }
-        // Runs, triggers and missions follow every project, so every list stays live.
+        // Runs and triggers follow every project, so every list stays live.
         params.set('include_runs_overview', 'true')
         params.set('include_triggers', 'true')
-        params.set('include_missions', 'true')
         params.set('include_conversations', 'true')
         params.set('include_settings', 'true')
         params.set('include_projects', 'true')
@@ -486,10 +485,6 @@ export function WorkspaceLiveEventsController() {
                         window.dispatchEvent(new CustomEvent('spark:runs-overview-resync-required', {
                             detail: { projectPath: envelope.project_path ?? null, reason: payload.reason },
                         }))
-                    } else if (envelope.resource?.kind === 'mission') {
-                        window.dispatchEvent(new CustomEvent('spark:mission-live-event', {
-                            detail: { projectPath: envelope.project_path ?? null, mission: null },
-                        }))
                     } else if (envelope.resource?.kind === 'trigger') {
                         window.dispatchEvent(new CustomEvent('spark:triggers-resync-required', {
                             detail: { projectPath: envelope.project_path ?? null, reason: payload.reason },
@@ -498,12 +493,6 @@ export function WorkspaceLiveEventsController() {
                     return
                 }
                 if (dispatchConversationLiveEnvelope(envelope, conversationHandlers)) {
-                    return
-                }
-                if (envelope.type === 'mission.upsert' && envelope.resource?.kind === 'mission') {
-                    window.dispatchEvent(new CustomEvent('spark:mission-live-event', {
-                        detail: { projectPath: envelope.project_path ?? null, mission: payload.mission },
-                    }))
                     return
                 }
                 if (envelope.type === 'run.upsert') {
@@ -689,7 +678,7 @@ export function WorkspaceLiveEventsController() {
 /** The project a link without one opens its item in: the one the app shows. */
 function projectInView() {
     const state = useStore.getState()
-    return state.selectedRole?.projectPath ?? state.activeProjectPath ?? defaultProjectChoice(state.projectRegistry)
+    return state.activeProjectPath ?? defaultProjectChoice(state.projectRegistry)
 }
 
 /**
@@ -711,6 +700,11 @@ const openChat = (state: AppState) => state.activeProjectPath ? state.projectSes
 /** Moves the app to a place from a history entry or a link; returns whether it got there now. */
 function applyPlace(place: Place): boolean {
     const state = useStore.getState()
+    if (place.conversationId && place.projectPath) {
+        showChat(place.projectPath, place.conversationId)
+        const current = useStore.getState()
+        return current.viewMode === 'home' && openChat(current) === place.conversationId
+    }
     if (place.runId !== undefined && selectSelectedRunId(state) !== place.runId) {
         state.setRunsSelectedRunId(place.runId)
     }
@@ -733,14 +727,6 @@ function applyPlace(place: Place): boolean {
     if (place.triggerId !== undefined && state.triggersSession.selectedTriggerId !== place.triggerId) {
         state.updateTriggersSession({ selectedTriggerId: place.triggerId, createFormOpen: false })
     }
-    if (place.missionId !== undefined && missionKey(state.selectedMission) !== place.missionId) {
-        const [projectPath, id] = place.missionId ? JSON.parse(place.missionId) as [string, string] : [null, null]
-        state.setSelectedMission(projectPath && id ? { projectPath, id } : null)
-    }
-    if (place.roleId !== undefined && roleKey(state.selectedRole) !== place.roleId) {
-        const [projectPath, name] = place.roleId ? JSON.parse(place.roleId) as [string, string] : [null, null]
-        state.setSelectedRole(projectPath && name ? { projectPath, name } : null)
-    }
     if (placeOf(useStore.getState()).view !== place.view) {
         state.setViewMode(place.view)
     }
@@ -756,7 +742,7 @@ let routedEnvironment: string | null | undefined
 
 /**
  * Keeps the browser's Back and Forward in step with the app: opening a view, a run, a project
- * page, a flow, a trigger, a mission or a role adds a history entry, and the URL hash names it so a link reopens it.
+ * page, a flow or a trigger adds a history entry, and the URL hash names it so a link reopens it.
  */
 export function HistoryRoutingController() {
     useEffect(() => {
@@ -766,7 +752,7 @@ export function HistoryRoutingController() {
         const retired = () => getActiveEnvironmentId() !== environmentId
         const hash = window.location.hash
         // The entry's place, which keeps what its hash can't name, such as a project page; else the hash's.
-        const entry = window.history.state?.sparkPlace as Place | undefined
+        const entry = historyPlace()
         const linked = entry ?? parsePlaceHash(hash, projectInView())
         // Another environment's link (a reload while one was shown starts on this machine) opens nothing.
         const foreign = linked !== null && isForeignPlace(linked)
@@ -784,7 +770,7 @@ export function HistoryRoutingController() {
         if (pageOpened || (!(entry && isForeignPlace(entry)) && !(shown && isForeignPlace(shown)))) {
             window.history.replaceState({ sparkPlace: current }, '', placeHash(current))
         } else if (switched) window.history.pushState({ sparkPlace: current }, '', placeHash(current))
-        // A trigger, mission or role link without a project names its item in one once the projects load,
+        // A trigger link without a project names its item in one once the projects load,
         // unless you have moved on by then.
         const opened = placeHash(current)
         const stopWaiting: () => void = projectInView() || foreign ? () => {} : useStore.subscribe(() => {
@@ -799,7 +785,7 @@ export function HistoryRoutingController() {
         let scheduled = false
         let chatChosen = false
         const isForeignShowing = () => {
-            const entry = window.history.state?.sparkPlace as Place | undefined
+            const entry = historyPlace()
             const shown = parsePlaceHash(window.location.hash)
             return Boolean((entry && isForeignPlace(entry)) || (shown && isForeignPlace(shown)))
         }
@@ -866,7 +852,7 @@ export function HistoryRoutingController() {
         // both, so Back and Forward still reach it once that environment shows again.
         const onNavigate = () => {
             if (retired()) return
-            const entry = window.history.state?.sparkPlace as Place | undefined
+            const entry = historyPlace()
             const place = entry ?? parsePlaceHash(window.location.hash, projectInView())
             if (place !== null && isForeignPlace(place)) return
             const held = place !== null && !applyPlace(place)

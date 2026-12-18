@@ -7,7 +7,7 @@ import { SectionHeading } from '@/components/app/section-heading'
 import { Well } from '@/components/app/well'
 import { Button } from '@/components/ui/button'
 
-import { RECENT_CHATS_PER_PROJECT, StandingRoleChip } from './ProjectsSidebar'
+import { RECENT_CHATS_PER_PROJECT } from './ProjectsSidebar'
 import type { ProjectConversationSummary } from '../model/types'
 import { isFolderMissing, projectLabel } from '../model/projectChoices'
 import { sortConversationSummaries } from '../model/conversationState'
@@ -145,19 +145,18 @@ export function ProjectPage({
                                         <button
                                             type="button"
                                             data-testid="project-page-chat"
-                                            data-standing-role={chat.standing_role?.name}
                                             onClick={() => onSelectConversationThread(projectPath, chat.conversation_id)}
                                             className="flex min-w-0 flex-1 flex-col gap-px rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                         >
                                             <span className="truncate text-sm font-medium">{chat.title}</span>
                                             <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                                                {chat.standing_role ? <StandingRoleChip state={chat.standing_role.state} /> : <span className="shrink-0">{formatConversationAgeShort(chat.updated_at)}</span>}
+                                                <span className="shrink-0">{formatConversationAgeShort(chat.updated_at)}</span>
                                                 {plainPreview(chat.last_message_preview ?? '', chat.last_message_role) ? (
                                                     <span data-testid="project-page-chat-preview" className="min-w-0 truncate">· {plainPreview(chat.last_message_preview ?? '', chat.last_message_role)}</span>
                                                 ) : null}
                                             </span>
                                         </button>
-                                        {chat.standing_role ? null : <Button
+                                        <Button
                                             type="button"
                                             variant="ghost"
                                             size="icon-sm"
@@ -168,7 +167,7 @@ export function ProjectPage({
                                             className="mr-1 text-muted-foreground hover:text-destructive"
                                         >
                                             <Trash2 className="size-3.5" />
-                                        </Button>}
+                                        </Button>
                                     </li>
                                 ))}
                             </ul>

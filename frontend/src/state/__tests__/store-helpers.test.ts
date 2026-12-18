@@ -55,12 +55,10 @@ describe('loadRouteState', () => {
         window.localStorage.setItem(ROUTE_STATE_STORAGE_KEY, JSON.stringify({
             activeProjectPath: 'C:\\Users\\alice\\repo',
             projectPagePath: '\\\\fileserver\\share\\repo',
-            selectedMission: { id: 'm-1', projectPath: 'C:\\Users\\alice\\repo' },
         }))
         expect(loadRouteState()).toMatchObject({
             activeProjectPath: 'C:/Users/alice/repo',
             projectPagePath: '//fileserver/share/repo',
-            selectedMission: { id: 'm-1', projectPath: 'C:/Users/alice/repo' },
         })
     })
 })

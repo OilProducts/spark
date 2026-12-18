@@ -779,8 +779,8 @@ describe('thread-list summaries the Overview reads', () => {
       flow_launches: [buildFlowLaunch({ status: 'launched', run_id: 'run' }), buildFlowLaunch({ id: 'launch-pending' })],
     }))
     expect(chats(afterWindow)[0]?.launched_run_ids).toEqual(['run'])
-    expect(sourceOf({ kind: 'run', id: 'run' }, chats(afterWindow), [])).toEqual({ kind: 'chat', chat: chats(afterWindow)[0] })
-    const last = lastChat(chats(afterWindow), runs, [])
+    expect(sourceOf({ kind: 'run', id: 'run' }, chats(afterWindow))).toEqual(chats(afterWindow)[0])
+    const last = lastChat(chats(afterWindow), runs)
     expect(last?.at).toBe(Date.parse('2026-03-06T16:00:00Z'))
     expect(tally(last!.started)).toEqual({ completed: 1 })
 
@@ -795,30 +795,10 @@ describe('thread-list summaries the Overview reads', () => {
     ])
     const latest = chats(afterLaunch)
     expect(latest[0]?.launched_run_ids).toEqual(['run', 'run-2'])
-    expect(sourceOf({ kind: 'run', id: 'run' }, latest, [])).toEqual({ kind: 'chat', chat: latest[0] })
-    const withSecond = lastChat(latest, [...runs, run('run-2', 'failed', '2026-03-06T17:00:00Z')], [])
+    expect(sourceOf({ kind: 'run', id: 'run' }, latest)).toEqual(latest[0])
+    const withSecond = lastChat(latest, [...runs, run('run-2', 'failed', '2026-03-06T17:00:00Z')])
     expect(withSecond?.at).toBe(Date.parse('2026-03-06T17:00:00Z'))
     expect(tally(withSecond!.started)).toEqual({ completed: 1, failed: 1 })
-  })
-})
-
-describe('a standing role\'s thread-list row', () => {
-  const role = { name: 'coordinator', title: 'Coordinator', state: 'idle' as const }
-
-  it('follows the role state the open conversation\'s rows carry', () => {
-    const seeded = applySummarySnapshotToCache(EMPTY_PROJECT_CONVERSATION_CACHE_STATE, parseConversationSummarySnapshotResponse(summarySnapshot([{
-      conversation_id: ID, project_path: PROJECT, title: 'Coordinator', created_at: '2026-03-06T15:00:00Z', updated_at: '2026-03-06T15:00:00Z', revision: 1, standing_role: role,
-    }], { watermark: '1' })), 'live')
-    // The server marks the role on the conversation scope's rows too.
-    const opened = open(buildSnapshot({ revision: 1, title: 'Coordinator', standing_role: role, turns: [], segments: [] }), seeded)
-    expect(opened.summariesByProjectPath[PROJECT]).toEqual([expect.objectContaining({ title: 'Coordinator', standing_role: role })])
-
-    // A stop can reach the open conversation first; the thread list's copy of that revision is then ignored.
-    const stopped = { ...role, state: 'stopped' as const }
-    const streamed = live(opened, [conversation(2, { title: 'Coordinator', standing_role: stopped, last_message_preview: 'Hello.' })])
-    expect(streamed.summariesByProjectPath[PROJECT]).toEqual([
-      expect.objectContaining({ title: 'Coordinator', standing_role: stopped, last_message_preview: 'Hello.' }),
-    ])
   })
 })
 
@@ -1077,7 +1057,7 @@ describe('applyTransientConversationEventToCache', () => {
 })
 
 describe('applyConversationPage', () => {
-  it('builds a record from a page alone, as a mission log does', () => {
+  it('builds a record from a page alone,', () => {
     const record = applyConversationPage(undefined, page(buildSnapshot({ revision: 2 })), 'window')
     expect(record?.orderedTurnIds).toEqual(['turn-user', 'turn-assistant'])
     expect(applyConversationPage(undefined, page(buildSnapshot()), 'older')).toBeUndefined()

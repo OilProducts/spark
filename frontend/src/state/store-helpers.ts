@@ -40,7 +40,7 @@ export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, below: Model
 
 export const ROUTE_STATE_STORAGE_KEY = 'spark.ui_route_state'
 export const VIEW_MODE_SESSION_KEY = 'spark.ui_view_mode'
-const VIEW_MODES: ViewMode[] = ['overview', 'home', 'missions', 'editor', 'triggers', 'settings', 'runs', 'roles']
+const VIEW_MODES: ViewMode[] = ['overview', 'home', 'editor', 'triggers', 'settings', 'runs']
 export const DEFAULT_WORKING_DIRECTORY = './test-app'
 
 export const DEFAULT_PROJECT_SESSION_STATE: ProjectSessionState = {
@@ -167,7 +167,6 @@ export const DEFAULT_ROUTE_STATE: RouteState = {
     projectPagePath: null,
     selectedRunId: null,
     selectedTriggerId: null,
-    selectedMission: null,
     activeFlow: null,
     settingsCategory: 'models',
 }
@@ -187,15 +186,11 @@ export const loadRouteState = (): RouteState => {
         const raw = window.localStorage.getItem(ROUTE_STATE_STORAGE_KEY)
         if (!raw) return { ...DEFAULT_ROUTE_STATE }
         const parsed = JSON.parse(raw) as Partial<Record<keyof RouteState, unknown>>
-        const mission = parsed.selectedMission as { id?: unknown; projectPath?: unknown } | null | undefined
-        const missionId = asId(mission?.id)
-        const missionProjectPath = asAbsoluteProjectPath(mission?.projectPath)
         return {
             activeProjectPath: asAbsoluteProjectPath(parsed.activeProjectPath),
             projectPagePath: asAbsoluteProjectPath(parsed.projectPagePath),
             selectedRunId: asId(parsed.selectedRunId),
             selectedTriggerId: asId(parsed.selectedTriggerId),
-            selectedMission: missionId && missionProjectPath ? { id: missionId, projectPath: missionProjectPath } : null,
             activeFlow: asId(parsed.activeFlow),
             settingsCategory: asId(parsed.settingsCategory) ?? DEFAULT_ROUTE_STATE.settingsCategory,
         }

@@ -41,7 +41,6 @@ export interface ConversationPeerIdentityResponse {
     conversation_id: string
     project_path: string
     conversation_handle: string
-    conversation_kind: string
     title?: string | null
     label?: string | null
     provider?: string | null
@@ -56,7 +55,7 @@ export const CONVERSATION_ATTACHMENT_LIMITS = {
 } as const
 
 export type RemoteWork = {
-    kind: 'run' | 'mission'
+    kind: 'run' | 'chat'
     target_id: string
     environment_id: string
     environment_label?: string | null
@@ -254,6 +253,7 @@ export interface ConversationSummaryResponse {
     /** The creator, if it is a conversation in this environment. */
     created_by_conversation_id?: string | null
     inbox_paused?: boolean
+    instructions?: string | null
     project_path: string
     title: string
     created_at: string
@@ -265,25 +265,10 @@ export interface ConversationSummaryResponse {
     last_message_role?: string | null
     /** The runs this chat launched, oldest first. */
     launched_run_ids?: string[]
-    /** Set on a standing role's conversation, pinned first in the Threads list. */
-    standing_role?: StandingRoleSummary | null
     /** An assistant turn is pending or streaming. */
     running?: boolean
     /** Something in the chat waits on you: a question or a flow run request. */
     needs_attention?: boolean
-}
-
-export interface StandingRoleSummary {
-    name: string
-    title: string
-    state: 'idle' | 'working' | 'stopped'
-}
-
-function parseStandingRole(value: unknown): StandingRoleSummary | null {
-    const record = asUnknownRecord(value)
-    if (!record || typeof record.name !== 'string' || typeof record.title !== 'string') return null
-    const state = record.state === 'working' || record.state === 'stopped' ? record.state : 'idle'
-    return { name: record.name, title: record.title, state }
 }
 
 export interface ConversationDeleteResponse {
@@ -330,6 +315,7 @@ export interface ConversationRowPayload {
     handle: string | null
     created_by_conversation_id?: string | null
     inbox_paused?: boolean
+    instructions?: string | null
     project_path: string
     title: string
     created_at: string
@@ -350,8 +336,6 @@ export interface ConversationRowPayload {
      * `expected_revision`. It can trail the row's revision, which other changes also bump.
      */
     settings_revision: string | null
-    /** Summary scope only; `undefined` when the row doesn't carry it. */
-    standing_role?: StandingRoleSummary | null
 }
 
 export type ConversationArtifactCollection = 'flow_run_requests' | 'flow_launches' | 'run_recoveries' | 'event_log'
@@ -491,9 +475,9 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
         timestamp: record.timestamp,
         status,
         kind,
-        ...(kind === 'remote_launch' && work && (work.kind === 'run' || work.kind === 'mission')
+        ...(kind === 'remote_launch' && work && (work.kind === 'run' || work.kind === 'chat' || work.kind === 'mission')
             && typeof work.target_id === 'string' && typeof work.environment_id === 'string' && typeof work.project_path === 'string'
-            ? { remote_work: { kind: work.kind, target_id: work.target_id, environment_id: work.environment_id, project_path: work.project_path, summary: typeof work.summary === 'string' ? work.summary : '' } } : {}),
+            ? { remote_work: { kind: work.kind === 'run' ? 'run' : 'chat', target_id: work.target_id, environment_id: work.environment_id, project_path: work.project_path, summary: typeof work.summary === 'string' ? work.summary : '' } } : {}),
         artifact_id: asOptionalNullableString(record.artifact_id),
         parent_turn_id: asOptionalNullableString(record.parent_turn_id),
         error: asOptionalNullableString(record.error),
@@ -542,7 +526,6 @@ function parseConversationPeerIdentity(value: unknown): ConversationPeerIdentity
     const conversationId = asOptionalString(record.conversation_id) ?? ''
     const projectPath = asOptionalString(record.project_path) ?? ''
     const conversationHandle = asOptionalString(record.conversation_handle) ?? ''
-    const conversationKind = asOptionalString(record.conversation_kind) ?? ''
     if (!conversationId && !conversationHandle) {
         return null
     }
@@ -550,7 +533,6 @@ function parseConversationPeerIdentity(value: unknown): ConversationPeerIdentity
         conversation_id: conversationId,
         project_path: projectPath,
         conversation_handle: conversationHandle,
-        conversation_kind: conversationKind,
         environment_id: asOptionalNullableString(record.environment_id),
         environment_label: asOptionalNullableString(record.environment_label),
         title: asOptionalNullableString(record.title),
@@ -906,6 +888,7 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
         scope: record.scope === 'run_node' ? 'run_node' : 'workspace',
         handle: asOptionalNullableString(record.handle) ?? null,
         inbox_paused: metadata.inbox_paused === true,
+        instructions: asOptionalNullableString(metadata.instructions) ?? null,
         created_by_conversation_id: metadata.created_by_environment_id == null
             ? asOptionalNullableString(metadata.created_by_conversation_id)
             : null,
@@ -927,7 +910,6 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
         model_settings_view: modelSettingsView,
         settings_revision: modelSettingsView?.revision
             ?? (settingsRevision == null ? null : expectDecimal(settingsRevision, endpoint, 'metadata.settings_revision')),
-        ...('standing_role' in record ? { standing_role: parseStandingRole(record.standing_role) } : {}),
     }
 }
 
@@ -1141,7 +1123,6 @@ export function parseConversationResetResponse(
     }
 }
 
-/** The thread-list entry for a conversation row; summary-scope rows carry the standing role. */
 export function conversationSummaryFromRow(
     row: Extract<ConversationRow, { kind: 'conversation' }> & { payload: ConversationRowPayload },
 ): ConversationSummaryResponse {
@@ -1159,7 +1140,6 @@ export function conversationSummaryFromRow(
         last_message_preview: payload.preview || undefined,
         last_message_role: payload.preview_role,
         launched_run_ids: payload.launched_run_ids,
-        standing_role: payload.standing_role ?? null,
         running: payload.running,
         needs_attention: payload.needs_attention,
     }
@@ -1443,6 +1423,47 @@ export async function updateConversationSettingsValidated(
         },
         '/workspace/api/conversations/{id}/settings',
         parseConversationMutationAckResponse,
+        environmentId,
+    )
+}
+
+export const MAX_CONVERSATION_INSTRUCTIONS_BYTES = 32 * 1024
+
+export function utf8ByteLength(text: string): number {
+    return new TextEncoder().encode(text).length
+}
+
+/**
+ * Sets or clears pinned instructions for an existing local ordinary chat.
+ * Trims whitespace (empty clears), enforces the 32 KiB limit, and allows LocalOwner only.
+ */
+export async function updateConversationInstructionsValidated(
+    conversationId: string,
+    instructions: string,
+    environmentId: string | null = getActiveEnvironmentId(),
+): Promise<{ ok: true }> {
+    if (environmentId !== null) {
+        throw new Error('Only the local owner can edit chat instructions.')
+    }
+    const trimmed = instructions.trim()
+    if (utf8ByteLength(trimmed) > MAX_CONVERSATION_INSTRUCTIONS_BYTES) {
+        throw new Error('Conversation instructions cannot exceed 32 KiB.')
+    }
+    return fetchWorkspaceJsonValidated(
+        `/conversations/${encodeURIComponent(conversationId)}/instructions`,
+        {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ instructions: trimmed }),
+        },
+        '/workspace/api/conversations/{id}/instructions',
+        (payload, endpoint) => {
+            const record = expectObjectRecord(payload, endpoint)
+            if (record.ok !== true) {
+                throw new ApiSchemaError(endpoint, 'Expected "ok" to be true.')
+            }
+            return { ok: true as const }
+        },
         environmentId,
     )
 }

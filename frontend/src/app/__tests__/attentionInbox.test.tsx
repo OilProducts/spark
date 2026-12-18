@@ -172,47 +172,24 @@ describe('Inbox human requests', () => {
         expect(screen.getByTestId('user-request-reply-input')).toHaveValue('Local draft')
     })
 
-    it('opens mission and chat/role user requests to their source views and lets Overview open the Inbox reply form', async () => {
+    it('opens user requests in Chats and lets Overview open the Inbox reply form', async () => {
         const user = userEvent.setup()
-        const chatReq = userRequest({ id: 'req-chat', title: 'helper', conversation_id: 'conv-role', conversation_kind: 'role' })
-        const missionReq = userRequest({ id: 'req-mission', title: 'ship-mission', conversation_id: 'conv-m1', mission_id: 'mission-1' })
-        const boardMissionReq = userRequest({ id: 'req-board', title: 'board-mission', conversation_id: 'conv-m2' })
-        useStore.setState({
-            missionBoard: [{
-                id: 'mission-2',
-                project_path: '/work/app',
-                conversation_id: 'conv-m2',
-                status: 'running',
-                fields: { title: 'Board mission', archived: false },
-            } as never],
-        })
-        pendingItems = [chatReq, missionReq, boardMissionReq]
+        const chatReq = userRequest({ id: 'req-chat', title: 'helper', conversation_id: 'conv-role' })
+        pendingItems = [chatReq, userRequest({ id: 'req-other' })]
 
         render(<ActivityBar />)
-        await waitFor(() => expect(screen.getByTestId('attention-bell-count')).toHaveTextContent('3'))
+        await waitFor(() => expect(screen.getByTestId('attention-bell-count')).toHaveTextContent('2'))
 
         // Calling openAttentionItem (as Overview's Needs you does) opens Inbox and focuses the reply input, even if snoozed.
         act(() => snoozeAttentionItem(chatReq))
-        await waitFor(() => expect(screen.getByTestId('attention-bell-count')).toHaveTextContent('2'))
+        await waitFor(() => expect(screen.getByTestId('attention-bell-count')).toHaveTextContent('1'))
         act(() => openAttentionItem(chatReq))
         expect(await screen.findByTestId('user-request-reply-input')).toHaveFocus()
         expect(screen.getByTestId('attention-bell-snoozed-list')).toBeVisible()
 
-        // Explicit Open on a role/chat request opens Chats on that conversation.
+        // Explicit Open on a chat request opens Chats on that conversation.
         const openButtons = screen.getAllByTestId('attention-bell-open')
-        await user.click(openButtons[0])
-        expect(useStore.getState().viewMode).toBe('missions')
-        expect(useStore.getState().selectedMission).toEqual({ id: 'mission-1', projectPath: '/work/app' })
-
-        // Board-matched mission request opens Missions even without wire mission_id.
-        await user.click(screen.getByTestId('attention-bell'))
-        await user.click(screen.getAllByTestId('attention-bell-open')[1])
-        expect(useStore.getState().viewMode).toBe('missions')
-        expect(useStore.getState().selectedMission).toEqual({ id: 'mission-2', projectPath: '/work/app' })
-
-        // Role request opens Chats on its conversation.
-        await user.click(screen.getByTestId('attention-bell'))
-        await user.click(screen.getAllByTestId('attention-bell-open')[2])
+        await user.click(openButtons[1])
         expect(useStore.getState().viewMode).toBe('home')
         expect(useStore.getState().projectSessionsByPath['/work/app']?.conversationId).toBe('conv-role')
     })

@@ -37,19 +37,16 @@ it('keeps creator direction distinct from message traffic, even with cycles and 
     expect(agentGraph(agentNetwork(agents, []), 'absent').members.size).toBe(0)
 })
 
-it('uses the mission conversation identity across projects and opens a waiting chat ahead of busy peers', () => {
+it('uses a migrated chat ID across projects and opens a waiting chat ahead of busy peers', () => {
     const agents = agentsById([
         { ...chat('lead'), running: true },
         { ...chat('expert', 'mission-chat'), needs_attention: true, running: true },
-    ], [{
-        id: 'mission', conversation_id: 'mission-chat', project_path: '/archive', source_conversation_id: 'lead',
-        status: 'running', waiting: true, wait_reason: 'Next shipment', revision: 1,
-        fields: { title: 'Exhibits', description: '', archived: false }, activity: [],
-    }])
+        { ...chat('mission-chat', 'lead'), project_path: '/archive' },
+    ])
     const graph = agentGraph(agentNetwork(agents, []))
     expect(graph.focus).toBe('expert')
     expect(graph.members).toEqual(new Set(['lead', 'expert', 'mission-chat']))
-    expect(agents.get('mission-chat')).toMatchObject({ state: 'Waiting', project: '/archive', missionId: 'mission' })
+    expect(agents.get('mission-chat')).toMatchObject({ state: 'Idle', project: '/archive' })
 })
 
 it('filters after grouping and keeps one arrow per direction, even for peers other than the focus', () => {
@@ -84,7 +81,7 @@ it('groups across projects, prioritizes attention, and omits isolated and missin
     const agents = agentsById([
         chat('editor'), chat('photos', 'editor'), { ...chat('rights'), project_path: '/museum' },
         chat('author'), chat('artist'), chat('quiet'), chat('reader', 'quiet'), chat('alone', 'missing'),
-    ], [], [{ kind: 'user_request', id: 'q', conversation_id: 'rights', question: 'Allow prints?', title: '', project_path: '/museum', updated_at: '' }])
+    ], [{ kind: 'user_request', id: 'q', conversation_id: 'rights', question: 'Allow prints?', title: '', project_path: '/museum', updated_at: '' }])
     const { groups } = agentNetwork(agents, [link('photos', 'rights', 1), link('alone', 'missing', 2), link('alone', 'alone', 3)], [{
         id: 'cover', requester: 'author', assignee: 'artist', message: 'Choose a cover.', status: 'open',
         update: null, version: 1, updated_at: '2026-12-17T01:01:05Z',

@@ -465,6 +465,16 @@ describe('conversationsApi parsing', () => {
         expect(parse({})).toMatchObject({ form: null, reply: null })
     })
 
+    it('keeps historical remote launch links on the original chat and environment', () => {
+        const row = turnRow('conversation-plan', {
+            id: 'launch', role: 'system', kind: 'remote_launch', content: '', status: 'complete', timestamp: '2026-04-16T18:00:01Z',
+            remote_work: { kind: 'mission', target_id: 'mission-1', environment_id: 'B', project_path: '/museum' },
+        }, '1')
+        expect(batchOf([row]).rows[0].payload).toMatchObject({
+            remote_work: { kind: 'chat', target_id: 'mission-1', environment_id: 'B', project_path: '/museum' },
+        })
+    })
+
     it('rejects a batch whose turn row has a numeric revision', () => {
         const row = turnRow('conversation-plan', {
             id: 'turn-assistant-1',
@@ -657,7 +667,6 @@ describe('conversationsApi parsing', () => {
                 conversation_id: 'conv-reviewer',
                 project_path: '/tmp/project',
                 conversation_handle: 'reviewer',
-                conversation_kind: 'role',
                 title: 'Code Reviewer',
                 label: 'standing role reviewer',
                 provider: 'anthropic',
@@ -787,9 +796,8 @@ describe('conversation wire envelopes', () => {
     })
 
     it('parses a summary snapshot and maps its rows to thread-list entries', () => {
-        const role = { name: 'coordinator', title: 'Coordinator', state: 'working' }
         const snapshot = parseConversationSummarySnapshotResponse(summarySnapshot([
-            { ...fixture, conversation_handle: 'steady-harbor', last_message_preview: 'Hi.', last_message_role: 'assistant', launched_run_ids: ['run-1'], running: true, needs_attention: true, standing_role: role },
+            { ...fixture, conversation_handle: 'steady-harbor', last_message_preview: 'Hi.', last_message_role: 'assistant', launched_run_ids: ['run-1'], running: true, needs_attention: true },
         ], { project_path: null }))
         expect(snapshot).toMatchObject({ project_path: null, watermark: '4' })
         const row = snapshot.rows[0]
@@ -805,7 +813,6 @@ describe('conversation wire envelopes', () => {
             last_message_preview: 'Hi.',
             last_message_role: 'assistant',
             launched_run_ids: ['run-1'],
-            standing_role: role,
             inbox_paused: false,
             running: true,
             needs_attention: true,

@@ -232,8 +232,8 @@ describe('shared primitives', () => {
         expect(row).not.toHaveAttribute('aria-current')
         expect(row).toHaveTextContent('Implement Change · 39m')
         expect(row).toHaveTextContent('2')
-        rerender(<SidePanelRow tone="neutral" hollow selected title="Draft mission" />)
-        expect(screen.getByRole('button', { name: 'Draft mission' })).toHaveAttribute('aria-current', 'true')
+        rerender(<SidePanelRow tone="neutral" hollow selected title="Draft" />)
+        expect(screen.getByRole('button', { name: 'Draft' })).toHaveAttribute('aria-current', 'true')
     })
 
 })

@@ -104,27 +104,6 @@ const stubResponsiveSmokeApis = async (page: Page) => {
       return
     }
 
-    // A mission and no triggers, so a phone opens Missions and Triggers with nothing picked.
-    if (pathname === '/workspace/api/missions' && requestMethod === 'GET') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          missions: [{
-            id: 'mission-mobile',
-            project_path: MOBILE_PROJECT_PATH,
-            revision: 1,
-            created_at: '2026-03-11T09:00:00Z',
-            updated_at: '2026-03-11T09:00:00Z',
-            status: 'draft',
-            fields: { title: 'Mobile mission', description: '', archived: false },
-            activity: [],
-          }],
-        }),
-      })
-      return
-    }
-
     if (pathname === '/workspace/api/triggers' && requestMethod === 'GET') {
       await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
       return
@@ -236,15 +215,14 @@ test.beforeAll(() => {
 
 const VIEWS = [
   { icon: 'activity-chats', view: 'chats-view' },
-  { icon: 'activity-missions', view: 'missions-view' },
   { icon: 'activity-runs', view: 'runs-view' },
   { icon: 'activity-triggers', view: 'triggers-view' },
   { icon: 'activity-flows', view: 'flows-view' },
 ] as const
 // A phone's row names five views; the rest open, by name, from More.
-const PHONE_MORE_VIEWS = new Set<string>(['activity-triggers', 'activity-flows', 'activity-roles', 'activity-settings'])
+const PHONE_MORE_VIEWS = new Set<string>(['activity-triggers', 'activity-flows', 'activity-settings'])
 // With nothing picked, these views show their list alone on a phone, not an empty main area under it.
-const LIST_ONLY_ON_PHONES = new Set<string>(['missions-view', 'triggers-view'])
+const LIST_ONLY_ON_PHONES = new Set<string>(['triggers-view'])
 
 test('a narrow viewport stacks each view\'s panel above its main area and keeps every view reachable', async ({ page }) => {
   await seedRouteState(page)
@@ -264,7 +242,7 @@ test('a narrow viewport stacks each view\'s panel above its main area and keeps 
   await page.screenshot({ path: screenshotPath('13a-mobile-projects-operations.png'), fullPage: true })
 
   // Every name in the row is on screen.
-  for (const name of ['Overview', 'Chats', 'Missions', 'Runs', 'Inbox', 'More']) {
+  for (const name of ['Overview', 'Chats', 'Runs', 'Inbox', 'More']) {
     await expect(activityBar.getByText(name, { exact: true })).toBeInViewport()
   }
   // Arrow keys reach every item in the row, the Inbox and More too, and wrap around.

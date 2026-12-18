@@ -15,7 +15,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { markProjectUsed } from '@/features/projects/hooks/usePersistProjectState'
 import { defaultProjectChoice, orderProjects, projectLabel, recentProjectPath } from '@/features/projects/model/projectChoices'
-import { fetchDefinitions } from '@/features/roles/rolesModel'
+import { fetchDefinitions } from '@/features/editor/services/definitions'
 import type { WorkspaceFlowResponse } from '@/lib/api/flowsApi'
 
 import { useFlowSummaries } from '../hooks/useFlowSummaries'

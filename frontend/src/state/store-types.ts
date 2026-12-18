@@ -7,7 +7,7 @@ import type {
     TriggersSessionSlice,
 } from './viewSessionTypes'
 
-export type ViewMode = 'overview' | 'home' | 'editor' | 'triggers' | 'settings' | 'runs' | 'missions' | 'roles'
+export type ViewMode = 'overview' | 'home' | 'editor' | 'triggers' | 'settings' | 'runs'
 export type EditorMode = 'structured' | 'files'
 export type NodeStatus = 'idle' | 'running' | 'success' | 'failed' | 'waiting' | 'interrupted'
 export type DiagnosticSeverity = 'error' | 'warning' | 'info'
@@ -99,24 +99,12 @@ export interface UiDefaults {
     reasoning_summary?: string
 }
 
-export interface MissionSelection {
-    id: string
-    projectPath: string
-}
-
-/** The role Roles shows, by its name within its project. */
-export interface RoleSelection {
-    name: string
-    projectPath: string
-}
-
 /** Where the app reopens: the view and the last selection in each view. */
 export interface RouteState {
     activeProjectPath: string | null
     projectPagePath: string | null
     selectedRunId: string | null
     selectedTriggerId: string | null
-    selectedMission: MissionSelection | null
     activeFlow: string | null
     settingsCategory: string
 }
@@ -161,22 +149,9 @@ export interface WorkspaceSlice {
     /** Set anew each time a project's page is opened at its settings, which the page then scrolls to. */
     projectPageSettingsRequest: object | null
     openProjectPage: (projectPath: string | null, section?: 'settings') => void
-    selectedMission: MissionSelection | null
-    /** A cross-environment peer waiting for this workspace's board to supply its mission id. */
-    pendingPeerMission: { conversationId: string; projectPath: string } | null
-    setSelectedMission: (selection: MissionSelection | null) => void
-    selectedRole: RoleSelection | null
-    setSelectedRole: (selection: RoleSelection | null) => void
     /** The Settings category the Settings view shows. */
     settingsCategory: string
     setSettingsCategory: (category: string) => void
-    /** Every project's missions. */
-    missionBoard: import('@/features/missions/model/missionApi').Mission[]
-    /** Whether a full mission board fetch has succeeded; live upserts alone don't count. */
-    missionBoardLoaded: boolean
-    setMissionBoard: (
-        update: (missions: import('@/features/missions/model/missionApi').Mission[]) => import('@/features/missions/model/missionApi').Mission[],
-    ) => void
     projectRegistry: Record<string, RegisteredProject>
     hydrateProjectRegistry: (projects: HydratedProjectRecord[]) => void
     upsertProjectRegistryEntry: (project: HydratedProjectRecord) => void

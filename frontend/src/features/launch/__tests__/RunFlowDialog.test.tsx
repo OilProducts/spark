@@ -26,8 +26,8 @@ vi.mock('@/lib/api/flowsApi', async (original) => ({
 vi.mock('../components/LaunchPanel', { spy: true })
 
 // alpha has a flow of its own; the rest are bundled.
-vi.mock('@/features/roles/rolesModel', async (original) => ({
-    ...await original<typeof import('@/features/roles/rolesModel')>(),
+vi.mock('@/features/editor/services/definitions', async (original) => ({
+    ...await original<typeof import('@/features/editor/services/definitions')>(),
     fetchDefinitions: vi.fn(async (project: string) => ({
         items: project === '/tmp/alpha' ? [{ kind: 'flow', name: 'nightly', layer: 'project', path: '' }] : [],
     })),

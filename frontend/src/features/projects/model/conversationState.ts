@@ -44,16 +44,8 @@ export function mergeConversationRows(rows: ConversationRows, incoming: Conversa
     return next
 }
 
-/** Standing roles first, by name; then newest first. */
-export function pinRank(item: { standing_role?: { name: string } | null }): string {
-    const role = item.standing_role
-    return role ? `0${role.name}` : '1'
-}
-
 export function sortConversationSummaries(items: ConversationSummaryResponse[]): ConversationSummaryResponse[] {
     return [...items].sort((left, right) => {
-        const pinCompare = pinRank(left).localeCompare(pinRank(right))
-        if (pinCompare !== 0) return pinCompare
         const updatedAtCompare = right.updated_at.localeCompare(left.updated_at)
         return updatedAtCompare !== 0 ? updatedAtCompare : compareRevisions(right.revision, left.revision)
     })

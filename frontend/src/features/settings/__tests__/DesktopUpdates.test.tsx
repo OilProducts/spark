@@ -207,7 +207,6 @@ describe('Desktop updates UX', () => {
         await user.click(screen.getByRole('button', { name: 'Update and restart' }))
         const dialog = await screen.findByRole('alertdialog')
         expect(dialog).toHaveTextContent('2 active runs and 1 active session')
-        expect(dialog).toHaveTextContent('mission runs and turns')
 
         // Cancelling does not re-invoke install.
         await user.click(screen.getByRole('button', { name: 'Cancel' }))

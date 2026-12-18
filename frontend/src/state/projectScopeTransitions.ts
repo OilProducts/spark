@@ -37,9 +37,6 @@ type ProjectScopeTransitionState = Pick<
 > & Partial<Pick<
     AppState,
     | 'projectPagePath'
-    | 'selectedMission'
-    | 'selectedRole'
-    | 'missionBoard'
     | 'homeConversationCache'
     | 'homeConversationSessionsById'
     | 'homeThreadSummariesStatusByProjectPath'
@@ -157,15 +154,6 @@ const pruneRemovedProjectsState = (
 
     return {
         projectSessionsByPath: nextProjectSessionStates,
-        selectedMission: removedPathSet.has(normalizeProjectPath(state.selectedMission?.projectPath ?? ''))
-            ? null
-            : state.selectedMission,
-        selectedRole: state.selectedRole && removedPathSet.has(normalizeProjectPath(state.selectedRole.projectPath))
-            ? null
-            : state.selectedRole,
-        missionBoard: state.missionBoard.filter(
-            (mission) => !removedPathSet.has(normalizeProjectPath(mission.project_path)),
-        ),
         ...pruneRunsSessionsForProjects(state, removedPaths),
         homeConversationCache: {
             ...state.homeConversationCache,

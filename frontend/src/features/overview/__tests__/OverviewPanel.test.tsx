@@ -3,7 +3,6 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import * as api from '@/lib/api/conversationsApi'
 import type { AttentionItem } from '@/lib/api/attentionApi'
-import type { Mission } from '@/features/missions/model/missionApi'
 import type { RunRecord } from '@/features/runs/model/shared'
 import { useStore } from '@/store'
 import { OverviewPanel } from '../OverviewPanel'
@@ -55,7 +54,7 @@ describe('Overview needs you', () => {
         snoozeAttentionItem(item)
         render(<OverviewPanel />)
         expect(await screen.findByTestId('overview-needs-you-empty')).toBeVisible()
-        expect(hasUnread([item], [], [], Date.now())).toBe(true)
+        expect(hasUnread([item], [], Date.now())).toBe(true)
         act(() => unsnoozeAttentionItem(item))
         expect(await screen.findByTestId('overview-needs-you-item')).toHaveTextContent('run-a')
     })
@@ -231,7 +230,7 @@ describe('Overview needs you seen', () => {
         const item = gate('run-a', 'gate-1')
         markAttentionSeen([item])
         render(<OverviewPanel />).unmount()
-        expect(hasUnread([item], [], [], Date.now())).toBe(false)
+        expect(hasUnread([item], [], Date.now())).toBe(false)
     })
 })
 
@@ -253,13 +252,8 @@ const finishedRun = (id: string, hoursAgo: number): RunRecord => ({
     run_id: id, title: id, flow_name: 'review.yaml', status: 'completed', working_directory: '/work/app', project_path: '/work/app', model: 'gpt',
     started_at: new Date(Date.now() - (hoursAgo + 1) * 3_600_000).toISOString(), ended_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
 })
-const closedMission = (id: string, hoursAgo: number): Mission => ({
-    id, project_path: '/work/app', revision: 1, fields: { title: id, description: '', archived: false }, activity: [], status: 'closed',
-    closed: { status: 'done', reason: '', at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() },
-})
 // A live upsert fills the list without fetching it; a full fetch marks it fetched.
 const setRuns = (runs: RunRecord[], fetched = true) => act(() => { useStore.setState((state) => ({ runsListSession: { ...state.runsListSession, runs, status: 'ready', fetched } })) })
-const setMissions = (missions: Mission[], loaded = true) => act(() => { useStore.setState({ missionBoard: missions, missionBoardLoaded: loaded }) })
 const finished = () => screen.queryAllByTestId('overview-finished-item').map((row) => row.dataset.itemId)
 const reset = () => {
     pending = []
@@ -267,14 +261,12 @@ const reset = () => {
     chatListRequests = []
     window.localStorage.clear()
     setRuns([], false)
-    setMissions([], false)
 }
 
 describe('Overview finished since', () => {
     it('lists the last day on the first visit, then only what it has not shown, live updates included', () => {
         reset()
         setRuns([finishedRun('run-week', 24 * 7), finishedRun('run-hour', 1)])
-        setMissions([])
         const first = render(<OverviewPanel />)
         expect(screen.getByTestId('overview-finished').textContent).toContain('in the last day')
         expect(finished()).toEqual(['run-hour'])
@@ -301,24 +293,12 @@ describe('Overview finished since', () => {
         expect(finished()).toEqual(['run-after', 'run-live', 'run-hour', 'run-week'])
     })
 
-    it('lists running runs, missions and chats under Running now, and not as finished', () => {
+    it('lists running runs under Running now, and not as finished', () => {
         reset()
         setRuns([{ ...finishedRun('run-going', 0), status: 'running', ended_at: null }, { ...finishedRun('run-child', 0), status: 'running', ended_at: null, parent_run_id: 'run-going' }])
-        setMissions([{ ...closedMission('mission-going', 0), status: 'running', closed: undefined }])
         render(<OverviewPanel />)
-        expect(screen.getAllByTestId('overview-running-item').map((row) => row.dataset.itemId).sort()).toEqual(['mission-going', 'run-going'])
+        expect(screen.getAllByTestId('overview-running-item').map((row) => row.dataset.itemId).sort()).toEqual(['run-going'])
         expect(finished()).toEqual([])
-    })
-
-    it('records nothing while missions are loading, so an earlier mission that loads later is still new', () => {
-        reset()
-        setRuns([finishedRun('run-new', 1)])
-        render(<OverviewPanel />).unmount()
-        expect(readFinishedWatermark()).toBeNull()
-
-        setMissions([closedMission('mission-earlier', 2)])
-        render(<OverviewPanel />)
-        expect(finished()).toEqual(['run-new', 'mission-earlier'])
     })
 
     it('shows each row with its duration, a word only for failures, where it came from, and the chat it was launched from', async () => {
@@ -328,7 +308,6 @@ describe('Overview finished since', () => {
         act(() => { useStore.getState().hydrateProjectRegistry([{ directoryPath: '/work/app', displayName: 'app', isDefault: false, isFavorite: false, lastAccessedAt: null }]) })
         // Titled by their flow; a completed and a failed run of one flow keep their own rows.
         setRuns([{ ...finishedRun('run-done', 1), title: null }, { ...finishedRun('run-failed', 2), status: 'failed', title: null }])
-        setMissions([])
         render(<OverviewPanel />)
         await waitFor(() => expect(screen.getByTestId('overview-last-chat-title').textContent).toBe('Ship the fix'))
         expect(chatListRequests).toEqual([null])
@@ -362,7 +341,6 @@ describe('Overview finished since', () => {
             routine('sync-failed', 20, 'failed'),
             ...Array.from({ length: 9 }, (_, index) => finishedRun(`other-${index}`, 2 + index)),
         ])
-        setMissions([])
         act(() => { useStore.getState().setViewMode('overview') })
         render(<OverviewPanel />)
         const rows = screen.getAllByTestId('overview-finished-item')
@@ -379,16 +357,10 @@ describe('Overview finished since', () => {
         expect(useStore.getState().runsListSession.statusFilter).toBe('failed')
     })
 
-    it('records nothing for live completions before the initial fetches finish', () => {
+    it('records nothing for live completions before the initial run fetch finishes', () => {
         reset()
         const run = finishedRun('run-live', 1)
-        const mission = closedMission('mission-live', 2)
         setRuns([run], false)
-        setMissions([mission], false)
-        render(<OverviewPanel />).unmount()
-        expect(readFinishedWatermark()).toBeNull()
-
-        setMissions([mission])
         render(<OverviewPanel />).unmount()
         expect(readFinishedWatermark()).toBeNull()
 
@@ -399,7 +371,6 @@ describe('Overview finished since', () => {
 
     it('says runs could not load instead of reporting nothing running or finished, and retries on request', () => {
         reset()
-        setMissions([])
         act(() => { useStore.setState((state) => ({ runsListSession: { ...state.runsListSession, runs: [], status: 'error', fetched: false } })) })
         const retry = vi.fn()
         window.addEventListener('spark:runs-overview-resync-required', retry)
@@ -423,7 +394,6 @@ describe('Overview on a fresh install', () => {
     it('points at adding a project until anything has run, and opens the folder chooser from Chats', async () => {
         reset()
         setRuns([])
-        setMissions([])
         // Earlier tests leave chats in the shared thread-list cache.
         act(() => { useStore.setState({ homeConversationCache: useStore.getInitialState().homeConversationCache }) })
         const initialMode = useStore.getState().viewMode

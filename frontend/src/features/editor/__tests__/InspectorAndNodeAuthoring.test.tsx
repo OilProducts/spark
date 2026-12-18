@@ -16,8 +16,8 @@ import { useStore } from '@/store'
 import { NODE_CORE_ATTR_KEYS } from '@/lib/canonicalFlowModel'
 import { toExtensionAttrEntries } from '@/lib/extensionAttrs'
 
-vi.mock('@/features/roles/rolesModel', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/features/roles/rolesModel')>(),
+vi.mock('@/features/editor/services/definitions', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/editor/services/definitions')>(),
   fetchModelProfiles: vi.fn(async () => [
     { kind: 'model_profile', name: 'review', layer: 'user_copy', path: 'model-profiles/review.md', title: 'Review', settings: { provider: 'openai', model: 'gpt-5.5', reasoning_effort: 'high' } },
   ]),

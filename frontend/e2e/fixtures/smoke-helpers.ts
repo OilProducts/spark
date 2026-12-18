@@ -146,9 +146,9 @@ export async function runFlowInProject(page: Page, projectPath: string) {
   await picker.locator(`[data-testid="project-picker-item"][data-project-path="${projectPath}"]`).click()
 }
 
-/** Opens a view from the activity bar; a phone's row keeps Triggers, Flows, Roles and Settings under More. */
+/** Opens a view from the activity bar; a phone's row keeps Triggers, Flows and Settings under More. */
 export async function openActivity(page: Page, testId: string) {
-  if ((page.viewportSize()?.width ?? 1440) < 640 && ['activity-triggers', 'activity-flows', 'activity-roles', 'activity-settings'].includes(testId)) {
+  if ((page.viewportSize()?.width ?? 1440) < 640 && ['activity-triggers', 'activity-flows', 'activity-settings'].includes(testId)) {
     await page.getByTestId('activity-more').click()
     await page.getByTestId(`${testId}-more`).click()
   } else {
@@ -247,7 +247,6 @@ export function conversationRow(fixture: Json, revision = revisionOf(fixture)): 
       metadata: { conversation_id: fixture.conversation_id, project_path: fixture.project_path, chat_mode: fixture.chat_mode ?? 'chat', revision, ...meta },
       effective: { ...meta },
       ...(fixture.settings ? { settings: { ...fixture.settings, models: { ...fixture.settings.models, revision } } } : {}),
-      ...(fixture.standing_role !== undefined ? { standing_role: fixture.standing_role } : {}),
     },
   }
 }

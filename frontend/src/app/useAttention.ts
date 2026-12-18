@@ -24,31 +24,12 @@ export const ATTENTION_KIND_LABELS: Record<AttentionItem['kind'], string> = {
     run_gate: 'Run waiting for input',
     chat_question: 'Chat waiting for your answer',
     flow_run_request: 'Flow run request',
-    mission: 'Mission needs you',
     user_request: 'Request for you',
 }
 
 /** Stable identity of an attention item across polls and surfaces. */
 export function attentionItemKey(item: Pick<AttentionItem, 'kind' | 'id'>): string {
     return `${item.kind}:${item.id}`
-}
-
-type AttentionMission = { id: string; project_path: string; conversation_id?: string | null }
-
-/** The mission an attention item belongs to, whether carried on the wire or matched in the loaded board. */
-export function attentionMissionId(
-    item: AttentionItem,
-    missions: ReadonlyArray<AttentionMission> = useStore.getState().missionBoard,
-): string | null {
-    if (item.kind === 'mission') return item.mission_id || item.id
-    if (item.mission_id) return item.mission_id
-    if (!item.conversation_id) return null
-    const match = missions.find(
-        (mission) =>
-            (mission.conversation_id === item.conversation_id || mission.id === item.conversation_id)
-            && (!item.project_path || normalizeProjectPath(mission.project_path) === normalizeProjectPath(item.project_path)),
-    )
-    return match?.id ?? (item.conversation_kind === 'mission' ? item.conversation_id : null)
 }
 
 /** Only LocalOwner (this machine, not a proxied remote link) can answer human requests. */
@@ -159,10 +140,9 @@ let stopAttentionPolling = () => {}
 /** Pending attention, polled and refreshed when a run's status changes; null until the first fetch resolves. */
 export function useAttentionItems() {
     const items = useSyncExternalStore(subscribeAttention, () => attentionItems)
-    // A run, mission or chat leaving or reaching a question changes what waits on you; don't wait for the next poll.
+    // A run or chat leaving or reaching a question changes what waits on you; don't wait for the next poll.
     const runStatuses = useStore((state) => [
         ...state.runsListSession.runs.map((run) => `${run.run_id}:${run.status}`),
-        ...state.missionBoard.map((mission) => `${mission.id}:${mission.status ?? ''}`),
         ...Object.values(state.homeConversationCache.summariesByProjectPath).flat()
             .filter((chat) => chat.needs_attention).map((chat) => chat.conversation_id),
     ].join(','))
@@ -389,60 +369,29 @@ export function openTrigger(projectPath: string, triggerId: string) {
     useStore.getState().setViewMode('triggers')
 }
 
-/**
- * Selects a mission by its normalized project. A selection already naming it keeps its spelling of the project
- * (a link may carry C:\repo), so reopening it from the list or the Inbox keeps its route and history entry.
- */
-export function selectMission(id: string, projectPath: string) {
-    const selected = useStore.getState().selectedMission
-    if (selected?.id === id && normalizeProjectPath(selected.projectPath) === normalizeProjectPath(projectPath)) return
-    useStore.getState().setSelectedMission({ id, projectPath: normalizeProjectPath(projectPath) })
-}
-
-export function openMission(id: string, projectPath: string) {
-    revealSelection()
-    selectMission(id, projectPath)
-    useStore.getState().setViewMode('missions')
-}
-
-export function openPeerMission({ conversationId, projectPath }: Pick<ConversationPeerIdentity, 'conversationId' | 'projectPath'>) {
-    const missionId = useStore.getState().missionBoard.find(
-        mission => mission.conversation_id === conversationId
-            && normalizeProjectPath(mission.project_path) === normalizeProjectPath(projectPath),
-    )?.id ?? conversationId
-    openMission(missionId, projectPath)
-}
-
 /** Only the mounted workspace can use its Chats panel's thread selector. */
 export function openPeerConversation(
-    peer: Pick<ConversationPeerIdentity, 'conversationId' | 'projectPath' | 'environmentId' | 'environmentLabel'>
-        & { conversationKind?: string | null },
+    peer: Pick<ConversationPeerIdentity, 'conversationId' | 'projectPath' | 'environmentId' | 'environmentLabel'>,
     selectThread = openChat,
 ) {
-    const { conversationId, projectPath, conversationKind } = peer
+    const { conversationId, projectPath } = peer
     if (!conversationId || !projectPath) return
     const environment = peerEnvironment(peer, getActiveEnvironmentState())
     if (!environment) {
-        if (conversationKind === 'mission') openPeerMission(peer)
-        else selectThread(projectPath, conversationId)
+        selectThread(projectPath, conversationId)
         return
     }
     if (!environment.reachable) return
     void selectEnvironment(environment.target, {
         onActivated: () => {
-            if (conversationKind === 'mission') {
-                // MissionsPanel loads the destination's board on mount.
-                useStore.setState({ viewMode: 'missions', selectedMission: null, pendingPeerMission: { conversationId, projectPath } })
-            } else {
-                // The switch already approved leaving. Don't ask the outgoing editors again for a restored page or flow.
-                const { activeProjectPath, activeFlow } = useStore.getState()
-                useStore.setState({
-                    viewMode: 'home',
-                    projectPagePath: null,
-                    activeFlow: activeProjectPath === normalizeProjectPath(projectPath) ? activeFlow : null,
-                })
-                openChat(projectPath, conversationId)
-            }
+            // The switch already approved leaving. Don't ask the outgoing editors again for a restored page or flow.
+            const { activeProjectPath, activeFlow } = useStore.getState()
+            useStore.setState({
+                viewMode: 'home',
+                projectPagePath: null,
+                activeFlow: activeProjectPath === normalizeProjectPath(projectPath) ? activeFlow : null,
+            })
+            openChat(projectPath, conversationId)
         },
     })
 }
@@ -457,16 +406,10 @@ export function registerInboxRequestOpener(opener: ((item: AttentionItem) => voi
     }
 }
 
-/** Opens the underlying run, mission, or chat/role conversation for an attention item. */
+/** Opens the underlying run or chat for an attention item. */
 export function openAttentionSource(item: AttentionItem) {
     if (item.kind === 'run_gate' && item.run_id) {
         openRun(item.run_id)
-        return
-    }
-    const missionId = attentionMissionId(item)
-    if (missionId) {
-        if (item.project_path) openMission(missionId, item.project_path)
-        else useStore.getState().setViewMode('missions')
         return
     }
     if (!item.conversation_id || !item.project_path) {
@@ -476,7 +419,7 @@ export function openAttentionSource(item: AttentionItem) {
     openChat(item.project_path, item.conversation_id)
 }
 
-/** Opens a user request in the Inbox popover so it can be answered; falls back to its source conversation/mission if no Inbox is mounted. */
+/** Opens a user request in the Inbox popover so it can be answered; falls back to its source conversation if no Inbox is mounted. */
 export function openUserRequest(item: AttentionItem): boolean {
     if (inboxRequestOpener) {
         inboxRequestOpener(item)

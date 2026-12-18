@@ -35,18 +35,6 @@ type ProjectsSidebarProps = {
     loadFailed?: boolean
 }
 
-/** A standing role's state, shown on its pinned row in place of the age. */
-export function StandingRoleChip({ state }: { state: 'idle' | 'working' | 'stopped' }) {
-    return (
-        <span data-testid="standing-role-state" className={cn(
-            "shrink-0 rounded-full px-1.5 py-px text-xs font-medium",
-            state === 'working' ? "bg-primary/10 text-primary" : state === 'stopped' ? "bg-warning/10 text-warning" : "bg-muted text-muted-foreground",
-        )}>
-            {state}
-        </span>
-    )
-}
-
 // A chat row's status: a dot in the indent before its title, and words on its second line when it is busy or waits on you.
 const STATUS_DOT: Record<ChatStatus, string | null> = {
     'needs-you': "bg-warning",
@@ -148,12 +136,8 @@ export function ProjectsSidebar({
                 const missing = isFolderMissing(project)
                 const expanded = expandedByPath[projectPath] ?? Boolean(project.isDefault || projectPath === activeProjectPath)
                 const status = conversationSummariesStatusByProjectPath[projectPath] ?? 'idle'
-                // Standing roles stay pinned above the recent chats; an older chat opened elsewhere,
-                // such as from search, joins them so the open chat always has its row.
-                const ordinaryChats = chats.filter((chat) => !chat.standing_role)
-                const shownOrdinaryChats = ordinaryChats.filter((chat, index) => index < RECENT_CHATS_PER_PROJECT
+                const recentChats = chats.filter((chat, index) => index < RECENT_CHATS_PER_PROJECT
                     || (projectPath === activeProjectPath && chat.conversation_id === activeConversationId))
-                const recentChats = [...chats.filter((chat) => chat.standing_role), ...shownOrdinaryChats]
                 return (
                     <li
                         key={projectPath}
@@ -282,7 +266,6 @@ export function ProjectsSidebar({
                                             <SidePanelRow
                                                 data-testid="chats-chat-row"
                                                 data-conversation-id={conversation.conversation_id}
-                                                data-standing-role={conversation.standing_role?.name}
                                                 data-chat-status={chatState}
                                                 onClick={() => onSelectConversationThread(projectPath, conversation.conversation_id)}
                                                 selected={isActiveConversation}
@@ -298,10 +281,9 @@ export function ProjectsSidebar({
                                                             : formatConversationAgeShort(conversation.updated_at)}
                                                     </span>
                                                 )}
-                                                trailing={conversation.standing_role ? <StandingRoleChip state={conversation.standing_role.state} /> : null}
                                                 className="py-1.5 pl-7 pr-8"
                                             />
-                                            {conversation.standing_role ? null : <button
+                                            <button
                                                 type="button"
                                                 aria-label={`Delete thread ${conversation.title}`}
                                                 data-testid={`project-thread-delete-${conversation.conversation_id}`}
@@ -312,11 +294,11 @@ export function ProjectsSidebar({
                                                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover/thread:opacity-100 group-focus-within/thread:opacity-100"
                                             >
                                                 <Trash2 className="size-3.5" />
-                                            </button>}
+                                            </button>
                                         </li>
                                     )
                                 })}
-                                {ordinaryChats.length > shownOrdinaryChats.length ? (
+                                {chats.length > recentChats.length ? (
                                     <li>
                                         <Button
                                             type="button"
@@ -326,7 +308,7 @@ export function ProjectsSidebar({
                                             onClick={() => openProjectPage(projectPath)}
                                             className="ml-7 text-muted-foreground"
                                         >
-                                            {ordinaryChats.length - shownOrdinaryChats.length} more
+                                            {chats.length - recentChats.length} more
                                         </Button>
                                     </li>
                                 ) : null}

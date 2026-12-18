@@ -1,5 +1,5 @@
 import { type FocusEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react"
-import { Bell, Ellipsis, GitBranch, House, MessageSquare, Network, Play, Settings, Target, Zap, type LucideIcon } from "lucide-react"
+import { Bell, Ellipsis, GitBranch, House, MessageSquare, Play, Settings, Zap, type LucideIcon } from "lucide-react"
 
 import { useStore, type ViewMode } from "@/store"
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
@@ -11,7 +11,6 @@ import {
     ATTENTION_KIND_LABELS,
     attentionFlow,
     attentionItemKey,
-    attentionMissionId,
     attentionTimes,
     attentionTitle,
     isAttentionSnoozed,
@@ -44,15 +43,13 @@ type ActivityItem = { mode: ViewMode; label: string; icon: LucideIcon; testId: s
 export const ACTIVITY_ITEMS: ActivityItem[] = [
     { mode: 'overview', label: 'Overview', icon: House, testId: 'activity-overview' },
     { mode: 'home', label: 'Chats', icon: MessageSquare, testId: 'activity-chats' },
-    { mode: 'missions', label: 'Missions', icon: Target, testId: 'activity-missions' },
     { mode: 'runs', label: 'Runs', icon: Play, testId: 'activity-runs' },
     { mode: 'triggers', label: 'Triggers', icon: Zap, testId: 'activity-triggers' },
     { mode: 'editor', label: 'Flows', icon: GitBranch, testId: 'activity-flows' },
-    { mode: 'roles', label: 'Roles', icon: Network, testId: 'activity-roles' },
 ]
 const SETTINGS_ITEM: ActivityItem = { mode: 'settings', label: 'Settings', icon: Settings, testId: 'activity-settings' }
-// A phone's row has room for five views with their names; these open, named too, from More.
-const PHONE_MORE_MODES = new Set<ViewMode>(['triggers', 'editor', 'roles', 'settings'])
+// On phones, these views open from More.
+const PHONE_MORE_MODES = new Set<ViewMode>(['triggers', 'editor', 'settings'])
 const PHONE_MORE_ITEMS = [...ACTIVITY_ITEMS, SETTINGS_ITEM].filter((item) => PHONE_MORE_MODES.has(item.mode))
 
 const RUNNING_RUN_STATUSES = new Set(['running', 'queued', 'pause_requested', 'abort_requested', 'cancel_requested'])
@@ -102,18 +99,11 @@ function usePopover() {
 export function activityDots(
     attention: AttentionItem[],
     runStatuses: string[],
-    missionStatuses: string[],
     chatRunning = false,
-    missions: ReadonlyArray<{ id: string; project_path: string; conversation_id?: string | null }> = [],
 ): Partial<Record<ViewMode, ActivityDot>> {
     const waiting = (kinds: AttentionItem['kind'][]) => attention.some((item) => kinds.includes(item.kind))
-    const missionRequest = attention.some((item) => item.kind === 'user_request' && attentionMissionId(item, missions) !== null)
-    const chatRequest = attention.some((item) => item.kind === 'user_request' && attentionMissionId(item, missions) === null)
     return {
-        home: waiting(['chat_question', 'flow_run_request']) || chatRequest ? 'waiting' : chatRunning ? 'running' : null,
-        missions: waiting(['mission']) || missionRequest || missionStatuses.includes('needs_you')
-            ? 'waiting'
-            : missionStatuses.includes('running') ? 'running' : null,
+        home: waiting(['chat_question', 'flow_run_request', 'user_request']) ? 'waiting' : chatRunning ? 'running' : null,
         runs: waiting(['run_gate']) || runStatuses.includes('waiting')
             ? 'waiting'
             : runStatuses.some((status) => RUNNING_RUN_STATUSES.has(status)) ? 'running' : null,
@@ -217,7 +207,7 @@ function AttentionBell({
         const isReplying = isUserRequest && canAnswer && replyingId === item.id
         const title = attentionTitle(item, runs)
         const project = projectLabel(registry, item.project_path)
-        const canOpenSource = Boolean(item.run_id || item.mission_id || item.conversation_id || item.kind === 'mission')
+        const canOpenSource = Boolean(item.run_id || item.conversation_id)
 
         const onPrimaryClick = () => {
             if (isUserRequest && canAnswer) toggleReply(item.id)
@@ -622,7 +612,6 @@ export function ActivityBar() {
     const viewMode = useStore((state) => state.viewMode)
     const setViewMode = useStore((state) => state.setViewMode)
     const runs = useStore((state) => state.runsListSession.runs)
-    const missions = useStore((state) => state.missionBoard)
     const chatRunning = useChatRunning()
     const isNarrowViewport = useNarrowViewport()
     const loadedAttention = useAttentionItems()
@@ -642,9 +631,7 @@ export function ActivityBar() {
         ...activityDots(
             activeAttention,
             runs.map((run) => run.status),
-            missions.map((mission) => mission.status ?? 'draft'),
             chatRunning,
-            missions,
         ),
         overview: overviewUnread ? 'unread' as const : null,
         triggers: triggersFailing ? 'problem' as const : null,

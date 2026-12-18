@@ -1,8 +1,8 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DialogProvider } from '@/components/app/dialog-controller'
+import { RemoteWorkLink } from '@/components/app/transcript/RemoteWorkLink'
 import { PeerMessageRow } from '@/components/app/transcript/PeerMessageRow'
-import { MissionsPanel } from '@/features/missions/MissionsPanel'
 import { useProjectsHomeController } from '@/features/projects/hooks/useProjectsHomeController'
 import { useSettingsNavigationProtection } from '@/features/settings/hooks/useSettingsNavigationProtection'
 import { EXPECTED_PROTOCOL_VERSION, EXPECTED_UI_API_VERSION, getActiveEnvironmentState, useActiveEnvironment, type NavigationRequest } from '@/lib/activeEnvironment'
@@ -11,7 +11,7 @@ import { EnvironmentBootstrap } from '../EnvironmentSwitcher'
 import { openPeerConversation } from '../useAttention'
 
 const peer = {
-    conversationId: 'thread', conversationHandle: 'review', projectPath: '/repo', conversationKind: 'role',
+    conversationId: 'thread', conversationHandle: 'review', projectPath: '/repo',
     title: 'Reviewer', label: null, provider: null, model: null, environmentId: 'B',
 }
 const row = { peer, message: 'Hello', timestamp: '', formatTimestamp: String }
@@ -27,10 +27,6 @@ beforeEach(async () => {
             })
         }
         if (url.endsWith('/links')) return Response.json({ links: [{ environment_id: 'B', label: 'Laptop', origin: 'https://b' }] })
-        if (url.endsWith('/missions')) return Response.json({ missions: [{
-            id: 'mission', conversation_id: 'thread', project_path: '/repo', revision: 1,
-            fields: { title: 'Review', description: '', archived: false }, activity: [],
-        }] })
         return Response.json({})
     }))
     render(<EnvironmentBootstrap />)
@@ -48,7 +44,7 @@ function Workspace() {
     return <Chats key={useActiveEnvironment().activeEnvironmentId} />
 }
 
-it('opens a linked role from Chats across a reset and remount, then a chat back on the host', async () => {
+it('opens a linked chat from Chats across a reset and remount, then a chat back on the host', async () => {
     const chats = render(<DialogProvider><Workspace /></DialogProvider>)
     expect(screen.getByText('Laptop')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }))
@@ -58,7 +54,7 @@ it('opens a linked role from Chats across a reset and remount, then a chat back 
         viewMode: 'home', activeProjectPath: '/repo', projectSessionsByPath: { '/repo': { conversationId: 'thread' } },
     })
     chats.unmount()
-    render(<PeerMessageRow {...row} peer={{ ...peer, conversationKind: 'chat', environmentId: 'A', conversationId: 'host' }} onOpenPeer={openPeerConversation} />)
+    render(<PeerMessageRow {...row} peer={{ ...peer, environmentId: 'A', conversationId: 'host' }} onOpenPeer={openPeerConversation} />)
     fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }))
     expect(getActiveEnvironmentState().activeEnvironmentId).toBeNull()
     expect(useStore.getState().projectSessionsByPath['/repo'].conversationId).toBe('host')
@@ -72,7 +68,7 @@ it.each([
     openPeerConversation(peer)
     await waitFor(() => expect(getActiveEnvironmentState().activeEnvironmentId).toBe('B'))
     renderHook(() => useSettingsNavigationProtection(true), { wrapper: DialogProvider })
-    render(<PeerMessageRow {...row} peer={{ ...peer, conversationKind: 'chat', environmentId: 'A', conversationId: 'host' }} onOpenPeer={openPeerConversation} />)
+    render(<PeerMessageRow {...row} peer={{ ...peer, environmentId: 'A', conversationId: 'host' }} onOpenPeer={openPeerConversation} />)
     fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }))
     expect(getActiveEnvironmentState().activeEnvironmentId).toBe('B')
     fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }))
@@ -83,29 +79,12 @@ it.each([
     })
 })
 
-async function followMission() {
-    render(<PeerMessageRow {...row} peer={{ ...peer, conversationKind: 'mission' }} onOpenPeer={openPeerConversation} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }))
+it('opens historical remote work in its chat and blocks an unlinked third machine', async () => {
+    render(<RemoteWorkLink work={{ kind: 'chat', environment_id: 'B', project_path: '/repo', target_id: 'thread' }} />)
+    fireEvent.click(screen.getByRole('button', { name: /thread/ }))
     await waitFor(() => expect(getActiveEnvironmentState().activeEnvironmentId).toBe('B'))
-    expect(useStore.getState()).toMatchObject({ viewMode: 'missions', selectedMission: null })
-}
+    expect(useStore.getState()).toMatchObject({ viewMode: 'home', projectSessionsByPath: { '/repo': { conversationId: 'thread' } } })
 
-it('resolves the peer conversation using the board loaded after activation', async () => {
-    await followMission()
-    render(<MissionsPanel active />)
-    await waitFor(() => expect(useStore.getState().selectedMission).toEqual({ id: 'mission', projectPath: '/repo' }))
-})
-
-it('does not replace a new mission draft started before the board arrives', async () => {
-    await followMission()
-    render(<MissionsPanel active />)
-    fireEvent(window, new CustomEvent('spark:new-mission', { detail: '/repo' }))
-    await waitFor(() => expect(useStore.getState().missionBoardLoaded).toBe(true))
-    expect(useStore.getState().selectedMission).toBeNull()
-})
-
-it('blocks an unlinked third machine in the card and on navigation', async () => {
-    await followMission()
     const unlinked = { ...peer, environmentId: 'CCCCCCCC99', title: 'Other' }
     render(<PeerMessageRow {...row} peer={unlinked} onOpenPeer={openPeerConversation} />)
     expect(screen.getByText('CCCCCCCC')).toBeVisible()
@@ -113,7 +92,7 @@ it('blocks an unlinked third machine in the card and on navigation', async () =>
     expect(screen.queryByRole('button', { name: 'Other' })).toBeNull()
     openPeerConversation(unlinked)
     expect(getActiveEnvironmentState().selectedEnvironmentId).toBe('B')
-    expect(useStore.getState().viewMode).toBe('missions')
+    expect(useStore.getState().viewMode).toBe('home')
 })
 
 it('does not open the peer locally when the destination refuses the switch', async () => {

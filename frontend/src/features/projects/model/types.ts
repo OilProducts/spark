@@ -62,7 +62,6 @@ export interface ConversationPeerIdentity {
     conversationId: string
     conversationHandle: string
     projectPath: string
-    conversationKind: string
     title: string | null
     label: string | null
     provider: string | null

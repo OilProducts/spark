@@ -10,8 +10,6 @@ import { closeWorkspace, useStore } from "@/store"
 import { useNarrowViewport } from "@/lib/useNarrowViewport"
 import { DialogProvider } from "@/components/app/dialog-controller"
 import { Sheet } from "@/components/app/view-layout"
-import { MissionsPanel } from "@/features/missions/MissionsPanel"
-import { RolesPanel } from "@/features/roles/RolesPanel"
 import { RunFlowDialog } from "@/features/launch"
 import { lazy, Suspense, useEffect } from "react"
 
@@ -91,8 +89,6 @@ function WorkspaceShell() {
             {viewMode === 'overview' ? (
               <div className="absolute inset-0 flex"><Sheet><Suspense><OverviewPanel /></Suspense></Sheet></div>
             ) : null}
-            <div hidden={viewMode !== 'missions'} className="absolute inset-0"><MissionsPanel active={viewMode === 'missions'} /></div>
-            {viewMode === 'roles' ? <div className="absolute inset-0"><RolesPanel /></div> : null}
             {isSettingsMode ? (
               <Suspense><SettingsPanel /></Suspense>
             ) : null}

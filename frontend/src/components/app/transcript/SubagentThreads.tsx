@@ -287,8 +287,8 @@ export function SubagentThreads({
         if (focusLost || mainRef.current?.contains(active)) view.focus({ preventScroll: true })
     }, [openId])
 
-    // Escape anywhere in the pane the surface dismisses on Escape, marked `data-escape-pane` (a mission's
-    // details, a run's details with its header and steps), closes the subagent first. Captured ahead of
+    // Escape anywhere in the pane the surface dismisses on Escape, marked `data-escape-pane` (a run's
+    // details with its header and steps), closes the subagent first. Captured ahead of
     // the pane's own handlers, which see it handled (defaultPrevented); overlays portaled outside the
     // pane (menus, dialogs) keep their Escape.
     useEffect(() => {

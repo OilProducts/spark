@@ -1165,22 +1165,21 @@ describe('Frontend contract behavior', () => {
     render(<ActivityBar />)
 
     const chatsTab = screen.getByTestId('activity-chats')
-    const missionsTab = screen.getByTestId('activity-missions')
     const runsTab = screen.getByTestId('activity-runs')
     const triggersTab = screen.getByTestId('activity-triggers')
     const flowsTab = screen.getByTestId('activity-flows')
     const settingsTab = screen.getByTestId('activity-settings')
 
-    // Overview, Chats, Missions, Runs, Triggers, Flows and Roles, then usage, the bell and Settings at the bottom;
+    // Overview, Chats, Runs, Triggers and Flows, then usage, the bell and Settings at the bottom;
     // More holds the views a phone's row has no room for (only a phone shows it).
     expect(within(screen.getByTestId('activity-bar')).getAllByRole('button')).toEqual([
-      screen.getByTestId('activity-overview'), chatsTab, missionsTab, runsTab, triggersTab, flowsTab, screen.getByTestId('activity-roles'), screen.getByTestId('usage-meter'), screen.getByTestId('attention-bell'), settingsTab, screen.getByTestId('activity-more'),
+      screen.getByTestId('activity-overview'), chatsTab, runsTab, triggersTab, flowsTab, screen.getByTestId('usage-meter'), screen.getByTestId('attention-bell'), settingsTab, screen.getByTestId('activity-more'),
     ])
     expect(settingsTab).toHaveAccessibleName('Settings')
     expect(chatsTab).toHaveAccessibleName('Chats')
     // Each icon shows its name under it.
     expect(within(screen.getByTestId('activity-bar')).getAllByRole('button').map((button) => button.textContent)).toEqual([
-      'Overview', 'Chats', 'Missions', 'Runs', 'Triggers', 'Flows', 'Roles', 'Usage', 'Inbox', 'Settings', 'More',
+      'Overview', 'Chats', 'Runs', 'Triggers', 'Flows', 'Usage', 'Inbox', 'Settings', 'More',
     ])
 
     chatsTab.focus()
@@ -1194,7 +1193,7 @@ describe('Frontend contract behavior', () => {
     })
     try {
       // Arrow keys only move focus, so passing over a view does not open it; the Inbox is on the way.
-      for (const tab of [missionsTab, runsTab, triggersTab, flowsTab, screen.getByTestId('activity-roles'), screen.getByTestId('usage-meter'), screen.getByTestId('attention-bell'), settingsTab, screen.getByTestId('activity-overview'), chatsTab]) {
+      for (const tab of [runsTab, triggersTab, flowsTab, screen.getByTestId('usage-meter'), screen.getByTestId('attention-bell'), settingsTab, screen.getByTestId('activity-overview'), chatsTab]) {
         await user.keyboard('{ArrowDown}')
         expect(tab).toHaveFocus()
         expect(useStore.getState().viewMode).toBe('home')
@@ -1209,7 +1208,7 @@ describe('Frontend contract behavior', () => {
       expect(useStore.getState().viewMode).toBe('settings')
       await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}')
       await user.keyboard(' ')
-      expect(useStore.getState().viewMode).toBe('roles')
+      expect(useStore.getState().viewMode).toBe('editor')
     } finally {
       delete (HTMLElement.prototype as { checkVisibility?: unknown }).checkVisibility
     }
