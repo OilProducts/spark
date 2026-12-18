@@ -5,17 +5,17 @@ import { mkdirSync } from 'node:fs'
 import { createServer } from 'node:net'
 import path from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { conversationRowOf, openActivity, pageTurns, settingsRevisionOf } from '../fixtures/smoke-helpers'
+import { conversationRowOf, openActivity, settingsRevisionOf } from '../fixtures/smoke-helpers'
 
 test.beforeEach(async ({ context }) => {
     // The picker lists only reachable providers, so the fixture reaches the ones these tests choose from.
     // On the context, so second pages a test opens get it too; a test's own page route still wins.
     await context.route('**/workspace/api/projects/chat-models**', route => route.fulfill({
         json: {
-            providers: { codex: { status: 'available', error: null }, openai: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
+            providers: { codex: { status: 'available', error: null }, 'claude-code': { status: 'available', error: null } },
             models: [
-                { provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
-                { provider: 'anthropic', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
+                { provider: 'codex', id: 'gpt-5.5', display: 'gpt-5.5', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
+                { provider: 'claude-code', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
             ],
         },
     }))
@@ -94,7 +94,7 @@ test('workspace model defaults require Save and survive reload; dirty drafts sur
     await expect(provider).toBeEnabled()
     const other = await context.newPage()
     try {
-        await chooseModel(page, 'anthropic', 'claude-opus-4-6')
+        await chooseModel(page, 'claude-code', 'claude-opus-4-6')
         expect((await read()).models.effective).toEqual(original)
         await card(page, 'Model defaults').getByRole('button', { name: /^Save\b/ }).click()
         await expect(page.getByText('Saved. Applies to the next message.', { exact: true })).toBeVisible()
@@ -104,7 +104,7 @@ test('workspace model defaults require Save and survive reload; dirty drafts sur
         await other.goto('/')
         await other.getByTestId('activity-settings').click()
         await expect(other.getByRole('button', { name: /^Model:/ })).toBeEnabled()
-        await chooseModel(other, 'openai', 'gpt-5.5')
+        await chooseModel(other, 'codex', 'gpt-5.5')
         await card(other, 'Model defaults').getByRole('button', { name: /^Save\b/ }).click()
         await expect(other.getByText('Saved. Applies to the next message.', { exact: true })).toBeVisible()
         await expect(page.getByText('Settings changed elsewhere. Your draft is retained; Discard reloads the latest values.', { exact: true })).toBeVisible()
@@ -479,16 +479,16 @@ test('chat coalesces rapid custom model edits against real backend revisions', a
     await expect(model).toHaveAttribute('title', 'Chosen for this chat with the model picker. (Ctrl+/ or ⌘/)')
     await expect(model).toBeEnabled()
 
-    await chooseModel(page, 'anthropic', 'claude-opus-4-6')
-    await customModel(page, 'final-model')
+    await chooseModel(page, 'claude-code', 'claude-opus-4-6')
     await chooseEffort(page, 'High')
+    await customModel(page, 'final-model')
     expect(requests).toHaveLength(2)
     await release()
     await expect.poll(() => requests.length).toBe(3)
     await release()
     await expect(model).toHaveAttribute('title', 'Chosen for this chat with the model picker. (Ctrl+/ or ⌘/)')
     await expect(model).toBeEnabled()
-    const final = { provider: 'anthropic', model: 'final-model', reasoning_effort: 'high' }
+    const final = { provider: 'claude-code', model: 'final-model', reasoning_effort: 'high' }
     await expect.poll(async () => (await read())?.settings?.models.stored).toMatchObject(final)
     expect(statuses).toEqual([200, 200, 200])
     expect(requests.map((request) => request.expected_revision)).toEqual([settingsRevisionOf(createdRow), ...acked.slice(0, 2)])
@@ -501,14 +501,14 @@ test('picker default persists workspace resets', async ({ page }) => {
     const read = async () => (await page.request.get('/workspace/api/settings')).json()
     const original = (await read()).models
     await page.route('**/workspace/api/projects/chat-models**', route => route.fulfill({ json: {
-        providers: { codex: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
-        models: [{ provider: 'codex', id: 'discovery-default', display: 'Discovery default', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }, { provider: 'anthropic', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }],
+        providers: { codex: { status: 'available', error: null }, 'claude-code': { status: 'available', error: null } },
+        models: [{ provider: 'codex', id: 'discovery-default', display: 'Discovery default', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }, { provider: 'claude-code', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }],
     } }))
     try {
         await page.goto('/')
         await page.getByTestId('activity-settings').click()
         const scope = card(page, 'Model defaults')
-        await chooseModel(page, 'anthropic', 'claude-opus-4-6', scope)
+        await chooseModel(page, 'claude-code', 'claude-opus-4-6', scope)
         await chooseEffort(page, 'High', scope)
         await customModel(page, 'picker-reset-custom', scope)
         await scope.getByRole('button', { name: /^Save/ }).click()
