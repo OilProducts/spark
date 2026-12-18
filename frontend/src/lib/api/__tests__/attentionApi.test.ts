@@ -23,6 +23,11 @@ afterEach(() => {
 })
 
 describe('fetchPendingAttention', () => {
+    it('does not treat an incomplete response as an empty Inbox', async () => {
+        vi.stubGlobal('fetch', async () => json({}))
+        await expect(fetchPendingAttention()).rejects.toThrow(/attention/i)
+    })
+
     it('parses user_request items including optional mission_id and conversation_kind and skips unknown kinds', async () => {
         vi.stubGlobal('fetch', vi.fn(async () => json({
             items: [
@@ -94,6 +99,11 @@ describe('fetchPendingAttention', () => {
 })
 
 describe('answerUserRequest', () => {
+    it('requires confirmation for this request before clearing the reply', async () => {
+        vi.stubGlobal('fetch', async () => json({ id: 'other', status: 'resolved' }))
+        await expect(answerUserRequest('request-123', 'Yes')).rejects.toThrow(/confirm/)
+    })
+
     it('posts resolved user payload to conversation-requests/{id} and notifies attention changed in local environment', async () => {
         const fetchMock = vi.fn(async () => json({ id: 'request-123', status: 'resolved', version: 2 }))
         vi.stubGlobal('fetch', fetchMock)

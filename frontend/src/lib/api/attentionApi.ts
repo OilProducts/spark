@@ -40,8 +40,8 @@ function asConversationKind(value: unknown): AttentionConversationKind | undefin
 
 function parseAttentionItems(payload: unknown, endpoint: string): AttentionItem[] {
     const record = expectObjectRecord(payload, endpoint)
-    const items = Array.isArray(record.items) ? record.items : []
-    return items.flatMap((entry) => {
+    if (!Array.isArray(record.items)) throw new Error(`Invalid attention list from ${endpoint}`)
+    return record.items.flatMap((entry) => {
         const item = expectObjectRecord(entry, endpoint)
         const kind = expectString(item.kind, endpoint, 'kind')
         if (!ATTENTION_KINDS.has(kind)) {
@@ -75,15 +75,7 @@ export async function fetchPendingAttention(): Promise<AttentionItem[]> {
 
 export interface UserRequestAnswerResponse {
     id: string
-    status?: string
-}
-
-function parseUserRequestAnswerResponse(payload: unknown, endpoint: string): UserRequestAnswerResponse {
-    const record = expectObjectRecord(payload, endpoint)
-    return {
-        id: asOptionalString(record.id) ?? '',
-        status: asOptionalString(record.status),
-    }
+    status: 'resolved'
 }
 
 /**
@@ -114,7 +106,13 @@ export async function answerUserRequest(
             }),
         },
         '/workspace/api/conversation-requests/{id}',
-        parseUserRequestAnswerResponse,
+        (payload, endpoint): UserRequestAnswerResponse => {
+            const record = expectObjectRecord(payload, endpoint)
+            if (record.id !== requestId || record.status !== 'resolved') {
+                throw new Error('Spark did not confirm the answer. Check the request before sending again.')
+            }
+            return { id: requestId, status: 'resolved' }
+        },
         environmentId,
     ).then(notifyAttentionChanged(environmentId))
 }

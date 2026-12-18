@@ -977,6 +977,74 @@ fn the_agent_closes_the_mission_and_the_close_joins_the_transcript() {
 }
 
 #[test]
+fn mission_user_requests_replace_idle_attention_and_cannot_wake_closed_missions() {
+    let h = Harness::new();
+    let id = h.create(json!({"title":"Choose a date"})).id;
+    let handle = h.handle(&id);
+    let store = crate::shared_store(&h.settings.data_dir);
+    let repository = spark_storage::ConversationRepository::new(store.clone());
+    let post = |request_id, body| {
+        spark_workspace::inbox::post_request(
+            &h.settings,
+            &store,
+            None,
+            request_id,
+            serde_json::from_value(body).unwrap(),
+        )
+    };
+    let ask = |message: &str| {
+        post(
+            None,
+            json!({"conversation_handle":handle, "to":"user", "message":message}),
+        )
+    };
+    let answer = |request: &Value| {
+        post(
+            Some(request["id"].as_str().unwrap().into()),
+            json!({"conversation_handle":"user", "status":"resolved", "message":"Friday"}),
+        )
+    };
+    let attention = || {
+        crate::conversations(h.settings.clone())
+            .pending_attention()
+            .unwrap()
+    };
+
+    h.agent.release(2);
+    h.missions.start(&h.project, &id).unwrap();
+    h.wait_idle(&id);
+    assert_eq!(attention()[0]["kind"], "mission");
+    let first = ask("Which day?").unwrap();
+    let second = ask("What time?").unwrap();
+    let items = attention();
+    assert_eq!(items.len(), 2);
+    assert!(items
+        .iter()
+        .all(|item| item["kind"] == "user_request" && item["mission_id"] == id));
+    answer(&first).unwrap();
+    h.wait_turns(2);
+    h.wait_idle(&id);
+    assert!(h.agent.prompts()[1].contains("Friday"));
+    assert_eq!(attention()[0]["id"], second["id"]);
+
+    h.missions.cancel(&h.project, &id).unwrap();
+    assert!(attention().is_empty());
+    assert!(matches!(answer(&second), Err(WorkspaceError::Conflict(_))));
+    assert!(matches!(
+        ask("Still there?"),
+        Err(WorkspaceError::Conflict(_))
+    ));
+    assert!(repository.pending_inbox_events(&id).unwrap().is_empty());
+    let withdrawn = post(
+        Some(second["id"].as_str().unwrap().into()),
+        json!({"conversation_handle":handle,"status":"withdrawn","message":"Canceled"}),
+    )
+    .unwrap();
+    assert_eq!(withdrawn["status"], "withdrawn");
+    assert_eq!(repository.peer_requests(Some(&id), true).unwrap().len(), 2);
+}
+
+#[test]
 fn derived_status_covers_each_group_including_a_run_waiting_on_recovery() {
     let harness = Harness::new();
     let mission = harness.create(json!({"title": "Status"}));
@@ -1011,6 +1079,17 @@ fn derived_status_covers_each_group_including_a_run_waiting_on_recovery() {
     harness.agent.release(1);
     harness.wait_idle(&mission.id);
     assert!(harness.agent.prompts()[1].contains("is waiting on a recovery decision"));
+    // A separate owner request must not hide the run recovery decision.
+    spark_workspace::inbox::post_request(
+        &harness.settings,
+        &crate::shared_store(&harness.settings.data_dir),
+        Some(&mission.id),
+        None,
+        serde_json::from_value(json!({"conversation_handle":harness.handle(&mission.id),
+            "to":"user","message":"Which day?"}))
+        .unwrap(),
+    )
+    .unwrap();
     let attention = crate::conversations(harness.settings.clone())
         .pending_attention()
         .unwrap();

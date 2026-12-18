@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use spark_storage::ProjectRegistry;
 
 use crate::errors::WorkspaceResult;
+use crate::missions::MissionStatus;
 
 use super::WorkspaceConversationService;
 
@@ -82,8 +83,11 @@ impl WorkspaceConversationService {
             self.settings.clone(),
             self.store.clone(),
         );
-        // A mission's conversation asks through its mission.
-        let mut mission_ids = std::collections::HashSet::new();
+        let repository = self.repository();
+        let requests = repository.pending_user_requests()?;
+        let asking: std::collections::HashSet<_> =
+            requests.iter().map(|r| r.requester.as_str()).collect();
+        let mut mission_status = std::collections::HashMap::new();
         for project in
             ProjectRegistry::new(self.settings.data_dir.clone()).list_project_records()?
         {
@@ -93,9 +97,13 @@ impl WorkspaceConversationService {
                     project.project_path
                 ))
             })? {
-                mission_ids.insert(mission.id.clone());
+                mission_status.insert(mission.id.clone(), mission.status);
                 if !mission.fields.archived
-                    && mission.status == crate::missions::MissionStatus::NeedsYou
+                    && mission.status == MissionStatus::NeedsYou
+                    // A specific request replaces only the idle mission reminder.
+                    && (!asking.contains(mission.id.as_str())
+                        || mission.inbox.in_flight() > 0
+                        || !repository.pending_questions(&mission.id)?.is_empty())
                 {
                     items.push(json!({
                         "kind": "mission", "id": mission.id, "mission_id": mission.id,
@@ -105,10 +113,12 @@ impl WorkspaceConversationService {
                 }
             }
         }
-        // Only conversations whose summary row says they need attention are opened.
-        let repository = self.repository();
-        for request in repository.pending_user_requests()? {
-            let mission_id = mission_ids.get(&request.requester);
+        for request in requests {
+            let mission_id = match mission_status.get(&request.requester) {
+                Some(MissionStatus::Closed) => continue,
+                Some(_) => Some(&request.requester),
+                None => None,
+            };
             items.push(json!({
                 "kind": "user_request", "id": request.id, "title": request.requester_handle,
                 "conversation_id": request.requester, "conversation_handle": request.requester_handle,
@@ -116,6 +126,7 @@ impl WorkspaceConversationService {
                 "project_path": request.requester_project_path, "updated_at": request.updated_at,
             }));
         }
+        // Only conversations whose summary row says they need attention are opened.
         for row in repository.attention_summaries()? {
             let conversation_id = row.id.clone();
             let Some(project_path) = row
@@ -136,7 +147,7 @@ impl WorkspaceConversationService {
                 .cloned()
                 .unwrap_or_default();
             // A chat whose assistant waits on an answer: one item per question asked.
-            let questions = if mission_ids.contains(&conversation_id) {
+            let questions = if mission_status.contains_key(&conversation_id) {
                 Vec::new()
             } else {
                 repository.pending_questions(&conversation_id)?

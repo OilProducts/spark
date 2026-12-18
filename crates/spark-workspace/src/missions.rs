@@ -582,6 +582,32 @@ impl WorkspaceMissionService {
         self.with_mission(project, id, |_, _| Ok(()))
     }
 
+    /// Serialize both the append and, for an answer, inbox admission with close.
+    pub(crate) fn post_user_request(
+        &self,
+        project: &str,
+        id: &str,
+        answer: bool,
+        append: impl FnOnce() -> WorkspaceResult<Value>,
+    ) -> WorkspaceResult<Value> {
+        let mut saved = None;
+        let delivery = self.locked(project, id, answer, |_, mission| {
+            if mission.closed.is_some() {
+                return Err(WorkspaceError::Conflict("Mission is closed.".into()));
+            }
+            saved = Some(append()?);
+            Ok(())
+        });
+        if let Err(error) = delivery {
+            if saved.is_none() {
+                return Err(error);
+            }
+            // A durable answer is accepted even if delivery fails.
+            eprintln!("Could not deliver stored answer to {id}: {error}");
+        }
+        Ok(saved.expect("a successful mission operation ran the append"))
+    }
+
     /// Posts a message typed into the transcript; it reaches the agent as the
     /// next turn, or is held until a draft starts.
     pub fn post_event(
