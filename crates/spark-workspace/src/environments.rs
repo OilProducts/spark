@@ -1,5 +1,5 @@
 //! Linked environments. Submit once in the foreground, then follow only
-//! the native run or mission ID returned by the destination.
+//! the native run ID returned by the destination.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::net::IpAddr;
@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use crate::conversations::WorkspaceConversationService;
 use crate::inbox::{self, TERMINAL_RUN_STATUSES};
-use crate::missions::WorkspaceMissionService;
 use crate::{WorkspaceError, WorkspaceResult};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -1143,8 +1142,8 @@ fn caller(
     }
 }
 
-/// The origin supplies identity and enforces its own budgets. Only the destination
-/// assigns the run or mission ID. The remote never sees a local conversation ID.
+/// The origin supplies identity. Only the destination assigns the run ID.
+/// The remote never sees a local conversation ID.
 pub fn launch(
     settings: &SparkSettings,
     store: &Arc<ConversationStore>,
@@ -1153,7 +1152,6 @@ pub fn launch(
     conversation: Option<&str>,
     run_id: Option<&str>,
     mut body: Value,
-    kind: &str,
 ) -> WorkspaceResult<Value> {
     if project.trim().is_empty()
         || !body.is_object()
@@ -1166,50 +1164,39 @@ pub fn launch(
         ));
     }
     let (caller, owner) = caller(settings, store, run_id, conversation)?;
-    let (path, id_field) = match kind {
-        "run" => {
-            body["project_path"] = json!(project);
-            ("/workspace/api/runs/launch".to_owned(), "run_id")
-        }
-        "mission" => (
-            format!("/workspace/api/missions{}", project_query(Some(project))),
-            "id",
-        ),
-        _ => return Err(validation("Expected run or mission.")),
-    };
-    let accepted = inbox::admit_launch(settings, store, owner.as_deref(), None, || {
-        let mut accepted = linked_request(settings, environment_id, &path, Some(&body))?;
-        let id = non_empty(accepted[id_field].as_str())
-            .filter(|id| route_id("target", id).is_ok() && !id.contains('/'))
-            .ok_or_else(|| WorkspaceError::ServiceUnavailable(format!(
-                "Could not confirm {kind} acceptance. Check spark {kind} list --environment {environment_id} before retrying."
+    body["project_path"] = json!(project);
+    let mut accepted = linked_request(
+        settings,
+        environment_id,
+        "/workspace/api/runs/launch",
+        Some(&body),
+    )?;
+    let id = non_empty(accepted["run_id"].as_str())
+        .filter(|id| route_id("target", id).is_ok() && !id.contains('/'))
+        .ok_or_else(|| WorkspaceError::ServiceUnavailable(format!(
+            "Could not confirm run acceptance. Check spark run list --environment {environment_id} before retrying."
+        )))?;
+    if owner.is_some() || run_id.is_some() {
+        let work = RemoteOwner {
+            environment_id: environment_id.into(),
+            kind: "run".into(),
+            target_id: id.clone(),
+            project_path: non_empty(accepted["project_path"].as_str())
+                .unwrap_or_else(|| project.into()),
+            caller,
+            owner_conversation_id: owner.clone(),
+        };
+        ConversationRepository::new(store.clone())
+            .record_remote_launch(
+                &work,
+                body["flow_name"].as_str().unwrap_or_default(),
+                body["summary"].as_str().unwrap_or_default(),
+            )
+            .map_err(|error| internal(format!(
+                "Remote run {id} was accepted on {environment_id} but recording its owner failed: {error}. Do not submit it again."
             )))?;
-        if owner.is_some() || run_id.is_some() {
-            let work = RemoteOwner {
-                environment_id: environment_id.into(),
-                kind: kind.into(),
-                target_id: id.clone(),
-                project_path: non_empty(accepted["project_path"].as_str())
-                    .unwrap_or_else(|| project.into()),
-                caller,
-                owner_conversation_id: owner.clone(),
-            };
-            let summary = if kind == "mission" {
-                accepted["fields"]["title"]
-                    .as_str()
-                    .or_else(|| body["fields"]["title"].as_str())
-            } else {
-                body["summary"].as_str()
-            };
-            ConversationRepository::new(store.clone()).record_remote_launch(
-                &work, body["flow_name"].as_str().unwrap_or_default(), summary.unwrap_or_default(),
-            ).map_err(|error| internal(format!(
-                "Remote {kind} {id} was accepted on {environment_id} but recording its owner failed: {error}. Do not submit it again."
-            )))?;
-        }
-        accepted["environment_id"] = json!(environment_id);
-        Ok(accepted)
-    })?;
+    }
+    accepted["environment_id"] = json!(environment_id);
     if let Some(owner) = owner {
         if let Err(error) = inbox::process_conversation(settings, store, &owner) {
             eprintln!("Could not publish remote launch to {owner}: {error}");
@@ -1233,38 +1220,6 @@ pub fn run_report(service: &WorkspaceConversationService, id: &str) -> Workspace
         status,
         questions,
         result,
-    })
-}
-
-pub fn mission_report(
-    settings: &SparkSettings,
-    store: &Arc<ConversationStore>,
-    project: &str,
-    id: &str,
-) -> WorkspaceResult<Report> {
-    let mission = WorkspaceMissionService::new(settings.clone(), store.clone()).get(project, id)?;
-    if let Some(closed) = mission.closed {
-        return Ok(Report {
-            target_id: id.into(),
-            status: "closed".into(),
-            questions: vec![],
-            result: Some(
-                json!({"mission_id": id, "title": mission.fields.title, "status":closed.status, "reason":closed.reason}),
-            ),
-        });
-    }
-    let mut questions = vec![];
-    for segment in ConversationRepository::new(store.clone()).pending_questions(id)? {
-        let mut question = segment["request_user_input"].clone();
-        question["question_id"] = json!(conversation_question_id(&segment));
-        question["conversation_handle"] = json!(mission.conversation_handle);
-        questions.push(question);
-    }
-    Ok(Report {
-        target_id: id.into(),
-        status: json!(mission.status).as_str().unwrap().into(),
-        questions,
-        result: None,
     })
 }
 
@@ -1323,11 +1278,6 @@ fn run_view(
         status
     };
     Ok((status, questions, None))
-}
-fn conversation_question_id(segment: &Value) -> Option<&str> {
-    [&segment["request_user_input"]["request_id"], &segment["id"]]
-        .into_iter()
-        .find_map(|id| id.as_str().filter(|id| !id.is_empty()))
 }
 
 /// The follower is read-only on the remote, including after restart.

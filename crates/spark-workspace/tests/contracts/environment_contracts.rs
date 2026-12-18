@@ -55,7 +55,6 @@ fn dropped_acceptance_is_uncertain_and_cannot_be_resubmitted_by_the_follower() {
         None,
         None,
         json!({"flow_name":"x","summary":"s"}),
-        "run",
     )
     .unwrap_err();
     assert!(err.to_string().contains("confirm acceptance"), "{err}");
@@ -67,6 +66,78 @@ fn dropped_acceptance_is_uncertain_and_cannot_be_resubmitted_by_the_follower() {
         std::io::ErrorKind::WouldBlock
     );
     assert!(home.environments().pending_reports().unwrap().is_empty());
+}
+
+#[test]
+fn follower_still_collects_archived_remote_mission_reports_from_older_servers() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let home = Home::new();
+    let store = crate::shared_store(&home.settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    std::fs::create_dir_all(&home.settings.project_root).unwrap();
+    let project = home.settings.project_root.to_str().unwrap();
+    repo.touch_conversation("owner", project).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+        let body = json!({
+            "target_id": "mission-old",
+            "status": "closed",
+            "questions": [],
+            "result": {"mission_id": "mission-old", "title": "Legacy", "status": "done", "reason": "Finished"}
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nX-Spark-Environment-Id: old-peer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+        req
+    });
+
+    home.environments()
+        .save_link(
+            &EnvironmentLink {
+                environment_id: "old-peer".into(),
+                origin,
+                label: "Old Peer".into(),
+                cert_sha256: None,
+                created_at: String::new(),
+            },
+            "peer-token",
+        )
+        .unwrap();
+    let archived = spark_storage::environment::RemoteOwner {
+        environment_id: "old-peer".into(),
+        kind: "mission".into(),
+        target_id: "mission-old".into(),
+        project_path: "/remote/repo".into(),
+        caller: "conversation:owner".into(),
+        owner_conversation_id: Some("owner".into()),
+    };
+    repo.record_remote_launch(&archived, "", "Legacy").unwrap();
+
+    environments::Follower::default().tick(&home.settings, &store);
+
+    let req = server.join().unwrap();
+    assert!(
+        req.starts_with(
+            "GET /workspace/api/missions/mission-old/report?project_path=%2Fremote%2Frepo HTTP/"
+        ),
+        "{req}"
+    );
+    assert!(home.environments().pending_reports().unwrap().is_empty());
+    let events = repo.inbox_events("owner").unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "mission.closed");
+    assert_eq!(events[0].payload["report"]["reason"], "Finished");
 }
 
 #[test]
@@ -577,7 +648,6 @@ mod tls_pinning_contracts {
             Some(&handle),
             None,
             json!({"flow_name":"ops/run","summary":"Pinned run"}),
-            "run",
         )
         .unwrap();
         assert_eq!(launched["run_id"], "run-tls-1");
@@ -674,7 +744,6 @@ mod tls_pinning_contracts {
             None,
             None,
             json!({"flow_name":"ops/run","summary":"Should fail TLS"}),
-            "run"
         )
         .is_err());
         assert!(peer_b.requests().is_empty());

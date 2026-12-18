@@ -2594,25 +2594,25 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
     assert_eq!(removed.status(), StatusCode::OK);
 
     fs::create_dir_all(&b.project_root).unwrap();
-    let project = crate::encode_query(b.project_root.to_str().unwrap());
-    let missions = via(&format!("workspace/api/missions?project_path={project}"));
-    let mission = session_post(&app_a, &missions, json!({"fields":{"title":"Remote"}})).await;
-    let id = mission["id"].as_str().unwrap();
-    let uri = via(&format!(
-        "workspace/api/missions/{id}?project_path={project}"
-    ));
-    let edit = json!({"revision":mission["revision"],"fields":{"budget":{"total_runs":7}}});
+    let project_path = b.project_root.to_str().unwrap();
+    let registered = session_post(
+        &app_a,
+        &via("workspace/api/projects/register"),
+        json!({"project_path": project_path}),
+    )
+    .await;
+    assert_eq!(registered["is_favorite"], false);
     let changed = send(
         &app_a,
         "PATCH",
-        &uri,
+        &via("workspace/api/projects/state"),
         Some(LOCAL),
         &[],
-        Some(&edit.to_string()),
+        Some(&json!({"project_path": project_path, "is_favorite": true}).to_string()),
     )
     .await;
     assert_eq!(changed.status(), StatusCode::OK);
-    assert_eq!(json(changed).await["fields"]["budget"]["total_runs"], 7);
+    assert_eq!(json(changed).await["is_favorite"], true);
 
     // Another environment now at B's link cannot answer for B.
     link(&a, &b_id, &c_origin, &c_token);
@@ -4598,20 +4598,8 @@ async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_acc
                 json!({"project_path":cfg.project_root,"disposition":"approve","message":""}),
             ),
             (
-                "/workspace/api/missions/m/events?project_path=/p",
-                json!({"kind":"human.message","payload":{"message":"human"}}),
-            ),
-            (
                 "/workspace/api/conversations/by-handle/blue-bird/flow-run-requests",
                 json!({"flow_name":"x","summary":"x"}),
-            ),
-            (
-                "/workspace/api/missions?conversation_handle=blue-bird",
-                json!({"fields":{"title":"spoof"}}),
-            ),
-            (
-                "/workspace/api/missions?conversation_handle=amber-fox",
-                json!({"conversation_handle":"blue-bird","fields":{"title":"spoof"}}),
             ),
         ] {
             agent_request(&app, token, "POST", route, body, StatusCode::FORBIDDEN).await;
@@ -4713,32 +4701,12 @@ async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_acc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_attribution_binds_run_owners_remote_launches_and_audit_records() {
+async fn agent_attribution_binds_run_owners_and_remote_launches() {
     let home = tempfile::tempdir().unwrap();
     let cfg = settings(home.path());
     let project = cfg.project_root.to_str().unwrap();
     fs::create_dir_all(project).unwrap();
-    let roles = cfg.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).unwrap();
-    fs::write(
-        roles.join("coordinator.md"),
-        include_str!("../../../spark-assets/assets/roles/coordinator.md"),
-    )
-    .unwrap();
-    let app = crate::store_app(
-        cfg.clone(),
-        Arc::new(
-            super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend::new(
-                vec![
-                    spark_agent_adapter::AgentTurnOutput {
-                        final_assistant_text: Some("Done".into()),
-                        ..Default::default()
-                    };
-                    2
-                ],
-            ),
-        ),
-    );
+    let app = crate::store_app_default(cfg.clone());
     let store = crate::shared_store(&cfg.data_dir);
     let repo = spark_storage::ConversationRepository::new(store.clone());
     for (id, handle) in [("caller", "amber-fox"), ("other", "blue-bird")] {
@@ -4801,7 +4769,7 @@ async fn agent_attribution_binds_run_owners_remote_launches_and_audit_records() 
     )
     .await;
     link(&cfg, "remote", "http://127.0.0.1:1", "token");
-    let create = "/workspace/api/environments/links/remote/missions?project_path=/remote";
+    let remote_launch = "/workspace/api/environments/links/remote/runs/launch?project_path=/remote";
     for (token, suffix) in [
         (&chat, "&conversation_handle=blue-bird"),
         (&run, "&conversation_handle=amber-fox"),
@@ -4812,76 +4780,27 @@ async fn agent_attribution_binds_run_owners_remote_launches_and_audit_records() 
             &app,
             token,
             "POST",
-            &format!("{create}{suffix}"),
-            json!({"fields":{"title":"task"}}),
+            &format!("{remote_launch}{suffix}"),
+            flow.clone(),
             StatusCode::FORBIDDEN,
         )
         .await;
     }
 
-    let mission = agent_request(
-        &app,
-        &chat,
-        "POST",
-        "/workspace/api/missions",
-        json!({"fields":{"title":"Audit"}}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(mission["source_conversation_id"], "caller");
-    let id = mission["id"].as_str().unwrap();
-    let at = |path: &str| {
-        format!(
-            "/workspace/api/{path}?project_path={}",
-            crate::encode_query(project)
-        )
-    };
-    let updated = agent_request(
-        &app,
-        &chat,
-        "PATCH",
-        &at(&format!("missions/{id}")),
-        json!({"actor":"user","revision":mission["revision"],"fields":{"title":"Updated"}}),
-        StatusCode::OK,
-    )
-    .await;
-    let closed = agent_request(
-        &app,
-        &run,
-        "POST",
-        &at(&format!("missions/{id}/close")),
-        json!({"actor":"human"}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(closed["closed"]["actor"], "assistant");
-    let started = agent_request(
-        &app,
-        &chat,
-        "POST",
-        &at("roles/coordinator/start"),
-        json!({"actor":"user"}),
-        StatusCode::OK,
-    )
-    .await;
-    let stopped = agent_request(
-        &app,
-        &run,
-        "POST",
-        &at("roles/coordinator/stop"),
-        json!({"actor":"other"}),
-        StatusCode::OK,
-    )
-    .await;
-    for (record, principal) in [
-        (updated, "conversation:caller"),
-        (closed, "run:parent"),
-        (started, "conversation:caller"),
-        (stopped, "run:parent"),
+    // Mission launch, control and report endpoints are retired on linked environments.
+    for (method, path) in [
+        (
+            "POST",
+            "/workspace/api/environments/links/remote/missions?project_path=/remote",
+        ),
+        (
+            "POST",
+            "/workspace/api/environments/links/remote/missions/m/start?project_path=/remote",
+        ),
+        ("GET", "/workspace/api/missions/m/report"),
     ] {
-        let activity = record["activity"].as_array().unwrap().last().unwrap();
-        assert_eq!(activity["actor"], "assistant");
-        assert_eq!(activity["principal"], principal);
+        let response = send(&app, method, path, Some(LOCAL), &[], Some("{}")).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
     }
 }
 
@@ -4944,7 +4863,6 @@ async fn agent_controls_and_proxy() {
             ("DELETE", "claude/login"),
             ("POST", "codex/login"),
             ("DELETE", "codex/login"),
-            ("PATCH", "missions/test?project_path=/project"),
             ("PUT", "conversations/other/settings"),
         ] {
             agent_request(
@@ -4952,7 +4870,7 @@ async fn agent_controls_and_proxy() {
                 token,
                 method,
                 &format!("/workspace/api/{path}"),
-                json!({"fields":{"budget":null}}),
+                json!({}),
                 StatusCode::FORBIDDEN,
             )
             .await;
@@ -5188,7 +5106,12 @@ async fn agent_run_controls_follow_root_ownership() {
         })
         .unwrap();
     let remote_gate = format!("/workspace/api/environments/links/env-b{gate}");
-    for (token, status) in [(&other, StatusCode::FORBIDDEN), (&owner, StatusCode::OK)] {
+    let remote_cancel = "/workspace/api/environments/links/env-b/attractor/pipelines/root/cancel";
+    for (token, status) in [
+        (&other, StatusCode::FORBIDDEN),
+        (&run, StatusCode::FORBIDDEN),
+        (&owner, StatusCode::OK),
+    ] {
         agent_request(
             &app,
             token,
@@ -5198,196 +5121,47 @@ async fn agent_run_controls_follow_root_ownership() {
             status,
         )
         .await;
+        agent_request(&app, token, "POST", remote_cancel, json!({}), status).await;
     }
+
+    // Remote conversation question answers stay reachable for the owner and
+    // reject non-owning agents.
+    let remote_conv_answer =
+        "/workspace/api/environments/links/env-b/conversations/chat-1/request-user-input/req-1/answer";
+    for token in [&other, &run, &owner] {
+        agent_request(
+            &app,
+            token,
+            "POST",
+            remote_conv_answer,
+            json!({"answers":{"q1":"yes"}}),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let owner_answer = send(
+        &app,
+        "POST",
+        remote_conv_answer,
+        Some(LOCAL),
+        &[],
+        Some(&json!({"answers":{"q1":"yes"}}).to_string()),
+    )
+    .await;
+    assert_eq!(owner_answer.status(), StatusCode::OK);
+
     let writes: Vec<_> = peer
         .seen()
         .into_iter()
         .filter(|r| r.method == "POST")
         .map(|r| r.target)
         .collect();
-    assert_eq!(writes, [gate]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_launch_admission_includes_descendants_and_remote_work() {
-    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
-    for role in [false, true] {
-        let home = tempfile::tempdir().unwrap();
-        let cfg = settings(home.path());
-        let project = cfg.project_root.to_str().unwrap();
-        fs::create_dir_all(project).unwrap();
-        let other = home.path().join("other");
-        fs::create_dir_all(&other).unwrap();
-        let roles = cfg.bundled_dir().join("roles");
-        fs::create_dir_all(&roles).unwrap();
-        fs::write(roles.join("scout.md"),"---\ntype: Role\ntitle: Scout\nstanding: true\nbudget:\n  concurrent_runs: 1\n  total_runs: 3\n---\nScout.\n").unwrap();
-        let flow = crate::install_flow(&cfg, super::workspace_run_route_contracts::simple_flow());
-        let app = crate::store_app(
-            cfg.clone(),
-            Arc::new(ScriptedAgentTurnBackend::new(vec![
-                    spark_agent_adapter::AgentTurnOutput {
-                        final_assistant_text: Some("Ready".into()),
-                        ..Default::default()
-                    };
-                    4
-                ])),
-        );
-        let store = crate::shared_store(&cfg.data_dir);
-        let repo = spark_storage::ConversationRepository::new(store.clone());
-        let missions =
-            spark_workspace::missions::WorkspaceMissionService::new(cfg.clone(), store.clone());
-        let roles = spark_workspace::roles::WorkspaceRoleService::new(cfg.clone(), store.clone());
-        let root = if role {
-            roles.start(project, "scout").unwrap().conversation_id
-        } else {
-            let fields = json!({"title":"Limited","budget":{"concurrent_runs":1,"total_runs":3}});
-            let mission = missions
-                .create(
-                    project,
-                    serde_json::from_value(json!({"fields":fields})).unwrap(),
-                )
-                .unwrap();
-            missions.start(project, &mission.id).unwrap();
-            mission.id
-        };
-        let token = |id: &str| {
-            store
-                .agent_tokens
-                .token(AgentSession::Conversation(id.into()))
-                .unwrap()
-        };
-        let owner = token(&root);
-        let runs = attractor_runtime::RunStore::for_settings(&cfg);
-        let source = |run: &str, id: &str| {
-            let mut record = attractor_core::RunRecord::new(run, project);
-            record.status = "completed".into();
-            record.launch_context =
-                Some([("context.spark_owner".into(), json!({"conversation_id":id}))].into());
-            runs.create_run(attractor_runtime::CreateRunRequest {
-                record,
-                ..Default::default()
-            })
-            .unwrap();
-        };
-        source("source", &root);
-        let run = store
-            .agent_tokens
-            .token(AgentSession::Run("source".into()))
-            .unwrap();
-        let create = "/workspace/api/conversations";
-        let child = agent_request(
-            &app,
-            &run,
-            "POST",
-            create,
-            json!({"project_path":project}),
-            StatusCode::OK,
-        )
-        .await;
-        let child_id = child["conversation_id"].as_str().unwrap();
-        let child = token(child_id);
-        let grand = agent_request(
-            &app,
-            &child,
-            "POST",
-            create,
-            json!({"project_path":other}),
-            StatusCode::OK,
-        )
-        .await;
-        // Deleting an intermediate chat must not free its descendants.
-        repo.delete_conversation(child_id, project).unwrap();
-        let id = grand["conversation_id"].as_str().unwrap();
-        source("grand", id);
-        let grand = token(id);
-        let handle = repo.find_conversation_handle(&root).unwrap().unwrap();
-        let descendant = repo.find_conversation_handle(id).unwrap().unwrap();
-        link(&cfg, "remote", "http://127.0.0.1:1", "token");
-        let remote = "/workspace/api/environments/links/remote";
-        let accepted = spark_storage::environment::RemoteOwner {
-            environment_id: "remote".into(),
-            kind: "run".into(),
-            target_id: "r1".into(),
-            project_path: "/remote".into(),
-            caller: format!("conversation:{id}"),
-            owner_conversation_id: Some(id.into()),
-        };
-        EnvironmentRepository::new(&cfg.data_dir)
-            .record_remote_owner(&accepted)
-            .unwrap();
-        for action in ["cancel", "questions/q/answer"] {
-            for token in [&owner, &run] {
-                agent_request(
-                    &app,
-                    token,
-                    "POST",
-                    &format!("{remote}/attractor/pipelines/r1/{action}"),
-                    json!({}),
-                    StatusCode::FORBIDDEN,
-                )
-                .await;
-            }
-        }
-        for limit in [
-            "concurrent_runs",
-            "total_runs",
-            if role { "stopped" } else { "closed" },
-        ] {
-            for (token, h, source) in [(&owner, &handle, "source"), (&grand, &descendant, "grand")]
-            {
-                let context = json!({"flow_name":flow,"summary":"run"});
-                for (path, body) in [
-                    (format!("{create}/by-handle/{h}/flow-run-requests"), context),
-                    (
-                        "/workspace/api/runs/launch".into(),
-                        json!({"flow_name":flow,"summary":"run","conversation_handle":h}),
-                    ),
-                    (
-                        format!("/workspace/api/runs/{source}/continue"),
-                        json!({"start_node":"task","flow_source_mode":"snapshot","conversation_handle":h}),
-                    ),
-                    (
-                        format!("{remote}/missions?conversation_handle={h}&project_path=/remote"),
-                        json!({"fields":{"title":"task"}}),
-                    ),
-                ] {
-                    let error =
-                        agent_request(&app, token, "POST", &path, body, StatusCode::CONFLICT).await;
-                    assert!(
-                        error["detail"].as_str().unwrap().contains(limit),
-                        "{path} {error}"
-                    );
-                }
-            }
-            if limit == "concurrent_runs" {
-                let db =
-                    spark_storage::conversation::StateDatabase::open_shared(&cfg.data_dir).unwrap();
-                assert!(db
-                    .write_connection(|connection| accepted.update(
-                        connection,
-                        "completed",
-                        None,
-                        true
-                    ))
-                    .unwrap());
-            } else if limit == "total_runs" {
-                if role {
-                    roles.stop(project, "scout").unwrap();
-                } else {
-                    missions
-                        .close(project, &root, serde_json::from_value(json!({})).unwrap())
-                        .unwrap();
-                }
-            }
-        }
-        agent_request(
-            &app,
-            &grand,
-            "POST",
-            "/workspace/api/runs/grand/retry",
-            json!({}),
-            StatusCode::CONFLICT,
-        )
-        .await;
-    }
+    assert_eq!(
+        writes,
+        [
+            gate,
+            "/attractor/pipelines/root/cancel",
+            "/workspace/api/conversations/chat-1/request-user-input/req-1/answer",
+        ]
+    );
 }

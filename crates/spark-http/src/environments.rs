@@ -52,15 +52,7 @@ pub(crate) fn router() -> Router<HttpAppState> {
             post(launch_run),
         )
         .route(
-            "/environments/links/{environment_id}/missions",
-            post(create_mission),
-        )
-        .route(
-            "/environments/links/{environment_id}/missions/{mission}/{action}",
-            post(remote_control),
-        )
-        .route(
-            "/environments/links/{environment_id}/conversations/{mission}/request-user-input/{question}/answer",
+            "/environments/links/{environment_id}/conversations/{conversation}/request-user-input/{question}/answer",
             post(remote_control),
         )
         .route(
@@ -72,7 +64,6 @@ pub(crate) fn router() -> Router<HttpAppState> {
             post(remote_control),
         )
         .route("/runs/{id}/report", get(run_report))
-        .route("/missions/{id}/report", get(mission_report))
 }
 
 /// Runs storage and network work off the async runtime.
@@ -637,27 +628,6 @@ async fn launch_run(
     Query(query): Query<RemoteLaunch>,
     Json(payload): Json<Value>,
 ) -> ApiResult<Value> {
-    launch(state, principal, env, query, payload, "run").await
-}
-
-async fn create_mission(
-    Extension(principal): Extension<Principal>,
-    State(state): State<HttpAppState>,
-    Path(env): Path<String>,
-    Query(query): Query<RemoteLaunch>,
-    Json(payload): Json<spark_workspace::missions::MissionMutation>,
-) -> ApiResult<Value> {
-    launch(state, principal, env, query, json!(payload), "mission").await
-}
-
-async fn launch(
-    state: HttpAppState,
-    principal: Principal,
-    env: String,
-    query: RemoteLaunch,
-    payload: Value,
-    kind: &'static str,
-) -> ApiResult<Value> {
     blocking(move || {
         if query.detached {
             principal.reject_agent()?;
@@ -682,7 +652,6 @@ async fn launch(
             conversation.as_deref(),
             run,
             payload,
-            kind,
         )
     })
     .await
@@ -695,33 +664,11 @@ async fn run_report(
     blocking(move || environments::run_report(&conversations(&state), &id)).await
 }
 
-#[derive(Deserialize, Default)]
-struct ProjectQuery {
-    project_path: Option<String>,
-}
-
-async fn mission_report(
-    State(state): State<HttpAppState>,
-    Path(id): Path<String>,
-    Query(query): Query<ProjectQuery>,
-) -> ApiResult<environments::Report> {
-    blocking(move || {
-        environments::mission_report(
-            &state.settings,
-            &state.conversation_store,
-            query.project_path.as_deref().unwrap_or_default(),
-            &id,
-        )
-    })
-    .await
-}
-
 #[derive(Deserialize)]
 struct Control {
     environment_id: String,
     run: Option<String>,
-    mission: Option<String>,
-    action: Option<String>,
+    conversation: Option<String>,
     question: Option<String>,
 }
 
@@ -731,17 +678,18 @@ async fn remote_control(
     Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     Path(target): Path<Control>,
-    Query(query): Query<ProjectQuery>,
     payload: Option<Json<Value>>,
 ) -> ApiResult<Value> {
     blocking(move || {
         let env = target.environment_id;
-        let (kind, id) = match (target.run, target.mission) {
-            (Some(id), None) => ("run", id),
-            (None, Some(id)) => ("mission", id),
+        let (kind, label, id) = match (target.run, target.conversation) {
+            (Some(id), None) => ("run", "run", id),
+            // Retained for remote conversation question answers and legacy
+            // remote mission records on older servers.
+            (None, Some(id)) => ("mission", "conversation", id),
             _ => return Err(crate::workspace::forbidden_caller()),
         };
-        let encoded = environments::route_id(kind, &id)?;
+        let encoded = environments::route_id(label, &id)?;
         if let Some(caller) = principal.agent_id() {
             let repo = EnvironmentRepository::new(&state.settings.data_dir);
             let owns = |target: &str| repo.owns_remote(&env, kind, target, &caller);
@@ -764,19 +712,15 @@ async fn remote_control(
             }
         }
         let id = encoded;
-        let path = match (kind, target.action.as_deref(), target.question) {
-            ("run", None, None) => format!("/attractor/pipelines/{id}/cancel"),
-            ("run", None, Some(q)) => format!(
+        let path = match (kind, target.question) {
+            ("run", None) => format!("/attractor/pipelines/{id}/cancel"),
+            ("run", Some(q)) => format!(
                 "/attractor/pipelines/{id}/questions/{}/answer",
                 environments::route_id("question", &q)?
             ),
-            ("mission", None, Some(q)) => format!(
+            ("mission", Some(q)) => format!(
                 "/workspace/api/conversations/{id}/request-user-input/{}/answer",
                 environments::route_id("question", &q)?
-            ),
-            ("mission", Some(action @ ("start" | "cancel" | "close")), None) => format!(
-                "/workspace/api/missions/{id}/{action}{}",
-                environments::project_query(query.project_path.as_deref())
             ),
             _ => return Err(crate::workspace::forbidden_caller()),
         };
