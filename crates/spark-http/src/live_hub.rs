@@ -78,9 +78,9 @@ pub(crate) struct QueuedFrame {
 }
 
 /// The app's live transport: one bounded, filtered queue per subscriber, so a
-/// slow subscriber overflows alone. It carries the app's conversation store so
-/// run-event publication can hand terminal runs to their owning
-/// conversations without opening another.
+/// slow subscriber overflows alone. It holds a weak reference to the app's
+/// conversation store so background tasks can reach it without keeping the
+/// home locked.
 pub(crate) struct WorkspaceLiveHub {
     subscribers: Mutex<Vec<std::sync::Weak<LiveSubscriber>>>,
     /// Thinking in progress and when it began, for clients that subscribe
@@ -344,11 +344,7 @@ impl WorkspaceLiveHub {
                 notice.user_requests_changed,
             ));
         }
-        if notice.conversations.is_empty()
-            && notice.runs.is_empty()
-            && !notice.runs_overview_changed
-            && !notice.workflow_log_changed
-        {
+        if notice.conversations.is_empty() {
             return;
         }
         for subscriber in self.live_subscribers() {
@@ -363,27 +359,7 @@ impl WorkspaceLiveHub {
                             .as_deref()
                             .is_none_or(|filter| filter == project_path))
             });
-            let run_relevant = query.run_id.as_deref().is_some_and(|run_id| {
-                notice
-                    .runs
-                    .iter()
-                    .any(|(touched_id, _, _)| touched_id == run_id)
-            });
-            let overview_relevant = query.include_runs_overview
-                && notice.runs_overview_changed
-                && match query.runs_project_path.as_deref() {
-                    None => true,
-                    Some(filter) => {
-                        notice
-                            .runs
-                            .iter()
-                            .any(|(_, project_path, working_directory)| {
-                                project_path == filter || working_directory == filter
-                            })
-                    }
-                };
-            let workflow_log_relevant = query.include_workflow_log && notice.workflow_log_changed;
-            if conversation_relevant || run_relevant || overview_relevant || workflow_log_relevant {
+            if conversation_relevant {
                 subscriber.wake_changed();
             }
         }
@@ -934,7 +910,7 @@ mod live_queue_tests {
         let total = SUBSCRIBER_QUEUE_ENVELOPES + 10;
         let mut fast_received = 0;
         for _ in 0..total {
-            hub.publish(envelope("run.journal_entry"));
+            hub.publish(envelope("settings.changed"));
             while let Some(Received::Frame(_)) = fast.try_recv() {
                 fast_received += 1;
             }
@@ -969,12 +945,7 @@ mod live_queue_tests {
         let project = temp.path().join("project").to_string_lossy().into_owned();
         let backend =
             spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings);
-        let (app, hub) = build_app_with_live_hub(
-            settings,
-            attractor_api::default_runtime_handler_runner_factory(),
-            backend,
-        )
-        .unwrap();
+        let (app, hub) = build_app_with_live_hub(settings, backend).unwrap();
         let store = hub.conversation_store().unwrap();
         let repository = spark_storage::ConversationRepository::new(store.clone());
         let commit = |id: &str| repository.touch_conversation(id, &project).unwrap();
@@ -1082,7 +1053,7 @@ mod live_queue_tests {
             hub.publish(envelope("conversation.stream_delta"));
         }
         hub.publish(envelope("conversation.stream_delta"));
-        hub.publish(envelope("run.upsert"));
+        hub.publish(envelope("settings.changed"));
         let mut types = Vec::new();
         while let Some(item) = subscriber.try_recv() {
             match item {
@@ -1091,7 +1062,7 @@ mod live_queue_tests {
             }
         }
         assert_eq!(types.len(), SUBSCRIBER_QUEUE_ENVELOPES);
-        assert_eq!(types.last().map(String::as_str), Some("run.upsert"));
+        assert_eq!(types.last().map(String::as_str), Some("settings.changed"));
     }
 
     /// Commit wakeups are out of band: they coalesce, survive a full queue,
@@ -1105,7 +1076,7 @@ mod live_queue_tests {
         let chat = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
             conversation_id: Some("chat".into()),
             conversation_project_path: Some(project_path("p")),
-            include_runs_overview: Some("true".into()),
+            include_settings: Some("true".into()),
             ..Default::default()
         }));
         let other_project = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
@@ -1114,13 +1085,7 @@ mod live_queue_tests {
             ..Default::default()
         }));
         for _ in 0..SUBSCRIBER_QUEUE_ENVELOPES + 5 {
-            hub.publish(LiveEnvelope {
-                resource: spark_workspace::LiveResource {
-                    kind: "runs_overview".into(),
-                    id: None,
-                },
-                ..envelope("run.upsert")
-            });
+            hub.publish_settings_change("workspace", "agents", None, json!("1"));
         }
         for revision in 1..=3 {
             hub.notify_commit(&spark_storage::conversation::CommitNotice {
@@ -1141,78 +1106,6 @@ mod live_queue_tests {
         assert!(lagged);
         assert_eq!(changed, 1);
         assert!(other_project.try_recv().is_none());
-    }
-
-    /// Run, runs_overview (including working_directory filter), and
-    /// workflow_log commit notices wake only matching subscribers.
-    #[test]
-    fn commit_wakeups_match_run_overview_and_workflow_log_scopes() {
-        let (_temp, hub) = hub();
-        let query = |raw: spark_workspace::live::RawLiveQuery| {
-            Some(spark_workspace::live::validate_live_query(raw).unwrap())
-        };
-        let run_sub = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
-            run_id: Some("run-target".into()),
-            ..Default::default()
-        }));
-        let overview_all = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
-            include_runs_overview: Some("true".into()),
-            ..Default::default()
-        }));
-        let overview_proj_a = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
-            include_runs_overview: Some("true".into()),
-            runs_project_path: Some(project_path("proj-a")),
-            ..Default::default()
-        }));
-        let overview_proj_b = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
-            include_runs_overview: Some("true".into()),
-            runs_project_path: Some(project_path("proj-b")),
-            ..Default::default()
-        }));
-        let workflow_log_sub = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
-            include_workflow_log: Some("true".into()),
-            ..Default::default()
-        }));
-
-        // Run event only (runs_overview_changed = false): wakes only run_sub.
-        hub.notify_commit(&spark_storage::conversation::CommitNotice {
-            revision: 1,
-            runs: vec![(
-                "run-target".into(),
-                project_path("proj-a"),
-                project_path("worktree-b"),
-            )],
-            ..Default::default()
-        });
-        assert!(matches!(run_sub.try_recv(), Some(Received::Changed)));
-        assert!(overview_all.try_recv().is_none());
-        assert!(overview_proj_a.try_recv().is_none());
-        assert!(overview_proj_b.try_recv().is_none());
-        assert!(workflow_log_sub.try_recv().is_none());
-
-        // Overview + workflow_log notice where working_directory matches proj-b.
-        hub.notify_commit(&spark_storage::conversation::CommitNotice {
-            revision: 2,
-            runs: vec![(
-                "run-other".into(),
-                project_path("proj-c"),
-                project_path("proj-b"),
-            )],
-            runs_overview_changed: true,
-            workflow_log_changed: true,
-            ..Default::default()
-        });
-        assert!(run_sub.try_recv().is_none());
-        assert!(matches!(overview_all.try_recv(), Some(Received::Changed)));
-        assert!(overview_proj_a.try_recv().is_none());
-        assert!(matches!(
-            overview_proj_b.try_recv(),
-            Some(Received::Changed)
-        ));
-        assert!(matches!(
-            workflow_log_sub.try_recv(),
-            Some(Received::Changed)
-        ));
     }
 
     fn segment_delta_frame(

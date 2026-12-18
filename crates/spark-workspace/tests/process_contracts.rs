@@ -2,16 +2,12 @@
 mod conversation_event_normalization_contracts;
 #[path = "../../test-fixtures/conversation_seed.rs"]
 mod conversation_seed;
-#[path = "contracts/flow_install.rs"]
-mod flow_install;
 #[path = "../../test-fixtures/isolated_spark_env.rs"]
 mod isolated_spark_env;
 #[path = "process_contracts/test_support.rs"]
 mod test_support;
 #[path = "process_contracts/utility_contracts.rs"]
 mod utility_contracts;
-#[allow(unused_imports)]
-pub(crate) use flow_install::{install_flow, install_named_flow, install_org_flow};
 
 /// One conversation store per test home, shared by every service a test
 /// builds, the way one app shares its store.
@@ -53,29 +49,6 @@ fn conversations_with_backend(
     let store = shared_store(&settings.data_dir);
     spark_workspace::WorkspaceConversationService::new_with_agent_turn_backend(
         settings, store, backend,
-    )
-}
-
-#[allow(dead_code)]
-fn conversations_with_factory(
-    settings: spark_common::settings::SparkSettings,
-    factory: attractor_api::RuntimeHandlerRunnerFactory,
-) -> spark_workspace::WorkspaceConversationService {
-    let store = shared_store(&settings.data_dir);
-    spark_workspace::WorkspaceConversationService::new_with_runtime_handler_runner_factory(
-        settings, store, factory,
-    )
-}
-
-#[allow(dead_code)]
-fn conversations_with_factory_and_backend(
-    settings: spark_common::settings::SparkSettings,
-    factory: attractor_api::RuntimeHandlerRunnerFactory,
-    backend: std::sync::Arc<dyn spark_agent_adapter::AgentTurnBackend>,
-) -> spark_workspace::WorkspaceConversationService {
-    let store = shared_store(&settings.data_dir);
-    spark_workspace::WorkspaceConversationService::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
-        settings, store, factory, backend,
     )
 }
 

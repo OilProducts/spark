@@ -3,9 +3,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use attractor_api::{AttractorApiService, PipelineStartRequest};
-use attractor_core::{RawRuntimeEvent, RunRecord};
-use attractor_runtime::{CreateRunRequest, RunStore};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, Response, StatusCode};
 use futures_util::StreamExt;
@@ -1132,7 +1129,7 @@ impl AgentTurnBackend for GatedStreamingBackend {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn live_turn_updates_survive_mid_turn_reads_flow_launches_and_title_commits() {
+async fn live_turn_updates_survive_mid_turn_reads_and_title_commits() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
@@ -1140,7 +1137,6 @@ async fn live_turn_updates_survive_mid_turn_reads_flow_launches_and_title_commit
     let project = project_path.to_string_lossy().to_string();
     let conversation_id = "conversation-mid-turn";
     seed_conversation(&settings, &project_path, conversation_id);
-    write_flow(&settings, "ops/live");
 
     let mut commentary = content_completed(
         TurnStreamChannel::Assistant,
@@ -1261,22 +1257,7 @@ async fn live_turn_updates_survive_mid_turn_reads_flow_launches_and_title_commit
     }
     assert_eq!(stored(), stored_before);
 
-    // The agent launches a flow and the thread title is stored mid-turn.
-    let handle = rows_of(
-        &json_body(request(app.clone(), "GET", &snapshot_uri, None).await).await,
-        "conversation",
-    )[0]["handle"]
-        .as_str()
-        .expect("handle")
-        .to_string();
-    let launched = request(
-        app.clone(),
-        "POST",
-        &format!("/workspace/api/conversations/by-handle/{handle}/flow-run-requests"),
-        Some(json!({"flow_name": "ops/live", "summary": "Run it."})),
-    )
-    .await;
-    assert_eq!(launched.status(), StatusCode::OK);
+    // The thread title is stored mid-turn.
     // The seeded reply is the only completed one, so a title still fits.
     assert!(
         ConversationRepository::new(crate::shared_store(&settings.data_dir))
@@ -1326,7 +1307,7 @@ async fn live_turn_updates_survive_mid_turn_reads_flow_launches_and_title_commit
 }
 
 #[tokio::test]
-async fn thread_list_feed_receives_a_background_chats_launch() {
+async fn thread_list_feed_receives_a_background_chats_update() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
@@ -1334,7 +1315,6 @@ async fn thread_list_feed_receives_a_background_chats_launch() {
     let project = project_path.to_string_lossy().to_string();
     let conversation_id = "conversation-background";
     seed_conversation(&settings, &project_path, conversation_id);
-    write_flow(&settings, "ops/live");
     let app = crate::store_app_default(settings.clone());
     let handle = rows_of(
         &json_body(
@@ -1377,24 +1357,16 @@ async fn thread_list_feed_receives_a_background_chats_launch() {
         .iter()
         .any(|row| row["handle"] == handle.as_str()));
 
-    let launched = request(
+    let updated = request(
         app.clone(),
-        "POST",
-        "/workspace/api/runs/launch",
-        Some(json!({
-            "flow_name": "ops/live",
-            "summary": "Launch from a background chat",
-            "conversation_handle": handle,
-        })),
+        "PUT",
+        &format!("/workspace/api/conversations/{conversation_id}/instructions"),
+        Some(json!({"instructions": "Background note."})),
     )
     .await;
-    assert_eq!(launched.status(), StatusCode::OK);
-    let run_id = json_body(launched).await["run_id"]
-        .as_str()
-        .expect("run id")
-        .to_string();
+    assert_eq!(updated.status(), StatusCode::OK);
 
-    // The launch's commit arrives as the conversation's summary row.
+    // The commit arrives as the conversation's summary row.
     loop {
         let changes = next_of_type(&mut live_stream, "conversations.changes").await;
         assert_eq!(
@@ -1404,7 +1376,10 @@ async fn thread_list_feed_receives_a_background_chats_launch() {
         let rows = changes["payload"]["rows"].as_array().expect("rows");
         assert!(rows.iter().all(|row| row["kind"] == "conversation"));
         if let Some(row) = rows.iter().find(|row| row["id"] == conversation_id) {
-            assert_eq!(row["payload"]["launched_run_ids"], json!([run_id]));
+            assert_eq!(
+                row["payload"]["metadata"]["instructions"],
+                json!("Background note.")
+            );
             break;
         }
     }
@@ -1488,252 +1463,16 @@ async fn thread_list_feed_flips_running_across_an_http_turn() {
 }
 
 #[tokio::test]
-async fn live_route_replays_run_journals_and_runs_overview() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    let service = AttractorApiService::new(settings.clone());
-    let started = service.start_pipeline(PipelineStartRequest {
-        run_id: Some("run-live-http".to_string()),
-        flow_name: Some(crate::install_flow(&settings, simple_flow())),
-        working_directory: project_path.to_string_lossy().to_string(),
-        model: Some("compat-model".to_string()),
-        launch_context: Some(
-            [(
-                "context.request.path".to_string(),
-                json!("changes/CR-1/request.md\nsecond line"),
-            )]
-            .into(),
-        ),
-        ..PipelineStartRequest::default()
-    });
-    assert_eq!(started.status_code, 200);
-    let app = crate::store_app_default(settings);
-
-    let replay = request(
-        app.clone(),
-        "GET",
-        "/workspace/api/live/events?run_id=run-live-http&run_sequence=0",
-        None,
-    )
-    .await;
-    assert_eq!(replay.status(), StatusCode::OK);
-    let mut replay_stream = replay.into_body().into_data_stream();
-    let first = sse_data_json(&next_sse_chunk(&mut replay_stream).await);
-    assert_eq!(first["type"], "run.journal_entry");
-    assert_eq!(
-        first["resource"],
-        json!({"kind": "run", "id": "run-live-http"})
-    );
-    assert_eq!(first["cursor"], json!({"kind": "run_sequence", "value": 1}));
-
-    let overview = request(
-        app,
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
-            url_encode(&project_path.to_string_lossy())
-        ),
-        None,
-    )
-    .await;
-    let mut overview_stream = overview.into_body().into_data_stream();
-    let upsert = sse_data_json(&next_sse_chunk(&mut overview_stream).await);
-    assert_eq!(upsert["type"], "run.upsert");
-    assert_eq!(upsert["payload"]["run"]["run_id"], "run-live-http");
-    assert_eq!(upsert["payload"]["run"]["model"], "compat-model");
-    assert_eq!(
-        upsert["payload"]["run"]["first_launch_input"],
-        "changes/CR-1/request.md"
-    );
-    assert!(upsert["payload"]["run"].get("launch_context").is_none());
-}
-
-#[tokio::test]
-async fn live_route_replays_manager_loop_child_journals_with_source_local_cursors() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    seed_parent_child_run_journals(&settings, &project_path);
-    let app = crate::store_app_default(settings);
-
-    let replay = request(
-        app.clone(),
-        "GET",
-        "/workspace/api/live/events?run_id=run-live-parent&run_sequence=0",
-        None,
-    )
-    .await;
-    assert_eq!(replay.status(), StatusCode::OK);
-    let mut replay_stream = replay.into_body().into_data_stream();
-    let mut parent_envelopes = Vec::new();
-    for _ in 0..4 {
-        parent_envelopes.push(sse_data_json(&next_sse_chunk(&mut replay_stream).await));
-    }
-    assert_eq!(
-        parent_envelopes
-            .iter()
-            .map(|envelope| envelope["cursor"]["value"].as_i64().expect("parent cursor"))
-            .collect::<Vec<_>>(),
-        vec![1, 2, 3, 4]
-    );
-    assert!(parent_envelopes
-        .iter()
-        .all(|envelope| envelope["resource"] == json!({"kind": "run", "id": "run-live-parent"})));
-
-    let child_replay = request(
-        app.clone(),
-        "GET",
-        "/workspace/api/live/events?run_id=run-live-child&run_sequence=0",
-        None,
-    )
-    .await;
-    let mut child_stream = child_replay.into_body().into_data_stream();
-    let mut envelopes = Vec::new();
-    for _ in 0..3 {
-        envelopes.push(sse_data_json(&next_sse_chunk(&mut child_stream).await));
-    }
-    let cursor_values = envelopes
-        .iter()
-        .map(|envelope| envelope["cursor"]["value"].as_i64().expect("run cursor"))
-        .collect::<Vec<_>>();
-    assert_eq!(cursor_values, vec![1, 2, 3]);
-
-    let child = &envelopes[0];
-    assert_eq!(child["type"], "run.journal_entry");
-    assert_eq!(
-        child["resource"],
-        json!({"kind": "run", "id": "run-live-child"})
-    );
-    assert!(envelopes
-        .iter()
-        .all(|envelope| envelope["payload"]["source_scope"] == "root"));
-
-    let child_cursor = 2;
-    let reconnect = request(
-        app,
-        "GET",
-        &format!("/workspace/api/live/events?run_id=run-live-child&run_sequence={child_cursor}"),
-        None,
-    )
-    .await;
-    assert_eq!(reconnect.status(), StatusCode::OK);
-    let mut reconnect_stream = reconnect.into_body().into_data_stream();
-    let next = sse_data_json(&next_sse_chunk(&mut reconnect_stream).await);
-    assert_eq!(next["cursor"]["value"].as_i64().expect("next cursor"), 3);
-}
-
-#[tokio::test]
-async fn live_route_streams_workspace_run_launches_and_selected_run_updates() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    write_flow(&settings, "ops/live");
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let app = crate::store_app_default(settings.clone());
-
-    let overview = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
-            url_encode(&project_path.to_string_lossy())
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(overview.status(), StatusCode::OK);
-    let mut overview_stream = overview.into_body().into_data_stream();
-    assert_eq!(
-        next_sse_chunk(&mut overview_stream).await,
-        ": keepalive\n\n"
-    );
-
-    let launched = request(
-        app.clone(),
-        "POST",
-        "/workspace/api/runs/launch",
-        Some(json!({
-            "flow_name": "ops/live",
-            "summary": "Launch from open SSE overview",
-            "project_path": project_path,
-            "model": "compat-model",
-            "launch_context": {"context.request.objective": "fix the deploy pipeline"}
-        })),
-    )
-    .await;
-    assert_eq!(launched.status(), StatusCode::OK);
-    let launch_body = json_body(launched).await;
-    let launched_run_id = launch_body["run_id"].as_str().expect("run id");
-
-    let upsert = sse_data_json(&next_sse_chunk(&mut overview_stream).await);
-    assert_eq!(upsert["type"], "run.upsert");
-    assert_eq!(upsert["payload"]["run"]["run_id"], launched_run_id);
-    assert_eq!(upsert["payload"]["run"]["model"], "compat-model");
-    assert_eq!(
-        upsert["payload"]["run"]["first_launch_input"],
-        "fix the deploy pipeline"
-    );
-
-    let service = AttractorApiService::new(settings.clone());
-    // Wait for terminal state: this section exercises steer-event streaming
-    // from a settled journal cursor, not detached-launch behavior.
-    let started = service.start_pipeline(PipelineStartRequest {
-        wait: Some(true),
-        run_id: Some("run-live-selected".to_string()),
-        flow_name: Some(crate::install_flow(&settings, simple_flow())),
-        working_directory: project_path.to_string_lossy().to_string(),
-        ..PipelineStartRequest::default()
-    });
-    assert_eq!(started.status_code, 200);
-    let before_sequence = latest_journal_sequence(&settings, "run-live-selected");
-
-    let selected = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?run_id=run-live-selected&run_sequence={before_sequence}"
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(selected.status(), StatusCode::OK);
-    let mut selected_stream = selected.into_body().into_data_stream();
-    assert_eq!(
-        next_sse_chunk(&mut selected_stream).await,
-        ": keepalive\n\n"
-    );
-
-    let steered = request(
-        app,
-        "POST",
-        "/attractor/pipelines/run-live-selected/steer",
-        Some(json!({"message": "inspect live stream", "target_run_id": "missing-child"})),
-    )
-    .await;
-    assert_eq!(steered.status(), StatusCode::OK);
-
-    let journal = sse_data_json(&next_sse_chunk(&mut selected_stream).await);
-    assert_eq!(journal["type"], "run.question_pending");
-    assert_eq!(
-        journal["resource"],
-        json!({"kind": "run", "id": "run-live-selected"})
-    );
-    assert!(journal["cursor"]["value"].as_u64().unwrap_or(0) > before_sequence);
-}
-
-#[tokio::test]
 async fn live_route_fans_out_route_owned_trigger_upsert_and_delete() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    write_flow(&settings, "ops/run");
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project");
     // Triggers record canonical project paths; a temp dir may sit behind a
     // symlink (macOS /var -> /private/var).
     let project_path = project_path.canonicalize().expect("canonical project");
     trigger_project(&settings, &project_path);
+    seed_conversation(&settings, &project_path, "chat-trigger-target");
     let app = crate::store_app_default(settings);
 
     let live = request(
@@ -1773,8 +1512,9 @@ async fn live_route_fans_out_route_owned_trigger_upsert_and_delete() {
             "name": "Compat webhook",
             "source_type": "webhook",
             "action": {
-                "flow_name": "ops/run",
-                "static_context": {"origin": "compat"}
+                "mode": "conversation",
+                "conversation_id": "chat-trigger-target",
+                "message": "Compat webhook fired"
             },
             "source": {}
         })),
@@ -1830,7 +1570,6 @@ async fn live_route_fans_out_route_owned_trigger_upsert_and_delete() {
 async fn live_route_delivers_a_change_made_while_it_reads_initial_state() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    write_flow(&settings, "ops/run");
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project");
     let project_path = project_path.canonicalize().expect("canonical project");
@@ -1872,7 +1611,10 @@ async fn live_route_delivers_a_change_made_while_it_reads_initial_state() {
             "project_path": project_path,
             "name": "Gap webhook",
             "source_type": "webhook",
-            "action": {"flow_name": "ops/run"},
+            "action": {
+                "mode": "conversation",
+                "conversation_id": "conversation-gap"
+            },
             "source": {}
         })),
     )
@@ -2062,12 +1804,16 @@ async fn opening_a_chat_while_holding_a_summary_cursor_serves_both_scopes() {
 async fn live_route_streams_source_activation_trigger_upserts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    write_flow(&settings, "ops/run");
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project");
+    let project_path = project_path.canonicalize().expect("canonical project");
     trigger_project(&settings, &project_path);
+    seed_conversation(&settings, &project_path, "chat-schedule-target");
     let project_path_text = project_path.to_string_lossy().to_string();
-    let app = crate::store_app_default(settings);
+    let app = crate::store_app(
+        settings,
+        Arc::new(StaticAgentTurnBackend::new("Schedule handled.")),
+    );
 
     let live = request(
         app.clone(),
@@ -2093,8 +1839,9 @@ async fn live_route_streams_source_activation_trigger_upserts() {
             "name": "Due schedule",
             "source_type": "schedule",
             "action": {
-                "flow_name": "ops/run",
-                "static_context": {"origin": "sse"}
+                "mode": "conversation",
+                "conversation_id": "chat-schedule-target",
+                "message": "Due schedule fired"
             },
             "source": {
                 "kind": "once",
@@ -2122,21 +1869,25 @@ async fn live_route_streams_source_activation_trigger_upserts() {
     assert_eq!(activation["payload"]["type"], "trigger_upsert");
     assert_eq!(
         activation["payload"]["trigger"]["state"]["recent_history"][0]["message"],
-        "Trigger fired successfully."
+        "Trigger delivered to conversation."
     );
     drop(app);
 }
 
 #[tokio::test]
-async fn live_route_streams_webhook_trigger_and_run_upserts() {
+async fn live_route_streams_webhook_trigger_upserts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    write_flow(&settings, "ops/webhook-live");
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project");
+    let project_path = project_path.canonicalize().expect("canonical project");
     trigger_project(&settings, &project_path);
+    seed_conversation(&settings, &project_path, "chat-webhook-target");
     let project_path_text = project_path.to_string_lossy().to_string();
-    let app = crate::store_app_default(settings);
+    let app = crate::store_app(
+        settings,
+        Arc::new(StaticAgentTurnBackend::new("Webhook handled.")),
+    );
 
     let trigger_live = request(
         app.clone(),
@@ -2152,19 +1903,6 @@ async fn live_route_streams_webhook_trigger_and_run_upserts() {
     let trigger_snapshot = sse_data_json(&next_sse_chunk(&mut trigger_stream).await);
     assert_eq!(trigger_snapshot["type"], "trigger.snapshot");
 
-    let runs_live = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
-            url_encode(&project_path_text)
-        ),
-        None,
-    )
-    .await;
-    let mut runs_stream = runs_live.into_body().into_data_stream();
-    assert_eq!(next_sse_chunk(&mut runs_stream).await, ": keepalive\n\n");
-
     let created = request(
         app.clone(),
         "POST",
@@ -2174,8 +1912,9 @@ async fn live_route_streams_webhook_trigger_and_run_upserts() {
             "name": "Webhook live",
             "source_type": "webhook",
             "action": {
-                "flow_name": "ops/webhook-live",
-                "static_context": {"origin": "live-webhook"}
+                "mode": "conversation",
+                "conversation_id": "chat-webhook-target",
+                "message": "Webhook fired"
             },
             "source": {}
         })),
@@ -2224,144 +1963,24 @@ async fn live_route_streams_webhook_trigger_and_run_upserts() {
         trigger_upsert["payload"]["trigger"]["state"]["last_result"],
         "success"
     );
-    let run_id = trigger_upsert["payload"]["trigger"]["state"]["recent_history"][0]["run_id"]
-        .as_str()
-        .expect("trigger run id")
-        .to_string();
-
-    let run_upsert = sse_data_json(&next_sse_chunk(&mut runs_stream).await);
-    assert_eq!(run_upsert["type"], "run.upsert");
-    assert_eq!(run_upsert["payload"]["run"]["run_id"], run_id);
     assert_eq!(
-        run_upsert["payload"]["run"]["flow_name"],
-        "ops/webhook-live"
+        trigger_upsert["payload"]["trigger"]["state"]["recent_history"][0]["message"],
+        "Trigger delivered to conversation."
     );
-}
-
-#[tokio::test]
-async fn live_route_streams_workflow_log_tail_and_new_milestones() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    write_flow(&settings, "ops/workflow-log");
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    trigger_project(&settings, &project_path);
-    let project_path_text = project_path.to_string_lossy().to_string();
-
-    // Built first: startup recovery fails non-terminal runs seeded before app startup.
-    let app = crate::store_app_default(settings.clone());
-
-    // Seed one run before any stream connects: create_run atomically inserts
-    // its run_started milestone, which arrives as the initial tail for
-    // include_workflow_log subscribers.
-    let store = RunStore::for_settings(&settings);
-    let mut seeded = RunRecord::new("run-log-seeded", "/spark-contract-fixture/project");
-    seeded.flow_name = "ops/seeded".to_string();
-    seeded.started_at = "2026-01-01T00:00:00Z".to_string();
-    store
-        .create_run(CreateRunRequest {
-            record: seeded,
-            ..CreateRunRequest::default()
-        })
-        .expect("seed run");
-
-    let workflow_live = request(
-        app.clone(),
-        "GET",
-        "/workspace/api/live/events?include_workflow_log=true",
-        None,
-    )
-    .await;
-    assert_eq!(workflow_live.status(), StatusCode::OK);
-    let mut workflow_stream = workflow_live.into_body().into_data_stream();
-    let tail_entry = sse_data_json(&next_sse_chunk(&mut workflow_stream).await);
-    assert_eq!(tail_entry["type"], "workflow_log.entry");
-    assert_eq!(tail_entry["resource"]["kind"], "workflow_log");
-    assert_eq!(tail_entry["payload"]["kind"], "run_started");
-    assert_eq!(tail_entry["payload"]["run_id"], "run-log-seeded");
-    assert_eq!(tail_entry["payload"]["flow_name"], "ops/seeded");
-    assert_eq!(tail_entry["cursor"]["kind"], "workflow_log_seq");
-
-    // A stream without the flag never sees workflow log envelopes: its first
-    // frame stays the keepalive even while milestones are published below.
-    let plain_live = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
-            url_encode(&project_path_text)
-        ),
-        None,
-    )
-    .await;
-    let mut plain_stream = plain_live.into_body().into_data_stream();
-    assert_eq!(next_sse_chunk(&mut plain_stream).await, ": keepalive\n\n");
-
-    // Dispatch a webhook-triggered run: publish_live_run_after projects and
-    // publishes the run_started milestone live.
-    let created = request(
-        app.clone(),
-        "POST",
-        "/workspace/api/triggers",
-        Some(json!({
-            "project_path": project_path_text,
-            "name": "Workflow log live",
-            "source_type": "webhook",
-            "action": {
-                "flow_name": "ops/workflow-log",
-                "static_context": {"origin": "workflow-log"}
-            },
-            "source": {}
-        })),
-    )
-    .await;
-    assert_eq!(created.status(), StatusCode::OK);
-    let created_body = json_body(created).await;
-    let webhook_key = created_body["source"]["webhook_key"]
-        .as_str()
-        .expect("webhook key")
-        .to_string();
-    let webhook_secret = created_body["webhook_secret"]
-        .as_str()
-        .expect("webhook secret")
-        .to_string();
-
-    let accepted = request_with_headers(
-        app,
-        "POST",
-        "/workspace/api/webhooks",
-        &[
-            ("X-Spark-Webhook-Key", webhook_key.as_str()),
-            ("X-Spark-Webhook-Secret", webhook_secret.as_str()),
-            ("X-Spark-Webhook-Request-Id", "workflow-log-request"),
-        ],
-        Some(json!({"payload": "workflow-log"})),
-    )
-    .await;
-    assert_eq!(accepted.status(), StatusCode::OK);
-
-    let live_entry = sse_data_json(&next_sse_chunk(&mut workflow_stream).await);
-    assert_eq!(live_entry["type"], "workflow_log.entry");
-    assert_eq!(live_entry["payload"]["kind"], "run_started");
-    assert_eq!(live_entry["payload"]["flow_name"], "ops/workflow-log");
-    assert_ne!(live_entry["payload"]["run_id"], "run-log-seeded");
-
-    // The plain stream's next frame is run detail traffic, not workflow log.
-    let plain_next = sse_data_json(&next_sse_chunk(&mut plain_stream).await);
-    assert_ne!(plain_next["resource"]["kind"], "workflow_log");
 }
 
 #[tokio::test]
 async fn dropping_app_cancels_trigger_source_loop() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    write_flow(&settings, "ops/run");
     let app = crate::store_app_default(settings.clone());
     drop(app);
 
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project");
+    let project_path = project_path.canonicalize().expect("canonical project");
     trigger_project(&settings, &project_path);
+    seed_conversation(&settings, &project_path, "chat-drop-target");
     let service =
         WorkspaceTriggerService::new(settings.clone(), crate::shared_store(&settings.data_dir));
     let created = service
@@ -2371,8 +1990,9 @@ async fn dropping_app_cancels_trigger_source_loop() {
             enabled: true,
             source_type: "schedule".to_string(),
             action: json!({
-                "flow_name": "ops/run",
-                "static_context": {"origin": "drop-test"}
+                "mode": "conversation",
+                "conversation_id": "chat-drop-target",
+                "message": "Should not fire"
             })
             .as_object()
             .expect("action object")
@@ -2697,103 +2317,6 @@ fn seed_conversation(settings: &SparkSettings, project_path: &Path, conversation
     );
 }
 
-fn write_flow(settings: &SparkSettings, name: &str) {
-    attractor_dsl::write_flow_dir(
-        &settings.bundled_dir().join("flows").join(name),
-        &attractor_dsl::validated_flow(serde_json::from_value(simple_flow()).expect("flow JSON"))
-            .expect("valid flow"),
-    )
-    .expect("write flow");
-}
-
-fn simple_flow() -> Value {
-    json!({
-        "schema_version": "2",
-        "id": "live-route",
-        "title": "Live Route",
-        "goal": "Run live route",
-        "nodes": {
-            "start": {
-                "kind": "start",
-                "config": {"kind": "start"},
-                "routes": {
-                    "next": {"to": "done", "description": "Enter the first workflow step."}
-                }
-            },
-            "done": {
-                "kind": "exit",
-                "config": {
-                    "kind": "exit",
-                    "result": {"name": "completed", "outcome": "success"}
-                }
-            }
-        }
-    })
-}
-
-fn seed_parent_child_run_journals(settings: &SparkSettings, project_path: &Path) {
-    let project_path = project_path.to_string_lossy().to_string();
-    let store = RunStore::for_settings(settings);
-    let mut parent = RunRecord::new("run-live-parent", project_path.clone());
-    parent.flow_name = "parent-live".to_string();
-    parent.model = "compat-model".to_string();
-    parent.started_at = "2026-01-01T00:00:00Z".to_string();
-    let parent_paths = store
-        .create_run(CreateRunRequest {
-            record: parent,
-            ..CreateRunRequest::default()
-        })
-        .expect("parent run");
-    let mut child_started = RawRuntimeEvent::new("ChildRunStarted", "run-live-parent");
-    child_started.sequence = Some(4);
-    child_started.emitted_at = "2026-01-01T00:00:04Z".to_string();
-    child_started
-        .payload
-        .insert("child_run_id".to_string(), json!("run-live-child"));
-    child_started
-        .payload
-        .insert("parent_run_id".to_string(), json!("run-live-parent"));
-    child_started
-        .payload
-        .insert("parent_node_id".to_string(), json!("manager"));
-    child_started
-        .payload
-        .insert("root_run_id".to_string(), json!("run-live-parent"));
-    child_started
-        .payload
-        .insert("child_flow_name".to_string(), json!("child-live"));
-    store
-        .append_event(&parent_paths, child_started)
-        .expect("parent child-started event");
-
-    let mut child = RunRecord::new("run-live-child", project_path);
-    child.flow_name = "child-live".to_string();
-    child.model = "compat-model".to_string();
-    child.started_at = "2026-01-01T00:00:05Z".to_string();
-    child.parent_run_id = Some("run-live-parent".to_string());
-    child.parent_node_id = Some("manager".to_string());
-    child.root_run_id = Some("run-live-parent".to_string());
-    child.child_invocation_index = Some(1);
-    store
-        .create_run(CreateRunRequest {
-            record: child,
-            ..CreateRunRequest::default()
-        })
-        .expect("child run");
-}
-
-fn latest_journal_sequence(settings: &SparkSettings, run_id: &str) -> u64 {
-    RunStore::for_settings(settings)
-        .read_run_bundle(run_id)
-        .expect("read run")
-        .expect("run exists")
-        .journal
-        .iter()
-        .map(|entry| entry.sequence)
-        .max()
-        .unwrap_or(0)
-}
-
 fn settings(root: &Path) -> SparkSettings {
     crate::isolate_home();
     let settings = SparkSettings {
@@ -2834,610 +2357,6 @@ fn url_encode(value: &str) -> String {
             other => format!("%{other:02X}").chars().collect(),
         })
         .collect()
-}
-
-#[tokio::test]
-async fn live_route_streams_detached_run_progress_mid_flight() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let project_path_text = project_path.to_string_lossy().to_string();
-
-    // A custom handler slow enough that the run is verifiably mid-flight when
-    // the launch response and first live frames arrive. Slow tool nodes hold
-    // the run open without needing a custom handler type.
-    let app = crate::store_app_default(settings.clone());
-
-    let live = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
-            url_encode(&project_path_text)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(live.status(), StatusCode::OK);
-    let mut stream = live.into_body().into_data_stream();
-    assert_eq!(next_sse_chunk(&mut stream).await, ": keepalive\n\n");
-
-    let launched = request(
-        app.clone(),
-        "POST",
-        "/attractor/pipelines",
-        Some(json!({
-            "flow_name": crate::install_flow(&settings, json!({
-                "schema_version": "2",
-                "id": "slow_live",
-                "title": "Slow Live",
-                "nodes": {
-                    "start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "a", "description": "Enter the first workflow step."}}},
-                    "a": {
-                        "kind": "tool",
-                        "config": {"kind": "tool", "command": "sleep 1", "exit_codes": {"0": "done"}},
-                        "routes": {"done": {"to": "b", "description": "The first sleep finished."}}
-                    },
-                    "b": {
-                        "kind": "tool",
-                        "config": {"kind": "tool", "command": "sleep 1", "exit_codes": {"0": "done"}},
-                        "routes": {"done": {"to": "done", "description": "The second sleep finished."}}
-                    },
-                    "done": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}
-                }
-            })),
-            "working_directory": project_path_text,
-            "run_id": "run-mid-flight",
-            "model": "compat-model"
-        })),
-    )
-    .await;
-    assert_eq!(launched.status(), StatusCode::OK);
-    let launch_body = json_body(launched).await;
-    assert_eq!(launch_body["status"], "started");
-    assert_eq!(launch_body["terminal_status"], "running");
-
-    // While the run executes, the bridge must deliver a workflow-log
-    // run_started milestone and a run.upsert whose status is still running.
-    let store = RunStore::for_settings(&settings);
-    let mut saw_running_upsert = false;
-    let mut saw_terminal_upsert = false;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !(saw_running_upsert && saw_terminal_upsert) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "missing frames: running_upsert={saw_running_upsert} terminal_upsert={saw_terminal_upsert}",
-        );
-        let frame = next_sse_chunk(&mut stream).await;
-        if frame.starts_with(": keepalive") {
-            continue;
-        }
-        let envelope = sse_data_json(&frame);
-        if envelope["type"] == "run.upsert"
-            && envelope["payload"]["run"]["run_id"] == "run-mid-flight"
-        {
-            match envelope["payload"]["run"]["status"].as_str() {
-                Some("running") => {
-                    // Confirm the run really is still executing on disk.
-                    let record_status = store
-                        .read_run_bundle("run-mid-flight")
-                        .expect("bundle")
-                        .and_then(|bundle| bundle.record)
-                        .map(|record| record.status);
-                    if record_status.as_deref() == Some("running") {
-                        saw_running_upsert = true;
-                    }
-                }
-                Some("completed") => saw_terminal_upsert = true,
-                _ => {}
-            }
-        }
-    }
-    drop(app);
-}
-
-#[tokio::test]
-async fn live_route_streams_gate_lifecycle_from_waiting_to_answered() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("gate-project");
-    fs::create_dir_all(&project_path).expect("project");
-    let project_path_text = project_path.to_string_lossy().to_string();
-
-    // Production-shaped runner: blocking human gates enabled.
-    let factory: attractor_api::RuntimeHandlerRunnerFactory =
-        Arc::new(|| attractor_runtime::RuntimeHandlerRunner::new().with_blocking_human_gates());
-    let app =
-        crate::owner::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
-            .expect("app");
-
-    let launched = request(
-        app.clone(),
-        "POST",
-        "/attractor/pipelines",
-        Some(json!({
-            "flow_name": crate::install_flow(&settings, json!({
-                "schema_version": "2",
-                "id": "gate_live",
-                "title": "Gate Live",
-                "nodes": {
-                    "start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "review", "description": "Enter the first workflow step."}}},
-                    "review": {
-                        "kind": "human_gate",
-                        "config": {"kind": "human_gate", "prompt": "Ship it?"},
-                        "routes": {"approve": {"to": "approved", "label": "Approve", "description": "The change is approved for shipping."}}
-                    },
-                    "approved": {
-                        "kind": "agent_task",
-                        "config": {"kind": "agent_task", "prompt": "ship"},
-                        "contracts": {"response": "decision_envelope"},
-                        "routes": {"done": {"to": "done", "description": "The change shipped."}}
-                    },
-                    "done": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}
-                }
-            })),
-            "working_directory": project_path_text,
-            "run_id": "run-gate-live",
-            "model": "compat-model"
-        })),
-    )
-    .await;
-    assert_eq!(launched.status(), StatusCode::OK);
-
-    let live = request(
-        app.clone(),
-        "GET",
-        "/workspace/api/live/events?run_id=run-gate-live&run_sequence=0",
-        None,
-    )
-    .await;
-    assert_eq!(live.status(), StatusCode::OK);
-    let mut stream = live.into_body().into_data_stream();
-
-    // Phase 1: the gate opens — the pending question arrives via journal
-    // replay (published before this subscription); the record itself parks
-    // in 'waiting' on disk.
-    let store = RunStore::for_settings(&settings);
-    let wait_deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let status = store
-            .read_run_bundle("run-gate-live")
-            .expect("bundle")
-            .and_then(|bundle| bundle.record)
-            .map(|record| record.status);
-        if status.as_deref() == Some("waiting") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < wait_deadline,
-            "run never parked in waiting (last: {status:?})",
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let mut question_id: Option<String> = None;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while question_id.is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "gate lifecycle frames missing: question={question_id:?}",
-        );
-        let frame = next_sse_chunk(&mut stream).await;
-        if frame.starts_with(": keepalive") {
-            continue;
-        }
-        let envelope = sse_data_json(&frame);
-        if envelope["type"] == "run.question_pending" {
-            let payload_question_id = envelope["payload"]["payload"]["question_id"]
-                .as_str()
-                .or_else(|| envelope["payload"]["question_id"].as_str())
-                .map(str::to_string);
-            if payload_question_id.is_some() {
-                question_id = payload_question_id;
-            }
-        }
-    }
-    let question_id = question_id.expect("question id");
-
-    // The pending question is also visible on the questions route.
-    let questions = request(
-        app.clone(),
-        "GET",
-        "/attractor/pipelines/run-gate-live/questions",
-        None,
-    )
-    .await;
-    let questions_body = json_body(questions).await;
-    assert_eq!(
-        questions_body["questions"][0]["question_id"],
-        json!(question_id.clone()),
-    );
-
-    // Phase 2: answer through the API route; the waiting gate resumes, the
-    // run routes down the approved edge and completes.
-    let answered = request(
-        app.clone(),
-        "POST",
-        &format!("/attractor/pipelines/run-gate-live/questions/{question_id}/answer"),
-        Some(json!({"question_id": question_id, "selected_value": "approve"})),
-    )
-    .await;
-    assert_eq!(answered.status(), StatusCode::OK);
-
-    let mut saw_question_answered = false;
-    let mut saw_pipeline_completed = false;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !saw_question_answered || !saw_pipeline_completed {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "post-answer frames missing: answered={saw_question_answered} completed={saw_pipeline_completed}",
-        );
-        let frame = next_sse_chunk(&mut stream).await;
-        if frame.starts_with(": keepalive") {
-            continue;
-        }
-        let envelope = sse_data_json(&frame);
-        match envelope["type"].as_str() {
-            Some("run.question_answered") => saw_question_answered = true,
-            Some("run.journal_entry") => {
-                if envelope["payload"]["raw_type"] == "PipelineCompleted" {
-                    saw_pipeline_completed = true;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // The run resumed, took the approved route, and completed.
-    let final_status = store
-        .read_run_record(
-            &store
-                .find_run_root("run-gate-live")
-                .expect("find root")
-                .expect("root"),
-        )
-        .expect("record")
-        .expect("record")
-        .status;
-    assert_eq!(final_status, "completed");
-    let bundle = store
-        .read_run_bundle("run-gate-live")
-        .expect("bundle")
-        .expect("run exists");
-    assert!(bundle
-        .raw_events
-        .iter()
-        .any(|event| event.event_type == "StageCompleted"
-            && event
-                .payload
-                .get("node_id")
-                .and_then(|value| value.as_str())
-                == Some("approved")));
-    drop(app);
-}
-
-#[tokio::test]
-async fn execution_transcript_route_serves_sqlite_pages_empty_pages_and_404s() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().canonicalize().expect("canonical tempdir");
-    let settings = settings(&root);
-    let project_path = root.join("segment-project");
-    fs::create_dir_all(&project_path).expect("project");
-    let run_store = RunStore::for_settings(&settings);
-
-    let mut record = attractor_core::RunRecord::new(
-        "run-segment-live",
-        project_path.to_string_lossy().to_string(),
-    );
-    record.flow_name = "segment-live".to_string();
-    record.status = "running".to_string();
-    let paths = run_store
-        .create_run(CreateRunRequest {
-            record,
-            ..CreateRunRequest::default()
-        })
-        .expect("seed run");
-
-    let conv_store = spark_storage::ConversationStore::open(&settings.data_dir).expect("store");
-    let repo = ConversationRepository::new(conv_store.clone());
-    let expected_project = repo
-        .project_paths(&project_path.to_string_lossy())
-        .expect("normalize")
-        .project_path;
-    let conv_id =
-        attractor_runtime::execution_conversation_id("run-segment-live", "implement", 1, 0);
-
-    let app = crate::owner::build_app_with_conversation_store(
-        settings.clone(),
-        conv_store.clone(),
-        spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings),
-    )
-    .expect("app");
-
-    // 1. Existing run with no transcript rows yet returns 200 with an empty page
-    //    carrying conversation_id and normalized project_path for live subscription.
-    let empty_resp = request(
-        app.clone(),
-        "GET",
-        "/attractor/pipelines/run-segment-live/executions/implement/1-0/transcript",
-        None,
-    )
-    .await;
-    assert_eq!(empty_resp.status(), StatusCode::OK);
-    let empty_body = json_body(empty_resp).await;
-    assert_eq!(empty_body["run_id"], "run-segment-live");
-    assert_eq!(empty_body["node_id"], "implement");
-    assert_eq!(empty_body["stage_index"], 1);
-    assert_eq!(empty_body["attempt"], 0);
-    assert_eq!(empty_body["project_path"], expected_project);
-    assert_eq!(empty_body["conversation_id"], conv_id);
-    assert_eq!(empty_body["rows"], json!([]));
-
-    // 2. Once written to SQLite, the route returns the conversation page with rows.
-    let rev = repo
-        .start_execution_transcript(&conv_id, &expected_project, "Implement feature", json!({}))
-        .expect("start transcript");
-    let mut exec = spark_storage::conversation::ExecutionState::new(
-        repo.clone(),
-        &conv_id,
-        &expected_project,
-        "response",
-        None,
-    );
-    exec.set_base_revision(rev);
-    exec.ingest(
-        serde_json::from_value(json!({
-            "kind": "content_completed",
-            "channel": "assistant",
-            "phase": "final_answer",
-            "message": "Streamed answer.",
-            "source": {"app_turn_id": "t1", "item_id": "final-response"},
-        }))
-        .unwrap(),
-    )
-    .expect("ingest");
-    exec.settle(spark_storage::conversation::ExecutionOutcome::Returned {
-        final_text: Some("Streamed answer.".to_string()),
-        token_usage: None,
-        token_usage_breakdown: None,
-        app_thread_id: None,
-        app_turn_id: None,
-        thread_resume_failure: None,
-        continued_question: None,
-    })
-    .expect("settle");
-
-    let filled_resp = request(
-        app.clone(),
-        "GET",
-        "/attractor/pipelines/run-segment-live/executions/implement/1-0/transcript",
-        None,
-    )
-    .await;
-    assert_eq!(filled_resp.status(), StatusCode::OK);
-    let filled_body = json_body(filled_resp).await;
-    assert_eq!(filled_body["run_id"], "run-segment-live");
-    assert_eq!(filled_body["node_id"], "implement");
-    assert_eq!(filled_body["stage_index"], 1);
-    assert_eq!(filled_body["attempt"], 0);
-    assert_eq!(filled_body["project_path"], expected_project);
-    assert_eq!(filled_body["conversation_id"], conv_id);
-    let rows = filled_body["rows"].as_array().expect("rows");
-    assert!(rows.iter().any(|row| row["kind"] == "turn"
-        && row["id"] == "prompt"
-        && row["payload"]["content"] == "Implement feature"));
-    assert!(rows
-        .iter()
-        .any(|row| row["kind"] == "segment" && row["payload"]["content"] == "Streamed answer."));
-
-    // 3. 404 for unknown pipeline, malformed <stage>-<attempt>, retired /events,
-    //    and missing run.json.
-    for path in [
-        "/attractor/pipelines/unknown-run/executions/implement/1-0/transcript",
-        "/attractor/pipelines/run-segment-live/executions/implement/not-an-id/transcript",
-        "/attractor/pipelines/run-segment-live/executions/implement/1-0-extra/transcript",
-        "/attractor/pipelines/run-segment-live/executions/implement/1-0/events",
-    ] {
-        let resp = request(app.clone(), "GET", path, None).await;
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
-    }
-    let conn = rusqlite::Connection::open(
-        paths
-            .db_home
-            .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
-    )
-    .expect("open state db");
-    conn.execute("DELETE FROM runs WHERE run_id = 'run-segment-live'", [])
-        .expect("delete run row");
-    drop(conn);
-    let missing_record = request(
-        app.clone(),
-        "GET",
-        "/attractor/pipelines/run-segment-live/executions/implement/1-0/transcript",
-        None,
-    )
-    .await;
-    assert_eq!(missing_record.status(), StatusCode::NOT_FOUND);
-    drop(app);
-}
-
-struct SlowStreamingCodergenBackend;
-
-impl spark_agent_adapter::CodergenBackend for SlowStreamingCodergenBackend {
-    fn run(
-        &mut self,
-        request: spark_agent_adapter::CodergenBackendRequest,
-    ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
-    {
-        spark_agent_adapter::CodergenBackend::run_with_event_sink(self, request, None)
-    }
-
-    fn run_with_event_sink(
-        &mut self,
-        _request: spark_agent_adapter::CodergenBackendRequest,
-        event_sink: Option<spark_agent_adapter::CodergenEventSink>,
-    ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
-    {
-        let streamed = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
-            serde_json::from_value(json!({
-                "kind": "content_completed",
-                "channel": "assistant",
-                "content_delta": "Mid-node text",
-                "message": "Mid-node text",
-                "source": {"backend": "codex_app_server"},
-            }))
-            .expect("turn stream event"),
-        );
-        if let Some(sink) = &event_sink {
-            sink(streamed.clone());
-        }
-        // Keep the node running long enough for the live layer to publish
-        // the streamed event while execution is still inside this node.
-        std::thread::sleep(Duration::from_millis(900));
-        Ok(spark_agent_adapter::CodergenBackendOutput {
-            response: spark_agent_adapter::CodergenBackendResponse::Text(
-                "{\"decision\":\"done\"}".to_string(),
-            ),
-            events: vec![streamed],
-            usage: None,
-            resume_metadata: Default::default(),
-        })
-    }
-}
-
-#[tokio::test]
-async fn live_route_streams_codergen_segments_while_the_node_executes() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let project_path_text = project_path.to_string_lossy().to_string();
-
-    let factory: attractor_api::RuntimeHandlerRunnerFactory = Arc::new(|| {
-        attractor_runtime::RuntimeHandlerRunner::new()
-            .with_codergen_backend_factory(|| Box::new(SlowStreamingCodergenBackend))
-    });
-    let app =
-        crate::owner::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
-            .expect("app");
-
-    // Detached launch returns at prepare time; the codergen node then holds
-    // for ~900ms, leaving a wide window to subscribe and observe mid-node.
-    let launched = request(
-        app.clone(),
-        "POST",
-        "/attractor/pipelines",
-        Some(json!({
-            "flow_name": crate::install_flow(&settings, json!({
-                "schema_version": "2",
-                "id": "mid_node",
-                "title": "Mid Node",
-                "nodes": {
-                    "start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "work", "description": "Enter the first workflow step."}}},
-                    "work": {
-                        "kind": "agent_task",
-                        "config": {"kind": "agent_task", "prompt": "stream"},
-                        "contracts": {"response": "decision_envelope"},
-                        "routes": {"done": {"to": "done", "description": "The streamed work is complete."}}
-                    },
-                    "done": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}
-                }
-            })),
-            "working_directory": project_path_text,
-            "run_id": "run-mid-node",
-            "model": "compat-model"
-        })),
-    )
-    .await;
-    assert_eq!(launched.status(), StatusCode::OK);
-
-    // Fetch the transcript route to obtain the deterministic conversation_id
-    // and normalized project_path, then follow it on the unified conversation
-    // SSE channel.
-    let transcript_resp = request(
-        app.clone(),
-        "GET",
-        "/attractor/pipelines/run-mid-node/executions/work/1-0/transcript",
-        None,
-    )
-    .await;
-    assert_eq!(transcript_resp.status(), StatusCode::OK);
-    let transcript_page = json_body(transcript_resp).await;
-    let conv_id = transcript_page["conversation_id"]
-        .as_str()
-        .expect("conversation_id")
-        .to_string();
-    let normalized_project = transcript_page["project_path"]
-        .as_str()
-        .expect("project_path")
-        .to_string();
-
-    let live = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?conversation_id={}&conversation_project_path={}",
-            url_encode(&conv_id),
-            url_encode(&normalized_project),
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(live.status(), StatusCode::OK);
-    let mut stream = live.into_body().into_data_stream();
-
-    // The streamed segment must arrive while the codergen node is still
-    // executing (the backend holds the node open for ~900ms after sinking).
-    let store = RunStore::for_settings(&settings);
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "never received a mid-node conversation segment row",
-        );
-        let frame = next_sse_chunk(&mut stream).await;
-        if frame.starts_with(": keepalive") {
-            continue;
-        }
-        let envelope = sse_data_json(&frame);
-        if !matches!(
-            envelope["type"].as_str(),
-            Some("conversation.window" | "conversation.changes")
-        ) {
-            continue;
-        }
-        let Some(segment_row) = envelope["payload"]["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|row| row["kind"] == "segment" && row["payload"]["content"] == "Mid-node text")
-        else {
-            continue;
-        };
-        assert_eq!(envelope["resource"]["kind"], "conversation");
-        assert_eq!(envelope["resource"]["id"], conv_id);
-        assert_eq!(segment_row["payload"]["status"], "complete");
-        // Proof of mid-node delivery: the run record on disk is still running
-        // and the stage has not completed.
-        let bundle = store
-            .read_run_bundle("run-mid-node")
-            .expect("bundle")
-            .expect("run exists");
-        assert_eq!(bundle.record.expect("record").status, "running");
-        assert!(
-            !bundle.raw_events.iter().any(|event| {
-                event.event_type == "StageCompleted"
-                    && event
-                        .payload
-                        .get("node_id")
-                        .and_then(|value| value.as_str())
-                        == Some("work")
-            }),
-            "segment must arrive before the codergen stage completes",
-        );
-        break;
-    }
-    drop(app);
 }
 
 #[tokio::test]
@@ -4561,593 +3480,6 @@ async fn live_projects_lagged_subscriber_receives_resync_required() {
         .all(|envelope| envelope.resource.kind != "projects"));
 }
 
-#[tokio::test]
-async fn live_route_run_scope_returns_404_and_catches_up_bursts_and_lag_without_spurious_resync() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let app = crate::store_app_default(settings.clone());
-    let conv_store = crate::shared_store(&settings.data_dir);
-
-    // Unknown run_id returns HTTP 404 "Unknown pipeline" before streaming begins.
-    let missing = request(
-        app.clone(),
-        "GET",
-        "/workspace/api/live/events?run_id=run-does-not-exist",
-        None,
-    )
-    .await;
-    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
-    assert_eq!(json_body(missing).await["detail"], "Unknown pipeline");
-
-    let run_store = RunStore::for_settings(&settings);
-    let mut record = RunRecord::new("run-burst", project_path.to_string_lossy().into_owned());
-    record.flow_name = "ops/burst".to_string();
-    record.status = "running".to_string();
-    let paths = run_store
-        .create_run(CreateRunRequest {
-            record,
-            ..Default::default()
-        })
-        .expect("create run");
-    let initial_seq = run_store
-        .latest_event("run-burst")
-        .expect("latest")
-        .and_then(|event| event.sequence)
-        .expect("initial seq");
-
-    let response = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?run_id=run-burst&run_sequence={initial_seq}&include_runs_overview=true&include_workflow_log=true&include_projects=true"
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut stream = response.into_body().into_data_stream();
-
-    // Drain initial runs_overview and workflow_log frames before the burst.
-    let mut saw_initial_upsert = false;
-    let mut saw_initial_milestone = false;
-    while !(saw_initial_upsert && saw_initial_milestone) {
-        let env = next_envelope(&mut stream).await;
-        if env["type"] == "run.upsert" && env["payload"]["run"]["run_id"] == "run-burst" {
-            saw_initial_upsert = true;
-        } else if env["type"] == "workflow_log.entry"
-            && env["payload"]["id"] == "run-burst:run_started"
-        {
-            saw_initial_milestone = true;
-        }
-    }
-
-    // Trigger unrelated queue overflow (> 256 project change notifications) while
-    // writing a burst of 300 journal events + a root human_gate + completion.
-    for _ in 0..300 {
-        conv_store.notify_projects_changed();
-    }
-    const BURST_LOGS: usize = 300;
-    for index in 0..BURST_LOGS {
-        let mut event = RawRuntimeEvent::new("Log", "run-burst");
-        event
-            .payload
-            .insert("msg".to_string(), json!(format!("burst-{index}")));
-        run_store.append_event(&paths, event).expect("append burst");
-    }
-    let mut gate = RawRuntimeEvent::new("human_gate", "run-burst");
-    gate.payload
-        .insert("question_id".to_string(), json!("q-burst"));
-    gate.payload.insert("node_id".to_string(), json!("approve"));
-    gate.payload
-        .insert("source_scope".to_string(), json!("root"));
-    run_store.append_event(&paths, gate).expect("append gate");
-    run_store
-        .update_run_record("run-burst", |record| {
-            record.status = "completed".to_string();
-        })
-        .expect("complete run");
-
-    let expected_last_seq = initial_seq as i64 + BURST_LOGS as i64 + 1;
-    let mut received_run_seqs = Vec::new();
-    let mut saw_projects_resync = false;
-    let mut saw_waiting_milestone = false;
-    let mut saw_completed_milestone = false;
-    let mut saw_completed_upsert = false;
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while received_run_seqs.last().copied() != Some(expected_last_seq)
-        || !saw_projects_resync
-        || !saw_waiting_milestone
-        || !saw_completed_milestone
-        || !saw_completed_upsert
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out: last_seq={:?}/{expected_last_seq} projects_resync={saw_projects_resync} waiting_ms={saw_waiting_milestone} completed_ms={saw_completed_milestone} completed_upsert={saw_completed_upsert}",
-            received_run_seqs.last()
-        );
-        let frame = next_sse_chunk(&mut stream).await;
-        if frame.starts_with(": keepalive") {
-            continue;
-        }
-        let env = sse_data_json(&frame);
-        match env["type"].as_str() {
-            Some("resync_required") => {
-                let kind = env["resource"]["kind"].as_str().unwrap_or_default();
-                assert_eq!(
-                    kind, "projects",
-                    "SQLite-backed run/overview/workflow_log scopes must never emit spurious resync_required on queue lag: {env}"
-                );
-                saw_projects_resync = true;
-            }
-            Some("run.journal_entry" | "run.question_pending" | "run.question_answered") => {
-                let seq = env["cursor"]["value"].as_i64().expect("run_sequence");
-                received_run_seqs.push(seq);
-            }
-            Some("workflow_log.entry") => match env["payload"]["id"].as_str() {
-                Some("run-burst:waiting:q-burst") => saw_waiting_milestone = true,
-                Some("run-burst:run_completed") => saw_completed_milestone = true,
-                _ => {}
-            },
-            Some("run.upsert")
-                if env["payload"]["run"]["run_id"] == "run-burst"
-                    && env["payload"]["run"]["status"] == "completed" =>
-            {
-                saw_completed_upsert = true;
-            }
-            _ => {}
-        }
-    }
-    let expected_seqs: Vec<i64> = ((initial_seq as i64 + 1)..=expected_last_seq).collect();
-    assert_eq!(
-        received_run_seqs, expected_seqs,
-        "burst writes must catch up contiguously without drops or duplicates"
-    );
-}
-
-#[tokio::test]
-async fn live_route_runs_overview_catches_up_live_usage_and_cross_workdir_child_rollups() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_a = temp.path().join("project-a");
-    let worktree_b = temp.path().join("worktree-b");
-    fs::create_dir_all(&project_a).expect("project a");
-    fs::create_dir_all(&worktree_b).expect("worktree b");
-    let app = crate::store_app_default(settings.clone());
-
-    let run_store = RunStore::for_settings(&settings);
-    let mut parent = RunRecord::new("parent-cross", project_a.to_string_lossy().into_owned());
-    parent.model = "gpt-5".to_string();
-    parent.status = "running".to_string();
-    let parent_paths = run_store
-        .create_run(CreateRunRequest {
-            record: parent,
-            ..Default::default()
-        })
-        .expect("create parent");
-
-    // Child runs in a completely different project_path and working_directory.
-    let mut child = RunRecord::new("child-cross", worktree_b.to_string_lossy().into_owned());
-    child.project_path = worktree_b.to_string_lossy().into_owned();
-    child.parent_run_id = Some("parent-cross".to_string());
-    child.root_run_id = Some("parent-cross".to_string());
-    child.model = "gpt-5".to_string();
-    child.status = "running".to_string();
-    let child_paths = run_store
-        .create_run(CreateRunRequest {
-            record: child,
-            ..Default::default()
-        })
-        .expect("create child");
-
-    // Subscribe to project_a ONLY.
-    let response = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
-            url_encode(&project_a.to_string_lossy())
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut stream = response.into_body().into_data_stream();
-    let initial = next_envelope(&mut stream).await;
-    assert_eq!(initial["type"], "run.upsert");
-    assert_eq!(initial["payload"]["run"]["run_id"], "parent-cross");
-    assert_eq!(initial["payload"]["run"]["token_usage"], Value::Null);
-
-    // Appending a CodergenAdapter event on the child in worktree_b must bump the
-    // parent's revision, wake the project_a subscriber, and emit rolled-up usage
-    // without mutating parent's persisted record_json.
-    let mut usage_event = RawRuntimeEvent::new("CodergenAdapter", "child-cross");
-    usage_event.payload.insert("node_id".into(), json!("work"));
-    usage_event.payload.insert(
-        "adapter_event_type".into(),
-        json!("codex_app_server_session_event"),
-    );
-    usage_event.payload.insert(
-        "payload".into(),
-        json!({"model": "gpt-5", "token_usage": {"input_tokens": 80, "output_tokens": 20}}),
-    );
-    run_store
-        .append_event(&child_paths, usage_event)
-        .expect("append child usage");
-
-    let live_update = next_envelope(&mut stream).await;
-    assert_eq!(live_update["type"], "run.upsert");
-    assert_eq!(live_update["payload"]["run"]["run_id"], "parent-cross");
-    assert_eq!(live_update["payload"]["run"]["token_usage"], json!(100));
-    assert_eq!(
-        run_store
-            .read_run_record(&parent_paths)
-            .expect("parent record")
-            .expect("record")
-            .token_usage,
-        None,
-        "live usage overlay must not mutate persisted record_json"
-    );
-
-    // Completing child and parent persists subtree_usage_json; wiping run_events
-    // still serves the rolled-up parent total on a fresh snapshot.
-    run_store
-        .update_run_record("child-cross", |r| r.status = "completed".into())
-        .expect("complete child");
-    run_store
-        .update_run_record("parent-cross", |r| r.status = "completed".into())
-        .expect("complete parent");
-    let conn = rusqlite::Connection::open(
-        settings
-            .data_dir
-            .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
-    )
-    .expect("open sqlite");
-    conn.execute("DELETE FROM run_events", [])
-        .expect("wipe run_events");
-    drop(conn);
-
-    let after_resp = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
-            url_encode(&project_a.to_string_lossy())
-        ),
-        None,
-    )
-    .await;
-    let mut after_stream = after_resp.into_body().into_data_stream();
-    let stopped_snapshot = next_envelope(&mut after_stream).await;
-    assert_eq!(stopped_snapshot["payload"]["run"]["run_id"], "parent-cross");
-    assert_eq!(
-        stopped_snapshot["payload"]["run"]["token_usage"],
-        json!(100)
-    );
-}
-
-#[tokio::test]
-async fn run_side_effects_delivers_inbox_transitions_without_deadlock_or_lock_leak() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let project_text = project_path.to_string_lossy().into_owned();
-
-    // Open the ConversationStore directly so dropping both `store` and `app`
-    // must release server.lock (proving RunSideEffectTask holds no strong Arc).
-    let store = spark_storage::ConversationStore::open(&settings.data_dir).expect("open store");
-    let app = crate::owner::build_app_with_conversation_store(
-        settings.clone(),
-        store.clone(),
-        Arc::new(StaticAgentTurnBackend::from_output(AgentTurnOutput {
-            final_assistant_text: Some("ok".into()),
-            ..Default::default()
-        })),
-    )
-    .expect("build app");
-
-    let owner_conv_id = "chat-owner".to_owned();
-    let repo = ConversationRepository::new(store.clone());
-    repo.touch_conversation(&owner_conv_id, &project_text)
-        .unwrap();
-    repo.register_inbox_run(&owner_conv_id, "run-owned-root", "ops/owned", "Owned run")
-        .expect("register inbox run");
-    let run_store = RunStore::for_settings(&settings);
-    let mut root = RunRecord::new("run-owned-root", project_text.clone());
-    root.flow_name = "ops/owned".into();
-    root.status = "running".into();
-    root.launch_context = Some(std::collections::BTreeMap::from([(
-        "context.spark_owner".to_string(),
-        json!({ "conversation_id": owner_conv_id }),
-    )]));
-    let root_paths = run_store
-        .create_run(CreateRunRequest {
-            record: root,
-            ..Default::default()
-        })
-        .expect("create owned root");
-
-    let mut child = RunRecord::new("run-owned-child", project_text.clone());
-    child.parent_run_id = Some("run-owned-root".into());
-    child.root_run_id = Some("run-owned-root".into());
-    child.status = "waiting".into();
-    let child_paths = run_store
-        .create_run(CreateRunRequest {
-            record: child,
-            ..Default::default()
-        })
-        .expect("create child");
-
-    let inbox_run_status = |data_dir: &std::path::Path, run_id: &str| -> Option<String> {
-        let conn = rusqlite::Connection::open(
-            data_dir.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
-        )
-        .ok()?;
-        conn.query_row(
-            "SELECT status FROM inbox_runs WHERE run_id = ?1",
-            [run_id],
-            |row| row.get(0),
-        )
-        .ok()
-    };
-    let wait_status = |expected: &str| {
-        let data_dir = settings.data_dir.clone();
-        let expected = expected.to_string();
-        async move {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                if inbox_run_status(&data_dir, "run-owned-root").as_deref() == Some(&expected) {
-                    return;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "expected inbox_runs.status == {expected:?}, got {:?}",
-                    inbox_run_status(&data_dir, "run-owned-root")
-                );
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        }
-    };
-
-    // 1. Child human_gate wakes RunSideEffectTask -> inbox_runs.status = "waiting".
-    let mut child_gate = RawRuntimeEvent::new("human_gate", "run-owned-child");
-    child_gate
-        .payload
-        .insert("question_id".into(), json!("q-child-1"));
-    child_gate.payload.insert("node_id".into(), json!("gate"));
-    child_gate
-        .payload
-        .insert("prompt".into(), json!("Approve child step?"));
-    run_store
-        .append_event(&child_paths, child_gate)
-        .expect("append child gate");
-    wait_status("waiting").await;
-
-    // 2. An external answer on the child gate returns the root to running.
-    let mut completed_interview = attractor_runtime::interview_completed_event(
-        "run-owned-child",
-        "gate",
-        "Approve child step?",
-        "approve",
-        "user",
-    );
-    completed_interview
-        .payload
-        .insert("question_id".into(), json!("q-child-1"));
-    run_store
-        .append_event(&child_paths, completed_interview)
-        .expect("answer child gate");
-    run_store
-        .transition_wait_status(&child_paths, false)
-        .expect("resume child");
-    wait_status("running").await;
-
-    // 3. Recovery wait transitions inbox_runs.status to "waiting".
-    run_store
-        .update_run_record("run-owned-root", |r| {
-            r.status = "waiting".into();
-            r.outcome_reason_code = Some("recovery_decision_required".into());
-        })
-        .expect("recovery wait");
-    wait_status("waiting").await;
-
-    // 4. Paused transition -> "paused", then resume -> "running".
-    run_store
-        .update_run_record("run-owned-root", |r| {
-            r.status = "paused".into();
-            r.outcome_reason_code = None;
-        })
-        .expect("pause run");
-    wait_status("paused").await;
-    run_store
-        .update_run_record("run-owned-root", |r| {
-            r.status = "running".into();
-        })
-        .expect("resume paused run");
-    wait_status("running").await;
-
-    // 5. Completing while result.state == "pending" defers delivery until write_result lands.
-    run_store
-        .update_run_record("run-owned-root", |r| {
-            r.status = "completed".into();
-        })
-        .expect("complete root");
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_ne!(
-        inbox_run_status(&settings.data_dir, "run-owned-root").as_deref(),
-        Some("completed"),
-        "inbox delivery must wait while result.state == pending"
-    );
-    run_store
-        .write_result(
-            &root_paths,
-            &attractor_core::RunResult::unavailable("run-owned-root", "completed"),
-        )
-        .expect("write ready result");
-    wait_status("completed").await;
-
-    // 6. Wait for the completion inbox turn to settle, then drop `store` and
-    //    `app` and verify RunSideEffectTask released server.lock cleanly.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let events = repo.inbox_events(&owner_conv_id).unwrap();
-        if events
-            .iter()
-            .any(|event| event.id == "run-owned-root:completed" && event.delivered_at.is_some())
-            && repo.unsettled_conversations().unwrap().is_empty()
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Completion report did not settle"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    drop(repo);
-    drop(store);
-    drop(app);
-    let reopen_deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match spark_storage::ConversationStore::open(&settings.data_dir) {
-            Ok(_) => break,
-            Err(error) if std::time::Instant::now() < reopen_deadline => {
-                let _ = error;
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Err(error) => {
-                panic!(
-                    "dropping HttpAppState must not leak server.lock via RunSideEffectTask: {error:?}"
-                );
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn startup_recovery_delivers_terminal_triggers_and_inbox_without_dropping_notices() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let project_text = project_path.to_string_lossy().into_owned();
-    write_flow(&settings, "ops/on-failure");
-
-    // Seed project, owning chat, flow_event trigger watching ops/interrupted failure,
-    // and an interrupted root run (missing flow snapshot so recovery fails it).
-    {
-        let store = spark_storage::ConversationStore::open(&settings.data_dir).expect("open store");
-        let repo = ConversationRepository::new(store.clone());
-        repo.touch_conversation("chat-startup-owner", &project_text)
-            .expect("touch owner chat");
-        let trigger_service = WorkspaceTriggerService::new(settings.clone(), store.clone());
-        trigger_service
-            .create_trigger(TriggerCreateRequest {
-                project_path: project_text.clone(),
-                name: "On interrupted failure".into(),
-                enabled: true,
-                source_type: "flow_event".into(),
-                source: json!({
-                    "flow_name": "ops/interrupted",
-                    "statuses": ["failed"]
-                })
-                .as_object()
-                .cloned()
-                .expect("source object"),
-                action: json!({
-                    "flow_name": "ops/on-failure",
-                    "static_context": {}
-                })
-                .as_object()
-                .cloned()
-                .expect("action object"),
-            })
-            .expect("create flow_event trigger");
-
-        let run_store = RunStore::for_settings(&settings);
-        let mut interrupted = RunRecord::new("run-startup-crash", project_text.clone());
-        interrupted.flow_name = "ops/interrupted".into();
-        interrupted.status = "running".into();
-        interrupted.launch_context = Some(std::collections::BTreeMap::from([(
-            "context.spark_owner".to_string(),
-            json!({ "conversation_id": "chat-startup-owner" }),
-        )]));
-        run_store
-            .create_run(CreateRunRequest {
-                record: interrupted,
-                ..Default::default()
-            })
-            .expect("seed interrupted run");
-    }
-
-    // Booting the app installs inbox runtime + RunSideEffectTask + CommitListener
-    // BEFORE recover_interrupted_runs(), so the recovery failure must fire the
-    // flow_event trigger, deliver the inbox event, and write the run_failed milestone.
-    let app = crate::owner::build_app_with_agent_turn_backend(
-        settings.clone(),
-        Arc::new(StaticAgentTurnBackend::from_output(AgentTurnOutput {
-            final_assistant_text: Some("ok".into()),
-            ..Default::default()
-        })),
-    )
-    .expect("boot app");
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let milestones =
-            spark_workspace::read_workflow_log_tail(&settings, 50).expect("milestones");
-        let saw_failed_milestone = milestones
-            .iter()
-            .any(|entry| entry.id == "run-startup-crash:run_failed");
-        let triggered_run = RunStore::for_settings(&settings)
-            .list_run_records()
-            .expect("runs")
-            .iter()
-            .any(|record| record.flow_name == "ops/on-failure");
-        let inbox_failed = {
-            let conn = rusqlite::Connection::open(
-                settings
-                    .data_dir
-                    .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
-            )
-            .expect("open db");
-            conn.query_row(
-                "SELECT status FROM inbox_runs WHERE run_id = 'run-startup-crash'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-            .as_deref()
-                == Some("failed")
-        };
-        if saw_failed_milestone && triggered_run && inbox_failed {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "startup recovery missed side effects: failed_milestone={saw_failed_milestone} triggered_run={triggered_run} inbox_failed={inbox_failed}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    drop(app);
-    let reopen_deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match spark_storage::ConversationStore::open(&settings.data_dir) {
-            Ok(_) => break,
-            Err(_) if std::time::Instant::now() < reopen_deadline => {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Err(error) => {
-                panic!("server.lock must be released on drop after startup recovery: {error:?}");
-            }
-        }
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_route_synthesizes_segment_text_for_late_join_from_accumulated_segment_deltas() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -5251,153 +3583,4 @@ async fn live_route_synthesizes_segment_text_for_late_join_from_accumulated_segm
             saw_part3 = true;
         }
     }
-}
-
-#[tokio::test]
-async fn live_route_runs_overview_cursor_resumes_incrementally_and_falls_back_on_generation_mismatch(
-) {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let project_str = project_path.to_string_lossy().to_string();
-
-    let run_store = RunStore::for_settings(&settings);
-    let seed_run = |run_id: &str, started_at: &str| {
-        let paths = run_store.run_root(&project_str, run_id).expect("run root");
-        run_store
-            .write_run_record(
-                &paths,
-                &RunRecord {
-                    run_id: run_id.to_string(),
-                    flow_name: "ops/live".to_string(),
-                    status: "completed".to_string(),
-                    working_directory: project_str.clone(),
-                    project_path: project_str.clone(),
-                    started_at: started_at.to_string(),
-                    ..Default::default()
-                },
-            )
-            .expect("write run");
-    };
-    seed_run("run-hist-1", "2026-01-01T00:00:00Z");
-    seed_run("run-hist-2", "2026-01-02T00:00:00Z");
-
-    let app = crate::store_app_default(settings.clone());
-
-    // Initial connect without cursor replays both runs and carries generation + watermark.
-    let initial_response = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
-            url_encode(&project_str)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(initial_response.status(), StatusCode::OK);
-    let mut initial_stream = initial_response.into_body().into_data_stream();
-    let first = next_envelope(&mut initial_stream).await;
-    let second = next_envelope(&mut initial_stream).await;
-    assert_eq!(first["type"], "run.upsert");
-    assert_eq!(second["type"], "run.upsert");
-    let generation = first["payload"]["generation"]
-        .as_str()
-        .expect("runs_overview generation")
-        .to_string();
-    let watermark = first["payload"]["watermark"]
-        .as_str()
-        .expect("runs_overview watermark")
-        .to_string();
-    assert_eq!(first["cursor"]["kind"], "runs_overview_revision");
-    assert_eq!(second["payload"]["generation"], generation);
-    assert_eq!(second["payload"]["watermark"], watermark);
-
-    // Reconnecting with the current cursor when nothing changed replays zero runs.
-    let quiet_response = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}&runs_overview_generation={}&runs_overview_revision={}",
-            url_encode(&project_str),
-            url_encode(&generation),
-            url_encode(&watermark),
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(quiet_response.status(), StatusCode::OK);
-    let mut quiet_stream = quiet_response.into_body().into_data_stream();
-    let first_chunk = tokio::time::timeout(Duration::from_secs(5), quiet_stream.next())
-        .await
-        .expect("keepalive chunk")
-        .expect("stream item")
-        .expect("bytes");
-    assert_eq!(
-        String::from_utf8(first_chunk.to_vec()).unwrap(),
-        ": keepalive\n\n",
-        "no runs should be replayed when cursor is already at watermark"
-    );
-
-    // Updating only run-hist-2 and reconnecting with the saved cursor returns ONLY run-hist-2.
-    run_store
-        .update_run_record("run-hist-2", |record| {
-            record.title = Some("Updated title".to_string());
-        })
-        .expect("update run-hist-2");
-    let incremental_response = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}&runs_overview_generation={}&runs_overview_revision={}",
-            url_encode(&project_str),
-            url_encode(&generation),
-            url_encode(&watermark),
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(incremental_response.status(), StatusCode::OK);
-    let mut incremental_stream = incremental_response.into_body().into_data_stream();
-    let changed = next_envelope(&mut incremental_stream).await;
-    assert_eq!(changed["type"], "run.upsert");
-    assert_eq!(changed["payload"]["run"]["run_id"], "run-hist-2");
-    assert_eq!(changed["payload"]["run"]["title"], "Updated title");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), incremental_stream.next())
-            .await
-            .is_err(),
-        "unchanged run-hist-1 must not be replayed"
-    );
-
-    // Reconnecting with a mismatched generation falls back to a full snapshot of both runs.
-    let mismatch_response = request(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}&runs_overview_generation=stale-generation&runs_overview_revision={}",
-            url_encode(&project_str),
-            url_encode(&watermark),
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(mismatch_response.status(), StatusCode::OK);
-    let mut mismatch_stream = mismatch_response.into_body().into_data_stream();
-    let snap_a = next_envelope(&mut mismatch_stream).await;
-    let snap_b = next_envelope(&mut mismatch_stream).await;
-    let mut ids = vec![
-        snap_a["payload"]["run"]["run_id"]
-            .as_str()
-            .unwrap()
-            .to_string(),
-        snap_b["payload"]["run"]["run_id"]
-            .as_str()
-            .unwrap()
-            .to_string(),
-    ];
-    ids.sort();
-    assert_eq!(ids, ["run-hist-1", "run-hist-2"]);
-    assert_eq!(snap_a["payload"]["generation"], generation);
 }

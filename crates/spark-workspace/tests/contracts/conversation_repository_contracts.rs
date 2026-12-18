@@ -144,7 +144,6 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
     );
     assert_eq!(summaries[0].last_message_preview.as_deref(), Some("Done"));
     assert_eq!(summaries[0].last_message_role.as_deref(), Some("assistant"));
-    assert_eq!(summaries[0].launched_run_ids, vec!["run-a".to_string()]);
     assert!(!summaries[0].running);
     let running = summaries
         .iter()
@@ -388,8 +387,20 @@ fn decorate_conversation_row_skips_workspace_metadata_for_run_node_rows() {
         spark_storage::conversation::ConversationMetadataPatch::default(),
     )
     .expect("workspace conversation");
-    repo.start_execution_transcript("run-1:node-a", project_path, "Do work", json!({}))
-        .expect("run_node conversation");
+    // Seed a historical run_node conversation row directly (schema preserved).
+    crate::conversation_seed::write_rows(
+        &crate::shared_store(&settings.data_dir),
+        |tx, revision| {
+            tx.execute(
+                "INSERT INTO conversations \
+                 (id, project_path, scope, handle, created_at, updated_at, revision, deleted, \
+                  title, preview, running, needs_attention, launched_run_ids, metadata) \
+                 VALUES ('run-1:node-a', ?1, 'run_node', NULL, '2026-01-01T00:00:00Z', \
+                         '2026-01-01T00:00:00Z', ?2, 0, 'Do work', '', 0, 0, '[]', '{}')",
+                rusqlite::params![project_path, revision],
+            )
+        },
+    );
 
     let mut ws_row = crate::shared_store(&settings.data_dir)
         .database()
