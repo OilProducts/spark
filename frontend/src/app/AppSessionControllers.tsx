@@ -21,6 +21,7 @@ import { useRunDetailResources } from '@/features/runs/hooks/useRunDetailResourc
 import { useRunsList } from '@/features/runs/hooks/useRunsList'
 import { useTriggersList } from '@/features/triggers/hooks/useTriggersList'
 import { buildWorkspaceLiveEventsUrl, dispatchConversationLiveEnvelope } from '@/features/workspace/services/liveEvents'
+import { notifyPeerChanges, peerStreamClosed } from '@/features/workspace/services/peerChanges'
 import { compareRevisions, type ConversationBatch } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 import type { AppState } from '@/state/store-types'
@@ -325,6 +326,7 @@ export function WorkspaceLiveEventsController() {
         params.set('include_conversations', 'true')
         params.set('include_settings', 'true')
         params.set('include_projects', 'true')
+        params.set('include_peers', 'true')
         return buildWorkspaceLiveEventsUrl(params)
     }, [
         activeConversationId,
@@ -467,6 +469,13 @@ export function WorkspaceLiveEventsController() {
                     window.dispatchEvent(new CustomEvent('spark:projects-live-event', { detail: envelope }))
                     return
                 }
+                if (
+                    envelope.resource?.kind === 'peers'
+                    && (envelope.type === 'peers.changed' || envelope.type === 'resync_required')
+                ) {
+                    notifyPeerChanges(envelope.type === 'resync_required' || payload.attention_changed === true)
+                    return
+                }
                 if (envelope.type === 'resync_required') {
                     if (envelope.resource?.kind === 'run' && envelope.resource.id) {
                         window.dispatchEvent(new CustomEvent('spark:run-resync-required', {
@@ -557,11 +566,15 @@ export function WorkspaceLiveEventsController() {
         // often it is tried, even when its handshake never opens. One down meanwhile, or whose gateway answers for
         // none, is tried again until a check passes.
         const final = () => isFinalCheck(getActiveEnvironmentState().activeCheck)
+        const closeStream = () => {
+            eventSource?.close()
+            eventSource = null
+            peerStreamClosed()
+        }
         // The connection stays closed, its workspace behind the gate, until a check passes, such as Retry's.
         const waitForCheck = () => {
             if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
-            eventSource?.close()
-            eventSource = null
+            closeStream()
             stopWaiting()
             stopWaiting = subscribeActiveEnvironment(() => {
                 const { activeEnvironmentId, selectedEnvironmentId, status } = getActiveEnvironmentState()
@@ -577,7 +590,7 @@ export function WorkspaceLiveEventsController() {
             }
             // So does a connection this effect opens anew, as when a Run's journal loads and moves it.
             if (final()) return waitForCheck()
-            eventSource?.close()
+            closeStream()
             held = null
             const source = new EventSource(buildUrlWithCursors())
             eventSource = source
@@ -631,8 +644,7 @@ export function WorkspaceLiveEventsController() {
                         frames.forEach((frame) => handleMessage(frame, source))
                         return
                     }
-                    source.close()
-                    eventSource = null
+                    closeStream()
                     failed()
                     if (final()) waitForCheck()
                     else reconnect()
@@ -643,8 +655,7 @@ export function WorkspaceLiveEventsController() {
                 if (!isCurrent(source)) {
                     return
                 }
-                source.close()
-                eventSource = null
+                closeStream()
                 failed()
                 unverified.current = true
                 // ponytail: a check per failed attempt while a peer is down; back off if that load matters.
@@ -668,7 +679,7 @@ export function WorkspaceLiveEventsController() {
             if (reconnectTimer !== null) {
                 window.clearTimeout(reconnectTimer)
             }
-            eventSource?.close()
+            closeStream()
         }
     }, [activeConversationId, liveEventsUrl, reconnectSignal, selectedRunId, selectedRunLifetime])
 

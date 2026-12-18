@@ -47,6 +47,9 @@ pub struct CommitNotice {
     pub settled_executions: Vec<(String, String)>,
     /// Whether this commit changed the project registry.
     pub projects_changed: bool,
+    /// Inbox changes can precede any transcript revision.
+    pub peer_messages_changed: bool,
+    pub user_requests_changed: bool,
     /// Touched runs (including bumped ancestors): (run_id, project_path, working_directory).
     pub runs: Vec<(String, String, String)>,
     /// True when any `runs` row updated or bumped revision for overview catch-up.
@@ -68,6 +71,8 @@ impl CommitNotice {
             || !self.closed_segments.is_empty()
             || !self.settled_executions.is_empty()
             || self.projects_changed
+            || self.peer_messages_changed
+            || self.user_requests_changed
             || !self.runs.is_empty()
             || self.runs_overview_changed
             || self.workflow_log_changed
@@ -271,6 +276,8 @@ impl ConversationStore {
                         closed_segments: Vec::new(),
                         settled_executions: open.clone(),
                         projects_changed: *project_deleted,
+                        peer_messages_changed: !tombstoned.is_empty(),
+                        user_requests_changed: !tombstoned.is_empty(),
                         ..CommitNotice::default()
                     })
                 },

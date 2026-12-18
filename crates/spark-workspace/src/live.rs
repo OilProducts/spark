@@ -35,6 +35,7 @@ pub struct RawLiveQuery {
     pub include_workflow_log: Option<String>,
     pub include_settings: Option<String>,
     pub include_projects: Option<String>,
+    pub include_peers: Option<String>,
     pub include_missions: Option<String>,
     pub missions_project_path: Option<String>,
     pub include_conversations: Option<String>,
@@ -61,6 +62,7 @@ pub struct LiveQuery {
     pub include_workflow_log: bool,
     pub include_settings: bool,
     pub include_projects: bool,
+    pub include_peers: bool,
     pub include_missions: bool,
     pub missions_project_path: Option<String>,
     /// Thread-list summaries, of one project or of every project.
@@ -171,6 +173,7 @@ pub fn validate_live_query(raw: RawLiveQuery) -> WorkspaceResult<LiveQuery> {
         include_workflow_log,
         include_settings: parse_bool(raw.include_settings.as_deref()),
         include_projects: parse_bool(raw.include_projects.as_deref()),
+        include_peers: parse_bool(raw.include_peers.as_deref()),
         include_missions: parse_bool(raw.include_missions.as_deref()),
         missions_project_path: normalize_project_path_opt(raw.missions_project_path.as_deref())?,
         include_conversations: parse_bool(raw.include_conversations.as_deref()),
@@ -206,6 +209,10 @@ pub fn initial_live_envelopes(
     // workflow_log) initialize atomically with their cursors in the stream
     // after subscribing; only non-SQLite snapshots live here.
     let mut envelopes = Vec::new();
+    // Peer changes have no cursor. Invalidate after subscribing on every connection.
+    if query.include_peers {
+        envelopes.push(peers_changed_envelope(true));
+    }
     if query.include_triggers {
         envelopes.push(trigger_snapshot_envelope(
             settings,
@@ -214,6 +221,20 @@ pub fn initial_live_envelopes(
         )?);
     }
     Ok(envelopes)
+}
+
+pub fn peers_changed_envelope(attention_changed: bool) -> LiveEnvelope {
+    LiveEnvelope {
+        event_type: "peers.changed".into(),
+        project_path: None,
+        resource: LiveResource {
+            kind: "peers".into(),
+            id: None,
+        },
+        cursor: None,
+        payload: json!({"attention_changed": attention_changed}),
+        reason: None,
+    }
 }
 
 pub fn trigger_upsert_envelope(trigger: &Value) -> LiveEnvelope {
@@ -265,6 +286,7 @@ pub fn envelope_matches_query(envelope: &LiveEnvelope, query: &LiveQuery) -> boo
     match envelope.resource.kind.as_str() {
         "settings" => query.include_settings,
         "projects" => query.include_projects,
+        "peers" => query.include_peers,
         "conversation" => {
             let Some(expected_id) = query.conversation_id.as_deref() else {
                 return false;
@@ -603,6 +625,9 @@ pub fn lagged_resync_envelopes(query: &LiveQuery) -> Vec<LiveEnvelope> {
     }
     if query.include_projects {
         envelopes.push(resync_required("projects", None, None, REASON));
+    }
+    if query.include_peers {
+        envelopes.push(resync_required("peers", None, None, REASON));
     }
     if query.include_triggers {
         envelopes.push(resync_required(

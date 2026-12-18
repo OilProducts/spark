@@ -1569,8 +1569,10 @@ export function fetchPeerRequests(signal: AbortSignal): Promise<PeerRequest[]> {
     return fetchWorkspaceJsonValidated('/conversation-requests', { signal }, '/workspace/api/conversation-requests', (value, endpoint) => {
         const { requests } = expectObjectRecord(value, endpoint)
         if (!Array.isArray(requests)) throw new ApiSchemaError(endpoint, 'Expected peer requests.')
-        return requests.map((entry): PeerRequest => {
+        return requests.flatMap((entry): PeerRequest[] => {
             const request = expectObjectRecord(entry, endpoint)
+            // Requests to the owner appear in attention, never as fake graph nodes.
+            if (request.assignee === null && request.assignee_handle === 'user') return []
             const { status, version } = request
             if (!isOpenRequestStatus(status)) {
                 throw new ApiSchemaError(endpoint, 'Invalid open request status.')
@@ -1578,14 +1580,14 @@ export function fetchPeerRequests(signal: AbortSignal): Promise<PeerRequest[]> {
             if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) throw new ApiSchemaError(endpoint, 'Invalid request version.')
             const updated_at = expectString(request.updated_at, endpoint, 'updated_at')
             if (!Number.isFinite(Date.parse(updated_at))) throw new ApiSchemaError(endpoint, 'Invalid request timestamp.')
-            return {
+            return [{
                 id: expectString(request.id, endpoint, 'id'),
                 requester: expectString(request.requester, endpoint, 'requester'),
                 assignee: expectString(request.assignee, endpoint, 'assignee'),
                 message: expectString(request.message, endpoint, 'message'),
                 update: request.update === null ? null : expectString(request.update, endpoint, 'update'),
                 status: 'open', updated_at, version,
-            }
+            }]
         })
     })
 }

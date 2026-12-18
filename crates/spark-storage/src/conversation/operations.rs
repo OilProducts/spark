@@ -2612,12 +2612,34 @@ impl ConversationRepository {
         event: NewInboxEvent,
         with: impl FnOnce(&Connection) -> Result<bool>,
     ) -> Result<Option<i64>> {
-        self.write_inbox(conversation_id, |connection| {
+        self.write_inbox_event(conversation_id, &event, |connection| {
             if !with(connection)? {
                 return Ok(None);
             }
             insert_inbox_event(connection, conversation_id, &event, &iso_now())
         })
+    }
+
+    /// Pending events already affect peer lists. Publish only after a successful insert.
+    pub(super) fn write_inbox_event<T>(
+        &self,
+        conversation_id: &str,
+        event: &NewInboxEvent,
+        apply: impl FnOnce(&Connection) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let saved = self.write_inbox(conversation_id, apply)?;
+        let peer_messages_changed = event.kind == "thread.message"
+            && event.source != conversation_id
+            && event.payload["sender"]["environment_id"].is_null();
+        let user_requests_changed = matches!(event.kind.as_str(), "user.request" | "user.response");
+        if saved.is_some() && (peer_messages_changed || user_requests_changed) {
+            self.store().notify_commit(super::CommitNotice {
+                peer_messages_changed,
+                user_requests_changed,
+                ..Default::default()
+            });
+        }
+        Ok(saved)
     }
 
     /// Local creators, including tombstones so deleting a chat cannot
@@ -2815,7 +2837,7 @@ impl ConversationRepository {
             Ok(read.connection().query_row(
                 "SELECT coalesce(max(seq), 0), \
                  coalesce(max(CASE WHEN delivered_at IS NOT NULL THEN seq END), 0) \
-                 FROM inbox_events WHERE conversation_id = ?1",
+                 FROM inbox_events WHERE conversation_id = ?1 AND kind <> 'user.request'",
                 [conversation_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?)
@@ -3194,6 +3216,14 @@ fn render_inbox_event(event: &InboxEvent, runs: &[InboxRun]) -> String {
                 },
                 excerpt
             );
+        }
+        "user.response" => {
+            return format!(
+                "User reply to {} (original request: {}):\n{}",
+                text(&payload["request"]["id"]),
+                payload["question"],
+                text(&payload["message"])
+            )
         }
         "human.message" => return format!("User: {}", text(&payload["message"])),
         "thread.message" => {

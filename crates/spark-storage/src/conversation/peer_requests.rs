@@ -12,9 +12,10 @@ pub struct PeerRequest {
     pub requester: String,
     pub requester_handle: Option<String>,
     pub requester_project_path: String,
-    pub assignee: String,
+    /// No conversation ID for the human owner. Even "user" can be a real conversation ID.
+    pub assignee: Option<String>,
     pub assignee_handle: Option<String>,
-    pub assignee_project_path: String,
+    pub assignee_project_path: Option<String>,
     pub message: String,
     pub status: String,
     pub update: Option<String>,
@@ -28,15 +29,27 @@ impl ConversationRepository {
         conversation_id: Option<&str>,
         include_closed: bool,
     ) -> Result<Vec<PeerRequest>> {
+        self.store().database().read(|read| {
+            requests(
+                read.connection(),
+                conversation_id,
+                None,
+                include_closed,
+                false,
+            )
+        })
+    }
+
+    pub fn pending_user_requests(&self) -> Result<Vec<PeerRequest>> {
         self.store()
             .database()
-            .read(|read| requests(read.connection(), conversation_id, None, include_closed))
+            .read(|read| requests(read.connection(), None, None, false, true))
     }
 
     pub fn peer_request(&self, id: &str) -> Result<Option<PeerRequest>> {
         self.store()
             .database()
-            .read(|read| Ok(requests(read.connection(), None, Some(id), true)?.pop()))
+            .read(|read| Ok(requests(read.connection(), None, Some(id), true, false)?.pop()))
     }
 
     /// Compare and append under the inbox writer lock. Return exactly the version
@@ -58,9 +71,16 @@ impl ConversationRepository {
                 reason: "Missing peer request fields.".into(),
             });
         };
-        if event.kind != "thread.message"
-            || !event.payload["sender"]["environment_id"].is_null()
-            || event.source == recipient
+        let human = event.kind != "thread.message";
+        let valid_route = match event.kind.as_str() {
+            "thread.message" => {
+                event.source != recipient && event.payload["sender"]["environment_id"].is_null()
+            }
+            "user.request" => event.source == recipient && matches!(status, "open" | "withdrawn"),
+            "user.response" => event.source == "user" && status == "resolved",
+            _ => false,
+        };
+        if !valid_route
             || id.is_empty()
             || version < 1
             || version - 1 != expected_version
@@ -68,10 +88,10 @@ impl ConversationRepository {
         {
             return Ok(None);
         }
-        let result = self.write_inbox(recipient, |connection| {
+        let result = self.write_inbox_event(recipient, &event, |connection| {
             // Creation must also reject a reused closed ID. Updates require an open request.
             let participant = (expected_version > 0).then_some(recipient);
-            let current = requests(connection, participant, Some(id), expected_version == 0)?.pop();
+            let current = requests(connection, participant, Some(id), expected_version == 0, false)?.pop();
             let request = match current {
                 None if expected_version == 0 => {
                     let peers = connection
@@ -91,9 +111,9 @@ impl ConversationRepository {
                         requester: event.source.clone(),
                         requester_handle,
                         requester_project_path,
-                        assignee: recipient.into(),
-                        assignee_handle,
-                        assignee_project_path,
+                        assignee: (!human).then(|| recipient.into()),
+                        assignee_handle: if human { Some("user".into()) } else { assignee_handle },
+                        assignee_project_path: (!human).then_some(assignee_project_path),
                         message: message.into(),
                         status: status.into(),
                         update: None,
@@ -102,12 +122,13 @@ impl ConversationRepository {
                     }
                 }
                 Some(mut current) if current.version == expected_version => {
-                    let (from, to) = match status {
-                        "resolved" => (&current.assignee, &current.requester),
-                        "withdrawn" => (&current.requester, &current.assignee),
-                        _ => return Ok(None),
+                    let valid = match (current.assignee.as_deref(), status) {
+                        (None, "resolved" | "withdrawn") => human && current.requester == recipient,
+                        (Some(peer), "resolved") => !human && event.source == peer && current.requester == recipient,
+                        (Some(peer), "withdrawn") => !human && event.source == current.requester && peer == recipient,
+                        _ => false,
                     };
-                    if from != &event.source || to != recipient {
+                    if !valid {
                         return Ok(None);
                     }
                     current.status = status.into();
@@ -119,6 +140,14 @@ impl ConversationRepository {
                 _ => return Ok(None),
             };
             let seq = insert_inbox_event(connection, recipient, &event, &request.updated_at)?;
+            // The owner reads these directly through attention. Only a reply
+            // belongs in a future agent turn. Never acknowledge earlier messages.
+            if event.kind == "user.request" {
+                connection.execute(
+                    "UPDATE inbox_events SET delivered_at = at WHERE conversation_id = ?1 AND seq = ?2",
+                    params![recipient, seq],
+                )?;
+            }
             Ok(seq.map(|_| request))
         });
         match result {
@@ -136,21 +165,26 @@ fn requests(
     conversation_id: Option<&str>,
     id: Option<&str>,
     include_closed: bool,
+    user_only: bool,
 ) -> Result<Vec<PeerRequest>> {
     let mut statement = connection.prepare_cached(
         r#"WITH events AS MATERIALIZED (
                SELECT e.conversation_id, e.seq, json_extract(e.payload, '$.request.id') AS id,
                       json_extract(e.payload, '$.request.version') AS version
                FROM inbox_events e
-               WHERE e.kind = 'thread.message' AND e.source <> e.conversation_id
-                 AND (?1 IS NULL OR e.source = ?1 OR e.conversation_id = ?1)
+               WHERE ((NOT ?4 AND e.kind = 'thread.message' AND e.source <> e.conversation_id)
+                      OR e.kind IN ('user.request','user.response'))
+                 AND (?1 IS NULL OR (e.kind = 'thread.message' AND e.source = ?1) OR e.conversation_id = ?1)
                  AND instr(e.payload, '"request"') > 0
                  AND (?2 IS NULL OR json_extract(e.payload, '$.request.id') = ?2)
                  AND json_extract(e.payload, '$.sender.environment_id') IS NULL
            ), latest AS (
                SELECT id, max(version) AS version FROM events GROUP BY id
            )
-           SELECT l.id, s.id, s.handle, r.id, r.handle, json_extract(o.payload, '$.message'),
+           SELECT l.id, s.id, s.handle,
+                  CASE WHEN o.kind = 'thread.message' THEN r.id END,
+                  CASE WHEN o.kind = 'thread.message' THEN r.handle ELSE 'user' END,
+                  json_extract(o.payload, '$.message'),
                   CASE json_extract(u.payload, '$.request.status')
                       WHEN 'requested' THEN 'open'
                       WHEN 'accepted' THEN 'open'
@@ -163,7 +197,8 @@ fn requests(
                       ELSE json_extract(u.payload, '$.request.status')
                   END AS request_status,
                   CASE WHEN l.version > 1 THEN json_extract(u.payload, '$.message') END,
-                  u.at, l.version, s.project_path, r.project_path
+                  u.at, l.version, s.project_path,
+                  CASE WHEN o.kind = 'thread.message' THEN r.project_path END
            FROM latest l
            JOIN events first ON first.id = l.id AND first.version = 1
            JOIN events last ON last.id = l.id AND last.version = l.version
@@ -174,21 +209,24 @@ fn requests(
            WHERE ?3 OR request_status = 'open'
            ORDER BY u.at DESC, l.id"#,
     )?;
-    let rows = statement.query_map(params![conversation_id, id, include_closed], |row| {
-        Ok(PeerRequest {
-            id: row.get(0)?,
-            requester: row.get(1)?,
-            requester_handle: row.get(2)?,
-            assignee: row.get(3)?,
-            assignee_handle: row.get(4)?,
-            message: row.get(5)?,
-            status: row.get(6)?,
-            update: row.get(7)?,
-            updated_at: row.get(8)?,
-            version: row.get(9)?,
-            requester_project_path: row.get(10)?,
-            assignee_project_path: row.get(11)?,
-        })
-    })?;
+    let rows = statement.query_map(
+        params![conversation_id, id, include_closed, user_only],
+        |row| {
+            Ok(PeerRequest {
+                id: row.get(0)?,
+                requester: row.get(1)?,
+                requester_handle: row.get(2)?,
+                assignee: row.get(3)?,
+                assignee_handle: row.get(4)?,
+                message: row.get(5)?,
+                status: row.get(6)?,
+                update: row.get(7)?,
+                updated_at: row.get(8)?,
+                version: row.get(9)?,
+                requester_project_path: row.get(10)?,
+                assignee_project_path: row.get(11)?,
+            })
+        },
+    )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

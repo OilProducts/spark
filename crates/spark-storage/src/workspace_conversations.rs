@@ -554,7 +554,8 @@ impl ConversationRepository {
                     )],
                     closed_segments: Vec::new(),
                     settled_executions: open.clone(),
-                    projects_changed: false,
+                    peer_messages_changed: true,
+                    user_requests_changed: true,
                     ..crate::conversation::CommitNotice::default()
                 })
             },

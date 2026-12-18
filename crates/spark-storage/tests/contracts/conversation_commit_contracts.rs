@@ -2170,7 +2170,7 @@ fn peer_request_reads_the_opening_and_latest_version_across_inboxes_after_reopen
         .unwrap();
     assert_eq!(first.update, None);
     assert_eq!(first.requester_project_path, project);
-    assert_eq!(first.assignee_project_path, other_project);
+    assert_eq!(first.assignee_project_path.as_deref(), Some(other_project));
     assert_eq!(
         first.requester_handle,
         repo.find_conversation_handle("a").unwrap()
@@ -2213,7 +2213,7 @@ fn peer_request_reads_the_opening_and_latest_version_across_inboxes_after_reopen
         assert_eq!(requests.len(), 1);
         let request = &requests[0];
         assert_eq!(request.requester, "a");
-        assert_eq!(request.assignee, "b");
+        assert_eq!(request.assignee.as_deref(), Some("b"));
         assert_eq!(request.message, "Book a table");
         assert_eq!(request.version, 2);
         assert_eq!(request.status, "resolved");
@@ -2265,7 +2265,7 @@ fn peer_request_normalizes_legacy_history_without_rewriting_it() {
         }
         let request = repo.peer_request(status).unwrap().unwrap();
         assert_eq!(request.requester, "a");
-        assert_eq!(request.assignee, "b");
+        assert_eq!(request.assignee.as_deref(), Some("b"));
         assert_eq!(request.message, "Book a table");
         assert_eq!(request.status, expected);
         if status != "requested" {

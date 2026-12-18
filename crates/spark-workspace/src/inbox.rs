@@ -401,9 +401,9 @@ pub fn send_message_from(
             .peer_request(id)?
             .ok_or_else(|| WorkspaceError::NotFound("Unknown request.".into()))?;
         let pair = (&sender.conversation_id, &recipient.conversation_id);
-        if pair != (&request.requester, &request.assignee)
-            && pair != (&request.assignee, &request.requester)
-        {
+        if !request.assignee.as_ref().is_some_and(|peer| {
+            pair == (&request.requester, peer) || pair == (peer, &request.requester)
+        }) {
             return Err(WorkspaceError::Forbidden(
                 "Only the two participants can reference this request.".into(),
             ));

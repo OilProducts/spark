@@ -2,6 +2,7 @@ import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useStore } from '@/store'
 import { applyConversationPageToCache } from '@/features/projects/model/projectsHomeState'
+import { subscribePeerChanges } from '@/features/workspace/services/peerChanges'
 import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
 import {
     TEST_GENERATION,
@@ -71,6 +72,52 @@ beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock)
 })
 afterEach(() => { vi.unstubAllGlobals() })
+
+it('shares a fallback until peer events arrive and refreshes again on lag and reconnect', () => {
+    vi.useFakeTimers()
+    const { unmount } = render(<WorkspaceLiveEventsController />)
+    const first = latest()
+    const links = vi.fn(), requests = vi.fn(), attention = vi.fn()
+    const timers = vi.getTimerCount()
+    const stopLinks = subscribePeerChanges(links)
+    const stopRequests = subscribePeerChanges(requests)
+    window.addEventListener('spark:attention-changed', attention)
+    const changed = { type: 'peers.changed', resource: { kind: 'peers' } }
+    try {
+        expect(params(first).get('include_peers')).toBe('true')
+        expect(vi.getTimerCount()).toBe(timers + 1)
+        vi.advanceTimersByTime(15_000)
+        expect(links).toHaveBeenCalledTimes(1)
+        expect(requests).toHaveBeenCalledTimes(1)
+
+        emit({ ...changed, payload: { attention_changed: false } })
+        vi.advanceTimersByTime(30_000)
+        expect(links).toHaveBeenCalledTimes(2)
+        expect(attention).not.toHaveBeenCalled()
+        emit({ ...changed, type: 'resync_required' })
+        expect(requests).toHaveBeenCalledTimes(3)
+        expect(attention).toHaveBeenCalledTimes(1)
+
+        act(() => first.onerror!())
+        act(() => vi.advanceTimersByTime(500))
+        expect(latest()).not.toBe(first)
+        emit(changed, first)
+        expect(links).toHaveBeenCalledTimes(3)
+        // A replacement server may be older. The stale connection cannot disable its fallback.
+        vi.advanceTimersByTime(15_000)
+        expect(links).toHaveBeenCalledTimes(4)
+        emit({ ...changed, payload: { attention_changed: true } })
+        expect(links).toHaveBeenCalledTimes(5)
+        expect(requests).toHaveBeenCalledTimes(5)
+        expect(attention).toHaveBeenCalledTimes(2)
+    } finally {
+        window.removeEventListener('spark:attention-changed', attention)
+        stopLinks()
+        stopRequests()
+        unmount()
+        vi.useRealTimers()
+    }
+})
 
 it('opens the summary feed without a cursor and initializes every project\'s list from its snapshot', () => {
     useStore.setState({

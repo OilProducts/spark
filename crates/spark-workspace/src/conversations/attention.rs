@@ -107,6 +107,15 @@ impl WorkspaceConversationService {
         }
         // Only conversations whose summary row says they need attention are opened.
         let repository = self.repository();
+        for request in repository.pending_user_requests()? {
+            let mission_id = mission_ids.get(&request.requester);
+            items.push(json!({
+                "kind": "user_request", "id": request.id, "title": request.requester_handle,
+                "conversation_id": request.requester, "conversation_handle": request.requester_handle,
+                "mission_id": mission_id, "question": request.message,
+                "project_path": request.requester_project_path, "updated_at": request.updated_at,
+            }));
+        }
         for row in repository.attention_summaries()? {
             let conversation_id = row.id.clone();
             let Some(project_path) = row

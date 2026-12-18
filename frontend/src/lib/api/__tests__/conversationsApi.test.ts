@@ -818,7 +818,7 @@ describe('conversation reads', () => {
             id: 'frame', requester: 'curator', assignee: 'artist', message: 'Frame the print.',
             status: 'open', update: null, version: 1, updated_at: '2026-12-17T13:00:00Z',
         }
-        const mock = respond(200, { requests: [request] })
+        const mock = respond(200, { requests: [request, { ...request, assignee: null, assignee_handle: 'user' }] })
         await expect(fetchPeerRequests(signal)).resolves.toEqual([request])
         expect(mock).toHaveBeenCalledWith('/workspace/api/conversation-requests', expect.objectContaining({ signal }))
         for (const status of ['requested', 'accepted', 'progress', 'question', 'answer']) {

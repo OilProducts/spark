@@ -339,6 +339,11 @@ impl WorkspaceLiveHub {
         if notice.projects_changed {
             self.publish_projects_change();
         }
+        if notice.peer_messages_changed || notice.user_requests_changed {
+            self.publish(spark_workspace::live::peers_changed_envelope(
+                notice.user_requests_changed,
+            ));
+        }
         if notice.conversations.is_empty()
             && notice.runs.is_empty()
             && !notice.runs_overview_changed

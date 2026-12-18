@@ -1646,3 +1646,106 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
     assert_eq!(repo.inbox_events("archivist").unwrap().len(), 2);
     assert!(repo.inbox_events("other").unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn user_requests_only_the_owner_can_answer_and_only_an_answer_wakes_the_requester() {
+    use super::environment_auth_route_contracts::agent_request;
+    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
+    use spark_agent_adapter::{AgentSession, AgentTurnOutput};
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    std::fs::create_dir_all(&settings.project_root).unwrap();
+    let app = crate::store_app(
+        settings.clone(),
+        std::sync::Arc::new(ScriptedAgentTurnBackend::new(vec![
+            AgentTurnOutput::default(),
+        ])),
+    );
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    let [(editor, token), (_, impostor)] = ["editor", "user"].map(|id| {
+        repo.touch_conversation(id, settings.project_root.to_str().unwrap())
+            .unwrap();
+        (
+            repo.find_conversation_handle(id).unwrap().unwrap(),
+            store
+                .agent_tokens
+                .token(AgentSession::Conversation(id.into()))
+                .unwrap(),
+        )
+    });
+    let path = "/workspace/api/conversation-requests";
+    let ask = json!({"conversation_handle":editor,"to":"user","message":"Include the preview?"});
+    let first = agent_request(&app, &token, "POST", path, ask.clone(), StatusCode::OK).await;
+    let id = first["id"].as_str().unwrap();
+    let url = format!("{path}/{id}");
+    assert!(first["assignee"].is_null());
+    assert_eq!(first["assignee_handle"], "user");
+    assert_eq!(repo.inbox_sequence("editor").unwrap(), (0, 0));
+    assert!(repo.pending_inbox_events("editor").unwrap().is_empty());
+    assert!(repo.peer_requests(Some("user"), false).unwrap().is_empty());
+    let answer =
+        json!({"conversation_handle":"user","status":"resolved","message":"Just public dates."});
+    for actor in [&token, &impostor] {
+        agent_request(
+            &app,
+            actor,
+            "POST",
+            &url,
+            answer.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let item = &request_json(app.clone(), "GET", "/workspace/api/attention", None)
+        .await
+        .1["items"][0];
+    assert_eq!(item["kind"], "user_request");
+    assert_eq!(item["question"], ask["message"]);
+    assert_eq!(item["conversation_id"], "editor");
+    assert_eq!(item["id"], id);
+    let filtered = agent_request(
+        &app,
+        &token,
+        "GET",
+        &format!("{path}?from={editor}&to=user"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(filtered["requests"], json!([first]));
+    let (status, result, _) = request_json(app.clone(), "POST", &url, Some(answer.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], "resolved");
+    assert_eq!(result["update"], answer["message"]);
+    assert_eq!(
+        request_json(app.clone(), "POST", &url, Some(answer))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let second = agent_request(&app, &token, "POST", path, ask, StatusCode::OK).await;
+    agent_request(
+        &app,
+        &token,
+        "POST",
+        &format!("{path}/{}", second["id"].as_str().unwrap()),
+        json!({"conversation_handle":editor,"status":"withdrawn","message":"I found the answer."}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        request_json(app, "GET", "/workspace/api/attention", None)
+            .await
+            .1["items"],
+        json!([])
+    );
+    let events = repo.inbox_events("editor").unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[1].kind, "user.response");
+    assert_eq!(events[1].payload["message"], "Just public dates.");
+    assert!(events[1].delivered_at.is_some());
+    assert_eq!(repo.inbox_sequence("editor").unwrap(), (2, 2));
+    assert!(repo.peer_links().unwrap().is_empty());
+}

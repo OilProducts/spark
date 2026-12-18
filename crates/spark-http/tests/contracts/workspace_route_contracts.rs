@@ -2363,6 +2363,85 @@ where
     }
 }
 
+#[tokio::test]
+async fn peer_changes_cover_pending_messages_requests_and_deleted_participants() {
+    use spark_storage::conversation::NewInboxEvent;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    for id in ["a", "b"] {
+        repo.touch_conversation(id, "/project").unwrap();
+    }
+    let live = crate::store_app_default(settings)
+        .oneshot(crate::local(
+            Request::builder()
+                .uri("/workspace/api/live/events?include_peers=true")
+                .body(Body::empty())
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(live.status(), StatusCode::OK);
+    let mut events = live.into_body().into_data_stream();
+    let check = |frame: String, attention: bool| {
+        let event: Value = serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap();
+        assert_eq!(event["type"], "peers.changed");
+        assert_eq!(event["resource"]["kind"], "peers");
+        assert_eq!(event["payload"]["attention_changed"], attention);
+    };
+    check(next_live_event(&mut events).await, true);
+
+    let mut event = NewInboxEvent {
+        id: "message".into(),
+        kind: "thread.message".into(),
+        source: "a".into(),
+        payload: json!({"message": "Hello"}),
+    };
+    repo.append_inbox_event("b", event.clone())
+        .unwrap()
+        .unwrap();
+    check(next_live_event(&mut events).await, false);
+    assert!(repo.inbox_events("b").unwrap()[0].delivered_at.is_none());
+    assert_eq!(repo.peer_links().unwrap().len(), 1);
+    assert!(repo
+        .append_inbox_event("b", event.clone())
+        .unwrap()
+        .is_none());
+
+    event.id = "request".into();
+    event.payload["request"] = json!({"id": "r", "status": "open", "version": 1});
+    repo.append_peer_request("b", event.clone(), 0)
+        .unwrap()
+        .unwrap();
+    check(next_live_event(&mut events).await, false);
+    repo.delete_conversation("a", "/project").unwrap();
+    check(next_live_event(&mut events).await, true);
+    assert!(repo.peer_links().unwrap().is_empty());
+    assert!(repo.peer_requests(None, false).unwrap().is_empty());
+
+    for (kind, source, status, version) in [
+        ("user.request", "b", "open", 1),
+        ("user.response", "user", "resolved", 2),
+    ] {
+        event.id = kind.into();
+        event.kind = kind.into();
+        event.source = source.into();
+        event.payload["request"] = json!({"id": "human", "status": status, "version": version});
+        repo.append_inbox_event("b", event.clone())
+            .unwrap()
+            .unwrap();
+        check(next_live_event(&mut events).await, true);
+    }
+
+    event.id = "remote".into();
+    event.kind = "thread.message".into();
+    event.source = "peer@other".into();
+    event.payload = json!({"sender": {"environment_id": "other"}});
+    repo.append_inbox_event("b", event).unwrap().unwrap();
+    assert_no_live_event(&mut events).await;
+}
+
 /// Lists models at `uri`, then, for each harness still being checked, waits
 /// for the live event announcing its check ended, and lists again.
 async fn settled_models<B, E>(app: &axum::Router, uri: &str, events: &mut B) -> Value
