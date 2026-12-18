@@ -12,8 +12,6 @@ reasoning_effort = "high"
 
 A model group selects a `provider`. Omitted model and reasoning fields mean provider defaults. A conversation group, kept in Spark's private state database (`$SPARK_HOME/state.sqlite3`), replaces the entire inherited group. Clearing an override restores inheritance. Conversation messages resolve workspace → conversation immediately before starting.
 
-Workflow launches read workspace model defaults at start, below existing explicit launch, launch-context, flow and node values. The highest layer that selects a provider owns the selection whole and borrows nothing from the layers below it, even ones naming the same harness; layers above it that select none adjust its model and controls.
-
 ## API and CLI
 
 Read the document before writing and send its opaque `revision` as `expected_revision`. A stale update returns HTTP 409. Reload with Discard to abandon a draft; failed saves preserve it.
@@ -52,7 +50,15 @@ Native Desktop saves publish through the same settings live stream as HTTP saves
 
 The existing `PUT /workspace/api/conversations/<id>/settings` adapter also requires `expected_revision` for model and `chat_mode` changes, including the legacy `provider`, `model`, and `reasoning_effort` selectors. Missing revisions return HTTP 400; stale revisions return HTTP 409. Read the revision from the conversation response's `settings.models.revision`. Mode-only settings updates use the same revision checks; stale settings mutations are rejected under the conversation commit lock. Operational transcript/event mutations retain rebasing.
 
-Flows, model profiles, skills, and guides are not settings. Flows and model profiles resolve in three layers: the project's definitions (`<project>/.spark/definitions`), then user definitions (`$SPARK_HOME/definitions`, shared across all projects and never rewritten on start), and finally the bundled library in `$SPARK_HOME/bundled`, which every start rewrites; there is no flows directory setting. Registering a project writes no definitions, so a flow or model profile the project does not override resolves from user definitions and then bundled. Every flow can be launched, and a flow's execution lock is `execution_lock` in its own `flow.md`. Assistant default instructions come from `guides/assistant.md` (legacy project and user `roles/assistant.md` customizations are still read for compatibility), portable skills live in `$SPARK_HOME/bundled/skills/<name>/SKILL.md`, and per-conversation custom instructions (local owner only, up to 32 KiB) are set or cleared with `spark conversation instructions <handle> --message <text>` or `--clear`. Spark keeps no automatic per-chat memory; store durable notes in a dedicated subdirectory under `$SPARK_PROJECT_WORK_DIR` per purpose.
+Spark reads `guides/assistant.md` from the first matching location in this order.
+
+1. The project's `.spark/definitions` directory
+2. The user's `$SPARK_HOME/definitions` directory
+3. The packaged `$SPARK_HOME/bundled` directory
+
+In the first two locations Spark also accepts the older `roles/assistant.md` format if the guide is absent. Spark refreshes the packaged guides and skills at startup. Keep edits in project or user files.
+
+Local owners can pin up to 32 KiB of guidance with `spark conversation instructions <handle> --message <text>` or clear it with `--clear`. Agents can keep durable working notes under `$SPARK_PROJECT_WORK_DIR`.
 
 The settings sections provide explicit Save/Discard. Remote-access changes retain Desktop's native confirmation.
 
@@ -73,10 +79,8 @@ Trigger definitions remain in their existing TOML files. Trigger reads include `
 
 Client preference reads use `GET /workspace/api/settings?client_id=<id>` or
 `spark settings get --client <id>`. Save with the same settings endpoint/CLI and
-`{"section":"client_preferences","expected_revision":"<revision>","value":{"client_id":"<id>","preferences":{"editor_mode":"structured","editor_sidebar_width":288}}}`.
-The client document is `config/clients/<id>.toml`; editor mode and sidebar width
-are currently supported. Null uses the built-in default. Width must be an integer
-from 256 to 560 pixels. Reads return stored/effective values and revision. Updates
+`{"section":"client_preferences","expected_revision":"<revision>","value":{"client_id":"<id>","preferences":{"appearance":"dark","triggers_scope":"all"}}}`.
+The client document is `config/clients/<id>.toml`. Reads return stored/effective values and revision. Updates
 preserve other document sections, reject stale revisions, and notify settings
 subscribers. Client IDs name preference documents; they are not authentication
 credentials and do not change the server's existing access policy.
@@ -87,19 +91,7 @@ independent of the embedded HTTP port. Browsers persist a separate generated
 identity in `spark.client_id` in localStorage. Corrupt identities produce an error
 instead of silently switching preference ownership.
 
-The Preferences editor saves explicitly and retains drafts on conflicts. Editor
-mode changes and completed sidebar resize interactions persist without opening
-Settings; pointer movement and viewport-size adjustments do not write preferences.
-Selected records, unsaved file view edits and route restoration remain session state.
-Additional client fields are `show_advanced_controls`, `expand_child_flows`,
-`graph_settings_open`, `runs_scope`, and `triggers_scope`. The first three default
-to false and supply initial presentation for newly opened flows/nodes. Run scope
-defaults to `active`; trigger scope defaults to `all`. Scopes accept only `active`
-or `all`. `appearance` is `system` (default, follows the OS), `light` or `dark`.
-These controls support explicit Save/Discard in Preferences, and their contextual toggles persist when the interaction completes. Existing per-flow and
-per-node view state remains session state.
-
-Split/sort choices and graph layouts are described below.
+Preferences saves retain drafts on conflict. `appearance` can be `system` (the default), `light` or `dark`. `triggers_scope` accepts `active` or `all` (the default). Old editor and run preferences remain readable for compatibility.
 
 ### Home sidebar split
 
@@ -128,10 +120,7 @@ The target must be HTTP(S) without embedded credentials, query parameters or
 fragments. Errors do not repeat rejected URL contents.
 
 Desktop, server and CLI resolve the same Spark home: `$SPARK_HOME`, else
-`~/.spark`. Pipeline runs live in `$SPARK_HOME/projects/<project-id>/runs/`
-unless the runtime `runs_dir` names an external root, which holds
-`<runs_dir>/<project-id>/<run-id>/`; the operations guide lists the rest of the
-layout. Runtime and agent-home sources are captured at startup and reported with
+`~/.spark`. The operations guide describes the directory layout. Runtime and agent-home sources are captured at startup and reported with
 restart retention; live provider and agent fields report environment or
 stored/default sources. Connection views separate the running server from the
 target for new CLI commands. The CLI target comes from the CLI-resolved Spark
@@ -229,15 +218,15 @@ retains the default core-variable allowlist; explicit choices may select all
 variables or none. Retired native-loop limit keys in existing `spark.toml` files
 are ignored on load.
 
-New conversations and workflows capture resolved agent settings, startup runtime
+New conversations capture resolved agent settings, startup runtime
 paths, and the applicable model selections before execution. Harness launchers consume those captures.
-Continuations retain the original capture; subsequent independent messages/runs
+Continuations retain the original capture; subsequent independent messages
 read and validate current files. OAuth material and ACP environment values are
 not persisted in snapshots.
 
 ### ACP harnesses
 
-Any agent that speaks the Agent Client Protocol (ACP) v1 over stdio can be registered under `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml` and selected in chats, defaults, or flows as `acp:<id>`. Manage them in **Settings → Models & accounts → Agent harnesses** (which includes starter templates for OpenCode, Antigravity, Gemini CLI, and Goose), save one at a time via `spark settings set` (`section: "acp_harness"`), or edit `spark.toml` directly.
+Any agent that speaks the Agent Client Protocol (ACP) v1 over stdio can be registered under `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml` and selected in chats or defaults as `acp:<id>`. Manage them in **Settings → Models & accounts → Agent harnesses** (which includes starter templates for OpenCode, Antigravity, Gemini CLI, and Goose), save one at a time via `spark settings set` (`section: "acp_harness"`), or edit `spark.toml` directly.
 
 ```toml
 [agents.acp_harnesses.opencode]
@@ -281,18 +270,3 @@ Updating a single harness through the API or CLI uses section `acp_harness` (`re
 ```
 
 Each registration is validated independently: a misconfigured entry is reported in Settings without affecting native harnesses or other ACP registrations. Background checks probe capabilities, offered `configOptions` (models, `thought_level`, and extra session controls), and sign-in methods without sending a prompt. ACP harnesses currently do not support Plan mode, mid-turn steering, subagent intervention, or utility calls.
-
-## Reusable presentation and layouts
-
-Client documents also own run sort order, activity/inspector defaults, timeline
-category/severity filters, graph height, and per-flow user node positions and edge port choices.
-Explicit Settings edits use Save/Discard; contextual filter changes and completed
-layout interactions save through the same client revision boundary. New run
-sessions start with the client's presentation defaults. Selected runs and
-existing run-session caches remain operational state.
-
-Only user node positions and edge side/slot choices enter preferences. Topology stamps, computed edge
-routes, and viewport restoration stay in `spark.flow_layout_cache.v1:*` on the
-current origin and can be recomputed. Desktop restores its durable positions
-using its stable native identity even when the new HTTP port has no browser
-cache. Other clients have their own documents.

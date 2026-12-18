@@ -1,5 +1,7 @@
 # Attractor FlowDefinition Specification
 
+> Historical specification for the [earlier workflow-based application](README.md).
+
 Attractor workflows are authored as typed YAML `FlowDefinition` documents. The Rust
 `FlowDefinition` structs and generated JSON Schema are the public validation contract
 for first-party Spark behavior.

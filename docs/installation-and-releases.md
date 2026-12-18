@@ -41,15 +41,11 @@ Spark Desktop bundles the matching `spark` CLI beside `spark-desktop`:
 - **Linux AppImage:** `<APPDIR>/usr/bin/spark`
 - **Windows:** `<install_dir>\spark.exe`
 
-Agents and flow tool nodes launched by Spark Desktop automatically find this bundled `spark` binary on `PATH` and receive `SPARK_API_BASE_URL` and `SPARK_HOME`. Installing Spark Desktop does **not** modify your personal login shell `PATH`. If you also want to run `spark` directly from your terminal, either add the app's binary directory to your shell `PATH` or unpack the standalone headless archive below.
+Agents launched by Spark Desktop automatically find this bundled `spark` binary on `PATH` and receive `SPARK_API_BASE_URL` and `SPARK_HOME`. Installing Spark Desktop does **not** modify your personal login shell `PATH`. If you also want to run `spark` directly from your terminal, either add the app's binary directory to your shell `PATH` or unpack the standalone headless archive below.
 
 ### Runtime prerequisites
 
-Spark Desktop and `spark-server` embed the React UI and bundled flows/model-profiles/skills/guides, so you do **not** need Rust, Node.js, or a source checkout to run Spark. External runtime tools used by flows and agents still come from your environment:
-
-- **`git`** on `PATH` (Git for Windows on Windows) — required for worktree and branch management in bundled flows.
-- **`jq`** on `PATH` — required by bundled flow tool nodes that read/write JSON.
-- **Coding agent CLIs** on `PATH` (or configured in **Settings → Models & accounts → Agent harnesses**): `codex`, `claude` (Claude Code 2.1.281+), or any ACP-compatible CLI (`opencode`, `agy`, `gemini`, `goose`, etc.).
+Spark Desktop and `spark-server` embed the React UI and bundled skills and guides, so you do **not** need Rust, Node.js, or a source checkout to run Spark. Install at least one agent CLI on `PATH` or configure it in **Settings → Models & accounts → Agent harnesses**. Spark supports Codex, Claude Code 2.1.281+ and ACP-compatible agents.
 
 On macOS and Linux, Spark Desktop hydrates its process `PATH` at startup from your interactive login shell (`-ilc`, bounded by a 2-second deadline) merged with standard user/Homebrew directories (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`), so tools configured in `~/.zprofile`, `~/.zshrc`, or `~/.bashrc` work when launched from Finder, Spotlight, Dock, or a desktop launcher.
 
@@ -77,7 +73,7 @@ Each headless archive embeds the production frontend and bundled assets directly
 
 - Spark Desktop checks for signed updates via Tauri 2's updater (`latest.json` + Ed25519/minisign signature verification). Update checks and installation are **strictly desktop-only**: never exposed over `spark-http`, never shown in browser/headless mode, and hidden while Spark Desktop is viewing a remote environment.
 - When an update is available, an unobtrusive banner appears at the top of the app (**Update and restart**, **Release notes**, and **Remind me later**). You can also check and install manually under **Settings → System → Desktop updates**.
-- Before downloading and again before installing, Spark Desktop inspects `$SPARK_HOME/state.sqlite3` for active root workflow runs (including `queued`, `running`, `waiting` human-gate waits, and `cancel_requested`) and unsettled conversations. If work is active, Spark asks for explicit confirmation showing the exact counts before restarting.
+- Before downloading and again before installing, Spark Desktop inspects `$SPARK_HOME/state.sqlite3` for unsettled conversations. If any are active, Spark shows the count and asks for confirmation before restarting.
 
 ### Database upgrades and recovery
 
@@ -85,7 +81,15 @@ Desktop and `spark-server` upgrade `$SPARK_HOME/state.sqlite3` automatically at 
 
 Schema 16 keeps your conversations, runs, projects, and paired remotes. It archives old delegation records in `archived_delegations_in` and `archived_delegations_out`. Finish outstanding delegations before upgrading. Spark no longer submits or tracks them. Upgrade peers to compatible versions to use the new remote commands.
 
-Schema 17 retires standing roles, missions, and playbooks in favor of normal conversations, custom instructions, and portable skills (while retaining the workflow engine for deterministic execution, gates, and recovery). Former roles and missions keep their conversation IDs and histories. Their inboxes start paused. An upgrade notice in each chat shows the old objective or memory location. Review the model and pin any instructions you want to keep before resuming delivery. Other chats retain their previous inbox settings. Old standing-role and mission records (including objectives, playbook snapshots, closure reasons, and control history) are archived in `archived_standing_roles` and `archived_missions`. Triggers that previously targeted missions or standing roles need to be rebound to a local conversation or flow. Previous memory folders (`$SPARK_HOME/projects/<project-id>/memory/`) and all user and work files remain untouched on disk, and legacy project or user `roles/assistant.md` customizations continue to be read alongside `guides/assistant.md`.
+Schema 17 retires standing roles, missions, and playbooks in favor of normal conversations, custom instructions, and portable skills. Former roles and missions keep their conversation IDs and histories. Their inboxes start paused. An upgrade notice in each chat shows the old objective or memory location. Review the model and pin any instructions you want to keep before resuming delivery. Other chats retain their previous inbox settings. Old standing-role and mission records (including objectives, playbook snapshots, closure reasons, and control history) are archived in `archived_standing_roles` and `archived_missions`. Triggers that previously targeted missions or standing roles need to be rebound to a local conversation. Previous memory folders (`$SPARK_HOME/projects/<project-id>/memory/`) and all user and work files remain untouched on disk, and legacy project or user `roles/assistant.md` customizations continue to be read alongside `guides/assistant.md`.
+
+### Moving from a build with workflows
+
+Finish or cancel outstanding runs on the old build before upgrading. This build has no workflow engine, editor or run controls. It leaves existing records, files and project or user definitions in place. Historical notices remain in chat. Spark no longer resumes old runs or delivers pending run reports. A legacy `runtime.runs_dir` entry can remain in your settings.
+
+Triggers that used to start flows are inactive. Choose a chat in the same project before enabling a supported trigger again. Triggers based on a flow event have no event source and must be replaced. Upgrade linked installations together to use the new protocol.
+
+### Backups
 
 Backups live in `state-backups/state-v<schema>-<uuid>.sqlite3` beside the database. Keep them private. They contain conversation history and credentials, including pairing tokens. Allow space for a full copy. Spark keeps each backup until you remove it. Settings, attachments, run files and other data outside SQLite need separate backups.
 

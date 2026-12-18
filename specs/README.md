@@ -1,26 +1,3 @@
-# Specs
+# Spark design history
 
-This directory contains the canonical target-state documents for Spark, plus the referenced Attractor source specification.
-
-These files define the program we are building:
-- core product and runtime specifications
-- client and workspace behavior contracts
-- selected target-behavior adjuncts
-
-Execution artifacts stay outside this folder:
-- checklists
-- migration plans
-- risk reports
-- gap inventories
-- implementation notes
-
-## Canonical Documents
-
-- `attractor-spec.md`
-  Core runtime and DSL specification.
-- `spark-workspace.md`
-  Canonical workspace-layer specification above Attractor: projects, conversations, review artifacts, approvals, provenance, storage boundaries, and workspace service behavior.
-- `spark-ui-ux.md`
-  Canonical operator-facing client specification: presentation boundaries, workflows, UX rules, client-state rules, and story traceability.
-- `spark-flow-extensions.md`
-  Canonical Spark-owned flow-surface extension contract layered onto Attractor.
+These documents describe the earlier workflow-based application. They are retained for reference. For the conversation-based application, see the [workspace overview](../README.md), [settings](../docs/configuration.md) and [operations guide](../crates/spark-assets/assets/guides/spark-operations.md).

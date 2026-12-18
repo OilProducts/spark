@@ -6,15 +6,15 @@
 </p>
 
 <p align="center">
-  <strong>A workspace workbench for AI-assisted software delivery.</strong><br>
-  Talk through the work, launch a flow, and let agents design, implement and review the change.
+  <strong>A workspace for coordinating AI agents.</strong><br>
+  Start with a conversation, delegate work, and follow the collaboration as it happens.
 </p>
 
 <p align="center">
   <img alt="Rust stable" src="https://img.shields.io/badge/Rust-stable-FF7A00?style=flat-square&logo=rust&logoColor=white&labelColor=1f2328">
   <img alt="React 19" src="https://img.shields.io/badge/React-19-FF7A00?style=flat-square&logo=react&logoColor=white&labelColor=1f2328">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-FF7A00?style=flat-square&logo=tauri&logoColor=white&labelColor=1f2328">
-  <img alt="Flows written in Markdown" src="https://img.shields.io/badge/Flows-Markdown-FF7A00?style=flat-square&logo=markdown&logoColor=white&labelColor=1f2328">
+  <img alt="Skills written in Markdown" src="https://img.shields.io/badge/Skills-Markdown-FF7A00?style=flat-square&logo=markdown&logoColor=white&labelColor=1f2328">
 </p>
 
 <p align="center">
@@ -22,62 +22,22 @@
   <a href="docs/installation-and-releases.md">Installation &amp; releases</a> ·
   <a href="#how-it-fits-together">How it fits together</a> ·
   <a href="#agent-harnesses">Agent harnesses</a> ·
-  <a href="#development">Development</a> ·
-  <a href="docs/first-flow-tutorial.md">First flow tutorial</a>
+  <a href="#development">Development</a>
 </p>
 
 ---
 
-Spark is a Cargo-built workspace workbench for AI-assisted software delivery. It ships the public native command names `spark` and `spark-server`, serves a React UI, and runs markdown-authored flows through Rust crates.
+Spark gives each agent a conversation you can open, question and steer. Use Spark Desktop, the web UI or the `spark` CLI to work with Codex, Claude Code and ACP agents. A project can be any folder.
 
-## Highlights
+## Working with agents
 
-<table>
-  <tr>
-    <td width="33%" valign="top">
-      <h3>💬 Conversation first</h3>
-      Work on a project by talking to an assistant that reads the repository and launches flows for you.
-    </td>
-    <td width="33%" valign="top">
-      <h3>🧩 Flows are markdown</h3>
-      A flow is a directory with one markdown file per node: agent tasks, parallel branches, subflows and human gates.
-    </td>
-    <td width="33%" valign="top">
-      <h3>📚 Bundled library</h3>
-      Ready-made flows, model profiles, guides, and portable skills ship with Spark. A project overrides flows and profiles from <code>.spark/definitions</code>.
-    </td>
-  </tr>
-  <tr>
-    <td width="33%" valign="top">
-      <h3>🤖 Your agents, your models</h3>
-      Built-in Codex and Claude Code harnesses, plus any coding agent that speaks the Agent Client Protocol (ACP).
-    </td>
-    <td width="33%" valign="top">
-      <h3>🖥️ Three ways in</h3>
-      A desktop app, a server with a React UI, and the <code>spark</code> CLI, all sharing one data directory.
-    </td>
-    <td width="33%" valign="top">
-      <h3>🛰️ Beyond a single run</h3>
-      Coordinate normal conversations with custom instructions, portable skills and triggers, and start conversations or deterministic flows on linked environments.
-    </td>
-  </tr>
-</table>
+For example, ask a conversation to compare venues for an event. It can ask one peer to check accessibility and another to compare costs. Each peer can ask for clarification in the same conversation. The requester can follow up by message, withdraw an open request, or collect the answers as peers resolve their requests.
 
-<details>
-<summary><strong>Bundled flows</strong></summary>
-
-<br>
-
-| Family | Flows |
-| --- | --- |
-| `software-development` · questions and decisions | `investigate-question` · `feasibility-study` · `verify-claims` · `evaluate` · `plan-implementation` · `critique-design` |
-| `software-development` · changes and reviews | `design-change` · `focused-change` · `implement-change` · `review-change` · `merge-change` · `investigate-bug` · `audit-codebase` · `spec-implementation/implement-spec` · `hill-climb` · `run-retrospective` |
-| `math-research` | `research-program` · `explore-conjecture` · `prove-refute` · `formalize-result` |
-| `examples` | `simple-linear` · `implement-review-loop` · `human-review-loop` · `parallel-review` · `supervision` |
-
-</details>
-
-Use the workflow engine when you want deterministic multi-step execution, enforced human gates, and crash/retry/continue recovery. For open-ended or multi-run work, coordinate directly in normal conversations with optional custom instructions (`spark conversation instructions <handle> --message <text>`) and portable Markdown skills (`$SPARK_HOME/bundled/skills/<name>/SKILL.md`): **software-delivery**, **software-change**, **research-and-evaluation**, **bug-report**, and **audit-remediation** guide multi-run delivery; **delegate**, **catch-up**, **council**, **verify**, **triage**, and **takeover** guide multi-chat collaboration; and **coordinator** and **chief-of-staff** cover operating patterns.
+- **Overview** groups related conversations. Open the agent graph to see who created a chat, who exchanged messages and who owes a reply.
+- **Inbox** collects questions for you. Reply there or open the conversation for context. Snoozing keeps the question open.
+- **Instructions and skills** let you keep guidance with a chat or reuse a method across projects. See the [packaged skills](crates/spark-assets/assets/skills) and [operations guide](crates/spark-assets/assets/guides/spark-operations.md).
+- **Triggers** deliver schedules, webhooks and poll results to a chat. You can pause automatic inbox delivery while you inspect the work.
+- **Linked environments** let you open chats and exchange messages across Spark installations.
 
 ## How it fits together
 
@@ -87,15 +47,13 @@ flowchart LR
     browser["Browser<br/>React UI"]
     cli["spark CLI"]
     server["spark-server"]
-    engine["Flow engine"]
-    agents["Coding agents<br/>Codex · Claude Code · ACP"]
+    agents["Agents<br/>Codex · Claude Code · ACP"]
     home[("SPARK_HOME")]
 
     desktop --> server
     browser --> server
     cli --> server
-    server --> engine
-    engine --> agents
+    server --> agents
     server --- home
 ```
 
@@ -113,16 +71,15 @@ See [Installation and Releases](docs/installation-and-releases.md) for platform 
 | --- | --- |
 | Rust stable toolchain with Cargo | Builds the workspace |
 | Node.js 20+ and npm | Builds the frontend |
-| `git` on `PATH` (Git for Windows on Windows) | Bundled flow tool nodes manage branches and worktrees |
-| `jq` on `PATH` | Bundled flow tool nodes read and write JSON |
-| `codex` CLI on `PATH` | Codex-backed handlers and project chat flows. Sign in from **Settings → Codex connection → Connect Codex** |
 | `just` | The documented convenience commands |
 
 ### Install from source
 
-Build and install the native commands from a checkout:
+Build the UI before installing the native commands from a checkout.
 
 ```bash
+npm --prefix frontend ci
+npm --prefix frontend run build
 cargo install --path crates/spark-cli --bin spark
 cargo install --path crates/spark-server --bin spark-server
 ```
@@ -136,9 +93,6 @@ spark-server serve --host 127.0.0.1 --port 8000
 
 > [!NOTE]
 > Every Spark process (the desktop app, `spark-server` and the `spark` CLI) uses one data directory: `$SPARK_HOME` when it is set, else `~/.spark`. Agents receive it as `SPARK_HOME` and keep their own homes under `$SPARK_HOME/runtime/<agent>`. See [persisted settings](docs/configuration.md) for the supported configuration scopes, revision-checked saves, and migration boundaries.
-
-> [!TIP]
-> New to flows? The [first flow tutorial](docs/first-flow-tutorial.md) walks through editing, validating and launching one.
 
 ## Agent harnesses
 
@@ -175,10 +129,9 @@ Runtime package data is Rust-owned:
 
 | Asset | Location |
 | --- | --- |
-| Packaged flows | [crates/spark-assets/assets/flows](crates/spark-assets/assets/flows) |
 | Packaged skills | [crates/spark-assets/assets/skills](crates/spark-assets/assets/skills) |
 | Packaged guides | [crates/spark-assets/assets/guides](crates/spark-assets/assets/guides) |
 | Shared Rust test fixtures | [crates/test-fixtures](crates/test-fixtures) |
 | Frontend source | [frontend](frontend) |
 
-The asset crate embeds authored flows, skills, guides, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.
+The asset crate embeds skills, guides, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.
