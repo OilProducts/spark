@@ -2379,7 +2379,7 @@ fn inbox_batch(
 ) -> spark_storage::Result<Option<spark_storage::conversation::InboxAdmission>> {
     let mut input = message(user_turn_id, &format!("{user_turn_id}-assistant"), "");
     input.admission = Admission::Deliver;
-    repo.accept_inbox_batch(conversation_id, project_path, through_seq, None, input)
+    repo.accept_inbox_batch(conversation_id, project_path, through_seq, input)
         .map(|(_, admission)| admission)
 }
 
@@ -2795,7 +2795,7 @@ fn inbox_batches_admit_exactly_the_pending_events_they_take() {
     assert_eq!(queued_turn["inbox_events"].as_array().unwrap().len(), 1);
     assert_eq!(queued_turn["inbox_events"][0]["id"], "e3");
 
-    // Ordinary human turns and begin-only turns omit inbox_events.
+    // Ordinary human turns omit inbox_events.
     repo.touch_conversation("human-c", project_path).unwrap();
     repo.accept_message(
         "human-c",
@@ -2812,31 +2812,10 @@ fn inbox_batches_admit_exactly_the_pending_events_they_take() {
         .expect("human turn");
     assert!(human_turn.get("inbox_events").is_none(), "{human_turn}");
 
-    repo.touch_conversation("begin-c", project_path).unwrap();
-    let begin_only = repo
-        .accept_inbox_batch(
-            "begin-c",
-            project_path,
-            0,
-            Some("Begin work."),
-            MessageInput {
-                admission: Admission::Deliver,
-                expected_settings_revision: 0,
-                ..self::message("turn-begin", "assistant-begin", "")
-            },
-        )
+    // An empty inbox cannot start a turn.
+    assert!(inbox_batch(&repo, "human-c", project_path, "no-events", 0)
         .unwrap()
-        .1
-        .expect("begin-only admitted");
-    assert!(matches!(begin_only.accepted, Accepted::Started { .. }));
-    let begin_snap = snapshot(&repo, "begin-c");
-    let begin_turn = begin_snap["turns"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|turn| turn["id"] == "turn-begin")
-        .expect("begin turn");
-    assert!(begin_turn.get("inbox_events").is_none(), "{begin_turn}");
+        .is_none());
 }
 
 #[test]
@@ -2870,7 +2849,7 @@ fn a_failed_inbox_admission_leaves_no_turn_and_its_events_pending() {
     held.admission = Admission::Deliver;
     held.held = true;
     let (commit, admission) = repo
-        .accept_inbox_batch("inbox-f", project_path, 1, None, held)
+        .accept_inbox_batch("inbox-f", project_path, 1, held)
         .unwrap();
     assert!(commit.is_none());
     assert_eq!(admission.unwrap().accepted, Accepted::Busy { held: true });

@@ -477,57 +477,42 @@ pub fn process_conversation(
     else {
         return Ok(());
     };
-    deliver_inbox(settings, store, conversation_id, &project, None).map(drop)
-}
-
-/// Sends the pending inbox events, after `begin` when given, to the
-/// conversation: an idle one starts a turn with them, a running one takes
-/// them live, and otherwise they wait in the inbox for the next turn.
-/// Messages held or queued in the conversation start first. Returns whether
-/// a turn started. Runs under the gate's record lock, if any.
-pub(crate) fn deliver_inbox(
-    settings: &SparkSettings,
-    store: &Arc<ConversationStore>,
-    conversation_id: &str,
-    project_path: &str,
-    begin: Option<&str>,
-) -> WorkspaceResult<bool> {
     let Some(runtime) = runtime(settings) else {
-        return Ok(false);
+        return Ok(());
     };
     let conversations = conversations(settings, store, &runtime);
     let through_seq =
         ConversationRepository::new(store.clone()).inbox_delivery_boundary(conversation_id)?;
-    let delivery = if through_seq == 0 && begin.is_none() {
+    let delivery = if through_seq == 0 {
         InboxDelivery::Waiting
     } else {
-        match conversations.deliver_inbox_batch(conversation_id, project_path, through_seq, begin) {
+        match conversations.deliver_inbox_batch(conversation_id, &project, through_seq) {
             Ok(delivery) => delivery,
             // The events stay pending for the next processing opportunity.
             Err(error) => {
                 conversations.append_notice(
                     conversation_id,
-                    project_path,
+                    &project,
                     &format!(
                         "Could not start a turn for this conversation's inbox: {error}. Its events wait for the next turn."
                     ),
                 )?;
-                return Ok(false);
+                return Ok(());
             }
         }
     };
     let prepared = match delivery {
         InboxDelivery::Started(prepared) => prepared,
-        InboxDelivery::Joined => return Ok(false),
+        InboxDelivery::Joined => return Ok(()),
         InboxDelivery::Waiting => {
-            match conversations.start_queued_turn(conversation_id, project_path)? {
+            match conversations.start_queued_turn(conversation_id, &project)? {
                 Some((prepared, _)) => prepared,
-                None => return Ok(false),
+                None => return Ok(()),
             }
         }
     };
     complete_in_background(runtime.publish, conversations, prepared);
-    Ok(true)
+    Ok(())
 }
 
 /// Completes a started turn and each message queued behind it on its own

@@ -74,8 +74,8 @@ impl WorkspaceConversationService {
         Ok(())
     }
 
-    /// Admits the inbox's pending events through `through_seq`, after
-    /// `begin` when given, as one message: it starts a turn, or joins the
+    /// Admits the inbox's pending events through `through_seq`
+    /// as one message. It starts a turn, or joins the
     /// running one when nothing is held or queued ahead; otherwise the events
     /// wait in the inbox.
     pub(crate) fn deliver_inbox_batch(
@@ -83,7 +83,6 @@ impl WorkspaceConversationService {
         conversation_id: &str,
         project_path: &str,
         through_seq: i64,
-        begin: Option<&str>,
     ) -> WorkspaceResult<InboxDelivery> {
         let lock = conversation_turn_lock(conversation_id);
         let _lock = lock.lock().unwrap();
@@ -91,7 +90,7 @@ impl WorkspaceConversationService {
             project_path: project_path.to_string(),
             ..Default::default()
         };
-        let mode = TurnStart::Inbox { through_seq, begin };
+        let mode = TurnStart::Inbox(through_seq);
         Ok(match self.begin_turn(conversation_id, request, mode)? {
             (Some(prepared), _) => InboxDelivery::Started(prepared),
             (None, acceptance) if acceptance.status == INBOX_WAITING => InboxDelivery::Waiting,
@@ -179,17 +178,13 @@ impl WorkspaceConversationService {
                 crate::attachments::turn_attachment_ids(turn),
             ),
             // The batch message is built from the events it admits.
-            TurnStart::Inbox { .. } => (String::new(), Vec::new()),
+            TurnStart::Inbox(_) => (String::new(), Vec::new()),
             _ => (
                 request.message.trim().to_string(),
                 request.attachment_ids.clone(),
             ),
         };
-        let inbox = match mode {
-            TurnStart::Inbox { through_seq, begin } => Some((through_seq, begin)),
-            _ => None,
-        };
-        if message.is_empty() && attachment_ids.is_empty() && inbox.is_none() {
+        if message.is_empty() && attachment_ids.is_empty() && !matches!(mode, TurnStart::Inbox(_)) {
             return Err(WorkspaceError::Validation(
                 "Message is required.".to_string(),
             ));
@@ -320,7 +315,7 @@ impl WorkspaceConversationService {
                 TurnStart::Now => Admission::Start,
                 TurnStart::Send => Admission::Send,
                 TurnStart::Queued(_) => Admission::StartQueued,
-                TurnStart::Inbox { .. } => Admission::Deliver,
+                TurnStart::Inbox(_) => Admission::Deliver,
             },
             user_turn_id: user_turn_id.clone(),
             content: message.clone(),
@@ -341,12 +336,11 @@ impl WorkspaceConversationService {
             assistant_turn_id: assistant_turn_id.clone(),
             execution_settings: execution_settings.clone(),
         };
-        let (commit, accepted, message) = match inbox {
-            Some((through_seq, begin)) => match repository.accept_inbox_batch(
+        let (commit, accepted, message) = match mode {
+            TurnStart::Inbox(through_seq) => match repository.accept_inbox_batch(
                 conversation_id,
                 &project_path,
                 through_seq,
-                begin,
                 input,
             )? {
                 (commit, Some(InboxAdmission { accepted, message }))
@@ -369,7 +363,7 @@ impl WorkspaceConversationService {
                     ))
                 }
             },
-            None => {
+            _ => {
                 let (commit, accepted) =
                     repository.accept_message(conversation_id, &project_path, input)?;
                 (commit, accepted, message)
@@ -569,11 +563,8 @@ enum TurnStart<'a> {
     Send,
     /// This queued message, as the next turn.
     Queued(&'a Value),
-    /// The inbox's pending events through `through_seq`, after `begin`.
-    Inbox {
-        through_seq: i64,
-        begin: Option<&'a str>,
-    },
+    /// The inbox's pending events through this sequence number.
+    Inbox(i64),
 }
 
 /// The acceptance status of an inbox batch left waiting in the inbox.
