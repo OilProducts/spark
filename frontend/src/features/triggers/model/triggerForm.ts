@@ -6,13 +6,16 @@ import { buildLaunchContextFromValues, launchContextToFormValues, type LaunchInp
 
 export type { TriggerSourceType }
 
+/** True for retired or unknown action modes (e.g. legacy mission or role triggers) that must be rebound. */
+export const isLegacyActionMode = (mode: string): boolean => mode !== 'static' && mode !== 'conversation'
+
 export type TriggerFormState = {
     name: string
     enabled: boolean
     sourceType: TriggerSourceType
     actionMode: string
-    missionId: string
-    roleName: string
+    /** Read-only identifier from a retired legacy action (e.g. role name or mission id), shown for rebinding. */
+    legacyTarget: string
     conversationId: string
     conversationMessage: string
     flowName: string
@@ -48,8 +51,7 @@ const BASE_TRIGGER_FORM: Omit<TriggerFormState, 'projectPath' | 'scheduleTimezon
     enabled: true,
     sourceType: 'schedule',
     actionMode: 'static',
-    missionId: '',
-    roleName: '',
+    legacyTarget: '',
     conversationId: '',
     conversationMessage: '',
     flowName: '',
@@ -108,8 +110,11 @@ export function formatTriggerTimestamp(value?: string | null, now = Date.now()):
  * What is wrong with a trigger, for its row and the views that flag it; null when nothing is.
  * A disabled trigger fires no more, so only a failed activation still counts for it.
  */
-export function triggerProblem(trigger: Pick<TriggerResponse, 'enabled' | 'state'>): { label: string; detail: string } | null {
+export function triggerProblem(trigger: Pick<TriggerResponse, 'enabled' | 'state'> & Partial<Pick<TriggerResponse, 'action'>>): { label: string; detail: string } | null {
     if (trigger.state.activation_error) return { label: 'Not running', detail: trigger.state.activation_error }
+    if (trigger.action && isLegacyActionMode(trigger.action.mode ?? 'static')) {
+        return { label: 'Needs rebinding', detail: 'This trigger uses a retired action. Choose a flow or a chat to rebind it.' }
+    }
     if (trigger.enabled && (trigger.state.last_result === 'failed' || trigger.state.last_result === 'failure')) {
         return { label: 'Last firing failed', detail: trigger.state.last_error || 'Its last firing failed.' }
     }
@@ -232,16 +237,25 @@ export const triggerLaunchInputErrors = (form: TriggerFormState, inputs: LaunchI
  * What must be fixed before saving, by field, in plain words. A protected
  * trigger only edits its name and flow. `inputs` are the chosen flow's launch inputs.
  */
-export function validateTriggerForm(form: TriggerFormState, protectedTrigger = false, inputs: LaunchInputDefinition[] = []): TriggerFieldErrors {
+export function validateTriggerForm(
+    form: TriggerFormState,
+    protectedTrigger = false,
+    inputs: LaunchInputDefinition[] = [],
+    rebindingLegacy = false,
+): TriggerFieldErrors {
     const errors: TriggerFieldErrors = {}
     const json = (key: 'staticContextText' | 'pollHeadersText', example: string) => {
         if (!parseJsonObject(form[key])) errors[key] = `This isn't a valid JSON object. Write it in braces, like ${example}, or leave it empty.`
     }
     if (!form.name.trim()) errors.name = 'Give the trigger a name.'
+    if (isLegacyActionMode(form.actionMode)) {
+        errors.actionMode = protectedTrigger
+            ? 'This system trigger uses a retired action. Update its shared definition to rebind it.'
+            : 'This action type is retired. Choose a flow or a chat to rebind this trigger.'
+    }
     if (form.actionMode === 'static' && !form.flowName.trim()) errors.flowName = 'Choose the flow to start.'
     if (protectedTrigger) return errors
-    if (form.actionMode === 'role' && !form.roleName.trim()) errors.roleName = 'Enter the standing role to send to.'
-    if (form.actionMode === 'conversation' && form.enabled && !form.conversationId.trim()) {
+    if (form.actionMode === 'conversation' && (form.enabled || rebindingLegacy) && !form.conversationId.trim()) {
         errors.conversationId = 'Choose a chat to send to.'
     }
     if (form.actionMode === 'static') json('staticContextText', '{"branch": "main"}')
@@ -311,14 +325,15 @@ export function buildTriggerSourcePayload(form: TriggerFormState): Record<string
 
 /** The action as the server takes it; launch inputs join the static context under their keys. */
 export function buildTriggerActionPayload(form: TriggerFormState, inputs: LaunchInputDefinition[] = []): Record<string, unknown> {
-    if (form.actionMode === 'mission') return { mode: 'mission', mission_id: form.missionId }
-    if (form.actionMode === 'role') return { mode: 'role', role: form.roleName.trim() }
     if (form.actionMode === 'conversation') {
         return {
             mode: 'conversation',
             conversation_id: form.conversationId.trim(),
             message: form.conversationMessage.trim(),
         }
+    }
+    if (form.actionMode !== 'static') {
+        throw new Error(`Retired trigger action mode "${form.actionMode}" must be rebound before saving.`)
     }
 
     return {
@@ -344,13 +359,18 @@ export function triggerToFormState(trigger: TriggerResponse, inputs: LaunchInput
     const launchInputValues = launchContextToFormValues(setInputs, staticContext)
     setInputs.forEach((entry) => delete staticContext[entry.key])
     const interval = splitInterval(typeof source.interval_seconds === 'number' ? source.interval_seconds : 300)
+    const actionMode = trigger.action.mode ?? 'static'
+    const legacyTarget = actionMode === 'role'
+        ? trigger.action.role ?? ''
+        : actionMode === 'mission'
+            ? trigger.action.mission_id ?? ''
+            : ''
     return {
         name: trigger.name,
         enabled: trigger.enabled,
         sourceType: trigger.source_type,
-        actionMode: trigger.action.mode ?? 'static',
-        missionId: trigger.action.mission_id ?? '',
-        roleName: trigger.action.role ?? '',
+        actionMode,
+        legacyTarget,
         conversationId: trigger.action.conversation_id ?? '',
         conversationMessage: trigger.action.message ?? '',
         flowName: trigger.action.flow_name ?? '',

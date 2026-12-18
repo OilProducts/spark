@@ -26,12 +26,31 @@ import { ListGroupLabel, SidePanelRow } from "@/components/app/side-panel-row"
 import { Well } from "@/components/app/well"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { placeHash } from "@/app/runsRouting"
+import { getActiveEnvironmentId } from "@/lib/activeEnvironment"
 import { statusTextClassName } from "@/components/app/status"
-import { RunLink } from "@/features/missions/MissionTranscript"
 import { runFlowTitle } from "@/features/runs/model/runOverviewModel"
 import { formatRunStatusLabel, runRecordTone, type RunRecord } from "@/features/runs/model/shared"
 
 type HistoryEntry = { status: string; run_id?: string | null; message: string }
+
+function RunLink({ runId, children }: { runId: string; children: string }) {
+  return (
+    <a
+      href={placeHash({ envId: getActiveEnvironmentId(), view: 'runs', runId })}
+      className="text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        const state = useStore.getState()
+        state.setRunsSelectedRunId(runId)
+        state.setViewMode('runs')
+      }}
+    >
+      {children}
+    </a>
+  )
+}
 
 /**
  * What a firing came to. One that started a run reads as that run's state, linked to it, so a
@@ -307,7 +326,7 @@ export function TriggersPanel() {
                   >
                     Create trigger
                   </Button>
-                  {/* Close keeps the draft for the next New, like the mission editor's Close. */}
+                  {/* Close keeps the draft for the next New. */}
                   <Button
                     type="button"
                     aria-label="Close new trigger"

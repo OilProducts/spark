@@ -149,32 +149,7 @@ describe('TriggersPanel', () => {
     expect(issues).toHaveTextContent('broken in /project: Invalid trigger definition')
   })
 
-  it('creates a mission action from the project open mission picker', async () => {
-    useStore.setState({ projectRegistry: { '/project': { directoryPath: '/project', isFavorite: false, lastAccessedAt: '2026-03-22T00:00:00Z' } } })
-    let saved: Record<string, unknown> | null = null
-    vi.mocked(fetch).mockImplementation(async (input, init) => {
-      const url = resolveRequestUrl(input)
-      if (url.includes('/missions?')) return jsonResponse({ missions: [{ id: 'open', fields: { title: 'Open mission' } }, { id: 'closed', fields: { title: 'Closed mission' }, closed: { status: 'done' } }] })
-      if (init?.method === 'POST') saved = JSON.parse(String(init.body))
-      const trigger = { ...makeTrigger({ id: 'mission-trigger' }), ...saved }
-      return jsonResponse(init?.method === 'POST' ? trigger : saved ? [trigger] : [])
-    })
-    const user = userEvent.setup()
-    renderTriggersPanel()
-    const form = await openCreateTriggerForm(user)
-    await user.type(form.getByLabelText('Name'), 'Mission watcher')
-    await user.selectOptions(form.getByLabelText('Action'), 'mission')
-    await form.findByRole('option', { name: 'Open mission' })
-    expect(form.queryByRole('option', { name: 'Closed mission' })).not.toBeInTheDocument()
-    expect(form.queryByLabelText('Target flow')).not.toBeInTheDocument()
-    await user.selectOptions(form.getByLabelText('Mission'), 'open')
-    await user.click(screen.getByTestId('trigger-create-button'))
-    await waitFor(() => expect(saved).toMatchObject({ project_path: '/project', action: { mode: 'mission', mission_id: 'open' } }))
-    expect((saved as unknown as { action: object }).action).not.toHaveProperty('flow_name')
-    expect((saved as unknown as { action: object }).action).not.toHaveProperty('project_path')
-  })
-
-  it('creates a conversation action from ordinary chats in the trigger project, supports once schedule, hides flow inputs, and clears the chat when switching project', async () => {
+  it('creates a conversation action from project chats including migrated role-/mission- IDs, hides retired action types and flow inputs, and clears the chat when switching project', async () => {
     useStore.setState({
       projectRegistry: {
         '/project': { directoryPath: '/project', isFavorite: false, lastAccessedAt: '2026-03-22T00:00:00Z' },
@@ -187,7 +162,8 @@ describe('TriggersPanel', () => {
       if (url.includes('/projects/conversations?project_path=%2Fproject')) {
         return jsonResponse(summarySnapshot([
           { conversation_id: 'conv-chat-1', conversation_handle: 'calm-cedar', project_path: '/project', title: 'Daily notes', updated_at: '2026-03-22T00:00:00Z' },
-          { conversation_id: 'conv-role-1', conversation_handle: 'chief-of-staff', project_path: '/project', title: 'Chief of staff', standing_role: { name: 'chief-of-staff', title: 'Chief of staff', state: 'idle' }, updated_at: '2026-03-22T01:00:00Z' },
+          { conversation_id: 'role-chief-of-staff', conversation_handle: 'chief-of-staff', project_path: '/project', title: 'Chief of staff', updated_at: '2026-03-22T01:00:00Z' },
+          { conversation_id: 'mission-release-1', conversation_handle: 'release-watch', project_path: '/project', title: 'Release watch', updated_at: '2026-03-22T02:00:00Z' },
           { conversation_id: 'conv-run-1', scope: 'run_node', project_path: '/project', title: 'Run chat', updated_at: '2026-03-22T01:00:00Z' },
           { conversation_id: 'conv-other-1', conversation_handle: 'bright-oak', project_path: '/other', title: 'Other project chat', updated_at: '2026-03-22T01:00:00Z' },
         ], { project_path: '/project' }))
@@ -214,18 +190,24 @@ describe('TriggersPanel', () => {
     const user = userEvent.setup()
     renderTriggersPanel()
     const form = await openCreateTriggerForm(user)
+    const actionSelect = form.getByLabelText('Action')
+    expect(within(actionSelect).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Start a flow',
+      'Deliver to a chat',
+    ])
     await user.type(form.getByLabelText('Name'), 'Chat reminder')
-    await user.selectOptions(form.getByLabelText('Action'), 'conversation')
+    await user.selectOptions(actionSelect, 'conversation')
     const chatSelect = form.getByLabelText('Chat')
     await form.findByRole('option', { name: 'Daily notes (calm-cedar)' })
-    expect(form.queryByRole('option', { name: /Chief of staff/ })).not.toBeInTheDocument()
+    expect(form.getByRole('option', { name: 'Chief of staff (chief-of-staff)' })).toHaveValue('role-chief-of-staff')
+    expect(form.getByRole('option', { name: 'Release watch (release-watch)' })).toHaveValue('mission-release-1')
     expect(form.queryByRole('option', { name: /Run chat/ })).not.toBeInTheDocument()
     expect(form.queryByRole('option', { name: /Other project chat/ })).not.toBeInTheDocument()
     expect(form.queryByLabelText('Flow to start')).not.toBeInTheDocument()
     expect(form.queryByLabelText('Extra data for the run (optional)')).not.toBeInTheDocument()
 
-    await user.selectOptions(chatSelect, 'conv-chat-1')
-    expect(chatSelect).toHaveValue('conv-chat-1')
+    await user.selectOptions(chatSelect, 'mission-release-1')
+    expect(chatSelect).toHaveValue('mission-release-1')
 
     // Switching project clears the previous project's chat target.
     await user.selectOptions(form.getByLabelText('Project'), '/other')
@@ -234,8 +216,8 @@ describe('TriggersPanel', () => {
     expect(form.queryByRole('option', { name: 'Daily notes (calm-cedar)' })).not.toBeInTheDocument()
 
     await user.selectOptions(form.getByLabelText('Project'), '/project')
-    await form.findByRole('option', { name: 'Daily notes (calm-cedar)' })
-    await user.selectOptions(chatSelect, 'conv-chat-1')
+    await form.findByRole('option', { name: 'Chief of staff (chief-of-staff)' })
+    await user.selectOptions(chatSelect, 'role-chief-of-staff')
     await user.selectOptions(form.getByLabelText('Repeats'), 'once')
     fireEvent.change(form.getByLabelText('Run at'), { target: { value: '2030-01-01T10:00' } })
     await user.type(form.getByLabelText('Message (optional)'), 'Check notes')
@@ -246,12 +228,122 @@ describe('TriggersPanel', () => {
       name: 'Chat reminder',
       enabled: true,
       source_type: 'schedule',
-      action: { mode: 'conversation', conversation_id: 'conv-chat-1', message: 'Check notes' },
+      action: { mode: 'conversation', conversation_id: 'role-chief-of-staff', message: 'Check notes' },
       source: { kind: 'once' },
     }))
     expect((saved as unknown as { action: object }).action).not.toHaveProperty('flow_name')
     expect((saved as unknown as { action: object }).action).not.toHaveProperty('static_context')
     expect((saved as unknown as { action: object }).action).not.toHaveProperty('project_path')
+  })
+
+  it('identifies legacy mission and role triggers as needing rebinding and rebinds explicitly without silent target switching', async () => {
+    const patches: Array<{ id: string; body: Record<string, unknown> }> = []
+    let triggers = [
+      {
+        ...makeTrigger({ id: 'legacy-role', name: 'Legacy role watcher', enabled: false }),
+        action: { mode: 'role', role: 'chief-of-staff', static_context: {} },
+        state: {
+          last_fired_at: null,
+          last_result: null,
+          last_error: null,
+          activation_error: 'Standing role actions are retired. Rebind to a chat or flow.',
+          next_run_at: null,
+          recent_history: [],
+        },
+      },
+      {
+        ...makeTrigger({ id: 'legacy-mission', name: 'Legacy mission watcher', enabled: false }),
+        action: { mode: 'mission', mission_id: 'mission-1', static_context: {} },
+        state: {
+          last_fired_at: null,
+          last_result: null,
+          last_error: null,
+          activation_error: 'Mission actions are retired. Rebind to a chat or flow.',
+          next_run_at: null,
+          recent_history: [],
+        },
+      },
+    ]
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = resolveRequestUrl(input)
+      if (url.includes('/projects/conversations?project_path=%2Fproject')) {
+        return jsonResponse(summarySnapshot([
+          { conversation_id: 'role-chief-of-staff', conversation_handle: 'chief-of-staff', project_path: '/project', title: 'Chief of staff', updated_at: '2026-03-22T01:00:00Z' },
+        ], { project_path: '/project' }))
+      }
+      if (isFlowList(url)) return jsonResponse(PROJECT_FLOWS)
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        const id = url.includes('/legacy-mission') ? 'legacy-mission' : 'legacy-role'
+        patches.push({ id, body })
+        triggers = triggers.map((entry) => entry.id === id ? {
+          ...entry,
+          name: String(body.name ?? entry.name),
+          enabled: Boolean(body.enabled),
+          revision: `revision-${patches.length + 1}`,
+          action: { ...(body.action as Record<string, unknown>), static_context: (body.action as Record<string, unknown>).static_context ?? {} } as typeof entry.action,
+          state: { ...entry.state, activation_error: null },
+        } : entry)
+        return jsonResponse(triggers.find((entry) => entry.id === id))
+      }
+      return jsonResponse(triggers)
+    })
+
+    const user = userEvent.setup()
+    renderTriggersPanel()
+
+    expect(await screen.findByTestId('trigger-activation-error')).toHaveTextContent('Standing role actions are retired.')
+    const actionSelect = screen.getByLabelText('Action')
+    expect(actionSelect).toHaveValue('role')
+    expect(within(actionSelect).getByRole('option', { name: 'Standing role (retired — choose a new target)' })).toBeDisabled()
+    expect(screen.getByTestId('trigger-legacy-action')).toHaveTextContent('Standing role "chief-of-staff" is retired.')
+    expect(screen.queryByLabelText('Flow to start')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Chat')).not.toBeInTheDocument()
+
+    // Editing another field without rebinding is refused at Action instead of silently saving a flow/chat target.
+    await user.type(screen.getByLabelText('Name'), ' (updated)')
+    await user.click(screen.getByTestId('trigger-save-button'))
+    expect(patches).toHaveLength(0)
+    expect(actionSelect).toHaveAttribute('aria-invalid', 'true')
+    expect(actionSelect).toHaveAccessibleDescription(/This action type is retired\./)
+
+    // Explicitly rebind legacy role trigger to migrated chat: disabled rebind still requires choosing a chat first.
+    await user.selectOptions(actionSelect, 'conversation')
+    await screen.findByRole('option', { name: 'Chief of staff (chief-of-staff)' })
+    await user.click(screen.getByTestId('trigger-save-button'))
+    expect(patches).toHaveLength(0)
+    expect(screen.getByLabelText('Chat')).toHaveAttribute('aria-invalid', 'true')
+    await user.selectOptions(screen.getByLabelText('Chat'), 'role-chief-of-staff')
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }))
+    await user.click(screen.getByTestId('trigger-save-button'))
+    await waitFor(() => expect(patches).toHaveLength(1))
+    expect(patches[0]).toEqual({
+      id: 'legacy-role',
+      body: expect.objectContaining({
+        expected_revision: 'revision-1',
+        enabled: true,
+        action: { mode: 'conversation', conversation_id: 'role-chief-of-staff', message: '' },
+      }),
+    })
+
+    // Explicitly rebind legacy mission trigger to a flow and activate.
+    await user.click(screen.getByTestId('trigger-row-legacy-mission'))
+    expect(await screen.findByTestId('trigger-activation-error')).toHaveTextContent('Mission actions are retired.')
+    expect(screen.getByLabelText('Action')).toHaveValue('mission')
+    expect(screen.getByTestId('trigger-legacy-action')).toHaveTextContent('Mission "mission-1" is retired.')
+    await user.selectOptions(screen.getByLabelText('Action'), 'static')
+    await user.selectOptions(screen.getByLabelText('Flow to start'), await screen.findByRole('option', { name: 'Test planning' }))
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }))
+    await user.click(screen.getByTestId('trigger-save-button'))
+    await waitFor(() => expect(patches).toHaveLength(2))
+    expect(patches[1]).toEqual({
+      id: 'legacy-mission',
+      body: expect.objectContaining({
+        expected_revision: 'revision-1',
+        enabled: true,
+        action: { mode: 'static', flow_name: TEST_TRIGGER_FLOW, static_context: {} },
+      }),
+    })
   })
 
   it('handles unbound imported conversation triggers and unavailable chat targets with activation_error', async () => {

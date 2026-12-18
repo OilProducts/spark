@@ -11,7 +11,9 @@ import {
     formatTriggerResult,
     formatTriggerTimestamp,
     intervalSeconds,
+    isLegacyActionMode,
     splitInterval,
+    triggerProblem,
     triggerSourceSummary,
     triggerToFormState,
     validateTriggerForm,
@@ -22,25 +24,57 @@ const trigger = (source: Record<string, unknown>, action: Record<string, unknown
     created_at: '', updated_at: '', action, source, state: { recent_history: [] },
 })
 
-describe('trigger form role actions', () => {
-    it('builds a role action with its role and no project, flow or static context', () => {
-        const form = { ...createEmptyTriggerForm('/project'), actionMode: 'role', roleName: ' chief-of-staff ' }
-        expect(buildTriggerActionPayload(form)).toEqual({ mode: 'role', role: 'chief-of-staff' })
-    })
-
-    it('loads a role trigger back into the form', () => {
-        const trigger = parseTriggerResponse({
-            id: 't', project_path: '/project', name: 'Failures', enabled: true, protected: false, revision: 'r', source_type: 'flow_event',
+describe('trigger form legacy actions', () => {
+    it('preserves legacy mission and role modes for rebinding and refuses saving without rebinding', () => {
+        const legacyRole = parseTriggerResponse({
+            id: 't-role', project_path: '/project', name: 'Failures', enabled: false, protected: false, revision: 'r', source_type: 'flow_event',
             created_at: '', updated_at: '',
             action: { mode: 'role', role: 'chief-of-staff' },
             source: { flow_name: null, statuses: ['failed', 'validation_error'] },
             state: { recent_history: [] },
         })
-        const form = triggerToFormState(trigger)
-        expect(form.actionMode).toBe('role')
-        expect(form.roleName).toBe('chief-of-staff')
-        expect(form.projectPath).toBe('/project')
-        expect(buildTriggerActionPayload(form)).toEqual({ mode: 'role', role: 'chief-of-staff' })
+        const roleForm = triggerToFormState(legacyRole)
+        expect(isLegacyActionMode(roleForm.actionMode)).toBe(true)
+        expect(roleForm.actionMode).toBe('role')
+        expect(roleForm.legacyTarget).toBe('chief-of-staff')
+        expect(triggerProblem(legacyRole)).toEqual({
+            label: 'Needs rebinding',
+            detail: 'This trigger uses a retired action. Choose a flow or a chat to rebind it.',
+        })
+        expect(validateTriggerForm(roleForm).actionMode).toMatch(/retired/i)
+        expect(validateTriggerForm(roleForm, true).actionMode).toMatch(/shared definition/i)
+        expect(() => buildTriggerActionPayload(roleForm)).toThrow(/must be rebound/)
+
+        const legacyMission = parseTriggerResponse({
+            id: 't-mission', project_path: '/project', name: 'Watcher', enabled: false, protected: false, revision: 'r', source_type: 'schedule',
+            created_at: '', updated_at: '',
+            action: { mode: 'mission', mission_id: 'mission-1' },
+            source: { kind: 'interval', interval_seconds: 300 },
+            state: { activation_error: 'Mission actions are retired.', recent_history: [] },
+        })
+        const missionForm = triggerToFormState(legacyMission)
+        expect(missionForm.actionMode).toBe('mission')
+        expect(missionForm.legacyTarget).toBe('mission-1')
+        expect(triggerProblem(legacyMission)).toEqual({
+            label: 'Not running',
+            detail: 'Mission actions are retired.',
+        })
+        expect(validateTriggerForm(missionForm).actionMode).toMatch(/retired/i)
+        expect(() => buildTriggerActionPayload(missionForm)).toThrow(/must be rebound/)
+
+        // Rebinding a disabled legacy trigger to conversation still requires a chat target.
+        expect(validateTriggerForm({ ...roleForm, actionMode: 'conversation', conversationId: '', enabled: false }, false, [], true)).toEqual({
+            conversationId: 'Choose a chat to send to.',
+        })
+
+        // Explicitly rebinding to a migrated chat (keeping role-/mission- IDs) works.
+        const rebound = { ...roleForm, actionMode: 'conversation', conversationId: 'role-chief-of-staff', enabled: true }
+        expect(validateTriggerForm(rebound, false, [], true)).toEqual({})
+        expect(buildTriggerActionPayload(rebound)).toEqual({
+            mode: 'conversation',
+            conversation_id: 'role-chief-of-staff',
+            message: '',
+        })
     })
 })
 

@@ -11,6 +11,7 @@ export type TriggerSourceType = 'schedule' | 'poll' | 'webhook' | 'flow_event'
 
 export interface TriggerActionResponse {
     mode?: string
+    /** Retired legacy target fields preserved on read so legacy definitions can be shown for rebinding. */
     mission_id?: string | null
     role?: string | null
     conversation_id?: string | null

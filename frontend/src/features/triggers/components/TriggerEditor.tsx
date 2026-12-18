@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { request, type Board, type Mission } from '@/features/missions/model/missionApi'
 import { orderProjects, projectLabel } from '@/features/projects/model/projectChoices'
 import { useStore } from '@/store'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
@@ -24,6 +23,7 @@ import {
     browserTimeZone,
     firstIntervalRunHint,
     intervalSeconds,
+    isLegacyActionMode,
     triggerLaunchInputErrors,
     type TriggerFieldErrors,
     type TriggerFormState,
@@ -116,6 +116,23 @@ function FlowSelect({
             )}
         </TriggerField>
     )
+}
+
+function legacyActionOptionLabel(mode: string): string {
+    if (mode === 'mission') return 'Mission (retired — choose a new target)'
+    if (mode === 'role') return 'Standing role (retired — choose a new target)'
+    return `${mode} (retired — choose a new target)`
+}
+
+function legacyActionSummary(mode: string, target: string, protectedTrigger: boolean): string {
+    const retired = mode === 'mission'
+        ? target ? `Mission "${target}" is retired.` : 'Mission actions are retired.'
+        : mode === 'role'
+            ? target ? `Standing role "${target}" is retired.` : 'Standing role actions are retired.'
+            : `Action type "${mode}" is retired.`
+    return protectedTrigger
+        ? `${retired} Update this system trigger's shared definition to rebind it to a flow or chat.`
+        : `${retired} Choose "Start a flow" or "Deliver to a chat" under Action, pick a target, turn on Enabled, and save to rebind.`
 }
 
 /** Ordinary chats in the trigger's project, keeping a saved binding that isn't among them. */
@@ -251,16 +268,6 @@ export function TriggerEditor({
 }) {
     const [launchInputsCollapsed, setLaunchInputsCollapsed] = useState(false)
     const projectRegistry = useStore((state) => state.projectRegistry)
-    const [missions, setMissions] = useState<Mission[]>([])
-    const [missionError, setMissionError] = useState('')
-    useEffect(() => {
-        let disposed = false
-        setMissions([]); setMissionError('')
-        if (form.actionMode === 'mission' && form.projectPath) {
-            void request<Board>(form.projectPath).then(board => { if (!disposed) setMissions(board.missions.filter(m => !m.closed)) }).catch(error => { if (!disposed) setMissionError(error.message) })
-        }
-        return () => { disposed = true }
-    }, [form.actionMode, form.projectPath])
     const conversations = useProjectConversations(form.actionMode === 'conversation', form.projectPath)
     const summaries = useFlowSummaries(form.projectPath || null)
     const ownFlows = useOwnFlows(form.projectPath || null)
@@ -303,6 +310,7 @@ export function TriggerEditor({
     const intervalHint = mode === 'create' && scheduleSeconds ? firstIntervalRunHint(scheduleSeconds) : undefined
     const contextHint = <>Values the flow can read when this trigger starts it, written as JSON, such as <code>{'{"branch": "main"}'}</code>.</>
     const conversationMessageHint = 'Optional note delivered when this trigger fires; stored locally on this machine.'
+    const legacyAction = isLegacyActionMode(form.actionMode)
 
     return (
         // One two-column grid for every field; selects fill their cell like inputs.
@@ -315,7 +323,7 @@ export function TriggerEditor({
                     <NativeSelect
                         id={fieldId('projectPath')}
                         value={form.projectPath}
-                        onChange={(event) => onChange({ ...form, projectPath: event.target.value, missionId: '', conversationId: '' })}
+                        onChange={(event) => onChange({ ...form, projectPath: event.target.value, conversationId: '' })}
                         disabled={mode === 'edit'}
                         className="text-sm"
                     >
@@ -329,23 +337,29 @@ export function TriggerEditor({
                         ))}
                     </NativeSelect>
                 </TriggerField>
-                <TriggerField label="Action" htmlFor={fieldId('actionMode')}>
-                    <NativeSelect id={fieldId('actionMode')} value={form.actionMode} disabled={protectedTrigger} onChange={e => onChange({ ...form, actionMode: e.target.value })}>
+                <TriggerField {...field('actionMode', 'Action')} className="text-sm">
+                    <NativeSelect
+                        id={fieldId('actionMode')}
+                        value={form.actionMode}
+                        disabled={protectedTrigger}
+                        onChange={(event) => onChange({ ...form, actionMode: event.target.value })}
+                        className="text-sm"
+                        {...describedBy(fieldId('actionMode'), errors.actionMode)}
+                    >
+                        {legacyAction ? (
+                            <option value={form.actionMode} disabled>{legacyActionOptionLabel(form.actionMode)}</option>
+                        ) : null}
                         <option value="static">Start a flow</option>
-                        <option value="mission">Deliver to a mission</option>
-                        <option value="role">Deliver to a standing role</option>
                         <option value="conversation">Deliver to a chat</option>
                     </NativeSelect>
                 </TriggerField>
-                {form.actionMode === 'mission' ? <TriggerField label="Mission" htmlFor={fieldId('missionId')}>
-                    <NativeSelect id={fieldId('missionId')} value={form.missionId} disabled={protectedTrigger} onChange={e => onChange({ ...form, missionId: e.target.value })}>
-                        <option value="">Select an open mission</option>
-                        {missions.map(m => <option key={m.id} value={m.id}>{m.fields.title}</option>)}
-                    </NativeSelect>
-                    {missionError && <p role="alert">{missionError}</p>}
-                </TriggerField> : form.actionMode === 'role' ? <TriggerField {...field('roleName', 'Role')} className="text-sm">
-                    <Input {...text('roleName')} disabled={protectedTrigger} placeholder="role-name" className="text-sm font-mono" />
-                </TriggerField> : form.actionMode === 'conversation' ? (
+                {legacyAction ? (
+                    <TriggerField label="Target" htmlFor={fieldId('actionMode')} className="text-sm">
+                        <Well data-testid="trigger-legacy-action" className="p-2.5 text-xs text-muted-foreground">
+                            {legacyActionSummary(form.actionMode, form.legacyTarget, protectedTrigger)}
+                        </Well>
+                    </TriggerField>
+                ) : form.actionMode === 'conversation' ? (
                     <ConversationSelect
                         id={fieldId('conversationId')}
                         value={form.conversationId}

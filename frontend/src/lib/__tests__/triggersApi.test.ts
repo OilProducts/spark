@@ -38,17 +38,16 @@ describe('parseTriggerResponse', () => {
     expect(parseTriggerResponse({ ...baseTriggerResponse, source_type: 'flow_event', source: { flow_name: 'observed.dot', statuses: ['completed'] } }).source_type).toBe('flow_event')
   })
 
-  it('accepts mission actions that do not name a flow', () => {
-    const trigger = parseTriggerResponse({ ...baseTriggerResponse, action: { mode: 'mission', mission_id: 'mission-1' } })
-    expect(trigger.action.mode).toBe('mission')
-    expect(trigger.action.flow_name).toBe('')
-  })
+  it('parses legacy mission and role actions without a flow so they can be shown for rebinding', () => {
+    const legacyMission = parseTriggerResponse({ ...baseTriggerResponse, enabled: false, action: { mode: 'mission', mission_id: 'mission-1' } })
+    expect(legacyMission.action.mode).toBe('mission')
+    expect(legacyMission.action.mission_id).toBe('mission-1')
+    expect(legacyMission.action.flow_name).toBe('')
 
-  it('accepts role actions that name a role and no flow', () => {
-    const trigger = parseTriggerResponse({ ...baseTriggerResponse, action: { mode: 'role', role: 'chief-of-staff' } })
-    expect(trigger.action.mode).toBe('role')
-    expect(trigger.action.role).toBe('chief-of-staff')
-    expect(trigger.action.flow_name).toBe('')
+    const legacyRole = parseTriggerResponse({ ...baseTriggerResponse, enabled: false, action: { mode: 'role', role: 'chief-of-staff' } })
+    expect(legacyRole.action.mode).toBe('role')
+    expect(legacyRole.action.role).toBe('chief-of-staff')
+    expect(legacyRole.action.flow_name).toBe('')
     expect(() => parseTriggerResponse({ ...baseTriggerResponse, action: {} })).toThrow(ApiSchemaError)
   })
 
