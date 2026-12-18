@@ -637,6 +637,7 @@ export function useProjectsHomeController() {
             activeProjectPath,
             hasOpenChat: Boolean(activeConversationId),
             activeConversationTitle: activeConversationRecord?.title ?? activeConversationSummary?.title ?? null,
+            inboxPaused: activeConversationSummary?.inbox_paused,
             activeConversationHandle: activeConversationRecord?.conversation_handle || activeConversationSummary?.conversation_handle || null,
             activeConversationUpdatedAt: activeConversationRecord?.updated_at ?? activeConversationSummary?.updated_at ?? null,
             activeChatMode,

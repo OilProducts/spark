@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { fetchPeerLinks, fetchPeerRequests, setInboxPaused } from '@/lib/api/conversationsApi'
+import { fetchPeerLinks, fetchPeerRequests, interruptConversationTurnValidated, setInboxPaused } from '@/lib/api/conversationsApi'
 import type { AttentionItem } from '@/lib/api/attentionApi'
 import { subscribePeerChanges } from '@/features/workspace/services/peerChanges'
 import { useStore } from '@/store'
@@ -64,15 +64,20 @@ export function useAgentGraph(data: AgentData, initial?: string) {
     useEffect(() => {
         if (!selected && loaded && (links || error) && graph.focus) setSelected(graph.focus)
     }, [selected, loaded, links, error, graph.focus])
-    async function changeDelivery(chats: Agent[], paused: boolean) {
-        const results = await Promise.allSettled(chats.map(chat => setInboxPaused(chat.id, paused)))
+    async function controlChats(chats: Agent[], action: 'pause' | 'resume' | 'interrupt') {
+        const results = await Promise.allSettled(chats.map(async chat => {
+            if (action !== 'interrupt') return setInboxPaused(chat.id, action === 'pause')
+            if (!await interruptConversationTurnValidated(chat.id, chat.project, null)) {
+                throw new Error('The turn ended or does not support Stop.')
+            }
+        }))
         data.retry()
         return results.flatMap((result, i) => {
             if (result.status === 'fulfilled') return []
             const chat = chats[i]
-            const message = result.reason instanceof Error ? result.reason.message : 'Couldn’t change inbox delivery.'
+            const message = result.reason instanceof Error ? result.reason.message : 'Couldn’t update this chat.'
             return [`${chat.title} (${chat.handle || chat.id}) — ${message}`]
         })
     }
-    return { ...data, graph, agents: network.agents, setSelected, selected, changeDelivery }
+    return { ...data, graph, agents: network.agents, setSelected, selected, controlChats }
 }

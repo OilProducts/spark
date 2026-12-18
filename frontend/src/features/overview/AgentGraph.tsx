@@ -141,29 +141,34 @@ function ChatNetwork({ initial, open }: { initial?: string; open: Open }) {
     return <AgentNetwork initial={initial} open={open} data={data} />
 }
 
-function InboxDelivery({ chats, changeDelivery }: { chats: Agent[]; changeDelivery: ReturnType<typeof useAgentGraph>['changeDelivery'] }) {
+function ChatControls({ chats, controlChats }: { chats: Agent[]; controlChats: ReturnType<typeof useAgentGraph>['controlChats'] }) {
     const [selected, setSelected] = useState<string[]>([])
+    const [confirmStop, setConfirmStop] = useState(false)
     const [saving, setSaving] = useState(false)
     const [outcome, setOutcome] = useState<{ message: string; errors: string[] }>()
     const targets = chats.filter(chat => selected.includes(chat.id))
-    async function apply(paused: boolean) {
+    const running = targets.filter(chat => chat.state === 'Working')
+    async function apply(action: 'pause' | 'resume' | 'interrupt') {
+        const chosen = action === 'interrupt' ? running : targets
         setSaving(true)
+        setConfirmStop(false)
         setOutcome(undefined)
-        const errors = await changeDelivery(targets, paused)
-        setOutcome({ message: `${paused ? 'Paused' : 'Resumed'} delivery for ${targets.length - errors.length} of ${targets.length}.`, errors })
+        const errors = await controlChats(chosen, action)
+        const label = action === 'interrupt' ? 'Requested stop' : action === 'pause' ? 'Paused delivery' : 'Resumed delivery'
+        setOutcome({ message: `${label} for ${chosen.length - errors.length} of ${chosen.length}.`, errors })
         setSelected([])
         setSaving(false)
     }
     return (
-        <Popover.Root onOpenChange={() => { setSelected([]); setOutcome(undefined) }}>
+        <Popover.Root onOpenChange={() => { setSelected([]); setOutcome(undefined); setConfirmStop(false) }}>
             <Popover.Trigger asChild>
-                <Button type="button" size="sm" variant="outline">Inbox delivery</Button>
+                <Button type="button" size="sm" variant="outline">Chat controls</Button>
             </Popover.Trigger>
             <Popover.Portal>
-                <Popover.Content align="start" sideOffset={6} collisionPadding={8} aria-label="Inbox delivery"
+                <Popover.Content align="start" sideOffset={6} collisionPadding={8} aria-label="Chat controls"
                     className="z-50 flex max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-1rem)] flex-col gap-3 overflow-auto rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-md">
                     <p>Pausing queues new inbox events. Active turns continue and you can still send messages manually. Resuming allows queued events to run.</p>
-                    <fieldset disabled={saving} className="min-w-0 divide-y">
+                    <fieldset disabled={saving || confirmStop} className="min-w-0 divide-y">
                         <legend className="font-medium">Choose chats</legend>
                         {chats.map(chat => (
                             <label key={chat.id} className="flex cursor-pointer items-center gap-2 py-2">
@@ -172,14 +177,22 @@ function InboxDelivery({ chats, changeDelivery }: { chats: Agent[]; changeDelive
                                 <span className="min-w-0 flex-1 wrap-anywhere">{chat.title}
                                     <span className="block text-xs text-muted-foreground">{chat.handle || chat.id}</span>
                                 </span>
+                                {chat.state === 'Working' && <span className="text-xs text-info">Working</span>}
                                 {chat.inboxPaused && <span className="text-xs text-warning">Paused</span>}
                             </label>
                         ))}
                     </fieldset>
-                    <div className="flex flex-wrap gap-2">
-                        <Button type="button" size="sm" disabled={saving || !targets.length} onClick={() => apply(true)}>Pause ({targets.length})</Button>
-                        <Button type="button" size="sm" variant="outline" disabled={saving || !targets.length} onClick={() => apply(false)}>Resume ({targets.length})</Button>
-                    </div>
+                    {confirmStop ? <>
+                        <p>Interrupt the current turn in {running.map(chat => chat.handle || chat.title).join(', ') || 'no remaining chats'}? Queued messages and separate runs can still proceed.</p>
+                        <div className="flex gap-2">
+                            <Button type="button" size="sm" variant="destructive" disabled={!running.length} onClick={() => apply('interrupt')}>Confirm interrupt</Button>
+                            <Button type="button" size="sm" variant="outline" onClick={() => setConfirmStop(false)}>Cancel</Button>
+                        </div>
+                    </> : <div className="flex flex-wrap gap-2">
+                        <Button type="button" size="sm" disabled={saving || !targets.length} onClick={() => apply('pause')}>Pause ({targets.length})</Button>
+                        <Button type="button" size="sm" variant="outline" disabled={saving || !targets.length} onClick={() => apply('resume')}>Resume ({targets.length})</Button>
+                        {running.length > 0 && <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setConfirmStop(true)}>Interrupt ({running.length})</Button>}
+                    </div>}
                     <span role="status" className="empty:hidden">{saving ? 'Updating…' : outcome?.message}</span>
                     {outcome?.errors.map(error => <p key={error} role="alert" className="wrap-anywhere text-destructive">{error}</p>)}
                 </Popover.Content>
@@ -191,7 +204,7 @@ function InboxDelivery({ chats, changeDelivery }: { chats: Agent[]; changeDelive
 function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; data: AgentData }) {
     const registry = useStore(state => state.projectRegistry)
     const local = useActiveEnvironment().activeEnvironmentId === null
-    const { graph: group, changeDelivery, agents, links, error, requestsLoading, requestsFailed, setSelected, selected, loaded, failed, retry } = useAgentGraph(data, initial)
+    const { graph: group, controlChats, agents, links, error, requestsLoading, requestsFailed, setSelected, selected, loaded, failed, retry } = useAgentGraph(data, initial)
     const [requestsOnly, setRequestsOnly] = useState(false)
     const graph = requestsOnly ? requestGraph(group) : group
     const { choices, members, focus, connections, messages, openRequests, due } = graph
@@ -220,7 +233,7 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
                     <input type="checkbox" className="accent-primary" checked={requestsOnly} onChange={e => setRequestsOnly(e.target.checked)} />
                     Open requests only
                 </label>
-                {chats.length > 0 && <InboxDelivery key={focus} chats={chats} changeDelivery={changeDelivery} />}
+                {chats.length > 0 && <ChatControls key={focus} chats={chats} controlChats={controlChats} />}
                 {!list && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><ArrowRight className="size-4 text-primary" /> {requestsOnly ? 'Requester to assignee' : 'Created'}</span>}
                 {!list && !requestsOnly && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className="w-4 border-t border-dashed border-muted-foreground" /> Messaged</span>}
             </div>

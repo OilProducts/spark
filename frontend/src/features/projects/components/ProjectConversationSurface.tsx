@@ -41,6 +41,7 @@ interface ProjectConversationSurfaceProps {
     /** The chat's transcript, for its subagent threads. */
     transcriptEntries?: ConversationTimelineEntry[]
     activeConversationTitle?: string | null
+    inboxPaused?: boolean
     activeConversationHandle?: string | null
     activeConversationUpdatedAt?: string | null
     activeChatMode: ConversationChatMode
@@ -138,6 +139,7 @@ export function ProjectConversationSurface({
     activeConversationId = null,
     transcriptEntries = [],
     activeConversationTitle = null,
+    inboxPaused,
     activeConversationHandle = null,
     activeConversationUpdatedAt = null,
     activeChatMode,
@@ -255,6 +257,7 @@ export function ProjectConversationSurface({
                                 </>
                             ) : null}
                             {activeConversationHandle ? <CopyChatId handle={activeConversationHandle} /> : null}
+                            {inboxPaused && <span className="text-xs text-warning" title="Resume delivery in Agent graph under Chat controls">Inbox paused</span>}
                             {hasOpenChat && activeConversationId ? <AgentGraph conversationId={activeConversationId} /> : null}
                         </p>
                     ) : null}

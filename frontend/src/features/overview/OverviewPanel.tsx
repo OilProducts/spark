@@ -180,7 +180,7 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
                             <div className="min-w-0 flex-1 py-2">
                                 <button type="button" className="block w-full text-left hover:text-primary" onClick={() => openAgent(peer)}>
                                     <span className="block truncate font-medium">{peer.title}</span>
-                                    <span className="block truncate text-xs text-muted-foreground">{peer.handle || peer.project} · {peer.state}</span>
+                                    <span className="block truncate text-xs text-muted-foreground">{peer.handle || peer.project} · {peer.state}{peer.inboxPaused && ' · Inbox paused'}</span>
                                 </button>
                                 {peer.userRequest && <button type="button" className="line-clamp-2 wrap-anywhere text-left text-xs text-warning hover:underline"
                                     onClick={() => openAttentionItem(peer.userRequest!)}>

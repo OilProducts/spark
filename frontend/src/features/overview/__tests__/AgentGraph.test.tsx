@@ -10,7 +10,7 @@ import { agentNetwork, agentsById } from '../model/agentGraph'
 function renderGraph() {
     const chats = ['editor', 'artist', 'guide', 'role'].map(id => ({
         conversation_id: id, title: id, created_by_conversation_id: id === 'editor' ? null : 'editor',
-        project_path: '/museum', revision: '1', created_at: '', updated_at: '', inbox_paused: id === 'guide',
+        project_path: '/museum', revision: '1', created_at: '', updated_at: '', inbox_paused: id === 'guide', running: id === 'artist',
         standing_role: id === 'role' ? { name: 'role', title: 'role', state: 'idle' as const } : null,
     }))
     const agents = agentsById(chats, [{
@@ -35,8 +35,8 @@ it('changes only explicitly chosen chats, reports partial failure and supports r
     await user.click(screen.getByRole('button', { name: 'Agent graph for editor' }))
     await user.click(screen.getByRole('button', { name: 'List' }))
     expect(screen.getByText('Inbox paused')).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Inbox delivery' }))
-    const menu = within(screen.getByRole('dialog', { name: 'Inbox delivery' }))
+    await user.click(screen.getByRole('button', { name: 'Chat controls' }))
+    const menu = within(screen.getByRole('dialog', { name: 'Chat controls' }))
     expect(menu.getAllByRole('checkbox')).toHaveLength(3)
     expect(menu.getByRole('button', { name: 'Pause (0)' })).toBeDisabled()
     menu.getByRole('checkbox', { name: /editor/ }).focus()
@@ -55,9 +55,27 @@ it('changes only explicitly chosen chats, reports partial failure and supports r
     expect(menu.queryByRole('alert')).toBeNull()
     await user.keyboard('{Escape}')
     await user.selectOptions(screen.getByLabelText('Focus conversation'), 'role')
-    expect(screen.queryByRole('button', { name: 'Inbox delivery' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Chat controls' })).toBeNull()
     await user.selectOptions(screen.getByLabelText('Focus conversation'), 'mission')
-    expect(screen.queryByRole('button', { name: 'Inbox delivery' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Chat controls' })).toBeNull()
+})
+
+it('confirms interruption of selected working chats and reports a declined stop', async () => {
+    onTestFinished(() => vi.restoreAllMocks())
+    const stop = vi.spyOn(api, 'interruptConversationTurnValidated').mockResolvedValue(false)
+    const user = userEvent.setup()
+    renderGraph()
+    await user.click(screen.getByRole('button', { name: 'Agent graph for editor' }))
+    await user.click(screen.getByRole('button', { name: 'Chat controls' }))
+    const menu = within(screen.getByRole('dialog', { name: 'Chat controls' }))
+    await user.click(menu.getByRole('checkbox', { name: /editor/ }))
+    await user.click(menu.getByRole('checkbox', { name: /artist/ }))
+    await user.click(menu.getByRole('button', { name: 'Interrupt (1)' }))
+    expect(stop).not.toHaveBeenCalled()
+    await user.click(menu.getByRole('button', { name: 'Confirm interrupt' }))
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(stop).toHaveBeenCalledWith('artist', '/museum', null)
+    expect(menu.getByRole('alert')).toHaveTextContent(/artist.*does not support Stop/)
 })
 
 it('keeps delivery read-only for linked environments', async () => {
@@ -66,5 +84,5 @@ it('keeps delivery read-only for linked environments', async () => {
     renderGraph()
     await userEvent.click(screen.getByRole('button', { name: 'Agent graph for editor' }))
     expect(screen.getByLabelText('Focus conversation')).toHaveValue('editor')
-    expect(screen.queryByRole('button', { name: 'Inbox delivery' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Chat controls' })).toBeNull()
 })
