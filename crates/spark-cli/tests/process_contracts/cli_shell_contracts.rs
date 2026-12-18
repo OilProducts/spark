@@ -507,14 +507,10 @@ fn http_errors_map_detail_payloads_and_validation_arrays() {
 #[test]
 fn http_transport_failures_return_request_failed_json() {
     let env = BTreeMap::new();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind unused port");
-    let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
-    drop(listener);
-
-    let output = run_with_args_and_env(
-        ["spark", "flow", "list", "--base-url", base_url.as_str()],
-        &env,
-    );
+    // A dropped ephemeral port can be claimed by another test's HTTP server.
+    // Binding port zero always allocates a different port.
+    let base_url = "http://127.0.0.1:0";
+    let output = run_with_args_and_env(["spark", "flow", "list", "--base-url", base_url], &env);
 
     assert_eq!(output.exit_code, 1);
     assert_eq!(output.stdout, "");

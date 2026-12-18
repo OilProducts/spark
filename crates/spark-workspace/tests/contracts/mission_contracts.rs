@@ -1227,8 +1227,11 @@ fn ordinary_conversations_own_their_runs_without_mission_integration() {
     assert_eq!(response["conversation_id"], "conversation-task");
     crate::assert_owned(&harness.settings, run_id, "conversation-task");
     wait_terminal(&harness.settings, run_id);
-    assert!(crate::deliver_run_events(&harness.settings, run_id));
+    // A fast run can already have been reconciled during launch registration.
+    crate::deliver_run_events(&harness.settings, run_id);
     harness.wait_turns(1);
+    assert!(!crate::deliver_run_events(&harness.settings, run_id));
+    assert_eq!(harness.agent.prompts().len(), 1);
     assert!(
         harness.agent.prompts()[0].contains(&format!("[event {run_id}:completed from {run_id}]"))
     );
