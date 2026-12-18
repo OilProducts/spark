@@ -1890,6 +1890,7 @@ async fn linked_environment_proxy_forwards_raw_targets_and_refuses_unsafe_paths(
         "workspace/apis/projects",
         "workspace",
         "workspace/api/flows",
+        "workspace/api/definitions",
         "workspace/api/flows/team%2Fops/files",
         "workspace/api/fl%6fws",
         "workspace/api/runs",
@@ -1954,6 +1955,8 @@ async fn linked_environment_proxy_forwards_raw_targets_and_refuses_unsafe_paths(
     // The peer gets exactly the raw target: encoded slashes, `#` and `?`
     // in names, and encoded query values, unchanged.
     let targets = [
+        "workspace/api/conversations/flow-run-requests",
+        "workspace/api/conversations/by-handle/flow-run-requests",
         "workspace/api/conversations/conv%2F1/attachments/notes%23draft%3F.txt",
         "workspace/api/conversations/by-handle/team%2fops?project_path=%2Fsrv%2Fmy%20repo&q=a%26b%3Dc%23d",
         "workspace/api/projects?",

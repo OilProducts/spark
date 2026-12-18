@@ -174,6 +174,32 @@ fn percent_decoded(segment: &str) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
+// Reject retired routes before forwarding, even when a link points to an older server.
+// Match route positions so a chat ID or attachment named "flow-run-requests" still works.
+fn is_legacy_workspace_path(rest: &str) -> bool {
+    let mut segments = rest.split('/').map(|segment| {
+        percent_decoded(segment)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|value| value.to_ascii_lowercase())
+    });
+    let Some(Some(surface)) = segments.next() else {
+        return true;
+    };
+    match surface.split('/').next() {
+        Some(
+            "definitions" | "flows" | "runs" | "model-profiles" | "missions" | "roles"
+            | "playbooks",
+        ) => true,
+        Some("conversations") => {
+            if segments.next().flatten().as_deref() == Some("by-handle") {
+                segments.next();
+            }
+            segments.next().flatten().as_deref() == Some("flow-run-requests")
+        }
+        _ => false,
+    }
+}
+
 /// Only Spark's own API surfaces may be proxied through a link. The raw path
 /// and each decoded segment are checked, so no encoding smuggles in a
 /// traversal, backslash or control byte.
@@ -187,28 +213,6 @@ fn percent_decoded(segment: &str) -> Option<Vec<u8>> {
 /// hands over.
 /// ponytail: the fragment is dropped, not refused; refusing it would need an
 /// HTTP/1 framing scanner on the TCP listener, ahead of hyper, for all routes.
-fn is_legacy_workspace_path(rest: &str) -> bool {
-    let mut segments = rest.split('/').map(|segment| {
-        percent_decoded(segment)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .map(|value| value.to_ascii_lowercase())
-    });
-    match segments
-        .next()
-        .flatten()
-        .as_deref()
-        .and_then(|first| first.split('/').next())
-    {
-        Some("flows" | "runs" | "model-profiles" | "missions" | "roles" | "playbooks") => true,
-        Some("conversations") => segments.any(|segment| {
-            segment
-                .as_deref()
-                .is_some_and(|part| part.split('/').any(|piece| piece == "flow-run-requests"))
-        }),
-        _ => false,
-    }
-}
-
 fn allowed_proxy_path(raw: &str) -> bool {
     let surface =
         raw == "environment" || raw == "workspace/api" || raw.starts_with("workspace/api/");

@@ -2,9 +2,7 @@
 
 This guide is the packaged control-surface reference for agents operating Spark through its CLI and HTTP API.
 
-Use it for conversation, inbox, request, model, provider usage and connection, project, settings, trigger, and linked environment tasks. OpenAPI remains the exhaustive schema source:
-
-- Workspace: `/workspace/docs`, `/workspace/openapi.json`
+Use it for conversation, inbox, request, model, provider usage and connection, project, settings, trigger, and linked environment tasks.
 
 Control-surface contract:
 
