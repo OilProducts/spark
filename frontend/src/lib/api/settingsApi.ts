@@ -7,7 +7,6 @@ import {
 import { fetchWorkspaceJsonValidated } from './apiClient'
 
 export interface RuntimeSettings {
-    runs_dir: string | null
     ui_dir: string | null
     project_roots: string[]
 }
@@ -29,7 +28,8 @@ function parseRuntimeSettings(value: unknown, endpoint: string): RuntimeSettings
     const path = (key: string) => record[key] == null ? null : expectString(record[key], endpoint, key)
     if (!Array.isArray(record.project_roots)) throw new ApiSchemaError(endpoint, 'Expected project roots.')
     return {
-        runs_dir: path('runs_dir'), ui_dir: path('ui_dir'),
+        ...record,
+        ui_dir: path('ui_dir'),
         project_roots: record.project_roots.map((entry) => expectString(entry, endpoint, 'project_roots')),
     }
 }

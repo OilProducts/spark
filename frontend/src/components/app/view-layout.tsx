@@ -51,7 +51,7 @@ export function ListBackLink({ children }: { children: ReactNode }) {
 
 /**
  * A view's side panel (on the ground) beside its sheet, narrower below 1280px so the sheet keeps
- * room; on a desktop it can be hidden, leaving the sheet (a canvas or run graph) the width. On a
+ * room; on a desktop it can be hidden, leaving the sheet the width. On a
  * narrow viewport they stack in the view's one scroll, the panel at full length, and picking
  * something (`selected` changes) scrolls the sheet into view. Without children there is no sheet:
  * a phone with nothing picked shows just the list.

@@ -97,7 +97,7 @@ export function ClaudeCodeReconnect({ onRetry }: { onRetry?: () => void }) {
             <DialogHeader>
                 <DialogTitle>Sign in to Claude</DialogTitle>
                 <DialogDescription>
-                    {onRetry ? 'Your conversation is saved. Sign in, then retry.' : 'Your conversation is saved. Sign in, then close this dialog and retry your message or run.'}
+                    {onRetry ? 'Your conversation is saved. Sign in, then retry.' : 'Your conversation is saved. Sign in, then close this dialog and retry your message.'}
                 </DialogDescription>
             </DialogHeader>
             <ClaudeCodeConnectionControls autoStart onRetry={onRetry && (() => { setOpen(false); onRetry() })} />

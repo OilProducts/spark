@@ -12,7 +12,7 @@ const computeIsNarrowViewport = () => {
 
 // One resize listener tells every user at once, so the whole app switches layout in one commit.
 // With a listener each, React commits each switch on its own, and an effect that measures the
-// page (scrolling a picked run into view) runs while the shell is still in the other layout.
+// page can run while the shell is still in the other layout.
 const listeners = new Set<() => void>()
 const notify = () => listeners.forEach((listener) => listener())
 

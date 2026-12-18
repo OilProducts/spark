@@ -10,10 +10,7 @@ export { triggerKey }
 import { getActiveEnvironmentId, getActiveEnvironmentState, selectEnvironment, useActiveEnvironment } from '@/lib/activeEnvironment'
 import { peerEnvironment } from '@/lib/peerEnvironment'
 import type { ConversationPeerIdentity } from '@/features/projects/model/types'
-import { normalizeProjectPath } from '@/lib/projectPaths'
-import { flowTitle, formatRunDate, formatRunTime, runFlowTitle, runTitle } from '@/features/runs/model/runOverviewModel'
-import type { RunRecord } from '@/features/runs/model/shared'
-import { focusRunHeading } from '@/features/runs/components/RunHeaderBar'
+import { formatDate, formatTime } from '@/lib/format'
 
 /** The open chat's heading, which takes focus when a chat is opened from elsewhere. */
 export const CHAT_HEADING_ID = 'chat-title'
@@ -21,9 +18,7 @@ export const CHAT_HEADING_ID = 'chat-title'
 const ATTENTION_POLL_MS = 15_000
 
 export const ATTENTION_KIND_LABELS: Record<AttentionItem['kind'], string> = {
-    run_gate: 'Run waiting for input',
     chat_question: 'Chat waiting for your answer',
-    flow_run_request: 'Flow run request',
     user_request: 'Request for you',
 }
 
@@ -37,44 +32,22 @@ export function useCanAnswerUserRequest(): boolean {
     return useActiveEnvironment().activeEnvironmentId === null
 }
 
-type AttentionRun = Pick<RunRecord, 'run_id' | 'title' | 'flow_name' | 'flow_title' | 'first_launch_input'>
-
-/**
- * What an item is called: a run waiting at a gate takes the title the Runs list gives it,
- * and a run not loaded yet goes by its name or its flow's title, never the flow's file name.
- */
-export function attentionTitle(item: AttentionItem, runs: AttentionRun[]): string {
-    const run = item.kind === 'run_gate' ? runs.find((candidate) => candidate.run_id === item.run_id) : undefined
-    if (run && (item.title === run.flow_name || item.title === run.title)) {
-        return runTitle(run)
-    }
-    if (item.kind === 'run_gate' && item.flow_name && item.title === item.flow_name) {
-        return flowTitle(item.flow_name)
-    }
-    return item.title || item.conversation_handle || item.run_id || item.id
-}
-
-/** A run gate's flow, when the item's title doesn't already say it. */
-export function attentionFlow(item: AttentionItem, runs: AttentionRun[]): string | null {
-    if (item.kind !== 'run_gate' || !item.flow_name) return null
-    // A loaded run knows its flow's declared title.
-    const run = runs.find((candidate) => candidate.run_id === item.run_id)
-    const flow = run ? runFlowTitle(run) : flowTitle(item.flow_name)
-    return flow.toLowerCase() === attentionTitle(item, runs).toLowerCase() ? null : flow
+export function attentionTitle(item: AttentionItem): string {
+    return item.title || item.conversation_handle || item.id
 }
 
 /**
  * When each item came in: "12:52 AM" today, a date before. Items with one title that share a
- * minute today, such as a trigger's repeated runs, show the second too, so each tells apart.
+ * minute today, show the second too, so each tells apart.
  */
-export function attentionTimes(items: AttentionItem[], runs: AttentionRun[], now: number): (item: AttentionItem) => string {
+export function attentionTimes(items: AttentionItem[], now: number): (item: AttentionItem) => string {
     const today = new Date(now).toDateString()
-    const key = (item: AttentionItem) => `${attentionTitle(item, runs)}\n${formatRunDate(item.updated_at, now)}`
+    const key = (item: AttentionItem) => `${attentionTitle(item)}\n${formatDate(item.updated_at, now)}`
     const counts = new Map<string, number>()
     items.forEach((item) => counts.set(key(item), (counts.get(key(item)) ?? 0) + 1))
     return (item) => (counts.get(key(item)) ?? 0) > 1 && new Date(item.updated_at).toDateString() === today
-        ? formatRunTime(item.updated_at, true)
-        : formatRunDate(item.updated_at, now)
+        ? formatTime(item.updated_at, true)
+        : formatDate(item.updated_at, now)
 }
 
 // One shared list for every view that shows it, so the Inbox and the Overview never disagree.
@@ -137,19 +110,15 @@ function subscribeAttention(listener: () => void) {
 }
 let stopAttentionPolling = () => {}
 
-/** Pending attention, polled and refreshed when a run's status changes; null until the first fetch resolves. */
+/** Pending attention, polled and refreshed when a chat's status changes; null until the first fetch resolves. */
 export function useAttentionItems() {
     const items = useSyncExternalStore(subscribeAttention, () => attentionItems)
-    // A run or chat leaving or reaching a question changes what waits on you; don't wait for the next poll.
-    const runStatuses = useStore((state) => [
-        ...state.runsListSession.runs.map((run) => `${run.run_id}:${run.status}`),
-        ...Object.values(state.homeConversationCache.summariesByProjectPath).flat()
-            .filter((chat) => chat.needs_attention).map((chat) => chat.conversation_id),
-    ].join(','))
-    const firstStatuses = useRef(runStatuses)
+    const waitingChats = useStore((state) => Object.values(state.homeConversationCache.summariesByProjectPath).flat()
+        .filter((chat) => chat.needs_attention).map((chat) => chat.conversation_id).join(','))
+    const firstStatuses = useRef(waitingChats)
     useEffect(() => {
-        if (runStatuses !== firstStatuses.current) refreshAttention()
-    }, [runStatuses])
+        if (waitingChats !== firstStatuses.current) refreshAttention()
+    }, [waitingChats])
     return items
 }
 
@@ -354,14 +323,6 @@ export function openChat(projectPath: string, conversationId: string, draft?: st
     else open()
 }
 
-/** Opens a run in Runs; its heading takes focus once the view shows, as the control that opened it goes away. */
-export function openRun(runId: string) {
-    revealSelection()
-    useStore.getState().setRunsSelectedRunId(runId)
-    useStore.getState().setViewMode('runs')
-    requestAnimationFrame(() => focusRunHeading(runId))
-}
-
 /** Opens a trigger in Triggers; a trigger's id only names it within its project. */
 export function openTrigger(projectPath: string, triggerId: string) {
     revealSelection()
@@ -384,12 +345,9 @@ export function openPeerConversation(
     if (!environment.reachable) return
     void selectEnvironment(environment.target, {
         onActivated: () => {
-            // The switch already approved leaving. Don't ask the outgoing editors again for a restored page or flow.
-            const { activeProjectPath, activeFlow } = useStore.getState()
             useStore.setState({
                 viewMode: 'home',
                 projectPagePath: null,
-                activeFlow: activeProjectPath === normalizeProjectPath(projectPath) ? activeFlow : null,
             })
             openChat(projectPath, conversationId)
         },
@@ -406,12 +364,8 @@ export function registerInboxRequestOpener(opener: ((item: AttentionItem) => voi
     }
 }
 
-/** Opens the underlying run or chat for an attention item. */
+/** Opens the underlying chat for an attention item. */
 export function openAttentionSource(item: AttentionItem) {
-    if (item.kind === 'run_gate' && item.run_id) {
-        openRun(item.run_id)
-        return
-    }
     if (!item.conversation_id || !item.project_path) {
         useStore.getState().setViewMode('home')
         return

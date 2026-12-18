@@ -17,7 +17,7 @@ import { useStore } from "@/store"
 import { useNarrowViewport } from "@/lib/useNarrowViewport"
 import { triggerKey } from "@/lib/api/workspaceApi"
 import { fetchTriggerIssuesValidated, type TriggerIssueResponse } from "@/lib/api/triggersApi"
-import { defaultProjectChoice, isUnregisteredTarget, recentProjectPath } from "@/features/projects/model/projectChoices"
+import { defaultProjectChoice, isUnregisteredTarget } from "@/features/projects/model/projectChoices"
 import { SheetEmpty, ViewLayout } from "@/components/app/view-layout"
 import { InlineError } from "@/components/app/inline-error"
 import { SaveStatus } from "@/features/settings/SaveStatus"
@@ -26,63 +26,10 @@ import { ListGroupLabel, SidePanelRow } from "@/components/app/side-panel-row"
 import { Well } from "@/components/app/well"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { placeHash } from "@/app/runsRouting"
-import { getActiveEnvironmentId } from "@/lib/activeEnvironment"
-import { statusTextClassName } from "@/components/app/status"
-import { runFlowTitle } from "@/features/runs/model/runOverviewModel"
-import { formatRunStatusLabel, runRecordTone, type RunRecord } from "@/features/runs/model/shared"
-
-type HistoryEntry = { status: string; run_id?: string | null; message: string }
-
-function RunLink({ runId, children }: { runId: string; children: string }) {
-  return (
-    <a
-      href={placeHash({ envId: getActiveEnvironmentId(), view: 'runs', runId })}
-      className="text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      onClick={(event) => {
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-        event.preventDefault()
-        const state = useStore.getState()
-        state.setRunsSelectedRunId(runId)
-        state.setViewMode('runs')
-      }}
-    >
-      {children}
-    </a>
-  )
-}
-
-/**
- * What a firing came to. One that started a run reads as that run's state, linked to it, so a
- * trigger whose run failed doesn't say it succeeded; anything else reads as the firing's own result.
- */
-function FiringResult({ entry, run }: { entry: HistoryEntry; run: RunRecord | undefined }) {
-  if (!entry.run_id) return <span>{formatTriggerResult(entry.status)}</span>
-  return (
-    <span data-testid="trigger-firing-run">
-      {run ? (
-        <><span className={statusTextClassName(runRecordTone(run))}>{formatRunStatusLabel(run)}</span>{' · '}</>
-      ) : null}
-      <RunLink runId={entry.run_id}>{run ? runFlowTitle(run) : 'Started a run'}</RunLink>
-    </span>
-  )
-}
-
-/** Why saving waits: a flow's required inputs are checked before a trigger that starts it is saved. */
-/** Saving waits for the flow's launch inputs, so a required one can't be left out. */
-function InputsLoading({ retry }: { retry?: () => void }) {
-  return retry ? (
-    <p role="status" data-testid="trigger-flow-inputs-failed" className="self-center text-xs text-destructive">
-      Couldn’t read the flow’s launch inputs, so this can’t be saved yet.{' '}
-      <button type="button" className="font-medium underline underline-offset-2 hover:no-underline" onClick={retry}>Try again</button>
-    </p>
-  ) : <p role="status" className="self-center text-xs text-muted-foreground">Reading the flow’s launch inputs…</p>
-}
 
 export function TriggersPanel() {
   const projectRegistry = useStore((state) => state.projectRegistry)
-  const runs = useStore((state) => state.runsListSession.runs)
-  const runById = (runId?: string | null) => (runId ? runs.find((run) => run.run_id === runId) : undefined)
+  const activeProjectPath = useStore((state) => state.activeProjectPath)
   const triggersSession = useStore((state) => state.triggersSession)
   const updateTriggersSession = useStore((state) => state.updateTriggersSession)
   const setTriggersSessionNewDraft = useStore((state) => state.setTriggersSessionNewDraft)
@@ -116,12 +63,8 @@ export function TriggersPanel() {
     discard,
     editTriggerForm,
     editTriggerErrors,
-    editFlowInputs,
-    retryEditFlowInputs,
     newTriggerForm,
     newTriggerErrors,
-    newFlowInputs,
-    retryNewFlowInputs,
     onCreateTrigger,
     onDeleteSelectedTrigger,
     onSaveSelectedTrigger,
@@ -176,9 +119,8 @@ export function TriggersPanel() {
   const nothingPicked = !createFormOpen && !(selectedTrigger && editTriggerForm)
   const listFailed = status === 'error' && visibleTriggers.length === 0
   const openCreateForm = () => {
-    // An untouched draft starts in the project worked in most recently, as Run a flow does.
     if (!newTriggerForm.name.trim() && !newTriggerForm.projectPath) {
-      setTriggersSessionNewDraft({ form: createEmptyTriggerForm(defaultProjectChoice(projectRegistry, recentProjectPath(projectRegistry, useStore.getState().runsListSession.runs))) })
+      setTriggersSessionNewDraft({ form: createEmptyTriggerForm(defaultProjectChoice(projectRegistry, activeProjectPath)) })
     }
     updateTriggersSession({ createFormOpen: true })
   }
@@ -196,7 +138,7 @@ export function TriggersPanel() {
   const triggerGroups = [
     // System triggers show only when there are any, so loading and an empty list are said once, here.
     { title: 'Custom', note: null, triggers: customTriggers },
-    ...(systemTriggers.length ? [{ title: 'System', note: 'Built in: they route approvals and reviews, and cannot be deleted.', triggers: systemTriggers }] : []),
+    ...(systemTriggers.length ? [{ title: 'System', note: 'Built in: system triggers cannot be deleted.', triggers: systemTriggers }] : []),
   ]
 
   const panel = (
@@ -309,14 +251,13 @@ export function TriggersPanel() {
                   mode="create"
                   protectedTrigger={false}
                   errors={newTriggerErrors}
-                  flowInputs={newFlowInputs}
                 />
                 <div className="mt-6 flex flex-wrap gap-2">
                   <Button
                     type="button"
                     data-testid="trigger-create-button"
                     size="sm"
-                    disabled={pending || isRegenerating || !newTriggerForm.projectPath || newFlowInputs === null}
+                    disabled={pending || isRegenerating || !newTriggerForm.projectPath}
                     onClick={() => {
                       // The new trigger opens; its heading takes focus, so focus isn't lost with the form.
                       void onCreateTrigger().then((created) => {
@@ -338,7 +279,6 @@ export function TriggersPanel() {
                   >
                     Close
                   </Button>
-                  {newFlowInputs === null ? <InputsLoading retry={retryNewFlowInputs} /> : null}
                 </div>
               </CardContent>
             </Card>
@@ -384,7 +324,6 @@ export function TriggersPanel() {
                   mode="edit"
                   protectedTrigger={selectedTrigger.protected}
                   errors={editTriggerErrors}
-                  flowInputs={editFlowInputs}
                 />
 
                 {selectedTrigger.source_type === 'webhook' ? (
@@ -420,10 +359,7 @@ export function TriggersPanel() {
                     <div className="mt-2 text-muted-foreground">Last triggered: {formatTriggerTimestamp(selectedTrigger.state.last_fired_at)}</div>
                     <div className="text-muted-foreground">Next run: {formatTriggerTimestamp(selectedTrigger.state.next_run_at)}</div>
                     <div data-testid="trigger-last-result" className="text-muted-foreground">
-                      Last result:{' '}
-                      {selectedTrigger.state.recent_history[0]?.run_id ? (
-                        <FiringResult entry={selectedTrigger.state.recent_history[0]} run={runById(selectedTrigger.state.recent_history[0].run_id)} />
-                      ) : formatTriggerResult(selectedTrigger.state.last_result)}
+                      Last result: {formatTriggerResult(selectedTrigger.state.last_result)}
                     </div>
                     {selectedTrigger.state.last_error ? (
                       <div className="mt-2 text-destructive">{selectedTrigger.state.last_error}</div>
@@ -434,10 +370,9 @@ export function TriggersPanel() {
                     <div className="mt-2 space-y-2">
                       {selectedTrigger.state.recent_history.slice(0, 5).map((entry) => (
                         <div key={`${entry.timestamp}-${entry.status}-${entry.run_id ?? ''}`} data-testid="trigger-history-entry">
-                          <div className="text-xs text-foreground"><FiringResult entry={entry} run={runById(entry.run_id)} /></div>
+                          <div className="text-xs text-foreground">{formatTriggerResult(entry.status)}</div>
                           <div className="text-xs text-muted-foreground">{formatTriggerTimestamp(entry.timestamp)}</div>
-                          {/* A started run speaks for itself; other firings keep their message. */}
-                          {entry.run_id ? null : <div className="text-xs text-muted-foreground">{entry.message}</div>}
+                          {entry.message ? <div className="text-xs text-muted-foreground">{entry.message}</div> : null}
                         </div>
                       ))}
                       {selectedTrigger.state.recent_history.length === 0 ? (
@@ -453,14 +388,13 @@ export function TriggersPanel() {
                     type="button"
                     data-testid="trigger-save-button"
                     size="sm"
-                    disabled={!dirty || pending || isRegenerating || editFlowInputs === null}
+                    disabled={!dirty || pending || isRegenerating}
                     onClick={() => void onSaveSelectedTrigger()}
                   >
                     {pending && dirty ? 'Saving…' : 'Save'}
                   </Button>
                   <Button aria-label="Discard selected trigger changes" type="button" variant="ghost" size="sm" disabled={!dirty || pending || isRegenerating} onClick={discard}>Discard</Button>
                   <div className="self-center"><SaveStatus message={saved ? 'Saved.' : undefined} dirty={dirty} /></div>
-                  {editFlowInputs === null ? <InputsLoading retry={retryEditFlowInputs} /> : null}
                 </div>
               </CardContent>
             </Card>
@@ -484,7 +418,7 @@ export function TriggersPanel() {
           className="h-auto flex-1"
           action={<Button type="button" variant="outline" size="sm" onClick={openCreateForm}><Plus aria-hidden="true" />Create a trigger</Button>}
         >
-          Triggers start flows on a schedule, on events, or from webhooks.{visibleTriggers.length ? ' Select one or create a new one.' : ''}
+          Triggers deliver to chats on a schedule, when a web address changes, or from webhooks.{visibleTriggers.length ? ' Select one or create a new one.' : ''}
         </SheetEmpty>
       ) : null}
     </section>

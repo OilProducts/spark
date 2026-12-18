@@ -96,7 +96,7 @@ const MODEL_SOURCES = {
 } as const
 
 /** The chat sheet: header, scrolling transcript and the composer. ViewLayout supplies the sheet itself. */
-// The chat's ID is how flows and the spark command's --conversation option reach it: shown in the title line and copied with a click.
+// The chat's ID is how other chats and the spark CLI reach it: shown in the title line and copied with a click.
 function CopyChatId({ handle }: { handle: string }) {
     const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
     const reset = useRef<number | null>(null)
@@ -113,7 +113,7 @@ function CopyChatId({ handle }: { handle: string }) {
                 data-testid="chat-handle"
                 data-handle={handle}
                 aria-label={status === 'copied' ? 'Chat ID copied' : `Copy chat ID ${handle}`}
-                title={`Copy this chat’s ID (${handle}). Flows and the spark command’s --conversation option use it to reach this chat.`}
+                title={`Copy this chat’s ID (${handle}). Other chats and the spark CLI use it to reach this chat.`}
                 onClick={() => {
                     // A browser can refuse the clipboard; the ID stays on screen to copy by hand.
                     Promise.resolve()

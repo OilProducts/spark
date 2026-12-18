@@ -82,7 +82,7 @@ function acpStatus(entry: AcpHarnessEntry, provider: Provider, failed: boolean):
     return provider?.setup_status ?? (failed ? 'unchecked' : 'checking')
 }
 
-/** Every harness that can run chats and flows, whether it is ready, and how to fix it when it isn't. */
+/** Every harness that can run chats, whether it is ready, and how to fix it when it isn't. */
 export function HarnessSettings() {
     const [view, setView] = useState<AgentSettingsView | null>(null)
     const [viewError, setViewError] = useState('')
@@ -158,7 +158,7 @@ export function HarnessSettings() {
     }, [load, check])
 
     const remove = async (id: string, name: string) => {
-        if (!view || !await confirm({ title: `Remove ${name}?`, description: `Chats and flows that use acp:${id} will stop working until it is added again.`, confirmLabel: 'Remove', cancelLabel: 'Cancel', confirmVariant: 'destructive' })) return
+        if (!view || !await confirm({ title: `Remove ${name}?`, description: `Chats that use acp:${id} will stop working until it is added again.`, confirmLabel: 'Remove', cancelLabel: 'Cancel', confirmVariant: 'destructive' })) return
         setError('')
         try { show(await saveAcpHarness(view.revision, id, null)); setMessage(`Removed ${name}.`); void check(false) } catch (error) { setError(errorText(error, `Unable to remove ${name}.`)) }
     }
@@ -194,7 +194,7 @@ export function HarnessSettings() {
     return <Card className="gap-4 py-4">
         <CardHeader className="gap-1 px-4"><h2 className="text-base font-semibold">Agent harnesses</h2></CardHeader>
         <CardContent className="space-y-3 px-4 pt-0">
-            <p className="text-sm text-muted-foreground">The agents that run your chats and flows. Codex and Claude Code are built in; add any agent that speaks the Agent Client Protocol (ACP).</p>
+            <p className="text-sm text-muted-foreground">The agents that run your chats. Codex and Claude Code are built in; add any agent that speaks the Agent Client Protocol (ACP).</p>
             <p className="text-sm font-medium" aria-label="Harness overview">{[...counts].filter(([, count]) => count).map(([label, count]) => `${count} ${label}`).join(' · ')}</p>
             {needing.length > 0 && <nav aria-label="Harnesses to fix" className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-sm">
                 <span className="text-muted-foreground">To fix:</span>
@@ -579,7 +579,7 @@ function AcpHarnessForm({ id, entry, view, onCancel, onSaved }: {
             {id === null && <Field>
                 <FieldLabel htmlFor={`${prefix}-id`}>ID</FieldLabel>
                 <Input {...field('id')} value={draft.id} placeholder="my-agent" autoComplete="off" onChange={(event) => set({ id: event.target.value })} />
-                <p className="text-xs text-muted-foreground">Chats and flows choose it as acp:{draft.id || 'id'}. It can’t be changed later.</p>
+                <p className="text-xs text-muted-foreground">Chats choose it as acp:{draft.id || 'id'}. It can’t be changed later.</p>
                 {fieldError('id')}
             </Field>}
             <Field>

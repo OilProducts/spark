@@ -797,7 +797,7 @@ describe('conversation wire envelopes', () => {
 
     it('parses a summary snapshot and maps its rows to thread-list entries', () => {
         const snapshot = parseConversationSummarySnapshotResponse(summarySnapshot([
-            { ...fixture, conversation_handle: 'steady-harbor', last_message_preview: 'Hi.', last_message_role: 'assistant', launched_run_ids: ['run-1'], running: true, needs_attention: true },
+            { ...fixture, conversation_handle: 'steady-harbor', last_message_preview: 'Hi.', last_message_role: 'assistant', running: true, needs_attention: true },
         ], { project_path: null }))
         expect(snapshot).toMatchObject({ project_path: null, watermark: '4' })
         const row = snapshot.rows[0]
@@ -812,7 +812,6 @@ describe('conversation wire envelopes', () => {
             revision: '4',
             last_message_preview: 'Hi.',
             last_message_role: 'assistant',
-            launched_run_ids: ['run-1'],
             inbox_paused: false,
             running: true,
             needs_attention: true,

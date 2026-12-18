@@ -1,25 +1,19 @@
 import type { ReactNode } from 'react'
-import { openPeerConversation, openRun } from '@/app/useAttention'
-import { selectEnvironment, useActiveEnvironment } from '@/lib/activeEnvironment'
+import { openPeerConversation } from '@/app/useAttention'
+import { useActiveEnvironment } from '@/lib/activeEnvironment'
 import type { RemoteWork } from '@/lib/api/conversationsApi'
 import { peerEnvironment } from '@/lib/peerEnvironment'
 import { cn } from '@/lib/utils'
 import { EventDetail, EventLine } from './SegmentRows'
 
-/** Run and chat IDs are meaningful only on the machine that issued them. */
 export function RemoteWorkLink({ work, className }: { work: RemoteWork; className?: string }) {
     const state = useActiveEnvironment()
     const peer = peerEnvironment({ environmentId: work.environment_id, environmentLabel: work.environment_label }, state)
     const label = peer?.label || work.environment_label || work.environment_id
-    const unavailable = (peer && !peer.reachable) || (work.kind === 'chat' && !work.project_path)
+    if (work.kind === 'run') return <span className={className}>{work.summary || work.target_id} · {label}</span>
+    const unavailable = (peer && !peer.reachable) || !work.project_path
     const open = () => {
-        if (work.kind === 'chat') {
-            if (work.project_path) openPeerConversation({ environmentId: work.environment_id, projectPath: work.project_path, conversationId: work.target_id })
-            return
-        }
-        const show = () => openRun(work.target_id)
-        if (peer) void selectEnvironment(peer.target, { onActivated: show })
-        else show()
+        if (work.project_path) openPeerConversation({ environmentId: work.environment_id, projectPath: work.project_path, conversationId: work.target_id })
     }
     return <button type="button" disabled={Boolean(unavailable)} onClick={open}
         title={work.target_id + ' · ' + work.environment_id}

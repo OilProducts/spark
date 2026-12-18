@@ -28,8 +28,6 @@ export function useSettingsNavigationProtection(dirty: boolean, pending = false,
             void confirm({ title: `Discard unsaved ${subject}?`, description: `Your unsaved ${subject} will be lost.`, confirmLabel: 'Discard and leave', cancelLabel: 'Keep editing', confirmVariant: 'destructive', leaving: true, live })
                 .then((accepted) => {
                     if (!accepted) return transitions.forEach(({ cancel }) => cancel?.())
-                    // Every other editor the leave would drop, such as open flow files behind Settings in a switch to
-                    // another environment, still asks; it goes, dropping what outlives this view, once all agree.
                     // ponytail: every editor with unsaved edits asks about any leave, even one that keeps it mounted;
                     // scope leaves to the editors they drop if that asks too often.
                     transitions.forEach((leave) => requestNavigation(() => { onDiscard?.(); leave.proceed() }, leave.cancel, { ...leave, approved: [...(leave.approved ?? []), guard] }))

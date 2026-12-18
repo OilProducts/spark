@@ -58,12 +58,12 @@ async function send(target, headers, body = '') {
 }
 
 test('same-origin local mutation reaches Spark as a same-origin backend request', async () => {
-  const { status, upstream } = await send('POST /workspace/api/runs', [
+  const { status, upstream } = await send('POST /workspace/api/conversations', [
     `Host: ${local}`, `Origin: http://${local}`, 'Sec-Fetch-Site: same-origin', 'Content-Type: application/json',
   ], '{"a":1}')
   assert.equal(status, 200)
   assert.equal(upstream.method, 'POST')
-  assert.equal(upstream.url, '/workspace/api/runs')
+  assert.equal(upstream.url, '/workspace/api/conversations')
   assert.equal(`http://${upstream.headers.host}`, backendOrigin)
   assert.equal(upstream.headers.origin, backendOrigin)
   assert.equal(upstream.headers['x-forwarded-for'], undefined)
@@ -71,10 +71,10 @@ test('same-origin local mutation reaches Spark as a same-origin backend request'
 })
 
 test('direct clients without Origin or fetch metadata, and the localhost alias, are forwarded', async () => {
-  const direct = await send('GET /attractor/status', [`Host: ${local}`])
+  const direct = await send('GET /workspace/api/projects', [`Host: ${local}`])
   assert.equal(direct.status, 200)
   assert.equal(direct.upstream.headers.origin, undefined)
-  const alias = await send('GET /workspace/api/runs', [`Host: localhost:${vitePort}`, `Origin: http://localhost:${vitePort}`])
+  const alias = await send('GET /workspace/api/conversations', [`Host: localhost:${vitePort}`, `Origin: http://localhost:${vitePort}`])
   assert.equal(alias.status, 200)
   assert.equal(alias.upstream.headers.origin, backendOrigin)
 })
@@ -98,20 +98,20 @@ test('requests failing the local guard are rejected at Vite', async () => {
     'webhook path read': [`Host: ${local}`, 'Origin: https://ui.example'],
   }
   for (const [name, headers] of Object.entries(cases)) {
-    const target = name === 'webhook path read' ? 'GET /workspace/api/webhooks' : 'POST /workspace/api/runs'
+    const target = name === 'webhook path read' ? 'GET /workspace/api/webhooks' : 'POST /workspace/api/conversations'
     const { status, forwarded } = await send(target, headers)
     assert.deepEqual({ name, status, forwarded }, { name, status: 403, forwarded: 0 })
   }
 })
 
 test('incoming forwarding headers on a local request reach Spark unchanged', async () => {
-  const { status, upstream } = await send('GET /workspace/api/runs', [`Host: ${local}`, 'X-Forwarded-For: 203.0.113.9'])
+  const { status, upstream } = await send('GET /workspace/api/conversations', [`Host: ${local}`, 'X-Forwarded-For: 203.0.113.9'])
   assert.equal(status, 200)
   assert.equal(upstream.headers['x-forwarded-for'], '203.0.113.9')
 })
 
 test('a bearer request from any client is forwarded with a marker for Spark to authenticate', async () => {
-  const { status, upstream } = await send('POST /workspace/api/runs', [
+  const { status, upstream } = await send('POST /workspace/api/conversations', [
     `Host: 192.0.2.10:${vitePort}`, 'Origin: https://ui.example', 'Sec-Fetch-Site: cross-site',
     'Authorization: Bearer t0ken', 'Connection: upgrade, x-forwarded-for',
   ])
@@ -125,7 +125,7 @@ test('a bearer request from any client is forwarded with a marker for Spark to a
 
 test('repeated or combined Authorization is rejected before forwarding', async () => {
   for (const auth of [['Authorization: Bearer a', 'Authorization: Bearer b'], ['Authorization: Bearer a, Bearer b']]) {
-    const { status, forwarded } = await send('GET /workspace/api/runs', [`Host: ${local}`, ...auth])
+    const { status, forwarded } = await send('GET /workspace/api/conversations', [`Host: ${local}`, ...auth])
     assert.deepEqual({ status, forwarded }, { status: 400, forwarded: 0 })
   }
 })
@@ -146,7 +146,7 @@ test('a public webhook POST is forwarded intact for Spark to check its own crede
 
 test('Spark is proxied over HTTP only', () => {
   const { proxy } = vite.config.server
-  assert.deepEqual(Object.keys(proxy), ['/attractor', '/workspace', '/environment/', '/environment', '/auth'])
+  assert.deepEqual(Object.keys(proxy), ['/workspace', '/environment/', '/environment', '/auth'])
   // A string entry is a plain HTTP forward.
   for (const entry of Object.values(proxy)) assert.ok(typeof entry === 'string' ? /^https?:/.test(entry) : !entry.ws && /^https?:/.test(entry.target))
 })

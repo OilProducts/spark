@@ -38,7 +38,11 @@ describe('parseTriggerResponse', () => {
     expect(parseTriggerResponse({ ...baseTriggerResponse, source_type: 'flow_event', source: { flow_name: 'observed.dot', statuses: ['completed'] } }).source_type).toBe('flow_event')
   })
 
-  it('parses legacy mission and role actions without a flow so they can be shown for rebinding', () => {
+  it('parses legacy flow, mission, role, and flow_event triggers so they can be shown for rebinding or deletion', () => {
+    const legacyFlow = parseTriggerResponse({ ...baseTriggerResponse, enabled: false, action: { mode: 'static', flow_name: 'nightly.dot', static_context: {} } })
+    expect(legacyFlow.action.mode).toBe('static')
+    expect(legacyFlow.action.flow_name).toBe('nightly.dot')
+
     const legacyMission = parseTriggerResponse({ ...baseTriggerResponse, enabled: false, action: { mode: 'mission', mission_id: 'mission-1' } })
     expect(legacyMission.action.mode).toBe('mission')
     expect(legacyMission.action.mission_id).toBe('mission-1')
@@ -48,7 +52,10 @@ describe('parseTriggerResponse', () => {
     expect(legacyRole.action.mode).toBe('role')
     expect(legacyRole.action.role).toBe('chief-of-staff')
     expect(legacyRole.action.flow_name).toBe('')
-    expect(() => parseTriggerResponse({ ...baseTriggerResponse, action: {} })).toThrow(ApiSchemaError)
+
+    const legacyMinimal = parseTriggerResponse({ ...baseTriggerResponse, enabled: false, action: {} })
+    expect(legacyMinimal.action.mode).toBe('static')
+    expect(legacyMinimal.action.flow_name).toBe('')
   })
 
   it('accepts conversation actions with or without local bindings and no flow', () => {

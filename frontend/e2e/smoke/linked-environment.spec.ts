@@ -128,8 +128,18 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         const listedBefore = triggerLists.sent
 
         // A trigger made on B shows in A's Triggers view as B's live event, relayed by A, with no list request.
+        const peerChat = await peerApi.post('/workspace/api/conversations', { data: { project_path: projectPath } })
+        expect(peerChat.ok(), await peerChat.text()).toBe(true)
+        const { conversation_id } = await peerChat.json()
         const created = await peerApi.post('/workspace/api/triggers', {
-            data: { project_path: projectPath, name: 'Peer live trigger', source_type: 'webhook', action: { flow_name: 'ops/run' }, source: {} },
+            data: {
+                project_path: projectPath,
+                name: 'Peer live trigger',
+                enabled: true,
+                source_type: 'webhook',
+                action: { mode: 'conversation', conversation_id, message: 'Ping from webhook' },
+                source: {},
+            },
         })
         expect(created.ok(), await created.text()).toBe(true)
         await expect(page.getByTestId(`trigger-row-${(await created.json()).id}`)).toContainText('Peer live trigger')

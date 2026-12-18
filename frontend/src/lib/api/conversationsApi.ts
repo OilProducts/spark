@@ -263,11 +263,9 @@ export interface ConversationSummaryResponse {
     last_message_preview?: string | null
     /** Whose message the preview is: `user` for one typed into the chat, else a reply. */
     last_message_role?: string | null
-    /** The runs this chat launched, oldest first. */
-    launched_run_ids?: string[]
     /** An assistant turn is pending or streaming. */
     running?: boolean
-    /** Something in the chat waits on you: a question or a flow run request. */
+    /** Something in the chat waits on you. */
     needs_attention?: boolean
 }
 
@@ -324,7 +322,6 @@ export interface ConversationRowPayload {
     preview_role: string | null
     running: boolean
     needs_attention: boolean
-    launched_run_ids: string[]
     chat_mode: ConversationChatMode
     /** The effective provider, model and effort; conversation scope only. */
     provider: string | null
@@ -900,9 +897,6 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
         preview_role: asOptionalNullableString(record.preview_role) ?? null,
         running: record.running === true,
         needs_attention: record.needs_attention === true,
-        launched_run_ids: Array.isArray(record.launched_run_ids)
-            ? record.launched_run_ids.filter((id): id is string => typeof id === 'string')
-            : [],
         chat_mode: metadata.chat_mode === 'plan' ? 'plan' : 'chat',
         provider: field('provider') || '',
         model: field('model'),
@@ -1139,7 +1133,6 @@ export function conversationSummaryFromRow(
         revision: row.revision,
         last_message_preview: payload.preview || undefined,
         last_message_role: payload.preview_role,
-        launched_run_ids: payload.launched_run_ids,
         running: payload.running,
         needs_attention: payload.needs_attention,
     }
@@ -1486,33 +1479,6 @@ export async function submitConversationRequestUserInputValidated(
             body: JSON.stringify(payload),
         },
         '/workspace/api/conversations/{id}/request-user-input/{requestId}/answer',
-        parseConversationMutationAckResponse,
-        environmentId,
-    ).then(notifyAttentionChanged(environmentId))
-}
-
-export async function reviewFlowRunRequestValidated(
-    conversationId: string,
-    requestId: string,
-    payload: {
-        project_path: string
-        disposition: 'approved' | 'rejected'
-        message: string
-        flow_name?: string | null
-        model?: string | null
-        llm_provider?: string | null
-        reasoning_effort?: string | null
-    },
-    environmentId: string | null = getActiveEnvironmentId(),
-): Promise<ConversationMutationAck> {
-    return fetchWorkspaceJsonValidated(
-        `/conversations/${encodeURIComponent(conversationId)}/flow-run-requests/${encodeURIComponent(requestId)}/review`,
-        {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-        },
-        '/workspace/api/conversations/{id}/flow-run-requests/{requestId}/review',
         parseConversationMutationAckResponse,
         environmentId,
     ).then(notifyAttentionChanged(environmentId))

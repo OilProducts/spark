@@ -9,24 +9,21 @@ export const notifyAttentionChanged = (environmentId: string | null) => <T,>(val
     return value
 }
 
-export type AttentionKind = 'run_gate' | 'chat_question' | 'flow_run_request' | 'user_request'
+export type AttentionKind = 'chat_question' | 'user_request'
 
 export interface AttentionItem {
     kind: AttentionKind
     id: string
     title: string
-    /** What a run's gate, a chat, or a user request asks. */
+    /** What a chat or a user request asks. */
     question?: string
-    /** The flow a run gate's run belongs to. */
-    flow_name?: string
     project_path: string
-    run_id?: string
     conversation_id?: string
     conversation_handle?: string
     updated_at: string
 }
 
-const ATTENTION_KINDS: ReadonlySet<string> = new Set(['run_gate', 'chat_question', 'flow_run_request', 'user_request'])
+const ATTENTION_KINDS: ReadonlySet<string> = new Set(['chat_question', 'user_request'])
 function parseAttentionItems(payload: unknown, endpoint: string): AttentionItem[] {
     const record = expectObjectRecord(payload, endpoint)
     if (!Array.isArray(record.items)) throw new Error(`Invalid attention list from ${endpoint}`)
@@ -41,9 +38,7 @@ function parseAttentionItems(payload: unknown, endpoint: string): AttentionItem[
             id: expectString(item.id, endpoint, 'id'),
             title: asOptionalString(item.title) ?? '',
             question: asOptionalString(item.question),
-            flow_name: asOptionalString(item.flow_name),
             project_path: asOptionalString(item.project_path) ?? '',
-            run_id: asOptionalString(item.run_id),
             conversation_id: asOptionalString(item.conversation_id),
             conversation_handle: asOptionalString(item.conversation_handle),
             updated_at: asOptionalString(item.updated_at) ?? '',

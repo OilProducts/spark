@@ -5,76 +5,27 @@ import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } fro
 import { Check, ChevronRight, FolderPlus, MessageSquare } from 'lucide-react'
 
 import { SectionHeading } from '@/components/app/section-heading'
-import { StatusDot, statusTextClassName, type StatusTone } from '@/components/app/status'
+import { StatusDot } from '@/components/app/status'
 import { Well } from '@/components/app/well'
 import { Button } from '@/components/ui/button'
 import { useStore } from '@/store'
-import { ATTENTION_KIND_LABELS, attentionFlow, attentionTimes, attentionTitle, openAttentionItem, openChat, openRun, openTrigger, partitionAttentionItems, refreshAttention, useAttentionFailed, useAttentionItems, useSnoozedAttention } from '@/app/useAttention'
+import { ATTENTION_KIND_LABELS, attentionTimes, attentionTitle, openAttentionItem, openChat, openTrigger, partitionAttentionItems, refreshAttention, triggerKey, useAttentionFailed, useAttentionItems, useSnoozedAttention } from '@/app/useAttention'
 import { triggerProblem } from '@/features/triggers/model/triggerForm'
-import { triggerKey } from '@/lib/api/triggersApi'
 import { ProjectPicker } from '@/features/projects/components/ProjectPicker'
 import { projectLabel } from '@/features/projects/model/projectChoices'
-import { formatRunDate, runFlowTitle, runTitle } from '@/features/runs/model/runOverviewModel'
-import { formatDuration, formatRunStatusLabel, formatTimestamp, isCompletedFailure } from '@/features/runs/model/shared'
-import { openRunFlowDialog } from '@/features/launch'
 import { useAgentData, type AgentData } from './hooks/useAgentGraph'
 import type { Collaboration } from './model/agentGraph'
-import {
-    finishedRows,
-    inProgress,
-    lastChat,
-    markAttentionSeen,
-    markFinishedSeen,
-    readFinishedWatermark,
-    recentlyFinished,
-    sourceOf,
-    tally,
-    type Mark,
-    type Chat,
-    type Started,
-} from './model/overviewModel'
+import { formatDate } from '@/lib/format'
+import { lastChat, markAttentionSeen, timeOf } from './model/overviewModel'
 
-// Colour marks exceptions: failed, waiting and canceled carry a word in their tone; the rest read as a dot.
-const MARKS: Record<Mark, { label: string; tone: StatusTone; exception?: true }> = {
-    waiting: { label: 'Waiting on you', tone: 'warning', exception: true },
-    running: { label: 'Running', tone: 'info' },
-    completed: { label: 'Completed', tone: 'success' },
-    failed: { label: 'Failed', tone: 'destructive', exception: true },
-    ended: { label: 'Canceled', tone: 'neutral', exception: true },
-}
-const MARK_ORDER: Mark[] = ['waiting', 'running', 'completed', 'failed', 'ended']
+const when = (at: number, now: number) => (at ? formatDate(new Date(at).toISOString(), now) : '')
 
-const when = (at: number, now: number) => (at ? formatRunDate(new Date(at).toISOString(), now) : '')
-
-/** The row's status dot, named for assistive tech unless the row's ExceptionWord already says it. */
-function MarkDot({ mark, ...props }: Omit<ComponentProps<typeof StatusDot>, 'tone'> & { mark: Mark }) {
-    const { label, tone, exception } = MARKS[mark]
-    return (
-        <>
-            <StatusDot tone={tone} data-mark={mark} {...props} />
-            {exception ? null : <span className="sr-only">{label}</span>}
-        </>
-    )
-}
-
-/** The word for an exceptional state, in its tone, after a meta line; a run that ended at a failure exit names the exit. */
-function ExceptionWord({ item }: { item: Started }) {
-    const { label, tone, exception } = MARKS[item.mark]
-    const word = isCompletedFailure(item.run) ? formatRunStatusLabel(item.run) : label
-    return exception ? <span className={`shrink-0 whitespace-pre ${statusTextClassName(tone)}`}> · {word}</span> : null
-}
-
-/**
- * A row's meta line. What the row is gives way first; the project keeps its name unless it alone
- * is wider than the line, so a long flow title can't push it out of sight on a phone.
- */
-function MetaLine({ lead, project, children }: { lead: string; project: string | null; children?: ReactNode }) {
+function MetaLine({ lead, project }: { lead: string; project: string | null }) {
     return (
         <span className="flex min-w-0 items-baseline text-xs text-muted-foreground">
             <span className="min-w-0 shrink-[100] truncate whitespace-pre">{lead}</span>
             {/* The lead gives way first; the project truncates only past the row's whole width. */}
             {project ? <span data-testid="overview-row-project" className="max-w-full shrink-0 truncate whitespace-pre">{lead ? ' · ' : ''}{project}</span> : null}
-            {children}
         </span>
     )
 }
@@ -99,21 +50,11 @@ function EmptyWell({ children, check = true, ...props }: ComponentProps<'div'> &
 }
 
 const listPanelClass = 'divide-y divide-border overflow-hidden rounded-xl border border-border'
-// Rows the Finished list shows before "Show more"; failures come first, so they are never the ones hidden.
-const FINISHED_LIMIT = 8
 // Rows Needs you shows before "Show more"; the Inbox lists every one.
 const NEEDS_YOU_LIMIT = 6
 
-const retryRuns = () => window.dispatchEvent(new Event('spark:runs-overview-resync-required'))
-
-/** Opens the Runs view showing only failed runs, from every project. */
-function openFailedRuns() {
-    useStore.getState().updateRunsListSession({ statusFilter: 'failed', projectFilter: null })
-    useStore.getState().setViewMode('runs')
-}
-
 /**
- * A row title that opens its run: navigation in the foreground colour, underlined on
+ * A row title that opens its chat: navigation in the foreground colour, underlined on
  * hover. Its hit area covers the whole `relative` row; anything else clickable in the row sits above it.
  */
 function TitleLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
@@ -122,24 +63,6 @@ function TitleLink({ onClick, children }: { onClick: () => void; children: React
             <span className="min-w-0 truncate">{children}</span>
         </Button>
     )
-}
-
-function SourceLink({ source }: { source: Chat | null }) {
-    if (!source) return null
-    return (
-        <>
-            <span className="shrink-0 whitespace-pre"> · from </span>
-            <Button type="button" variant="link" data-testid="overview-source-link" onClick={() => openChat(source.project_path, source.conversation_id)} className="relative z-10 h-auto min-w-0 max-w-full shrink justify-start p-0 text-left text-xs font-normal">
-                <span className="min-w-0 truncate">{source.title}</span>
-            </Button>
-        </>
-    )
-}
-
-// A run's flow is worth naming under its title only when the title doesn't already say it.
-const distinctFlowTitle = (item: Started) => {
-    const flow = runFlowTitle(item.run)
-    return flow.toLowerCase() === runTitle(item.run).toLowerCase() ? null : flow
 }
 
 function CollaborationRow({ group, data, now }: { group: Collaboration; data: AgentData; now: number }) {
@@ -212,30 +135,20 @@ function Collaborations({ data, now }: { data: AgentData; now: number }) {
     )
 }
 
-/** Pick up where you left off: the chat you were last in, what needs you, what finished, and what to start. */
 export function OverviewPanel() {
     const loadedAttention = useAttentionItems()
     const attentionFailed = useAttentionFailed()
     const snoozed = useSnoozedAttention()
     const attention = useMemo(() => partitionAttentionItems(loadedAttention ?? [], snoozed).active, [loadedAttention, snoozed])
     const registry = useStore((state) => state.projectRegistry)
-    const runs = useStore((state) => state.runsListSession.runs)
-    const runsLoaded = useStore((state) => Boolean(state.runsListSession.fetched))
-    // Until the run history loads, an empty list says nothing about what ran.
-    const runsFetched = useStore((state) => Boolean(state.runsListSession.fetched))
-    const runsFailed = useStore((state) => state.runsListSession.status === 'error')
-    const runsLoading = !runsFetched && !runsFailed
     const data = useAgentData(loadedAttention)
     const { chats, loaded, failed: chatsFailed, retry: retryChats } = data
-    // What this visit lists is judged against what earlier visits showed; what it shows is seen from the next one on.
-    const [finishedWatermark] = useState(readFinishedWatermark)
-    const [showRuns, setShowRuns] = useState(false)
-    const [showAllFinished, setShowAllFinished] = useState(false)
     const [showAllNeedsYou, setShowAllNeedsYou] = useState(false)
     useEffect(() => { markAttentionSeen(attention) }, [attention])
-    useEffect(() => { if (runsLoaded) markFinishedSeen(runs) }, [runsLoaded, runs])
-    const now = useNow(runs.some((run) => run.status === 'running'))
-    const attentionTime = attentionTimes(attention, runs, now)
+    const running = chats.filter((chat) => chat.running && !chat.needs_attention)
+        .sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
+    const now = useNow(running.length > 0)
+    const attentionTime = attentionTimes(attention, now)
     // A trigger that can't run, or whose firings fail, quietly starts nothing: it needs you too.
     const triggers = useStore((state) => state.triggersSession.triggers)
     const failingTriggers = triggers.flatMap((trigger) => {
@@ -243,13 +156,7 @@ export function OverviewPanel() {
         return problem ? [{ trigger, problem }] : []
     })
 
-    const last = lastChat(chats, runs)
-    const counts = last ? tally(last.started) : {}
-    const { items: finished, sinceLastLook } = recentlyFinished(runs, finishedWatermark, now)
-    const failures = finished.filter((item) => item.mark === 'failed').length
-    const rows = finishedRows(finished)
-    const shownRows = showAllFinished ? rows : rows.slice(0, FINISHED_LIMIT)
-    const running = inProgress(runs, chats)
+    const last = lastChat(chats)
 
     return (
         <div data-testid="overview-view" className="h-full overflow-y-auto">
@@ -261,7 +168,6 @@ export function OverviewPanel() {
                     </div>
                     <div data-testid="overview-start" className="flex flex-wrap gap-2">
                         <AgentGraph data={data} />
-                        <Button type="button" variant="outline" data-testid="overview-run-flow" onClick={() => openRunFlowDialog()}>Run a flow…</Button>
                         <ProjectPicker
                             heading="New chat in"
                             testId="overview-new-chat-picker"
@@ -276,11 +182,11 @@ export function OverviewPanel() {
                 </header>
 
                 {/* A fresh install has nothing to pick up: point at the first step. */}
-                {runsLoaded && (loaded || Object.keys(registry).length === 0) && runs.length === 0 && chats.length === 0 ? (
+                {loaded && !chatsFailed && chats.length === 0 ? (
                     <Well data-testid="overview-get-started" className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-sm">
                         <p className="min-w-0 flex-1 basis-64">
                             <span className="font-medium">New to Spark?</span>{' '}
-                            <span className="text-muted-foreground">Add the folder of a project for agents to work in, then start a chat or run a flow from the buttons above.</span>
+                            <span className="text-muted-foreground">Add the folder of a project for agents to work in, then start a chat from the buttons above.</span>
                         </p>
                         <Button
                             type="button"
@@ -321,15 +227,12 @@ export function OverviewPanel() {
                                     >
                                         <StatusDot tone="warning" />
                                         <span className="flex min-w-0 flex-1 flex-col gap-px">
-                                            <span className="truncate text-sm font-medium">{attentionTitle(item, runs)}</span>
-                                            {/* A gate's question says what this run waits on, where the kind alone reads the same for every run of a flow.
-                                                A long question gives way; the project stays readable. On a phone the question gets two lines of its own. */}
+                                            <span className="truncate text-sm font-medium">{attentionTitle(item)}</span>
                                             <span className="flex min-w-0 text-xs text-muted-foreground max-sm:flex-col">
                                                 <span className="min-w-0 truncate max-sm:line-clamp-2 max-sm:whitespace-normal">{item.question || ATTENTION_KIND_LABELS[item.kind]}</span>
                                                 <span className="flex min-w-0 shrink-0 max-sm:shrink">
                                                     <span className="whitespace-pre max-sm:hidden"> · </span>
-                                                    {/* On a phone a long flow name gives way before the project. */}
-                                                    <MetaLine lead={attentionFlow(item, runs) ?? ''} project={projectLabel(registry, item.project_path)} />
+                                                    <MetaLine lead="" project={projectLabel(registry, item.project_path)} />
                                                 </span>
                                             </span>
                                         </span>
@@ -358,7 +261,7 @@ export function OverviewPanel() {
                                                 </span>
                                             </span>
                                         </span>
-                                        <span className="min-w-12 shrink-0 text-right text-xs text-muted-foreground">{trigger.state.last_fired_at ? formatRunDate(trigger.state.last_fired_at, now) : ''}</span>
+                                        <span className="min-w-12 shrink-0 text-right text-xs text-muted-foreground">{trigger.state.last_fired_at ? formatDate(trigger.state.last_fired_at, now) : ''}</span>
                                     </button>
                                 </li>
                             ))}
@@ -373,46 +276,23 @@ export function OverviewPanel() {
 
                 <Collaborations data={data} now={now} />
 
-                {/* Until the runs load, a count would say nothing is running. */}
-                <Section testId="overview-running" heading="Running now" count={runsFetched ? running.length : undefined}>
-                    {runsFailed ? (
-                        <Well data-testid="overview-runs-error" role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-destructive">
-                            {runsFetched ? 'Couldn’t refresh your runs; what is shown here may be out of date.' : 'Couldn’t load your runs, so what is running and what finished can’t be shown.'}
-                            <Button type="button" size="sm" variant="outline" onClick={retryRuns}>Try again</Button>
-                        </Well>
-                    ) : null}
-                    {running.length === 0 ? (
-                        runsFailed ? null : runsLoading ? (
-                            <Well className="py-3.5 text-sm text-muted-foreground">Loading runs…</Well>
-                        ) : <EmptyWell check={false} data-testid="overview-running-empty">Nothing is running.</EmptyWell>
-                    ) : (
+
+                {running.length > 0 && (
+                    <Section testId="overview-running" heading="Running now" count={running.length}>
                         <ul className={listPanelClass}>
-                            {running.map((item) => (
-                                <li key={`${item.kind}:${item.id}`} data-testid="overview-running-item" data-item-id={item.id} className="relative flex items-center gap-3 px-4 py-3">
-                                    <MarkDot mark="running" />
-                                    <span className="flex min-w-0 flex-1 flex-col gap-px">
-                                        {item.kind === 'chat' ? (
-                                            <TitleLink onClick={() => openChat(item.chat.project_path, item.chat.conversation_id)}>{item.chat.title}</TitleLink>
-                                        ) : (
-                                            <TitleLink onClick={() => openRun(item.id)}>{runTitle(item.run)}</TitleLink>
-                                        )}
-                                        <MetaLine
-                                            lead={(item.kind === 'chat'
-                                                ? ['Chat, replying']
-                                                : ['Run', distinctFlowTitle(item)]
-                                            ).filter(Boolean).join(' · ')}
-                                            project={projectLabel(registry, item.kind === 'chat' ? item.chat.project_path : item.run.project_path)}
-                                        />
-                                    </span>
-                                    {item.kind === 'run' ? (
-                                        <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground" title="Running for">{formatDuration(item.run.started_at, null, 'running', now, item.run.idle_ms)}</span>
-                                    ) : null}
-                                    <span className="min-w-12 shrink-0 text-right text-xs text-muted-foreground">{when(item.at, now)}</span>
+                            {running.map((chat) => (
+                                <li key={chat.conversation_id} data-testid="overview-running-item" className="relative flex items-center gap-3 px-4 py-3 hover:bg-muted/60">
+                                    <StatusDot tone="info" />
+                                    <div className="flex min-w-0 flex-1 flex-col items-start">
+                                        <TitleLink onClick={() => openChat(chat.project_path, chat.conversation_id)}>{chat.title}</TitleLink>
+                                        <MetaLine lead="Chat" project={projectLabel(registry, chat.project_path)} />
+                                    </div>
+                                    <span className="shrink-0 text-xs text-muted-foreground">{formatDate(chat.updated_at, now)}</span>
                                 </li>
                             ))}
                         </ul>
-                    )}
-                </Section>
+                    </Section>
+                )}
 
                 <Section testId="overview-last-chat" heading="You were last in">
                     {last ? (
@@ -420,40 +300,15 @@ export function OverviewPanel() {
                             <div className="flex min-w-0 flex-1 basis-80 items-start gap-3">
                                 <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"><MessageSquare aria-hidden="true" className="size-4" /></span>
                                 <div className="flex min-w-0 flex-col gap-0.5">
-                                    <p data-testid="overview-last-chat-title" data-conversation-id={last.chat.conversation_id} className="truncate text-base font-medium">{last.chat.title}</p>
+                                    <p data-testid="overview-last-chat-title" data-conversation-id={last.conversation_id} className="truncate text-base font-medium">{last.title}</p>
                                     <p className="truncate text-xs text-muted-foreground">
-                                        Chat · {projectLabel(registry, last.chat.project_path)} · {when(last.at, now)}
-                                        {MARK_ORDER.filter((mark) => counts[mark]).map((mark) => (
-                                            <span key={mark} data-testid="overview-tally">
-                                                {' · '}
-                                                <span data-mark={mark} className={MARKS[mark].exception ? statusTextClassName(MARKS[mark].tone) : undefined}>{counts[mark]} {MARKS[mark].label.toLowerCase()}</span>
-                                            </span>
-                                        ))}
+                                        Chat · {projectLabel(registry, last.project_path)} · {formatDate(last.updated_at, now)}
                                     </p>
                                 </div>
                             </div>
                             <div className="flex shrink-0 gap-2">
-                                {last.started.length > 0 ? (
-                                    <Button type="button" size="sm" variant="ghost" aria-expanded={showRuns} data-testid="overview-show-runs" onClick={() => setShowRuns((value) => !value)}>
-                                        {showRuns ? 'Hide its runs' : 'Show its runs'}
-                                    </Button>
-                                ) : null}
-                                <Button type="button" size="sm" variant="outline" data-testid="overview-continue" onClick={() => openChat(last.chat.project_path, last.chat.conversation_id)}>Continue</Button>
+                                <Button type="button" size="sm" variant="outline" data-testid="overview-continue" onClick={() => openChat(last.project_path, last.conversation_id)}>Continue</Button>
                             </div>
-                            {showRuns ? (
-                                <ul data-testid="overview-started-list" className="w-full basis-full divide-y divide-border border-t border-border">
-                                    {last.started.map((item) => (
-                                        <li key={`${item.kind}:${item.id}`} data-testid="overview-started-item" className="relative flex items-center gap-3 py-2">
-                                            <MarkDot mark={item.mark} />
-                                            <TitleLink onClick={() => openRun(item.id)}>{runTitle(item.run)}</TitleLink>
-                                            <span className="ml-auto flex shrink-0 items-baseline text-xs text-muted-foreground">
-                                                {runFlowTitle(item.run)} · {when(item.at, now)}
-                                                <ExceptionWord item={item} />
-                                            </span>
-                                        </li>
-                                    ))}
-                                </ul>
-                            ) : null}
                         </div>
                     ) : chatsFailed ? (
                         <Well data-testid="overview-chats-error" role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-destructive">
@@ -465,58 +320,6 @@ export function OverviewPanel() {
                     ) : (
                         <Well className="py-3.5 text-sm text-muted-foreground">Loading chats…</Well>
                     )}
-                </Section>
-
-                <Section
-                    testId="overview-finished"
-                    heading={`Finished ${sinceLastLook ? 'since you last looked' : 'in the last day'}`}
-                    count={runsFetched ? finished.length : undefined}
-                >
-                    {failures ? (
-                        <p className="-mt-1 text-sm">
-                            <Button type="button" variant="link" data-testid="overview-failure-count" onClick={openFailedRuns} title="See every failed run in Runs" className="h-auto p-0 text-sm font-medium text-destructive underline underline-offset-4">
-                                {failures} failed
-                            </Button>
-                            <span className="text-muted-foreground"> · listed first</span>
-                        </p>
-                    ) : null}
-                    {finished.length === 0 ? (
-                        runsFailed ? (
-                            <EmptyWell check={false} data-testid="overview-finished-unavailable">Finished runs can’t be shown until your runs load.</EmptyWell>
-                        ) : runsLoading ? (
-                            <Well className="py-3.5 text-sm text-muted-foreground">Loading runs…</Well>
-                        ) : <EmptyWell>{sinceLastLook ? 'Nothing has finished since you last looked.' : 'Nothing has finished in the last day.'}</EmptyWell>
-                    ) : (
-                        <ul className={listPanelClass}>
-                            {shownRows.map(({ key, latest: item, count, isNew }) => (
-                                <li key={key} data-testid="overview-finished-item" data-item-id={item.id} data-count={count} className="relative flex items-center gap-3 px-4 py-3">
-                                    <MarkDot mark={item.mark} />
-                                    <span className="flex min-w-0 flex-1 flex-col gap-px">
-                                        <TitleLink onClick={() => openRun(item.id)}>{runTitle(item.run)}</TitleLink>
-                                        <MetaLine
-                                            lead={[
-                                                count > 1 ? `${count} runs, latest shown` : 'Run',
-                                                distinctFlowTitle(item),
-                                            ].filter(Boolean).join(' · ')}
-                                            project={projectLabel(registry, item.run.project_path)}
-                                        >
-                                            {count > 1 ? null : <SourceLink source={sourceOf(item, chats)} />}
-                                            <ExceptionWord item={item} />
-                                        </MetaLine>
-                                    </span>
-                                    {isNew ? <span data-testid="overview-finished-new" className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">New</span> : null}
-                                    <span className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground max-sm:hidden">{formatDuration(item.run.started_at, item.run.ended_at, undefined, undefined, item.run.idle_ms)}</span>
-                                    {/* When it finished, said so: Runs lists when each started. */}
-                                    <span className="min-w-12 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground" title={item.at ? `Finished ${formatTimestamp(new Date(item.at).toISOString())}` : undefined}>{item.at ? `ended ${when(item.at, now)}` : ''}</span>
-                                </li>
-                            ))}
-                        </ul>
-                    )}
-                    {rows.length > FINISHED_LIMIT ? (
-                        <Button type="button" variant="ghost" size="sm" data-testid="overview-finished-show-all" aria-expanded={showAllFinished} onClick={() => setShowAllFinished((value) => !value)} className="self-start">
-                            {showAllFinished ? 'Show fewer' : `Show ${rows.length - FINISHED_LIMIT} more`}
-                        </Button>
-                    ) : null}
                 </Section>
             </div>
         </div>

@@ -52,7 +52,6 @@ function seedConversation(options: {
                 preview_role: null,
                 running: false,
                 needs_attention: false,
-                launched_run_ids: [],
                 metadata: {
                     chat_mode: 'chat',
                     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
@@ -188,7 +187,6 @@ describe('ConversationInstructionsEditor on ordinary local chats', () => {
                     preview_role: null,
                     running: false,
                     needs_attention: false,
-                    launched_run_ids: [],
                     metadata: { chat_mode: 'chat', instructions: 'Updated from live stream.' },
                 },
             }],

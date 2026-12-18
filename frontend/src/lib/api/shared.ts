@@ -1,4 +1,3 @@
-import type { DiagnosticEntry } from '@/state/store-types'
 import { fetchSpark, UNREACHABLE_MESSAGE } from '../fetchSpark'
 import { asUnknownRecord } from '../utils'
 
@@ -75,60 +74,6 @@ export function asOptionalStringArray(value: unknown): string[] | undefined {
     return [...value]
 }
 
-export function parseDiagnosticEntry(value: unknown, endpoint: string): DiagnosticEntry | null {
-    const record = asUnknownRecord(value)
-    if (!record) {
-        return null
-    }
-    const severity = typeof record.severity === 'string' ? record.severity : null
-    const message = typeof record.message === 'string' ? record.message : null
-    const ruleId = typeof record.rule_id === 'string'
-        ? record.rule_id
-        : typeof record.rule === 'string'
-            ? record.rule
-            : null
-    if (!severity || !message || !ruleId) {
-        return null
-    }
-    if (severity !== 'error' && severity !== 'warning' && severity !== 'info') {
-        throw new ApiSchemaError(endpoint, `Expected diagnostic severity to be error|warning|info; got "${severity}".`)
-    }
-    const edgeRaw = record.edge
-    const edge = Array.isArray(edgeRaw)
-        && edgeRaw.length === 2
-        && typeof edgeRaw[0] === 'string'
-        && typeof edgeRaw[1] === 'string'
-        ? [edgeRaw[0], edgeRaw[1]] as [string, string]
-        : undefined
-    return {
-        rule_id: ruleId,
-        severity,
-        message,
-        line: typeof record.line === 'number' ? record.line : undefined,
-        node_id: typeof record.node_id === 'string'
-            ? record.node_id
-            : typeof record.node === 'string'
-                ? record.node
-                : undefined,
-        node_label: typeof record.node_label === 'string' ? record.node_label : undefined,
-        edge,
-        decision: typeof record.decision === 'string' ? record.decision : undefined,
-        fix: typeof record.fix === 'string' ? record.fix : undefined,
-    }
-}
-
-export function parseDiagnosticList(value: unknown, endpoint: string, fieldName: string): DiagnosticEntry[] | undefined {
-    if (value === undefined) {
-        return undefined
-    }
-    if (!Array.isArray(value)) {
-        throw new ApiSchemaError(endpoint, `Expected "${fieldName}" to be an array when present.`)
-    }
-    return value
-        .map((entry) => parseDiagnosticEntry(entry, endpoint))
-        .filter((entry): entry is DiagnosticEntry => entry !== null)
-}
-
 export function parseHttpErrorDetail(payload: unknown): string | null {
     const record = asUnknownRecord(payload)
     if (!record) {
@@ -186,20 +131,6 @@ export async function fetchJsonWithValidation<T>(
         throw await extractHttpError(response, endpoint)
     }
     const payload = await parseJsonPayload(response, endpoint)
-    return parser(payload, endpoint)
-}
-
-export async function fetchTextWithValidation<T>(
-    url: string,
-    init: RequestInit | undefined,
-    endpoint: string,
-    parser: (payload: unknown, endpoint: string) => T,
-): Promise<T> {
-    const response = await fetchSpark(url, init)
-    if (!response.ok) {
-        throw await extractHttpError(response, endpoint)
-    }
-    const payload = await response.text()
     return parser(payload, endpoint)
 }
 

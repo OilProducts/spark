@@ -1,6 +1,5 @@
 export * from './apiClient'
 export * from './conversationsApi'
-export * from './flowsApi'
 export * from './projectsApi'
 export * from './settingsApi'
 export * from './triggersApi'

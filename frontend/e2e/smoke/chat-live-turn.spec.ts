@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
-import { conversationBatch, conversationRow, conversationRowOf, liveFrame, summarySnapshot } from '../fixtures/smoke-helpers'
+import { conversationBatch, conversationRow, liveFrame, summarySnapshot } from '../fixtures/smoke-helpers'
 
 // The smoke server runs chat turns on the fake Codex app-server in gated mode
 // (see scripts/run-rust-smoke-server.mjs); this test opens its gates.
@@ -12,24 +12,11 @@ const openGate = (name: string) => {
     writeFileSync(path.join(tmpRoot, 'gates', name), '')
 }
 const closeGates = () => rmSync(path.join(tmpRoot, 'gates'), { recursive: true, force: true })
-const smokeFlow = {
-    schema_version: '2',
-    id: 'live-turn-smoke',
-    title: 'Live turn smoke',
-    nodes: {
-        start: {
-            kind: 'start',
-            label: 'Start',
-            config: { kind: 'start' },
-            routes: { next: { to: 'done', description: 'Enter the first workflow step.' } },
-        },
-        // A result writer would wait on the same finish gate as the chat.
-        done: { kind: 'exit', label: 'Done', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' }, result_summary: false } },
-    },
-}
 
-test('a long chat turn keeps rendering live updates after it launches a flow partway through', async ({ page }) => {
+test('a long chat turn keeps rendering live updates across mid-turn delivery and view switches', async ({ page }) => {
     test.setTimeout(180_000)
+    closeGates()
+    try {
     const projectPath = path.join(tmpRoot, 'projects', 'live-turn')
     mkdirSync(projectPath, { recursive: true })
     expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: projectPath } })).ok()).toBe(true)
@@ -37,15 +24,14 @@ test('a long chat turn keeps rendering live updates after it launches a flow par
     const otherProject = path.join(tmpRoot, 'projects', 'live-turn-other')
     mkdirSync(otherProject, { recursive: true })
     expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: otherProject } })).ok()).toBe(true)
-    expect((await page.request.post('/attractor/api/flows', { data: { name: 'live-turn-smoke', flow: smokeFlow, project_path: projectPath } })).ok()).toBe(true)
     await page.addInitScript(({ projectPath }) => {
-        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'projects', activeProjectPath: projectPath, activeFlow: null }))
+        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'home', activeProjectPath: projectPath }))
     }, { projectPath })
     await page.goto('/')
     await page.getByTestId('activity-chats').click()
 
     const turnPosted = page.waitForRequest((request) => request.method() === 'POST' && /\/workspace\/api\/conversations\/[^/]+\/turns$/.test(request.url()))
-    await page.getByTestId('project-ai-conversation-input').fill('Take your time and launch the flow.')
+    await page.getByTestId('project-ai-conversation-input').fill('Take your time and finish the notes.')
     await page.getByTestId('project-ai-conversation-send-button').click()
     const conversationId = (await turnPosted).url().split('/').at(-2)!
     const history = page.getByTestId('project-ai-conversation-history-list')
@@ -62,30 +48,24 @@ test('a long chat turn keeps rendering live updates after it launches a flow par
         }
     })
 
-    // The agent launches a flow mid-turn, as the spark CLI does: a real artifact commit published as live row changes.
-    const opened = await (await page.request.get(`/workspace/api/conversations/${conversationId}?project_path=${encodeURIComponent(projectPath)}`)).json()
-    const launched = await page.request.post('/workspace/api/runs/launch', {
-        data: { flow_name: 'live-turn-smoke', summary: 'Launch the live turn smoke flow.', conversation_handle: conversationRowOf(opened)!.payload.handle },
-    })
-    expect(launched.ok()).toBe(true)
-    await expect(history).toContainText('live-turn-smoke')
-    await expect(history).toContainText('Planning the work.')
-    await expect(history).toContainText('Half done.')
+    // Sending a follow-up message while the turn is running delivers live into the running turn.
+    await page.getByTestId('project-ai-conversation-input').fill('Mid-turn note.')
+    await page.getByTestId('project-ai-conversation-send-button').click()
+    await expect(history).toContainText('Mid-turn note.')
+    await expect(history).toContainText('Sent into the running turn')
 
     openGate('continue')
     await expect(history).toContainText('Still going.')
-    await expect(history).toContainText('Sent into the running turn')
     await expect(history).toContainText('Planning the work.')
-    await expect(history).toContainText('live-turn-smoke')
     expect(snapshotFetches).toBe(0)
 
-    // Leaving the chat for one in another project keeps the dot until the turn ends there.
+    // Leaving the chat for one in another project and another view keeps the dot until the turn ends there.
     const otherGroup = page.locator(`[data-testid="chats-project-group"][data-project-path="${otherProject}"]`)
     await otherGroup.hover()
     await otherGroup.getByTestId('chats-project-new-chat').click()
     await expect(page.getByTestId('chat-project')).toContainText('live-turn-other')
     await expect(page.getByTestId('activity-chats-dot')).toHaveAttribute('data-dot', 'running')
-    await page.getByTestId('activity-runs').click()
+    await page.getByTestId('activity-triggers').click()
     await expect(page.getByTestId('activity-chats-dot')).toHaveAttribute('data-dot', 'running')
 
     openGate('finish')
@@ -93,10 +73,16 @@ test('a long chat turn keeps rendering live updates after it launches a flow par
     await page.getByTestId('activity-chats').click()
     const liveGroup = page.locator(`[data-testid="chats-project-group"][data-project-path="${projectPath}"]`)
     await liveGroup.locator('[data-testid="chats-chat-row"]').first().click()
-    // The finished run's report was sent into the running turn, so it sits before the output that followed it.
-    await expect(history).toContainText(/Half done\.[\s\S]*Launch the live turn smoke flow\. ended · Completed[\s\S]*Sent into the running turn[\s\S]*All done\./)
+    await expect(history).toContainText('Half done.')
+    await expect(history).toContainText('Mid-turn note.')
+    await expect(history).toContainText('Sent into the running turn')
+    await expect(history).toContainText('All done.')
     await expect(page.getByTestId('project-chat-stop')).toHaveCount(0)
     await expect(page.getByTestId('activity-chats-dot')).toHaveCount(0)
+    } finally {
+        openGate('continue')
+        openGate('finish')
+    }
 })
 
 test('the Chats dot follows a turn started in another tab, across a reload, until it ends while another view is open', async ({ page }) => {
@@ -107,7 +93,7 @@ test('the Chats dot follows a turn started in another tab, across a reload, unti
         mkdirSync(projectPath, { recursive: true })
         expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: projectPath } })).ok()).toBe(true)
         await page.addInitScript(() => {
-            localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'runs', activeProjectPath: null, activeFlow: null }))
+            localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'triggers', activeProjectPath: null }))
         })
         await page.goto('/')
         await expect(page.getByTestId('activity-chats')).toBeVisible()
@@ -116,7 +102,7 @@ test('the Chats dot follows a turn started in another tab, across a reload, unti
         // Another tab starts a long turn.
         const other = await page.context().newPage()
         await other.addInitScript(({ projectPath }) => {
-            localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'projects', activeProjectPath: projectPath, activeFlow: null }))
+            localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'home', activeProjectPath: projectPath }))
         }, { projectPath })
         await other.goto('/')
         await other.getByTestId('activity-chats').click()
@@ -146,7 +132,7 @@ test('a rejected chat send leaves the Chats dot clear', async ({ page }) => {
         ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'Turn rejected.' }) })
         : route.continue())
     await page.addInitScript(({ projectPath }) => {
-        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'projects', activeProjectPath: projectPath, activeFlow: null }))
+        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'home', activeProjectPath: projectPath }))
     }, { projectPath })
     // Hold the project registry until the text is typed: the restored chat must keep it once the registry loads.
     let releaseRegistry = () => {}
@@ -169,7 +155,7 @@ test('a rejected chat send leaves the Chats dot clear', async ({ page }) => {
     await expect(page.getByTestId('activity-chats-dot')).toHaveCount(0)
 })
 
-test('reopening on Runs shows a running chat behind three newer finished ones, and clears it once the live stream reports it finished', async ({ page }) => {
+test('reopening on Triggers shows a running chat behind three newer finished ones, and clears it once the live stream reports it finished', async ({ page }) => {
     const projectPath = '/tmp/older-running-chat'
     const timestamp = '2026-09-10T00:00:00Z'
     let finished = () => {}
@@ -203,7 +189,7 @@ test('reopening on Runs shows a running chat behind three newer finished ones, a
         if (request.url().includes('/workspace/api/conversations/older-running-')) snapshotRequests.push(request.url())
     })
     await page.addInitScript(() => {
-        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'runs', activeProjectPath: null, activeFlow: null }))
+        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'triggers', activeProjectPath: null }))
     })
     await page.goto('/')
     await expect(page.getByTestId('activity-chats')).toBeVisible()

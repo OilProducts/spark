@@ -48,11 +48,8 @@ export function useClientPreferencesEditor() {
         window.addEventListener('focus', refresh)
         return () => { cancelled = true; window.removeEventListener('spark:settings-live-event', refresh); window.removeEventListener('focus', refresh) }
     }, [saved?.revision, dirty, pending])
-    const invalidWidth = draft?.editor_sidebar_width != null && (!Number.isInteger(draft.editor_sidebar_width) || draft.editor_sidebar_width < 256 || draft.editor_sidebar_width > 560)
-    const graphHeight = draft?.run_presentation?.graph_height
-    const invalidGraphHeight = graphHeight != null && (!Number.isInteger(graphHeight) || graphHeight < 280 || graphHeight > 960)
     const save = async () => {
-        if (!saved || !draft || pending || invalidWidth || invalidGraphHeight) return
+        if (!saved || !draft || pending) return
         setPending(true); setError(''); setMessage('')
         try {
             const choice = theme !== browserTheme ? ++appearanceChoice : null
@@ -77,5 +74,5 @@ export function useClientPreferencesEditor() {
     }
     // Picking the theme in use leaves nothing picked, so the form keeps following the browser's.
     const setTheme = (value: Appearance) => setThemeChoice(value === browserTheme ? null : value)
-    return { saved, draft, setDraft, theme, setTheme, pending, error, message, setMessage, dirty, invalidWidth, invalidGraphHeight, save, discard }
+    return { saved, draft, setDraft, theme, setTheme, pending, error, message, setMessage, dirty, save, discard }
 }

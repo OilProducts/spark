@@ -1,5 +1,4 @@
 import { chooseModel, customModel, chooseEffort, openEffortPicker, openPicker } from '@/components/model-chooser/__tests__/picker'
-import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { HomeSessionController } from '@/app/AppSessionControllers'
 import { ProjectsPanel } from '@/features/projects/ProjectsPanel'
 import { useStore } from '@/store'
@@ -8,7 +7,6 @@ import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
 import { dispatchConversationLiveEnvelope, type LiveEnvelope } from '@/features/workspace/services/liveEvents'
 import {
-  artifactRow,
   conversationAcceptance,
   conversationBatch,
   conversationMutationAck,
@@ -22,7 +20,6 @@ import {
 } from '@/test/conversationWire'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const DEFAULT_WORKING_DIRECTORY = './test-app'
 const DEFAULT_VIEWPORT_WIDTH = 1280
 
 const setViewportWidth = (width: number) => {
@@ -266,8 +263,6 @@ const resetProjectScopeState = () => {
 useStore.setState({...useStore.getState(),
 viewMode: 'home',
 activeProjectPath: null,
-activeFlow: null,
-workingDir: DEFAULT_WORKING_DIRECTORY,
 projectRegistry: {},
 projectSessionsByPath: {},
 projectRegistrationError: null,
@@ -286,7 +281,6 @@ uiDefaults: {
       llm_provider: 'codex',
       reasoning_effort: '',
     }});
-useStore.getState().setRunsSelectedRunId(null);
 }
 }
 
@@ -1731,10 +1725,7 @@ describe('ProjectsPanel', () => {
     })
   })
 
-  it('renders flow run request cards, approves them, and opens the launched run', async () => {
-    const user = userEvent.setup()
-    const reviewCalls: Array<{ url: string; body: Record<string, unknown> }> = []
-
+  it('renders historical flow run request records inertly without review or run-open controls', async () => {
     const pendingSnapshot = conversationFixture({
       conversation_id: 'conversation-flow-run',
       conversation_handle: 'amber-otter',
@@ -1782,7 +1773,6 @@ describe('ProjectsPanel', () => {
           source: null,
         },
       ],
-
       flow_run_requests: [
         {
           id: 'flow-run-request-inline',
@@ -1801,22 +1791,6 @@ describe('ProjectsPanel', () => {
           run_id: null,
           launch_error: null,
           review_message: null,
-        },
-      ],
-    })
-
-    const launchedSnapshot = conversationFixture({
-      ...pendingSnapshot,
-      updated_at: '2026-03-09T21:00:05Z',
-      revision: testRevisionFromTimestamp('2026-03-09T21:00:05Z'),
-      flow_run_requests: [
-        {
-          ...pendingSnapshot.flow_run_requests[0],
-          updated_at: '2026-03-09T21:00:05Z',
-          revision: testRevisionFromTimestamp('2026-03-09T21:00:05Z'),
-          status: 'launched',
-          run_id: 'run-flow-123',
-          review_message: 'Approved for launch.',
         },
       ],
     })
@@ -1848,16 +1822,6 @@ describe('ProjectsPanel', () => {
             headers: { 'Content-Type': 'application/json' },
           })
         }
-        if (url.includes('/workspace/api/conversations/conversation-flow-run/flow-run-requests/flow-run-request-inline/review')) {
-          reviewCalls.push({
-            url,
-            body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
-          })
-          return new Response(JSON.stringify(conversationMutationAck(launchedSnapshot)), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
         if (url.includes('/workspace/api/conversations/conversation-flow-run') && !init?.method) {
           return new Response(JSON.stringify(conversationPage(pendingSnapshot)), {
             status: 200,
@@ -1876,29 +1840,11 @@ describe('ProjectsPanel', () => {
 
     renderProjectsPanel()
 
-    await waitFor(() => {
-      expect(screen.getByTestId('project-flow-run-request-approve-button')).toBeVisible()
-    })
-
-    await user.click(screen.getByTestId('project-flow-run-request-approve-button'))
-
-    await waitFor(() => {
-      expect(reviewCalls).toHaveLength(1)
-      expect(screen.getByTestId('project-flow-run-request-open-run-button')).toBeVisible()
-    })
-
-    expect(reviewCalls[0]?.body).toMatchObject({
-      project_path: '/tmp/chat-project',
-      disposition: 'approved',
-      message: 'Approved for launch.',
-    })
-
-    await user.click(screen.getByTestId('project-flow-run-request-open-run-button'))
-
-    await waitFor(() => {
-      expect(selectSelectedRunId(useStore.getState())).toBe('run-flow-123')
-      expect(useStore.getState().viewMode).toBe('runs')
-    })
+    const notice = await screen.findByTestId('project-historical-workflow-entry')
+    expect(notice).toHaveTextContent('Workflow request · Run implementation for the approved scope. (pending)')
+    expect(within(notice).queryAllByRole('button')).toHaveLength(0)
+    expect(screen.queryByTestId('project-flow-run-request-approve-button')).toBeNull()
+    expect(screen.queryByTestId('project-flow-run-request-open-run-button')).toBeNull()
   })
 
   it('renders a streamed plan segment as a plan card without review controls', async () => {

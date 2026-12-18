@@ -12,59 +12,54 @@ const initial = useStore.getState()
 afterEach(() => { cleanup(); useStore.setState(initial, true); vi.resetAllMocks() })
 it('applies persisted preferences and saves completed interactions with revisions, retaining failed drafts', async () => {
     const view: ClientPreferencesView = { client_id: 'browser-one', revision: 'first',
-        stored: { editor_mode: 'files', editor_sidebar_width: 400 }, effective: { editor_mode: 'files', editor_sidebar_width: 400, show_advanced_controls: true, expand_child_flows: true, graph_settings_open: true, home_sidebar_primary_split_ratio: 0.6 } }
+        stored: { home_sidebar_primary_split_ratio: 0.4 }, effective: { home_sidebar_primary_split_ratio: 0.4 } }
     vi.mocked(fetchClientPreferences).mockResolvedValue(view)
     vi.mocked(saveClientPreferences).mockRejectedValue(new Error('Preferences changed elsewhere.'))
     render(<ClientPreferencesController />)
-    await waitFor(() => expect(useStore.getState().editorSidebarWidth).toBe(400))
-    expect(useStore.getState().preferredHomeSidebarPrimarySplitRatio).toBe(0.6)
-    expect(useStore.getState().preferredEditorMode).toBe('files')
-    expect(useStore.getState().preferredAdvancedControls).toBe(true)
-    expect(useStore.getState().preferredExpandChildFlows).toBe(true)
-    expect(useStore.getState().preferredGraphSettingsOpen).toBe(true)
+    await waitFor(() => expect(useStore.getState().preferredHomeSidebarPrimarySplitRatio).toBe(0.4))
     expect(saveClientPreferences).not.toHaveBeenCalled()
-    act(() => window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: { editor_sidebar_width: 450 } })))
+    act(() => window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: { home_sidebar_primary_split_ratio: 0.45 } })))
     await screen.findByText('Preferences changed elsewhere.')
-    expect(saveClientPreferences).toHaveBeenLastCalledWith(view, { ...view.stored, editor_sidebar_width: 450 }, null)
+    expect(saveClientPreferences).toHaveBeenLastCalledWith(view, { ...view.stored, home_sidebar_primary_split_ratio: 0.45 }, null)
     act(() => window.dispatchEvent(new Event('spark:settings-live-event')))
     expect(fetchClientPreferences).toHaveBeenCalledTimes(1)
     act(() => window.dispatchEvent(new Event('spark:preferences-retry')))
     await waitFor(() => expect(saveClientPreferences).toHaveBeenCalledTimes(2))
-    expect(saveClientPreferences).toHaveBeenLastCalledWith(view, { ...view.stored, editor_sidebar_width: 450 }, null)
+    expect(saveClientPreferences).toHaveBeenLastCalledWith(view, { ...view.stored, home_sidebar_primary_split_ratio: 0.45 }, null)
     act(() => window.dispatchEvent(new Event('spark:preferences-discard')))
     await waitFor(() => expect(screen.queryByTestId('client-preferences-error')).not.toBeInTheDocument())
-    expect(useStore.getState().editorSidebarWidth).toBe(400)
+    expect(useStore.getState().preferredHomeSidebarPrimarySplitRatio).toBe(0.4)
 })
 
 it('ignores a refresh that started before a completed save and keeps the new revision', async () => {
     const view: ClientPreferencesView = { client_id: 'browser-one', revision: 'first',
-        stored: { editor_mode: 'files', editor_sidebar_width: 400 }, effective: { editor_mode: 'files', editor_sidebar_width: 400 } }
+        stored: { home_sidebar_primary_split_ratio: 0.4 }, effective: { home_sidebar_primary_split_ratio: 0.4 } }
     const saved: ClientPreferencesView = { ...view, revision: 'second',
-        stored: { ...view.stored, editor_sidebar_width: 450 }, effective: { ...view.effective, editor_sidebar_width: 450 } }
+        stored: { ...view.stored, home_sidebar_primary_split_ratio: 0.45 }, effective: { ...view.effective, home_sidebar_primary_split_ratio: 0.45 } }
     vi.mocked(fetchClientPreferences).mockResolvedValueOnce(view)
     let finishRefresh!: (value: ClientPreferencesView) => void
     vi.mocked(fetchClientPreferences).mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve }))
     vi.mocked(saveClientPreferences).mockResolvedValue(saved)
     render(<ClientPreferencesController />)
-    await waitFor(() => expect(useStore.getState().editorSidebarWidth).toBe(400))
+    await waitFor(() => expect(useStore.getState().preferredHomeSidebarPrimarySplitRatio).toBe(0.4))
     act(() => window.dispatchEvent(new Event('focus')))
     act(() => {
-        useStore.setState({ editorSidebarWidth: 450 })
-        window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: { editor_sidebar_width: 450 } }))
+        useStore.setState({ preferredHomeSidebarPrimarySplitRatio: 0.45 })
+        window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: { home_sidebar_primary_split_ratio: 0.45 } }))
     })
     await waitFor(() => expect(saveClientPreferences).toHaveBeenCalledTimes(1))
     await act(async () => { finishRefresh(view) })
-    expect(useStore.getState().editorSidebarWidth).toBe(450)
-    act(() => window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: { expand_child_flows: true } })))
+    expect(useStore.getState().preferredHomeSidebarPrimarySplitRatio).toBe(0.45)
+    act(() => window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: { show_thinking: false } })))
     await waitFor(() => expect(saveClientPreferences).toHaveBeenCalledTimes(2))
-    expect(saveClientPreferences).toHaveBeenLastCalledWith(saved, { ...saved.stored, expand_child_flows: true }, null)
+    expect(saveClientPreferences).toHaveBeenLastCalledWith(saved, { ...saved.stored, show_thinking: false }, null)
 })
 
 it('keeps Show thinking on by default, follows the saved setting and persists the toggle', async () => {
     const actual = await vi.importActual<typeof import('../services/clientPreferences')>('../services/clientPreferences')
     vi.mocked(completePreferenceInteraction).mockImplementation(actual.completePreferenceInteraction)
     const view: ClientPreferencesView = { client_id: 'browser-one', revision: 'first',
-        stored: { editor_mode: null, editor_sidebar_width: null }, effective: { editor_mode: 'structured', editor_sidebar_width: 288, show_thinking: true } }
+        stored: {  }, effective: { show_thinking: true } }
     const off = { ...view, revision: 'second', stored: { ...view.stored, show_thinking: false }, effective: { ...view.effective, show_thinking: false } }
     vi.mocked(fetchClientPreferences).mockResolvedValue(view)
     vi.mocked(saveClientPreferences).mockResolvedValue(off)
@@ -90,28 +85,28 @@ it('lets a load failure notice be dismissed, and shows a different problem again
     const notice = await screen.findByTestId('client-preferences-error')
     act(() => within(notice).getByRole('button', { name: 'Dismiss' }).click())
     expect(screen.queryByTestId('client-preferences-error')).not.toBeInTheDocument()
-    act(() => window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: { editor_sidebar_width: 450 } })))
+    act(() => window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: { home_sidebar_primary_split_ratio: 0.45 } })))
     expect(await screen.findByText('Preferences changed elsewhere.')).toBeVisible()
     act(() => window.dispatchEvent(new Event('spark:preferences-discard')))
     await waitFor(() => expect(screen.queryByTestId('client-preferences-error')).not.toBeInTheDocument())
 })
 
 it('keeps an automatic change refused after a switch away for its own workspace, to show and try again there, leaving this machine\'s as it was', async () => {
-    const at = (revision: string, graph_height: number): ClientPreferencesView => ({ client_id: 'browser-one', revision,
-        stored: { editor_mode: null, editor_sidebar_width: null, run_presentation: { sort: 'newest', graph_height } },
-        effective: { editor_mode: 'structured', editor_sidebar_width: 288, run_presentation: { sort: 'newest', graph_height } } })
-    const remote = at('remote-1', 400)
-    vi.mocked(fetchClientPreferences).mockImplementation(async (environmentId) => (environmentId === null ? at('local-1', 500) : remote))
+    const at = (revision: string, home_sidebar_primary_split_ratio: number): ClientPreferencesView => ({ client_id: 'browser-one', revision,
+        stored: { home_sidebar_primary_split_ratio },
+        effective: { home_sidebar_primary_split_ratio } })
+    const remote = at('remote-1', 0.4)
+    vi.mocked(fetchClientPreferences).mockImplementation(async (environmentId) => (environmentId === null ? at('local-1', 0.5) : remote))
     const refused = deferred<ClientPreferencesView>()
     vi.mocked(saveClientPreferences).mockReturnValueOnce(refused.promise)
-    const changed = { run_presentation: { sort: 'newest' as const, graph_height: 700 } }
-    const graphHeight = () => useStore.getState().clientRunPresentation.graph_height
+    const changed = { home_sidebar_primary_split_ratio: 0.7 }
+    const splitRatio = () => useStore.getState().preferredHomeSidebarPrimarySplitRatio
 
     await switchEnvironment('env-r')
     const remoteShell = render(<ClientPreferencesController />)
-    await waitFor(() => expect(graphHeight()).toBe(400))
+    await waitFor(() => expect(splitRatio()).toBe(0.4))
     act(() => {
-        useStore.setState({ clientRunPresentation: changed.run_presentation })
+        useStore.setState({ preferredHomeSidebarPrimarySplitRatio: changed.home_sidebar_primary_split_ratio })
         window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: changed }))
     })
     await waitFor(() => expect(saveClientPreferences).toHaveBeenCalledWith(remote, { ...remote.stored, ...changed }, 'env-r'))
@@ -121,10 +116,10 @@ it('keeps an automatic change refused after a switch away for its own workspace,
     resetStoreForEnvironmentSwitch(true)
     remoteShell.unmount()
     const localShell = render(<ClientPreferencesController />)
-    await waitFor(() => expect(graphHeight()).toBe(500))
+    await waitFor(() => expect(splitRatio()).toBe(0.5))
     await act(async () => refused.reject(new Error('The server is unavailable.')))
     expect(screen.queryByTestId('client-preferences-error')).not.toBeInTheDocument()
-    expect(graphHeight()).toBe(500)
+    expect(splitRatio()).toBe(0.5)
     expect(saveClientPreferences).toHaveBeenCalledOnce()
     localShell.unmount()
 
@@ -135,8 +130,8 @@ it('keeps an automatic change refused after a switch away for its own workspace,
     const notice = await screen.findByTestId('client-preferences-error')
     expect(notice).toHaveTextContent('Couldn’t save your preferences')
     expect(notice).toHaveTextContent('The server is unavailable.')
-    await waitFor(() => expect(graphHeight()).toBe(700))
-    vi.mocked(saveClientPreferences).mockResolvedValueOnce(at('remote-2', 700))
+    await waitFor(() => expect(splitRatio()).toBe(0.7))
+    vi.mocked(saveClientPreferences).mockResolvedValueOnce(at('remote-2', 0.7))
     await userEvent.setup().click(within(notice).getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.queryByTestId('client-preferences-error')).not.toBeInTheDocument())
     expect(saveClientPreferences).toHaveBeenLastCalledWith(remote, { ...remote.stored, ...changed }, 'env-r')
@@ -151,31 +146,31 @@ it('keeps an automatic change refused after a switch away for its own workspace,
 })
 
 it('keeps a newer setting made elsewhere when an automatic change refused after a switch away is tried again there', async () => {
-    const at = (revision: string, sort: 'newest' | 'oldest', graph_height: number): ClientPreferencesView => ({ client_id: 'browser-one', revision,
-        stored: { editor_mode: null, editor_sidebar_width: null, run_presentation: { sort, graph_height } },
-        effective: { editor_mode: 'structured', editor_sidebar_width: 288, run_presentation: { sort, graph_height } } })
+    const at = (revision: string, show_thinking: boolean, home_sidebar_primary_split_ratio: number): ClientPreferencesView => ({ client_id: 'browser-one', revision,
+        stored: { show_thinking, home_sidebar_primary_split_ratio },
+        effective: { show_thinking, home_sidebar_primary_split_ratio } })
     // The remote server, which refuses a save based on a revision it no longer has.
-    let remote = at('remote-1', 'newest', 400)
-    vi.mocked(fetchClientPreferences).mockImplementation(async (environmentId) => (environmentId === null ? at('local-1', 'newest', 500) : remote))
+    let remote = at('remote-1', true, 0.4)
+    vi.mocked(fetchClientPreferences).mockImplementation(async (environmentId) => (environmentId === null ? at('local-1', true, 0.5) : remote))
     const refused = deferred<ClientPreferencesView>()
     vi.mocked(saveClientPreferences).mockReturnValueOnce(refused.promise).mockImplementation(async (base, preferences) => {
         if (base.revision !== remote.revision) throw new Error('Preferences changed elsewhere.')
         return remote = { ...base, revision: `${base.revision}+`, stored: preferences, effective: { ...base.effective, ...preferences } as ClientPreferencesView['effective'] }
     })
-    const changed = { run_presentation: { sort: 'newest' as const, graph_height: 700 } }
-    const presentation = () => useStore.getState().clientRunPresentation
+    const changed = { home_sidebar_primary_split_ratio: 0.7 }
+    const presentation = () => ({ show_thinking: useStore.getState().preferredShowThinking, home_sidebar_primary_split_ratio: useStore.getState().preferredHomeSidebarPrimarySplitRatio })
 
     await switchEnvironment('env-r')
     const remoteShell = render(<ClientPreferencesController />)
-    await waitFor(() => expect(presentation().graph_height).toBe(400))
+    await waitFor(() => expect(presentation().home_sidebar_primary_split_ratio).toBe(0.4))
     act(() => window.dispatchEvent(new CustomEvent('spark:preferences-completed', { detail: changed })))
     await waitFor(() => expect(saveClientPreferences).toHaveBeenCalledOnce())
     await switchEnvironment(null)
     resetStoreForEnvironmentSwitch(true)
     remoteShell.unmount()
     await act(async () => refused.reject(new Error('The server is unavailable.')))
-    // Meanwhile another client sorts runs there oldest first.
-    remote = at('remote-2', 'oldest', 400)
+    // Meanwhile another client turns off thinking there.
+    remote = at('remote-2', false, 0.4)
 
     await switchEnvironment('env-r')
     resetStoreForEnvironmentSwitch(false)
@@ -183,14 +178,14 @@ it('keeps a newer setting made elsewhere when an automatic change refused after 
     const user = userEvent.setup()
     await user.click(within(await screen.findByTestId('client-preferences-error')).getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('Preferences changed elsewhere.')).toBeVisible()
-    expect(remote).toEqual(at('remote-2', 'oldest', 400))
+    expect(remote).toEqual(at('remote-2', false, 0.4))
     await user.click(within(screen.getByTestId('client-preferences-error')).getByRole('button', { name: 'Discard changes' }))
-    await waitFor(() => expect(presentation()).toEqual({ sort: 'oldest', graph_height: 400 }))
+    await waitFor(() => expect(presentation()).toEqual({ show_thinking: false, home_sidebar_primary_split_ratio: 0.4 }))
     expect(screen.queryByTestId('client-preferences-error')).not.toBeInTheDocument()
 })
 
 const appearanceView = (appearance: Appearance): ClientPreferencesView => ({ client_id: 'browser-one', revision: appearance,
-    stored: { editor_mode: null, editor_sidebar_width: null, appearance }, effective: { editor_mode: 'structured', editor_sidebar_width: 288, appearance } })
+    stored: { appearance }, effective: { appearance } })
 // A page opened anew in `environmentId`: its modules load fresh and main.tsx starts it, the app itself
 // left out. This machine's server stores Dark, the remote one Light; a save keeps what it is sent.
 const openPage = async (environmentId: string | null) => {

@@ -186,7 +186,7 @@ describe('Desktop updates UX', () => {
                 }
                 return {
                     kind: 'blocked_by_active_work',
-                    active_work: { active_runs: 2, active_sessions: 1 },
+                    active_work: { active_sessions: 1 },
                 } satisfies InstallUpdateOutcome
             }
             throw new Error(`Unexpected command: ${command}`)
@@ -203,10 +203,10 @@ describe('Desktop updates UX', () => {
         await user.click(screen.getByRole('button', { name: 'Check for updates' }))
         expect(await screen.findByText('Spark 0.2.0 is available')).toBeVisible()
 
-        // First click gets blocked_by_active_work and shows exact run and session counts.
+        // First click gets blocked_by_active_work and shows exact session counts.
         await user.click(screen.getByRole('button', { name: 'Update and restart' }))
         const dialog = await screen.findByRole('alertdialog')
-        expect(dialog).toHaveTextContent('2 active runs and 1 active session')
+        expect(dialog).toHaveTextContent('1 active session')
 
         // Cancelling does not re-invoke install.
         await user.click(screen.getByRole('button', { name: 'Cancel' }))

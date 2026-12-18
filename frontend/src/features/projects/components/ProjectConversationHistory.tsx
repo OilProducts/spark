@@ -4,84 +4,56 @@ import { memo, useMemo, type ReactNode } from 'react'
 import type {
     ConversationPeerIdentity,
     ConversationTimelineEntry,
-    ProjectFlowLaunch,
-    ProjectFlowRunRequest,
-    ProjectRunRecovery,
 } from '../model/types'
-import {
-    ProjectFlowLaunchEntry,
-    ProjectFlowRunRequestEntry,
-    ProjectRunRecoveryEntry,
-} from './ProjectArtifactEntries'
+import type { HistoricalWorkflowNotice } from '../model/projectsHomeViewModel'
 import { ProjectConversationRequestUserInputCard } from './ProjectConversationRequestUserInputCard'
-import {
-    getFlowLaunchStatusPresentation,
-    getFlowRunRequestStatusPresentation,
-} from '../model/presentation'
 import { Transcript, type TranscriptExpansionState } from '@/components/app/transcript/Transcript'
 import { conversationToolOutput } from '../services/conversationArtifacts'
 import { SheetEmpty } from '@/components/app/view-layout'
-import { Check, CircleHelp, Inbox, MessageSquare, X, Zap } from 'lucide-react'
+import { Inbox, MessageSquare, Zap } from 'lucide-react'
 import { EventDetail, EventLine, MessageRow, messageDelivery } from '@/components/app/transcript/SegmentRows'
 import { PeerMessageRow } from '@/components/app/transcript/PeerMessageRow'
 import { isInboxBatch, parseTurn } from '@/features/projects/model/inboxEvents'
-import { describeFailure, flowTitle, isCancelReason, runStatusKind } from '@/features/runs/model/runOverviewModel'
-import { STATUS_LABELS, statusToneClassName } from '@/features/runs/model/shared'
-import { statusTextClassName } from '@/components/app/status'
 import { Button } from '@/components/ui/button'
 import type { FormReply } from '@/lib/forms'
+import { formatDate } from '@/lib/format'
 import { ProjectConversationMarkdown } from './ProjectConversationMarkdown'
-import { formatRunDate } from '@/features/runs/model/runOverviewModel'
 
-const formatCardTime = (value: string) => formatRunDate(value, Date.now()) || value
+const formatCardTime = (value: string) => formatDate(value, Date.now()) || value
 
 type RequestUserInputEntry = Extract<ConversationTimelineEntry, { kind: 'request_user_input' }>
 type MessageEntry = Extract<ConversationTimelineEntry, { kind: 'message' }>
 
 /**
- * What Spark delivered to the agent between turns: run reports and questions, fired triggers, and
- * messages from other chats. It reaches the agent as a user turn; here each reads as the event it
- * reports, with its run linked, rather than as something you said.
+ * What Spark delivered to the agent between turns: fired triggers, messages from other chats,
+ * and historical notices. It reaches the agent as a user turn; here each reads as the event it
+ * reports rather than as something you said.
  */
 function InboxEventRows({
     entry,
-    onOpenFlowRun,
     onOpenPeerConversation,
 }: {
     entry: MessageEntry
-    onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
     onOpenPeerConversation?: (sender: ConversationPeerIdentity) => void
 }) {
     const at = formatCardTime(entry.timestamp)
-    const runLink = (runId: string, flowName: string, label: string) => (
-        <button type="button" className="text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onOpenFlowRun({ run_id: runId, flow_name: flowName })}>
-            {label}
-        </button>
-    )
     const delivery = messageDelivery(entry)
     return <>{parseTurn(entry.content, entry.inboxEvents).map((event, index) => {
         const key = `${entry.id}:${index}`
         switch (event.kind) {
         case 'remote_work': return <RemoteWorkRow key={key} {...event} at={at} />
         case 'result': {
-            const kind = runStatusKind(event.status, false)
-            const Icon = kind === 'completed' ? Check : kind === 'waiting' ? CircleHelp : X
-            // Why it ended, in plain words and in full under the line; a cancel says so already.
-            const reason = event.error && !isCancelReason(event.error) ? describeFailure(event.error).summary : ''
+            const label = event.summary || event.flowName || event.runId || 'Workflow run'
+            const status = event.status === 'waiting' ? 'was waiting on recovery' : `ended · ${event.status}`
             return <li key={key} data-testid="project-inbox-event">
-                <EventLine icon={<Icon className={statusToneClassName(kind)} />} at={at}>
-                    {runLink(event.runId, event.flowName, event.summary || flowTitle(event.flowName))}{' '}
-                    {event.status === 'waiting' ? 'is waiting on a recovery decision' : `ended · ${STATUS_LABELS[event.status] || event.status}`}
-                </EventLine>
-                {reason ? <EventDetail>{reason}</EventDetail> : null}
+                <EventLine icon={<Inbox />} at={at}>{label} {status}</EventLine>
+                {event.error ? <EventDetail>{event.error}</EventDetail> : null}
             </li>
         }
         case 'question':
             return <li key={key} data-testid="project-inbox-event">
-                <EventLine icon={<CircleHelp className={statusTextClassName('warning')} />} at={at}>
-                    {event.runId ? runLink(event.runId, event.flowName, flowTitle(event.flowName)) : flowTitle(event.flowName)} asked
-                </EventLine>
-                <EventDetail>{event.prompt}</EventDetail>
+                <EventLine icon={<Inbox />} at={at}>{event.flowName || event.runId || 'Workflow run'} asked</EventLine>
+                {event.prompt ? <EventDetail>{event.prompt}</EventDetail> : null}
             </li>
         case 'peer_message':
             return (
@@ -124,27 +96,18 @@ interface ProjectConversationHistoryProps {
     isConversationHistoryLoading: boolean
     hasRenderableConversationHistory: boolean
     activeConversationHistory: ConversationTimelineEntry[]
-    activeFlowRunRequestsById: Map<string, ProjectFlowRunRequest>
-    activeFlowLaunchesById: Map<string, ProjectFlowLaunch>
-    activeRunRecoveriesById: Map<string, ProjectRunRecovery>
-    latestFlowRunRequestId: string | null
-    latestFlowLaunchId: string | null
+    /** Inert summaries for historical workflow artifacts in stored chats. */
+    historicalWorkflowNoticesById?: ReadonlyMap<string, HistoricalWorkflowNotice>
     expandedToolCalls: Record<string, boolean>
     expandedThinkingEntries: Record<string, boolean>
     /** Owned by the sheet header's "Show thinking" toggle. */
     showThinking: boolean
-    pendingFlowRunRequestId: string | null
     requestUserInputActionError: string | null
     submittingRequestUserInputIds: Record<string, boolean>
     formatConversationTimestamp: (value: string) => string
     onSubmitRequestUserInput: (requestId: string, answers: Record<string, string>, form?: FormReply) => void | Promise<void>
     onToggleToolCallExpanded: (toolCallId: string) => void
     onToggleThinkingEntryExpanded: (entryId: string) => void
-    onReviewFlowRunRequest: (
-        flowRunRequest: ProjectFlowRunRequest,
-        disposition: 'approved' | 'rejected',
-    ) => void | Promise<void>
-    onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
     /** Opens the peer conversation for an incoming or outgoing peer message. */
     onOpenPeerConversation?: (peer: ConversationPeerIdentity) => void
     /** Resends a failed turn's message. */
@@ -184,82 +147,27 @@ const RequestUserInputRow = memo(function RequestUserInputRow({
     )
 })
 
-const FlowRunRequestRow = memo(function FlowRunRequestRow({
-    flowRunRequest,
-    formatConversationTimestamp,
-    isLatestFlowRunRequest,
-    onOpenFlowRun,
-    onReviewFlowRunRequest,
-    pendingFlowRunRequestId,
-}: {
-    flowRunRequest: ProjectFlowRunRequest | null
-    formatConversationTimestamp: (value: string) => string
-    isLatestFlowRunRequest: boolean
-    onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
-    onReviewFlowRunRequest: (flowRunRequest: ProjectFlowRunRequest, disposition: 'approved' | 'rejected') => void | Promise<void>
-    pendingFlowRunRequestId: string | null
-}) {
-    return (
-        <li
-            data-testid={isLatestFlowRunRequest ? 'project-flow-run-request-history-row' : undefined}
-            className="flex min-w-0 justify-start"
-        >
-            <ProjectFlowRunRequestEntry
-                flowRunRequest={flowRunRequest}
-                isLatestFlowRunRequest={isLatestFlowRunRequest}
-                pendingFlowRunRequestId={pendingFlowRunRequestId}
-                onReviewFlowRunRequest={onReviewFlowRunRequest}
-                onOpenFlowRun={onOpenFlowRun}
-                formatConversationTimestamp={formatConversationTimestamp}
-                getFlowRunRequestStatusPresentation={getFlowRunRequestStatusPresentation}
-            />
-        </li>
-    )
-})
+const HISTORICAL_WORKFLOW_LABELS = {
+    flow_run_request: 'Historical workflow request',
+    flow_launch: 'Historical workflow launch',
+    run_recovery: 'Historical run recovery',
+} as const
 
-const FlowLaunchRow = memo(function FlowLaunchRow({
-    flowLaunch,
-    formatConversationTimestamp,
-    isLatestFlowLaunch,
-    onOpenFlowRun,
+const HistoricalWorkflowRow = memo(function HistoricalWorkflowRow({
+    kind,
+    notice,
+    timestamp,
 }: {
-    flowLaunch: ProjectFlowLaunch | null
-    formatConversationTimestamp: (value: string) => string
-    isLatestFlowLaunch: boolean
-    onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
+    kind: keyof typeof HISTORICAL_WORKFLOW_LABELS
+    notice?: HistoricalWorkflowNotice
+    timestamp: string
 }) {
     return (
-        <li
-            data-testid={isLatestFlowLaunch ? 'project-flow-launch-history-row' : undefined}
-            className="flex min-w-0 justify-start"
-        >
-            <ProjectFlowLaunchEntry
-                flowLaunch={flowLaunch}
-                isLatestFlowLaunch={isLatestFlowLaunch}
-                onOpenFlowRun={onOpenFlowRun}
-                formatConversationTimestamp={formatConversationTimestamp}
-                getFlowLaunchStatusPresentation={getFlowLaunchStatusPresentation}
-            />
-        </li>
-    )
-})
-
-const RunRecoveryRow = memo(function RunRecoveryRow({
-    runRecovery,
-    formatConversationTimestamp,
-    onOpenFlowRun,
-}: {
-    runRecovery: ProjectRunRecovery | null
-    formatConversationTimestamp: (value: string) => string
-    onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
-}) {
-    return (
-        <li className="flex min-w-0 justify-start">
-            <ProjectRunRecoveryEntry
-                runRecovery={runRecovery}
-                onOpenFlowRun={onOpenFlowRun}
-                formatConversationTimestamp={formatConversationTimestamp}
-            />
+        <li data-testid="project-historical-workflow-entry">
+            <EventLine icon={<Inbox />} at={formatCardTime(timestamp)}>
+                {notice?.title ?? HISTORICAL_WORKFLOW_LABELS[kind]}
+            </EventLine>
+            {notice?.detail ? <EventDetail>{notice.detail}</EventDetail> : null}
         </li>
     )
 })
@@ -304,23 +212,16 @@ export function ProjectConversationHistory({
     attachmentUrl,
     isConversationHistoryLoading,
     activeConversationHistory,
-    activeFlowRunRequestsById,
-    activeFlowLaunchesById,
-    activeRunRecoveriesById,
-    latestFlowRunRequestId,
-    latestFlowLaunchId,
+    historicalWorkflowNoticesById,
     expandedToolCalls,
     expandedThinkingEntries,
     showThinking,
-    pendingFlowRunRequestId,
     requestUserInputActionError,
     submittingRequestUserInputIds,
     formatConversationTimestamp,
     onSubmitRequestUserInput,
     onToggleToolCallExpanded,
     onToggleThinkingEntryExpanded,
-    onReviewFlowRunRequest,
-    onOpenFlowRun,
     onOpenPeerConversation,
     onRetryTurn,
     isConversationUnavailable = false,
@@ -339,7 +240,7 @@ export function ProjectConversationHistory({
         activeConversationId && activeProjectPath ? conversationToolOutput(activeConversationId, activeProjectPath) : undefined
     ), [activeConversationId, activeProjectPath])
 
-    // The rows only the chat acts on: plans, flow requests, launches and run recoveries, and questions.
+    // The rows only the chat renders: plans, questions, peer messages, and inert historical workflow notices.
     // Their times read as the messages' do: "3:52 PM" today, a date before.
     const renderEntry = (entry: ConversationTimelineEntry): ReactNode | undefined => {
         switch (entry.kind) {
@@ -347,7 +248,7 @@ export function ProjectConversationHistory({
             return entry.remoteWork ? <RemoteWorkRow work={entry.remoteWork} at={formatCardTime(entry.timestamp)} status={entry.remoteWork.kind === 'chat' ? 'Created' : 'Launched'} /> : undefined
         case 'message':
             return entry.role === 'user' && isInboxBatch(entry.content, entry.inboxEvents)
-                ? <InboxEventRows entry={entry} onOpenFlowRun={onOpenFlowRun} onOpenPeerConversation={onOpenPeerConversation} />
+                ? <InboxEventRows entry={entry} onOpenPeerConversation={onOpenPeerConversation} />
                 : undefined
         case 'request_user_input':
             return (
@@ -359,36 +260,14 @@ export function ProjectConversationHistory({
                     onSubmitRequestUserInput={onSubmitRequestUserInput}
                 />
             )
-        case 'flow_run_request': {
-            const flowRunRequest = activeFlowRunRequestsById.get(entry.artifactId) || null
-            return (
-                <FlowRunRequestRow
-                    flowRunRequest={flowRunRequest}
-                    formatConversationTimestamp={formatCardTime}
-                    isLatestFlowRunRequest={flowRunRequest?.id === latestFlowRunRequestId}
-                    onOpenFlowRun={onOpenFlowRun}
-                    onReviewFlowRunRequest={onReviewFlowRunRequest}
-                    pendingFlowRunRequestId={pendingFlowRunRequestId}
-                />
-            )
-        }
-        case 'flow_launch': {
-            const flowLaunch = activeFlowLaunchesById.get(entry.artifactId) || null
-            return (
-                <FlowLaunchRow
-                    flowLaunch={flowLaunch}
-                    formatConversationTimestamp={formatCardTime}
-                    isLatestFlowLaunch={flowLaunch?.id === latestFlowLaunchId}
-                    onOpenFlowRun={onOpenFlowRun}
-                />
-            )
-        }
+        case 'flow_run_request':
+        case 'flow_launch':
         case 'run_recovery':
             return (
-                <RunRecoveryRow
-                    runRecovery={activeRunRecoveriesById.get(entry.artifactId) || null}
-                    formatConversationTimestamp={formatCardTime}
-                    onOpenFlowRun={onOpenFlowRun}
+                <HistoricalWorkflowRow
+                    kind={entry.kind}
+                    notice={historicalWorkflowNoticesById?.get(entry.artifactId)}
+                    timestamp={entry.timestamp}
                 />
             )
         case 'peer_message':

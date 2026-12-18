@@ -18,7 +18,6 @@ export function fixtureRevision(fixture: Fixture): string {
 /** The conversation row payload for a conversation fixture (old snapshot or summary fields). */
 export function conversationPayload(fixture: Fixture): Fixture {
     const turns = Array.isArray(fixture.turns) ? fixture.turns as Fixture[] : []
-    const launches = Array.isArray(fixture.flow_launches) ? fixture.flow_launches as Fixture[] : []
     const lastMessage = [...turns].reverse().find((turn) => turn.kind !== 'mode_change' && typeof turn.content === 'string' && turn.content.trim())
     return {
         ...(fixture.scope !== undefined ? { scope: fixture.scope } : {}),
@@ -31,7 +30,6 @@ export function conversationPayload(fixture: Fixture): Fixture {
         preview_role: fixture.last_message_role ?? lastMessage?.role ?? null,
         running: fixture.running ?? turns.some((turn) => turn.role === 'assistant' && (turn.status === 'pending' || turn.status === 'streaming')),
         needs_attention: fixture.needs_attention ?? false,
-        launched_run_ids: fixture.launched_run_ids ?? launches.flatMap((launch) => launch.run_id ? [launch.run_id] : []),
         metadata: {
             conversation_id: fixture.conversation_id,
             conversation_handle: fixture.conversation_handle ?? null,

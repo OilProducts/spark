@@ -1,16 +1,13 @@
 import { ActivityBar } from "@/app/ActivityBar"
 import { AppNotices, AppSessionControllers } from "@/app/AppSessionControllers"
 import { EnvironmentBootstrap, EnvironmentSwitcherBar, RemoteEnvironmentGate } from "@/app/EnvironmentSwitcher"
-import { EditorWorkspace } from "@/features/editor"
 import { ProjectsPanel } from "@/features/projects"
-import { RunStream, RunsPanel } from "@/features/runs"
 import { TriggersPanel } from "@/features/triggers"
 import { isWorkspaceBlocked, useActiveEnvironment } from "@/lib/activeEnvironment"
 import { closeWorkspace, useStore } from "@/store"
 import { useNarrowViewport } from "@/lib/useNarrowViewport"
 import { DialogProvider } from "@/components/app/dialog-controller"
 import { Sheet } from "@/components/app/view-layout"
-import { RunFlowDialog } from "@/features/launch"
 import { lazy, Suspense, useEffect } from "react"
 
 // Screens that mount only while open load on first visit, keeping them out of the startup bundle.
@@ -21,18 +18,14 @@ function WorkspaceShell() {
   const viewMode = useStore((state) => state.viewMode)
   const isNarrowViewport = useNarrowViewport()
   const isHomeMode = viewMode === 'home'
-  const isCanvasMode = viewMode === 'editor'
-  const isRunsMode = viewMode === 'runs'
   const isTriggersMode = viewMode === 'triggers'
   const isSettingsMode = viewMode === 'settings'
-  // What it started, such as a launch, no longer shows once it closes for a switch to another environment.
+  // What it started no longer shows once it closes for a switch to another environment.
   useEffect(() => closeWorkspace, [])
 
   return (
     <>
       <AppSessionControllers />
-      <RunStream />
-      <RunFlowDialog />
       <div
         data-testid="app-shell"
         data-responsive-layout={isNarrowViewport ? 'stacked' : 'inline'}
@@ -51,15 +44,6 @@ function WorkspaceShell() {
           <AppNotices />
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
-              data-testid="canvas-workspace-primary"
-              data-canvas-active={String(isCanvasMode)}
-              className={`absolute inset-0 ${
-                isCanvasMode ? 'block pointer-events-auto' : 'hidden pointer-events-none'
-              }`}
-            >
-              <EditorWorkspace isActive={viewMode === 'editor'} />
-            </div>
-            <div
               data-testid="home-workspace-primary"
               data-home-active={String(isHomeMode)}
               className={`absolute inset-0 ${
@@ -67,15 +51,6 @@ function WorkspaceShell() {
               }`}
             >
               <ProjectsPanel />
-            </div>
-            <div
-              data-testid="runs-workspace-primary"
-              data-runs-active={String(isRunsMode)}
-              className={`absolute inset-0 ${
-                isRunsMode ? 'block pointer-events-auto' : 'hidden pointer-events-none'
-              }`}
-            >
-              <RunsPanel />
             </div>
             <div
               data-testid="triggers-workspace-primary"

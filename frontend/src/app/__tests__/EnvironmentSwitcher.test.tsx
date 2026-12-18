@@ -1,11 +1,7 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '@/App'
-import { DialogProvider } from '@/components/app/dialog-controller'
-import { useStartPipeline } from '@/features/launch'
-import { RUNS_TRANSPORT_LOST_EVENT, requestRunsTransportReconnect } from '@/features/runs/services/runsTransportReconnect'
-import { useRunJournalStore } from '@/features/runs/state/runJournalStore'
 import {
     ENVIRONMENT_LINKS_CHANGED_EVENT,
     EXPECTED_PROTOCOL_VERSION,
@@ -17,7 +13,6 @@ import {
     selectEnvironment,
 } from '@/lib/activeEnvironment'
 import { workspaceLiveEventsUrl, workspaceUrl } from '@/lib/api/apiClient'
-import { attractorUrl } from '@/lib/api/attractorApi'
 import { DEFAULT_ROUTE_STATE, ROUTE_STATE_STORAGE_KEY, saveRouteState, saveSessionViewMode } from '@/state/store-helpers'
 import { useStore } from '@/store'
 import { deferred } from '@/test/environments'
@@ -123,8 +118,6 @@ function stubBackend(routes: Record<string, Route> = {}, links = [WIN_LINK]) {
         if (remote && path === '/workspace/api/environment') return json(remote[1] === 'env-win' ? WIN_ENV : descriptor(remote[1]))
         if (remote && path === '/environment') return json(descriptor(remote[1]))
         if (path.startsWith('/workspace/api/definitions?')) return json({ items: [] })
-        if (path.split('?')[0] === '/attractor/api/flows') return json([])
-        if (path === '/attractor/runs') return json({ runs: [] })
         if (path === '/workspace/api/projects') return json(remote ? [] : [LOCAL_PROJECT])
         if (path === '/workspace/api/projects/metadata' || path.startsWith('/workspace/api/projects/metadata?')) return json({ branch: 'main' })
         if (path === '/workspace/api/settings') return json(CONNECTIONS)
@@ -164,7 +157,7 @@ describe('Same-window multi-environment switching', () => {
         window.history.replaceState(null, '', window.location.pathname + window.location.search)
         saveRouteState({ ...DEFAULT_ROUTE_STATE, activeProjectPath: '/local/project' })
         useStore.setState({
-            viewMode: 'runs',
+            viewMode: 'triggers',
             activeProjectPath: '/local/project',
             projectRegistry: {
                 '/local/project': {
@@ -227,7 +220,6 @@ describe('Same-window multi-environment switching', () => {
         const remoteTab = await screen.findByTestId('environment-tab-env-win')
         expect(tab('local')).toHaveAttribute('aria-selected', 'true')
         expect(workspaceUrl('/projects')).toBe('/workspace/api/projects')
-        expect(attractorUrl('/runs')).toBe('/attractor/runs')
         const localShell = workspaceMounted()
 
         act(() => tab('local').focus())
@@ -252,9 +244,8 @@ describe('Same-window multi-environment switching', () => {
         expect(workspaceMounted()).not.toBe(localShell)
 
         expect(workspaceUrl('/projects')).toBe('/workspace/api/environments/links/env-win/proxy/workspace/api/projects')
-        expect(attractorUrl('/runs')).toBe('/workspace/api/environments/links/env-win/proxy/attractor/runs')
-        expect(workspaceLiveEventsUrl(new URLSearchParams({ include_runs_overview: 'true' }))).toBe(
-            '/workspace/api/environments/links/env-win/proxy/workspace/api/live/events?include_runs_overview=true',
+        expect(workspaceLiveEventsUrl(new URLSearchParams({ include_conversations: 'true' }))).toBe(
+            '/workspace/api/environments/links/env-win/proxy/workspace/api/live/events?include_conversations=true',
         )
 
         // Store was reset for remote environment while localStorage kept the local project selection.
@@ -265,7 +256,6 @@ describe('Same-window multi-environment switching', () => {
         // Live EventSource reconnected through the proxy and API requests went through the proxy.
         await waitFor(() => {
             expect(MockEventSource.instances.some((source) => source.url.startsWith(`${WIN}/workspace/api/live/events`))).toBe(true)
-            expect(backend.sentTo('env-win').some((url) => url.startsWith(`${WIN}/attractor/runs`))).toBe(true)
         })
 
         // Local-only Tauri Desktop Server card is hidden while viewing a remote environment.
@@ -284,7 +274,6 @@ describe('Same-window multi-environment switching', () => {
             expect(tab('local')).toHaveAttribute('aria-selected', 'true')
         })
         expect(workspaceUrl('/projects')).toBe('/workspace/api/projects')
-        expect(attractorUrl('/runs')).toBe('/attractor/runs')
         expect(useStore.getState().activeProjectPath).toBe('/local/project')
     })
 
@@ -325,14 +314,14 @@ describe('Same-window multi-environment switching', () => {
         [WIN_PUBLIC]: () => json(publicDescriptor),
     })
     it.each([
-        ['a missing ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: undefined }))), 'Version mismatch with', /unversioned UI API · protocol v2/],
+        ['a missing ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: undefined }))), 'Version mismatch with', /unversioned UI API · protocol v3/],
         ['an invalid ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: '3' }))), 'Version mismatch with', /unversioned UI API/],
-        ['a mismatched ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: 5 }))), 'Version mismatch with', /Windows Workstation runs UI API v5/],
-        ['a mismatched ui_api_version while this machine gives no descriptor', { ...remoteAnswers(json(descriptor('env-win', { ui_api_version: 5 }))), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with', /Windows Workstation runs UI API v5 · protocol v2.*, while this page was loaded for UI API v4 · protocol v2/],
-        ['a missing protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: undefined }))), 'Version mismatch with', /UI API v4 · unversioned protocol/],
+        ['a mismatched ui_api_version', remoteAnswers(json(descriptor('env-win', { ui_api_version: 6 }))), 'Version mismatch with', /Windows Workstation runs UI API v6/],
+        ['a mismatched ui_api_version while this machine gives no descriptor', { ...remoteAnswers(json(descriptor('env-win', { ui_api_version: 6 }))), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with', /Windows Workstation runs UI API v6 · protocol v3.*, while this page was loaded for UI API v5 · protocol v3/],
+        ['a missing protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: undefined }))), 'Version mismatch with', /UI API v5 · unversioned protocol/],
         ['an invalid protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: 'v1' }))), 'Version mismatch with', /unversioned protocol/],
-        ['a mismatched protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: 3 }))), 'Version mismatch with', /UI API v4 · protocol v3/],
-        ['an older peer without the authenticated descriptor', remoteAnswers(null, descriptor('env-win', { ui_api_version: undefined, protocol_version: 2 })), 'Version mismatch with', /Windows Workstation runs unversioned UI API/],
+        ['a mismatched protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: 4 }))), 'Version mismatch with', /UI API v5 · protocol v4/],
+        ['an older peer without the authenticated descriptor', remoteAnswers(null, descriptor('env-win', { ui_api_version: undefined, protocol_version: 3 })), 'Version mismatch with', /Windows Workstation runs unversioned UI API/],
         ['an older peer the proxy refuses for its missing identity', remoteAnswers(proxyRefusal(null), descriptor('env-win', { ui_api_version: 1 })), 'Version mismatch with', /UI API v1/],
         ['another environment the proxy refuses at the link\'s origin', { [WIN_AUTH]: () => proxyRefusal('env-other'), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'Couldn’t connect to', /different machine answered/],
         ['a peer whose only compatible descriptor is the public one', remoteAnswers(null), 'Couldn’t connect to', /same network/],
@@ -373,12 +362,12 @@ describe('Same-window multi-environment switching', () => {
         stubBackend(routes)
         render(<App />)
         await waitFor(() => expect(getActiveEnvironmentState().localDescriptor?.ui_api_version).toBe(bootstrapUi))
-        routes['/environment'] = () => json({ ...LOCAL_ENV, ui_api_version: 5 })
+        routes['/environment'] = () => json({ ...LOCAL_ENV, ui_api_version: 6 })
         await user.click(await screen.findByTestId('environment-tab-env-win'))
 
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
-        expect(gate).toHaveTextContent('This page was loaded for UI API v4 · protocol v2, but this Spark now runs UI API v5')
+        expect(gate).toHaveTextContent('This page was loaded for UI API v5 · protocol v3, but this Spark now runs UI API v6')
         expect(gate).toHaveTextContent(/Reload the page/)
         expect(getActiveEnvironmentId()).toBeNull()
     })
@@ -403,10 +392,10 @@ describe('Same-window multi-environment switching', () => {
         expect(screen.getByTestId('remote-environment-indicator')).toBeVisible()
     })
 
-    const upgradedLocal = () => json({ ...LOCAL_ENV, ui_api_version: 5 })
+    const upgradedLocal = () => json({ ...LOCAL_ENV, ui_api_version: 6 })
     it.each([
         // Restarted as an upgrade: down for one reconnect, which keeps the workspace, then open again.
-        ['comes back upgraded past this bundle', WIN_AUTH, () => json(descriptor('env-win', { ui_api_version: 5 })), true, 'Version mismatch with Windows Workstation'],
+        ['comes back upgraded past this bundle', WIN_AUTH, () => json(descriptor('env-win', { ui_api_version: 6 })), true, 'Version mismatch with Windows Workstation'],
         ['comes back re-paired as another environment', WIN_AUTH, () => json(descriptor('env-other')), true, 'different machine answered'],
         ['comes back after this Spark was upgraded under the page', '/environment', upgradedLocal, true, 'Reload the page'],
         // A revoked credential refuses the reconnect's handshake itself, which never opens.
@@ -473,10 +462,10 @@ describe('Same-window multi-environment switching', () => {
 
     it.each([
         ['refuse a revoked credential, though this machine gives no descriptor', { [WIN_AUTH]: () => json({ detail: 'Unauthorized' }, 401), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'denied access'],
-        ['speak a version this bundle doesn\'t', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 5 })) }, 'Version mismatch with Windows Workstation'],
+        ['speak a version this bundle doesn\'t', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 6 })) }, 'Version mismatch with Windows Workstation'],
         ['answer as another environment', { [WIN_AUTH]: () => json(descriptor('env-other')) }, 'different machine answered'],
         ['are refused by the proxy for another environment answering', { [WIN_AUTH]: () => proxyRefusal('env-other'), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'different machine answered'],
-        ['speak a version this bundle doesn\'t, though this machine gives no descriptor', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 5 })), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with Windows Workstation'],
+        ['speak a version this bundle doesn\'t, though this machine gives no descriptor', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 6 })), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with Windows Workstation'],
         ['answer with no identity, while the public descriptor names another environment', { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => json(descriptor('env-other')) }, 'different machine answered'],
         ['answer with no identity, while the proxy refuses the public descriptor for another environment', { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'different machine answered'],
     ])('stops reconnecting a remote whose live handshakes never open and whose checks %s, until Retry passes a check', async (_finding, failures: Record<string, Route>, message) => {
@@ -516,7 +505,7 @@ describe('Same-window multi-environment switching', () => {
 
     it.each([
         ['refuses a revoked credential', () => json({ detail: 'Unauthorized' }, 401), 'denied access'],
-        ['speaks a version this bundle doesn\'t', () => json(descriptor('env-win', { ui_api_version: 5 })), 'Version mismatch with Windows Workstation'],
+        ['speaks a version this bundle doesn\'t', () => json(descriptor('env-win', { ui_api_version: 6 })), 'Version mismatch with Windows Workstation'],
         ['is refused by the proxy for another environment answering', () => proxyRefusal('env-other'), 'different machine answered'],
     ])('checks a remote a gateway outage hid again as its handshakes keep failing, and stops reconnecting once it %s, until Retry passes', async (_finding, answer, message) => {
         const routes: Record<string, Route> = {}
@@ -561,7 +550,7 @@ describe('Same-window multi-environment switching', () => {
         act(() => winLive()!.onerror?.(new Event('error')))
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
-        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v6')
         expect(gate).toHaveTextContent('Reload the page')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(remoteShell).not.toBeVisible()
@@ -613,7 +602,7 @@ describe('Same-window multi-environment switching', () => {
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
-        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v6')
         expect(gate).toHaveTextContent('Reload the page')
         expect(remoteShell).not.toBeVisible()
         expect(reopened.closed).toBe(true)
@@ -632,7 +621,7 @@ describe('Same-window multi-environment switching', () => {
         const { remoteShell, checks } = await mountWindows(routes)
         const connects = () => MockEventSource.instances.filter((source) => source.url.startsWith(`${WIN}/workspace/api/live/events`)).length
         const gate = () => screen.getByTestId('remote-environment-gate')
-        const peerMismatch = () => json(descriptor('env-win', { ui_api_version: 5 }))
+        const peerMismatch = () => json(descriptor('env-win', { ui_api_version: 6 }))
         const unlink = async () => {
             links = []
             act(() => { window.dispatchEvent(new Event('focus')) })
@@ -672,28 +661,6 @@ describe('Same-window multi-environment switching', () => {
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
-    })
-
-    it('says runs may be out of date once reconnected live connections keep failing their check with no answer, though none errors again', async () => {
-        const routes: Record<string, Route> = {}
-        const { remoteShell } = await mountWindows(routes)
-        const lost = vi.fn()
-        window.addEventListener(RUNS_TRANSPORT_LOST_EVENT, lost)
-        routes[WIN_AUTH] = () => json({ detail: 'connection refused' }, 503)
-        act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
-        expect(lost).not.toHaveBeenCalled()
-
-        // Each connection that opens again fails its check, and closes before it delivers anything.
-        for (const _attempt of [1, 2]) {
-            const reopened = winLive()!
-            act(() => reopened.onopen?.(new Event('open')))
-            await waitFor(() => expect(reopened.closed).toBe(true))
-            await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
-        }
-        expect(lost).toHaveBeenCalledTimes(1)
-        expect(remoteShell).toBeVisible()
-        window.removeEventListener(RUNS_TRANSPORT_LOST_EVENT, lost)
     })
 
     it.each([
@@ -891,7 +858,7 @@ describe('Same-window multi-environment switching', () => {
         const tried = connects()
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
-        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v6')
         expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -927,7 +894,7 @@ describe('Same-window multi-environment switching', () => {
         const tried = connects()
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
-        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v6')
         expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -969,7 +936,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(gate).toHaveTextContent('Reload the page'))
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
-        expect(gate).toHaveTextContent('this Spark now runs UI API v5')
+        expect(gate).toHaveTextContent('this Spark now runs UI API v6')
         expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -1141,7 +1108,7 @@ describe('Same-window multi-environment switching', () => {
         await user.click(within(card).getByRole('button', { name: 'Refresh' }))
         const gate = await screen.findByTestId('remote-environment-gate')
         await waitFor(() => expect(gate).toHaveTextContent('Reload the page'))
-        expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: 'env-win', status: 'incompatible', localDescriptor: { ui_api_version: 5 } })
+        expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: 'env-win', status: 'incompatible', localDescriptor: { ui_api_version: 6 } })
 
         await act(async () => peer.resolve())
         await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
@@ -1178,7 +1145,7 @@ describe('Same-window multi-environment switching', () => {
 
         await act(async () => stale.resolve())
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
-        expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', localDescriptor: { ui_api_version: 5 }, status: 'incompatible', activeCheck: { status: 'incompatible' } })
+        expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', localDescriptor: { ui_api_version: 6 }, status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('Reload the page')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -1214,7 +1181,7 @@ describe('Same-window multi-environment switching', () => {
         expect(winLive()).toBeUndefined()
 
         // Only Retry checks the current link: incompatible, then passing.
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
+        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 6 }))
         await user.click(within(gate).getByRole('button', { name: 'Retry' }))
         await waitFor(() => expect(gate).toHaveTextContent('Version mismatch with Windows Workstation'))
         expect(winLive()).toBeUndefined()
@@ -1269,34 +1236,14 @@ describe('Same-window multi-environment switching', () => {
 
     const gatewayDown = { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => json({ detail: 'Bad gateway' }, 502) }
     it.each([
-        ['finds a version this bundle doesn\'t speak', 'a gateway\'s answer for no Spark', () => json(descriptor('env-win', { ui_api_version: 5 })), 'Version mismatch with Windows Workstation', gatewayDown],
+        ['finds a version this bundle doesn\'t speak', 'a gateway\'s answer for no Spark', () => json(descriptor('env-win', { ui_api_version: 6 })), 'Version mismatch with Windows Workstation', gatewayDown],
         ['finds its credential refused', 'a gateway\'s answer for no Spark', () => json({ detail: 'Unauthorized' }, 401), 'denied access', gatewayDown],
         ['finds its credential refused', 'no answer', () => json({ detail: 'Unauthorized' }, 401), 'denied access', { [WIN_AUTH]: () => json({ detail: 'connection refused' }, 503) }],
-    ])('keeps a remote\'s live connection closed after a check %s, through a Retry that gets %s and a Run\'s journal, answered late, that moves it, until Retry passes', async (_finding, _inconclusive, failure, message, inconclusive: Record<string, Route>) => {
-        const run = { run_id: 'win-run', flow_name: 'review.dot', status: 'running', outcome: null, working_directory: '/win/project', project_path: '/win/project', started_at: '2026-11-24T00:00:00Z', ended_at: null }
+    ])('keeps a remote\'s live connection closed after a check %s, through a Retry that gets %s, until Retry passes', async (_finding, _inconclusive, failure, message, inconclusive: Record<string, Route>) => {
         const routes: Record<string, Route> = {
-            [`${WIN}/attractor/runs`]: () => json({ runs: [run] }),
-            [`${WIN}/attractor/pipelines/win-run`]: () => json({ ...run, pipeline_id: 'win-run' }),
         }
         const { user, remoteShell, checks } = await mountWindows(routes)
-        // The Run's journal answers only once its fetch is let go.
-        const journal = deferred<void>()
-        const journalUrl = `${WIN}/attractor/pipelines/win-run/journal`
-        let journalAsked = false
-        const backendFetch = globalThis.fetch
-        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-            if (!resolveUrl(input).startsWith(journalUrl)) return backendFetch(input, init)
-            journalAsked = true
-            await journal.promise
-            return json({ pipeline_id: 'win-run', entries: [], oldest_sequence: null, newest_sequence: null, has_older: false })
-        })
-        act(() => {
-            useStore.getState().setViewMode('runs')
-            useStore.getState().setRunsSelectedRunId('win-run')
-        })
-        await waitFor(() => expect(journalAsked).toBe(true))
         await waitFor(() => expect(winLive()).toBeDefined())
-        expect(winLive()!.url).not.toContain('run_id=win-run')
 
         // A final failure: the gate shows and the connection stays closed.
         routes[WIN_AUTH] = failure
@@ -1306,24 +1253,21 @@ describe('Same-window multi-environment switching', () => {
         const connects = () => MockEventSource.instances.filter((source) => source.url.startsWith(`${WIN}/workspace/api/live/events`)).length
         const tried = connects()
 
-        // A Retry that gets no conclusive answer keeps the failure, so the journal answering, which moves the
-        // connection to follow the Run, still tries nothing.
         Object.assign(routes, inconclusive)
         const checked = checks()
         await user.click(within(gate).getByRole('button', { name: 'Retry' }))
         await waitFor(() => expect(checks()).toBe(checked + 1))
-        await act(async () => journal.resolve())
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
         expect(screen.getByTestId('remote-environment-gate')).toHaveTextContent(message)
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
 
-        // Retry passes: one connection opens, following the Run.
+        // Retry passes: one connection opens.
         for (const url of Object.keys(inconclusive)) delete routes[url]
         await user.click(screen.getByRole('button', { name: 'Retry' }))
         await waitFor(() => expect(remoteShell).toBeVisible())
-        await waitFor(() => expect(winLive()?.url).toContain('run_id=win-run'))
+        await waitFor(() => expect(winLive()).toBeDefined())
         expect(connects()).toBe(tried + 1)
     })
 
@@ -1415,7 +1359,7 @@ describe('Same-window multi-environment switching', () => {
 
     it.each([
         ['refused credential', () => json({ detail: 'Unauthorized' }, 401), 'denied access', 'refused'],
-        ['version mismatch', () => json(descriptor('env-win', { ui_api_version: 5 })), 'Version mismatch with Windows Workstation', 'incompatible'],
+        ['version mismatch', () => json(descriptor('env-win', { ui_api_version: 6 })), 'Version mismatch with Windows Workstation', 'incompatible'],
     ])('shows a mounted remote\'s %s and stops reconnecting at once, while this machine\'s descriptor is still asked for, and keeps them when that answers 503', async (_finding, answer, message, status) => {
         const routes: Record<string, Route> = {}
         const { user, remoteShell, checks } = await mountWindows(routes)
@@ -1503,7 +1447,7 @@ describe('Same-window multi-environment switching', () => {
     it('opens no live connection to a remote whose reconnect found it incompatible as you return to this machine', async () => {
         const routes: Record<string, Route> = {}
         const { user } = await mountWindows(routes)
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
+        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 6 }))
         act(() => winLive()!.onerror?.(new Event('error')))
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
@@ -1526,7 +1470,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
 
         // Back, upgraded past this bundle, while the outage's check has no answer yet.
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
+        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 6 }))
         act(() => winLive()!.onopen?.(new Event('open')))
         expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('Version mismatch with Windows Workstation')
         expect(checks()).toBe(before + 2)
@@ -1535,20 +1479,6 @@ describe('Same-window multi-environment switching', () => {
         await act(async () => outage.resolve(json(WIN_ENV)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible' })
         expect(screen.getByTestId('remote-environment-gate')).toBeInTheDocument()
-    })
-
-    it('checks a remote whose failed live connection Try again restarted', async () => {
-        const routes: Record<string, Route> = {}
-        await mountWindows(routes)
-        const failed = winLive()!
-        act(() => failed.onerror?.(new Event('error')))
-        await act(async () => {})
-        act(() => requestRunsTransportReconnect())
-        await waitFor(() => expect(winLive()).toBeDefined())
-
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
-        act(() => winLive()!.onopen?.(new Event('open')))
-        expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('Version mismatch with Windows Workstation')
     })
 
     it('checks a remote whose outage\'s check found a gateway that answers for no Spark as its live connection opens again, and comes back once it passes', async () => {
@@ -1575,7 +1505,6 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(remoteShell).toBeVisible())
         expect(screen.queryByTestId('remote-environment-gate')).not.toBeInTheDocument()
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', selectedEnvironmentId: 'env-win', status: 'ready' })
-        // Two connects failed, so runs were told they may be out of date; back, the stream restarts to reload them.
         await waitFor(() => expect(winLive()).toBeDefined())
     })
 
@@ -1743,10 +1672,6 @@ describe('Same-window multi-environment switching', () => {
     })
 
     it.each([
-        ['the Run Flow dialog', async () => {
-            await act(async () => { window.dispatchEvent(new CustomEvent('spark:run-flow', { detail: {} })) })
-            await screen.findByTestId('run-flow-dialog')
-        }, () => screen.getByTestId('run-flow-dialog')],
         ['a confirmation', async (user: ReturnType<typeof userEvent.setup>) => {
             await user.click(await screen.findByRole('button', { name: 'Remove GPU' }))
             await screen.findByRole('alertdialog', { name: 'Remove GPU?' })
@@ -1779,51 +1704,12 @@ describe('Same-window multi-environment switching', () => {
         expect(leftOpen()).toBeVisible()
     })
 
-    it('holds a launch\'s confirmation asked as the mounted remote failed its re-check behind the gate, which leaving still asks over, and asks it once the remote passes', async () => {
-        const metadata = deferred<Response>()
-        const metadataUrl = `${WIN}/workspace/api/projects/metadata?directory=${encodeURIComponent('/win/project')}`
-        const routes: Record<string, Route> = {
-            [metadataUrl]: () => metadata.promise,
-            [`POST ${WIN}/attractor/pipelines`]: () => json({ status: 'started', pipeline_id: 'win-run' }, 202),
-        }
-        const { user, backend } = await mountWindows(routes)
-        await openSystemSettings()
-        await user.type(await screen.findByLabelText('Command-line server URL'), 'http://draft.example')
-        const { result } = renderHook(() => useStartPipeline(), { wrapper: DialogProvider })
-        const launch = result.current.startFlow({ projectPath: '/win/project', workingDirectory: '/win/project', flowSource: 'flow', model: null })
-        await waitFor(() => expect(backend.sentTo('env-win')).toContain(metadataUrl))
-
-        // Back upgraded past this bundle while the launch waits on its Git state, which then can't be read.
-        routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
-        act(() => winLive()!.onerror?.(new Event('error')))
-        const gate = await screen.findByTestId('remote-environment-gate')
-        expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
-        await act(async () => metadata.resolve(json({ detail: 'Bad Gateway' }, 502)))
-        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-
-        // Leaving still asks over the gate.
-        await user.click(within(gate).getByRole('button', { name: 'Return to this machine' }))
-        const leave = await screen.findByRole('alertdialog', { name: 'Discard unsaved settings?' })
-        await user.click(within(leave).getByRole('button', { name: 'Keep editing' }))
-        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-        const pipelineStarts = () => backend.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/attractor/pipelines'))
-        expect(pipelineStarts()).toEqual([])
-
-        delete routes[WIN_AUTH]
-        await user.click(within(screen.getByTestId('remote-environment-gate')).getByRole('button', { name: 'Retry' }))
-        const confirmation = await screen.findByRole('alertdialog', { name: 'Unable to verify Git state' })
-        expect(screen.queryByTestId('remote-environment-gate')).not.toBeInTheDocument()
-        await user.click(within(confirmation).getByRole('button', { name: 'Continue' }))
-        await expect(launch).resolves.toMatchObject({ status: 'launched', runId: 'win-run' })
-        expect(pipelineStarts().map((request) => request.url)).toEqual([`${WIN}/attractor/pipelines`])
-    })
-
     it('names a peer Settings switched to, and its direct webhook URL, though the switcher could not list it', async () => {
         const user = userEvent.setup()
         const webhook = {
             id: 'trigger-webhook', project_path: '/remote/project', name: 'Webhook trigger', enabled: true, protected: false,
             revision: 'revision-1', source_type: 'webhook', created_at: '2026-11-24T00:00:00Z', updated_at: '2026-11-24T00:00:00Z',
-            action: { flow_name: 'demo', static_context: {} }, source: { webhook_key: 'webhook-key-1' },
+            action: { mode: 'conversation', conversation_id: 'c', message: 'hello' }, source: { webhook_key: 'webhook-key-1' },
             state: { last_fired_at: null, last_result: null, last_error: null, next_run_at: null, recent_history: [] },
             webhook_secret: null,
         }
@@ -1863,7 +1749,7 @@ describe('Same-window multi-environment switching', () => {
             await user.type(await screen.findByLabelText('Command-line server URL'), 'http://draft.example')
             return { user, backend, shell: workspaceMounted() }
         }
-        const resets = () => vi.mocked(useRunJournalStore.setState).mock.calls.filter(([update]) => JSON.stringify(update) === '{"byRunId":{}}').length
+        const resets = () => vi.mocked(useStore.setState).mock.calls.filter(([update]) => typeof update === 'object' && 'homeConversationCache' in update && 'triggersSession' in update).length
 
         it('keeps this machine\'s workspace and its draft when the guard is cancelled', async () => {
             const { user, backend, shell } = await renderWithDraft()
@@ -1978,7 +1864,7 @@ describe('Same-window multi-environment switching', () => {
             const user = userEvent.setup()
             const check = deferred<void>()
             stubBackend({ [WIN_AUTH]: () => check.promise.then(() => json(WIN_ENV)) })
-            vi.spyOn(useRunJournalStore, 'setState')
+            vi.spyOn(useStore, 'setState')
             // Windows was last left in Settings.
             saveSessionViewMode('settings', 'env-win')
             render(<App />)
@@ -2046,8 +1932,8 @@ describe('Same-window multi-environment switching', () => {
         const { user, remoteShell } = await mountWindows(routes)
         await openSystemSettings()
         await user.type(await screen.findByLabelText('Command-line server URL'), 'http://draft.example')
-        vi.spyOn(useRunJournalStore, 'setState')
-        const commits = () => vi.mocked(useRunJournalStore.setState).mock.calls.filter(([update]) => JSON.stringify(update) === '{"byRunId":{}}').length
+        vi.spyOn(useStore, 'setState')
+        const commits = () => vi.mocked(useStore.setState).mock.calls.filter(([update]) => typeof update === 'object' && 'homeConversationCache' in update && 'triggersSession' in update).length
         await user.click(tab('local'))
         await screen.findByRole('alertdialog', { name: 'Discard unsaved settings?' })
 
@@ -2271,7 +2157,7 @@ describe('Same-window multi-environment switching', () => {
 
         // Linked anew elsewhere: Settings, opened again, lists the new link.
         links = [WIN_RELINKED]
-        act(() => useStore.getState().setViewMode('runs'))
+        act(() => useStore.getState().setViewMode('triggers'))
         await openSystemSettings()
         expect(await screen.findByText('http://env-win-new:8000')).not.toBeVisible()
         // Opening Settings now refreshes the shared local store. Simulate a stale switcher listing before switching to WIN_RELINKED.
@@ -2415,7 +2301,7 @@ describe('Same-window multi-environment switching', () => {
 
         // Linked anew at once: Settings, opened again, lists the new row and switches to it.
         links = [relabeled]
-        act(() => useStore.getState().setViewMode('runs'))
+        act(() => useStore.getState().setViewMode('triggers'))
         await openSystemSettings()
         await screen.findByRole('button', { name: 'Switch to Windows Laptop' })
         // Opening Settings refreshes the shared local store. Simulate a stale switcher listing before switching to relabeled.
@@ -2463,7 +2349,7 @@ describe('Same-window multi-environment switching', () => {
 
         // Linked anew elsewhere: Settings, opened again, lists the new link.
         links = [WIN_RELINKED]
-        act(() => useStore.getState().setViewMode('runs'))
+        act(() => useStore.getState().setViewMode('triggers'))
         await openSystemSettings()
         expect(await screen.findByText('http://env-win-new:8000')).not.toBeVisible()
         // Opening Settings refreshes the shared local store. Simulate a stale switcher listing before switching to WIN_RELINKED.
@@ -2560,7 +2446,7 @@ describe('Same-window multi-environment switching', () => {
 
         // Linked anew elsewhere: Settings, opened again, lists the new link.
         links = [WIN_RELINKED]
-        act(() => useStore.getState().setViewMode('runs'))
+        act(() => useStore.getState().setViewMode('triggers'))
         await openSystemSettings()
         expect(await screen.findByText('http://env-win-new:8000')).not.toBeVisible()
         // Opening Settings refreshes the shared local store. Simulate a stale switcher listing before switching to WIN_RELINKED.
@@ -2648,52 +2534,4 @@ describe('Same-window multi-environment switching', () => {
         window.removeEventListener(ENVIRONMENT_LINKS_CHANGED_EVENT, changed)
     })
 
-    it.each(['launch', 'continuation'])('lets a %s answered during another environment\'s check land in its still-open workspace, and drops one answered after the switch', async (kind) => {
-        const user = userEvent.setup()
-        const checked = deferred<void>()
-        const acks: Array<ReturnType<typeof deferred<Response>>> = []
-        const requested: string[] = []
-        const backend = stubBackend({ [WIN_AUTH]: () => checked.promise.then(() => json(WIN_ENV)) })
-        const backendFetch = vi.mocked(fetch).getMockImplementation()!
-        vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = resolveUrl(input)
-            if (init?.method === 'POST' && /\/attractor\/pipelines(\/[^/]+\/continue)?$/.test(url)) {
-                requested.push(url)
-                acks.push(deferred<Response>())
-                return acks.at(-1)!.promise
-            }
-            return backendFetch(input, init)
-        })
-        render(<App />)
-        act(() => useStore.getState().setViewMode('home'))
-        await waitFor(() => expect(window.location.hash).toBe('#/chats'))
-        const { result } = renderHook(() => useStartPipeline(), { wrapper: DialogProvider })
-        const form = { projectPath: '/local/project', workingDirectory: '/local/project', flowSource: 'flow', model: null }
-        const start = () => kind === 'launch'
-            ? result.current.startFlow(form)
-            : result.current.continueFromRun('source', form, { startNodeId: 'review', flowSourceMode: 'snapshot' })
-        const launches = [start(), start()]
-        await waitFor(() => expect(acks).toHaveLength(2))
-
-        // Checking the remote leaves this machine's workspace open, so a start answered meanwhile shows there.
-        await user.click(tab('env-win'))
-        await screen.findByTestId('environment-checking')
-        await act(async () => {
-            acks[0].resolve(json({ status: 'started', pipeline_id: 'first-ack' }, 202))
-            await expect(launches[0]).resolves.toMatchObject({ status: 'launched', runId: 'first-ack' })
-        })
-        expect(useStore.getState().runsListSession.selectedRunId).toBe('first-ack')
-
-        // Once the switch commits, the other answers into nothing.
-        await act(async () => checked.resolve())
-        await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-win'))
-        await act(async () => {
-            acks[1].resolve(json({ status: 'started', pipeline_id: 'second-ack' }, 202))
-            await expect(launches[1]).resolves.toEqual({ status: 'cancelled' })
-        })
-        expect(useStore.getState().runsListSession.selectedRunId).not.toBe('second-ack')
-        // Both went to this machine, where they began.
-        expect(requested.every((url) => url.startsWith('/attractor/pipelines'))).toBe(true)
-        expect(backend.leakedLocal()).toEqual([])
-    })
 })

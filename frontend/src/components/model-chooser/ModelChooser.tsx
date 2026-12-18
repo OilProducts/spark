@@ -119,7 +119,7 @@ export function ModelChooser({
     const checking = (provider: string) => isProviderChecking(discovery, provider)
 
     const isInherited = !value.provider
-    // Lookups go by the normalized harness selector, as a launch resolves it.
+    // Lookups go by the normalized harness selector, as the runtime resolves it.
     const owned = { ...value, provider: providerIdentity(value.provider) }
     const below = { ...EMPTY_MODEL_SETTINGS, ...inherited, provider: providerIdentity(inherited?.provider) }
     const effective = effectiveModelSettings(owned, inherited && below)

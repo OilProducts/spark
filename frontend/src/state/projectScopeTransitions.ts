@@ -1,7 +1,6 @@
 import { isAbsoluteProjectPath, normalizeProjectPath } from '@/lib/projectPaths'
 import { lastUsedProjectPath } from '@/features/projects/model/projectChoices'
 import {
-    DEFAULT_WORKING_DIRECTORY,
     resolveProjectSessionState,
 } from './store-helpers'
 import type {
@@ -16,24 +15,6 @@ type ProjectScopeTransitionState = Pick<
     | 'projectRegistry'
     | 'projectSessionsByPath'
     | 'activeProjectPath'
-    | 'workingDir'
-    | 'activeFlow'
-    | 'selectedNodeId'
-    | 'selectedEdgeId'
-    | 'flowMetadata'
-    | 'flowMetadataErrors'
-    | 'flowMetadataUserEditVersion'
-    | 'diagnostics'
-    | 'nodeDiagnostics'
-    | 'edgeDiagnostics'
-    | 'hasValidationErrors'
-    | 'saveState'
-    | 'saveStateVersion'
-    | 'saveErrorMessage'
-    | 'saveErrorKind'
-    | 'saveErrorProblems'
-    | 'runsListSession'
-    | 'runDetailSessionsByRunId'
 > & Partial<Pick<
     AppState,
     | 'projectPagePath'
@@ -46,66 +27,6 @@ type ProjectScopeTransitionState = Pick<
 >>
 
 // Server records carry native paths (C:\repo); registry keys are normalized (C:/repo).
-// A path belongs to the deepest registered project holding it, so removing /work keeps /work/child's runs.
-const pathBelongsToProject = (path: string | null | undefined, projectPath: string, registry: AppState['projectRegistry']) => {
-    const normalized = normalizeProjectPath(path ?? '')
-    const holds = (root: string) => {
-        if (normalized === root) return true
-        if (root === '/') return normalized.startsWith('/') && !normalized.startsWith('//')
-        return normalized.startsWith(root.endsWith('/') ? root : `${root}/`)
-    }
-    return holds(projectPath) && !Object.keys(registry).some((other) => other.length > projectPath.length && holds(other))
-}
-
-// A run's explicit project owns it, matched exactly: removing C:/work keeps a run started with --project C:\work\child.
-// Only a run recorded without a project goes by where it worked.
-const runBelongsToProject = (
-    run:
-        | {
-            project_path?: string | null
-            working_directory?: string | null
-        }
-        | null
-        | undefined,
-    projectPath: string,
-    registry: AppState['projectRegistry'],
-) => Boolean(run) && (run?.project_path
-    ? normalizeProjectPath(run.project_path) === projectPath
-    : pathBelongsToProject(run?.working_directory, projectPath, registry))
-
-const pruneRunsSessionsForProjects = (
-    state: Pick<AppState, 'runsListSession' | 'runDetailSessionsByRunId' | 'projectRegistry'>,
-    removedPaths: string[],
-) => {
-    const removedPathSet = new Set(removedPaths)
-    const removedRunIds = new Set<string>()
-
-    state.runsListSession.runs.forEach((run) => {
-        if (removedPaths.some((projectPath) => runBelongsToProject(run, projectPath, state.projectRegistry))) {
-            removedRunIds.add(run.run_id)
-        }
-    })
-
-    Object.entries(state.runDetailSessionsByRunId).forEach(([runId, session]) => {
-        if (removedPaths.some((projectPath) => runBelongsToProject(session.record, projectPath, state.projectRegistry))) {
-            removedRunIds.add(runId)
-        }
-    })
-
-    const { selectedRunId, projectFilter } = state.runsListSession
-    return {
-        runsListSession: {
-            ...state.runsListSession,
-            runs: state.runsListSession.runs.filter((run) => !removedRunIds.has(run.run_id)),
-            selectedRunId: selectedRunId && removedRunIds.has(selectedRunId) ? null : selectedRunId,
-            projectFilter: projectFilter && removedPathSet.has(projectFilter) ? null : projectFilter,
-        },
-        runDetailSessionsByRunId: Object.fromEntries(
-            Object.entries(state.runDetailSessionsByRunId).filter(([runId]) => !removedRunIds.has(runId)),
-        ),
-    }
-}
-
 const pruneRemovedProjectsState = (
     state: AppState,
     removedPaths: string[],
@@ -114,8 +35,6 @@ const pruneRemovedProjectsState = (
     if (removedPaths.length === 0) {
         return {
             projectSessionsByPath,
-            runsListSession: state.runsListSession,
-            runDetailSessionsByRunId: state.runDetailSessionsByRunId,
         }
     }
 
@@ -154,7 +73,6 @@ const pruneRemovedProjectsState = (
 
     return {
         projectSessionsByPath: nextProjectSessionStates,
-        ...pruneRunsSessionsForProjects(state, removedPaths),
         homeConversationCache: {
             ...state.homeConversationCache,
             conversationsById: nextHomeConversationsById,
@@ -167,25 +85,6 @@ const pruneRemovedProjectsState = (
         homeProjectGitMetadataByPath: nextHomeProjectGitMetadataByPath,
     }
 }
-
-// Flows are per project, so the open flow does not survive a project switch.
-const preserveEditorSession = (state: AppState, nextActiveProjectPath: string | null) => ({
-    activeFlow: nextActiveProjectPath === state.activeProjectPath ? state.activeFlow : null,
-    selectedNodeId: state.selectedNodeId,
-    selectedEdgeId: state.selectedEdgeId,
-    flowMetadata: state.flowMetadata,
-    flowMetadataErrors: state.flowMetadataErrors,
-    flowMetadataUserEditVersion: state.flowMetadataUserEditVersion,
-    diagnostics: state.diagnostics,
-    nodeDiagnostics: state.nodeDiagnostics,
-    edgeDiagnostics: state.edgeDiagnostics,
-    hasValidationErrors: state.hasValidationErrors,
-    saveState: state.saveState,
-    saveStateVersion: state.saveStateVersion,
-    saveErrorMessage: state.saveErrorMessage,
-    saveErrorKind: state.saveErrorKind,
-    saveErrorProblems: state.saveErrorProblems,
-})
 
 export const buildRegisteredProject = (project: HydratedProjectRecord): RegisteredProject | null => {
     const normalizedPath = normalizeProjectPath(project.directoryPath)
@@ -222,7 +121,6 @@ const updateProjectSessionRegistry = (
                             ? activeConversationId
                             : null,
             },
-            projectPath,
         ),
     }
 }
@@ -257,18 +155,11 @@ export const buildHydrateProjectRegistryTransition = (
         state.activeProjectPath && nextProjectRegistry[state.activeProjectPath]
             ? state.activeProjectPath
             : lastUsedProjectPath(nextProjectRegistry)
-    const nextActiveProjectScope = nextActiveProjectPath
-        ? resolveProjectSessionState(pruned.projectSessionsByPath[nextActiveProjectPath], nextActiveProjectPath)
-        : null
     return {
-        ...preserveEditorSession(state, nextActiveProjectPath),
         ...pruned,
         projectRegistry: nextProjectRegistry,
         activeProjectPath: nextActiveProjectPath,
         projectPagePath: state.projectPagePath && nextProjectRegistry[state.projectPagePath] ? state.projectPagePath : null,
-        workingDir: nextActiveProjectPath
-            ? nextActiveProjectScope?.workingDir || DEFAULT_WORKING_DIRECTORY
-            : DEFAULT_WORKING_DIRECTORY,
     }
 }
 
@@ -295,21 +186,11 @@ export const buildRemoveProjectTransition = (
             : lastUsedProjectPath(nextProjectRegistry)
     const nextResolvedActiveProjectPath =
         state.activeProjectPath === normalizedPath ? derivedFallbackPath : state.activeProjectPath
-    const nextActiveProjectScope = nextResolvedActiveProjectPath
-        ? resolveProjectSessionState(
-            pruned.projectSessionsByPath[nextResolvedActiveProjectPath],
-            nextResolvedActiveProjectPath,
-        )
-        : null
     return {
-        ...preserveEditorSession(state, nextResolvedActiveProjectPath),
         ...pruned,
         projectRegistry: nextProjectRegistry,
         activeProjectPath: nextResolvedActiveProjectPath,
         projectPagePath: state.projectPagePath === normalizedPath ? null : state.projectPagePath,
-        workingDir: nextResolvedActiveProjectPath
-            ? nextActiveProjectScope?.workingDir || DEFAULT_WORKING_DIRECTORY
-            : DEFAULT_WORKING_DIRECTORY,
     }
 }
 
@@ -326,7 +207,7 @@ export const buildSetActiveProjectTransition = (
     const nextProjectSessionStates = { ...state.projectSessionsByPath }
     const nextProjectRegistry = { ...state.projectRegistry }
     const nextProjectScope = nextProjectPath
-        ? resolveProjectSessionState(nextProjectSessionStates[nextProjectPath], nextProjectPath)
+        ? resolveProjectSessionState(nextProjectSessionStates[nextProjectPath])
         : null
 
     if (nextProjectPath && nextProjectScope) {
@@ -341,13 +222,9 @@ export const buildSetActiveProjectTransition = (
     }
 
     return {
-        ...preserveEditorSession(state, nextProjectPath),
         projectRegistry: nextProjectRegistry,
         projectSessionsByPath: nextProjectSessionStates,
         activeProjectPath: nextProjectPath,
-        workingDir: nextProjectPath && nextProjectScope ? nextProjectScope.workingDir : DEFAULT_WORKING_DIRECTORY,
-        runsListSession: state.runsListSession,
-        runDetailSessionsByRunId: state.runDetailSessionsByRunId,
     }
 }
 
@@ -370,11 +247,6 @@ export const buildRegisterProjectTransition = (
     }
     nextProjectSessionStates[normalizedPath] = resolveProjectSessionState(
         nextProjectSessionStates[normalizedPath],
-        normalizedPath,
-    )
-    const nextActiveProjectScope = resolveProjectSessionState(
-        nextProjectSessionStates[nextActiveProjectPath],
-        nextActiveProjectPath,
     )
 
     return {
@@ -382,7 +254,5 @@ export const buildRegisterProjectTransition = (
         projectRegistrationError: null,
         activeProjectPath: nextActiveProjectPath,
         projectSessionsByPath: nextProjectSessionStates,
-        activeFlow: state.activeFlow,
-        workingDir: state.activeProjectPath ? state.workingDir : nextActiveProjectScope.workingDir,
     }
 }

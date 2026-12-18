@@ -1,12 +1,11 @@
 import { expect, test } from '@playwright/test'
-import { createFlowForSmokeTest, ensureScreenshotDir, gotoWithRegisteredProject, openActivity, screenshotPath, stubProjectMetadata } from '../fixtures/smoke-helpers'
+import { ensureScreenshotDir, gotoWithRegisteredProject, openActivity, screenshotPath, stubProjectMetadata } from '../fixtures/smoke-helpers'
 
 for (const theme of ['light', 'dark']) for (const width of [1440, 390]) {
-    test(`model picker chat and inspector ${theme} ${width}`, async ({ page }) => {
+    test(`model picker chat and settings ${theme} ${width}`, async ({ page }) => {
         ensureScreenshotDir()
         await page.setViewportSize({ width, height: 900 })
         await stubProjectMetadata(page)
-        const flow = await createFlowForSmokeTest(page, 'model-picker', '/tmp/model-picker-smoke')
         await page.route('**/workspace/api/settings**', async route => {
             if (route.request().method() !== 'GET') return route.continue()
             const response = await route.fetch()
@@ -67,16 +66,12 @@ for (const theme of ['light', 'dark']) for (const width of [1440, 390]) {
         await page.screenshot({ path: screenshotPath(`model-picker-chat-${theme}-${width}.png`) })
         await page.keyboard.press('Escape')
         await expect(trigger).toBeFocused()
-        await openActivity(page, 'activity-flows')
-        await page.getByTestId('editor-flow-tree').locator(`button[data-flow-name="${flow}"]`).click()
-        await page.locator('.react-flow__node').filter({ hasText: 'Ingest Spec' }).click()
-        const inspector = page.locator('[data-inspector-scope="node"]')
-        await expect(inspector).toBeVisible()
-        const advanced = inspector.getByRole('button', { name: 'Show advanced' })
-        if (await advanced.isVisible()) await advanced.click()
-        await inspector.getByRole('button', { name: /^Model:/ }).click()
+
+        await openActivity(page, 'activity-settings')
+        const defaultsCard = page.locator('[data-slot=card]').filter({ has: page.getByRole('heading', { name: 'Model defaults', exact: true }) })
+        await defaultsCard.getByRole('button', { name: /^Model:/ }).click()
         await expect(page.getByRole('combobox', { name: 'Search models' })).toBeFocused()
-        await page.screenshot({ path: screenshotPath(`model-picker-inspector-${theme}-${width}.png`) })
+        await page.screenshot({ path: screenshotPath(`model-picker-settings-${theme}-${width}.png`) })
         const picker = page.getByRole('dialog', { name: 'Choose model' })
         const bounds = await picker.boundingBox()
         expect(bounds!.y).toBeGreaterThanOrEqual(0)

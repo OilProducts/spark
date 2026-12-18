@@ -1,27 +1,10 @@
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 
 const testDir = path.dirname(fileURLToPath(import.meta.url))
 const screenshotDir = path.resolve(testDir, '..', '..', 'artifacts', 'ui-smoke')
-const smokeFixtureDir = path.join(testDir, 'flows')
-/** The smoke flow as the JSON FlowDefinition the editor saves. */
-export const smokeFixtureFlow: Record<string, unknown> = JSON.parse(readFileSync(path.join(smokeFixtureDir, 'editor-smoke-base.json'), 'utf-8'))
-/** The same flow's files as saved: `editor-smoke-base/<file>`. */
-export const smokeFixtureFile = (name: string) => readFileSync(path.join(smokeFixtureDir, 'editor-smoke-base', name), 'utf-8')
-// Flows are per project: each smoke flow remembers the project it was saved in.
-const smokeFlowRegistry = new WeakMap<Page, Map<string, string>>()
-
-function getRegisteredSmokeFlows(page: Page): Map<string, string> {
-  const existing = smokeFlowRegistry.get(page)
-  if (existing) {
-    return existing
-  }
-  const created = new Map<string, string>()
-  smokeFlowRegistry.set(page, created)
-  return created
-}
 
 export const ensureScreenshotDir = () => {
   mkdirSync(screenshotDir, { recursive: true })
@@ -138,17 +121,9 @@ export async function registerProjectForSmokeTest(page: Page, projectPath: strin
   await expect(page.getByTestId('chat-project')).toContainText(path.basename(projectPath) || projectPath)
 }
 
-/** Opens the editor's Run, which asks which project; picks `projectPath`. */
-export async function runFlowInProject(page: Page, projectPath: string) {
-  await page.getByTestId('editor-run-button').click()
-  const picker = page.getByTestId('run-flow-project-picker')
-  await expect(picker).toBeVisible()
-  await picker.locator(`[data-testid="project-picker-item"][data-project-path="${projectPath}"]`).click()
-}
-
-/** Opens a view from the activity bar; a phone's row keeps Triggers, Flows and Settings under More. */
+/** Opens a view from the activity bar; a phone's row keeps Triggers and Settings under More. */
 export async function openActivity(page: Page, testId: string) {
-  if ((page.viewportSize()?.width ?? 1440) < 640 && ['activity-triggers', 'activity-flows', 'activity-settings'].includes(testId)) {
+  if ((page.viewportSize()?.width ?? 1440) < 640 && ['activity-triggers', 'activity-settings'].includes(testId)) {
     await page.getByTestId('activity-more').click()
     await page.getByTestId(`${testId}-more`).click()
   } else {
@@ -160,71 +135,6 @@ export async function gotoWithRegisteredProject(page: Page, projectPath: string)
   await stubProjectRegistration(page, projectPath)
   await page.goto('/')
   await registerProjectForSmokeTest(page, projectPath)
-}
-
-/** Saves a smoke flow into `projectPath`, the project whose editor lists it. */
-export async function createFlowForSmokeTest(
-  page: Page,
-  flowPrefix: string,
-  projectPath: string,
-  flow: Record<string, unknown> = smokeFixtureFlow,
-): Promise<string> {
-  const flowName = `${flowPrefix}-${Date.now()}`
-  const saveResponse = await page.request.post('/attractor/api/flows', {
-    data: { name: flowName, flow, project_path: projectPath },
-  })
-  if (!saveResponse.ok()) {
-    throw new Error(`Failed to persist smoke flow ${flowName}: HTTP ${saveResponse.status()}`)
-  }
-  getRegisteredSmokeFlows(page).set(flowName, projectPath)
-  return flowName
-}
-
-export async function deleteFlowAfterSmoke(page: Page, flowName: string): Promise<void> {
-  const projectPath = smokeFlowRegistry.get(page)?.get(flowName)
-  if (!projectPath) {
-    return
-  }
-  let response: Awaited<ReturnType<Page['request']['delete']>> | null = null
-  try {
-    response = await page.request.delete(`/attractor/api/flows/${encodeURIComponent(flowName)}?project_path=${encodeURIComponent(projectPath)}`, {
-      timeout: 2_000,
-    })
-  } catch (error) {
-    if (error instanceof Error && /timeout/i.test(error.message)) {
-      return
-    }
-    throw error
-  }
-  if (!response) {
-    return
-  }
-  if (!response.ok() && response.status() !== 404) {
-    throw new Error(`Failed to delete smoke clone ${flowName}: HTTP ${response.status()}`)
-  }
-  const registered = smokeFlowRegistry.get(page)
-  if (registered) {
-    registered.delete(flowName)
-    if (registered.size === 0) {
-      smokeFlowRegistry.delete(page)
-    }
-  }
-}
-
-export async function cleanupSmokeFlowsForPage(page: Page): Promise<void> {
-  const registered = smokeFlowRegistry.get(page)
-  if (!registered || registered.size === 0) {
-    return
-  }
-  const flowNames = [...registered.keys()]
-  for (const flowName of flowNames) {
-    try {
-      await deleteFlowAfterSmoke(page, flowName)
-    } catch {
-      // Best-effort cleanup; afterEach should not fail due to stale temp flow deletion errors.
-    }
-  }
-  smokeFlowRegistry.delete(page)
 }
 
 // Conversation wire fixtures (see src/test/conversationWire.ts, which e2e cannot import).
@@ -243,7 +153,6 @@ export function conversationRow(fixture: Json, revision = revisionOf(fixture)): 
       handle: fixture.conversation_handle ?? null, project_path: fixture.project_path, title: fixture.title ?? 'New thread',
       created_at: fixture.created_at ?? '', updated_at: fixture.updated_at ?? fixture.created_at ?? '',
       preview: fixture.last_message_preview ?? null, running: fixture.running ?? (fixture.turns ?? []).some((turn: Json) => turn.role === 'assistant' && ['pending', 'streaming'].includes(turn.status)), needs_attention: false,
-      launched_run_ids: fixture.launched_run_ids ?? [],
       metadata: { conversation_id: fixture.conversation_id, project_path: fixture.project_path, chat_mode: fixture.chat_mode ?? 'chat', revision, ...meta },
       effective: { ...meta },
       ...(fixture.settings ? { settings: { ...fixture.settings, models: { ...fixture.settings.models, revision } } } : {}),
@@ -258,11 +167,9 @@ export function conversationPage(fixture: Json): Json {
   const row = (kind: string, payload: Json, extra: Json) => ({ kind, conversation_id: id, id: payload.id, ...extra, revision, deleted: false, payload })
   const turns = (fixture.turns ?? []).map((turn: Json) => row('turn', turn, { position: String(turn.position ?? Date.parse(turn.timestamp)) }))
   const segments = (fixture.segments ?? []).map((segment: Json) => row('segment', segment, { turn_id: segment.turn_id, order: String(segment.order ?? 0) }))
-  const artifacts = ['flow_run_requests', 'flow_launches'].flatMap((collection) => (fixture[collection] ?? [])
-    .map((artifact: Json, index: number) => row('artifact', artifact, { collection, position: String(index + 1) })))
   return {
     generation: SMOKE_GENERATION, watermark: revision, conversation_id: id,
-    rows: [conversationRow(fixture, revision), ...turns, ...segments, ...artifacts],
+    rows: [conversationRow(fixture, revision), ...turns, ...segments],
     turn_ids: turns.map((turn: Json) => turn.id), pinned_turn_ids: [], pinned_artifact_ids: [], older_cursor: null,
   }
 }
@@ -295,7 +202,3 @@ export const settingsRevisionOf = (row: Json): string => String(row.payload.sett
 /** A Page's turn payloads in page order (oldest first); empty for an error body. */
 export const pageTurns = (page: Json): Json[] => (page.turn_ids ?? [])
   .map((id: string) => page.rows.find((row: Json) => row.kind === 'turn' && row.id === id)?.payload)
-
-/** A flow's row in the Flows list. Its Delete button's name also contains the flow's name, so that button is left out. */
-export const flowRow = (page: Page, flowName: string) =>
-    page.locator(`button[data-flow-name="${flowName}"]`)

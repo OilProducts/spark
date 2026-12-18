@@ -1,11 +1,10 @@
-import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { HistoryRoutingController, HomeSessionController } from '@/app/AppSessionControllers'
 import { EnvironmentBootstrap } from '@/app/EnvironmentSwitcher'
 import { selectEnvironment, useActiveEnvironment } from '@/lib/activeEnvironment'
-import { addsEntry, buildRunsHash, parsePlaceHash, placeHash, type Place } from '@/app/runsRouting'
+import { parsePlaceHash, placeHash, type Place } from '@/app/routing'
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- triggerKey names a trigger; it calls no API
 import { triggerKey, type TriggerResponse } from '@/lib/api/workspaceApi'
 import { toHydratedProjectRecord } from '@/features/projects/model/projectsHomeState'
@@ -23,65 +22,30 @@ const resetHash = () => {
     window.history.pushState(null, '', window.location.pathname + window.location.search)
 }
 
-describe('runsRouting helpers', () => {
-    it('round-trips run and node ids through the hash, encoding special characters', () => {
-        expect(parsePlaceHash(buildRunsHash('run-123'))).toEqual({ view: 'runs', runId: 'run-123', nodeId: null })
-        expect(parsePlaceHash(buildRunsHash('run-123', 'build-image'))).toEqual({
-            view: 'runs',
-            runId: 'run-123',
-            nodeId: 'build-image',
-        })
-        expect(parsePlaceHash(buildRunsHash('run/slash', 'node space'))).toEqual({
-            view: 'runs',
-            runId: 'run/slash',
-            nodeId: 'node space',
-        })
-    })
-
-    it('names views by their labels and round-trips the open flow and trigger', () => {
-        expect(placeHash({ view: 'editor', projectPath: null, flow: null })).toBe('#/flows')
+describe('routing helpers', () => {
+    it('names views by their labels and round-trips the open trigger', () => {
         expect(placeHash({ view: 'home', projectPagePath: null })).toBe('#/chats')
-        expect(parsePlaceHash('#/flows')).toEqual({ view: 'editor' })
         expect(parsePlaceHash('#/chats')).toEqual({ view: 'home' })
         // Older links still open their view.
-        expect(parsePlaceHash('#/editor')).toEqual({ view: 'editor' })
         expect(parsePlaceHash('#/home')).toEqual({ view: 'home' })
 
         const places: Place[] = [
-            { view: 'editor', projectPath: '/tmp/a b', flow: 'demos/fix bug' },
-            { view: 'editor', projectPath: '/tmp/a', flow: null },
             { view: 'triggers', triggerId: triggerKey({ project_path: '/tmp/a', id: 'nightly' }) },
         ]
         for (const place of places) expect(parsePlaceHash(placeHash(place))).toEqual(place)
-        expect(placeHash(places[2])).toBe('#/triggers/nightly?project=%2Ftmp%2Fa')
-        // Without a project, a flow link opens the flow in the project Flows shows.
-        expect(parsePlaceHash('#/flows/fix-bug')).toEqual({ view: 'editor', flow: 'fix-bug' })
-        expect(parsePlaceHash('#/flows/fix-bug', '/tmp/a')).toEqual({ view: 'editor', flow: 'fix-bug' })
+        expect(placeHash(places[0])).toBe('#/triggers/nightly?project=%2Ftmp%2Fa')
         // A trigger link without one names its item in the project in view.
-        expect(parsePlaceHash('#/triggers/nightly', '/tmp/a')).toEqual(places[2])
-    })
-
-    it('adds no entry for the run a desktop opens by itself, with none open or in a missing one\'s place', () => {
-        const store = useStore.getState()
-        const state = { ...store, runsListSession: { ...store.runsListSession, missingRunId: 'gone', autoOpenedRunId: 'next' } }
-        const runs = (runId: string | null): Place => ({ view: 'runs', runId })
-        expect(addsEntry(state, runs(null), runs('next'))).toBe(false)
-        // The 404 and the run opened in its place can land in one step.
-        expect(addsEntry(state, runs('gone'), runs('next'))).toBe(false)
-        expect(addsEntry(state, runs('other'), runs('next'))).toBe(true)
-        expect(addsEntry(state, runs(null), runs('picked'))).toBe(true)
+        expect(parsePlaceHash('#/triggers/nightly', '/tmp/a')).toEqual(places[0])
     })
 
     it('names a remote environment in its places\' links, and this machine in none', () => {
         const places: Place[] = [
-            { envId: 'env-r', view: 'runs', runId: 'run-1', nodeId: 'build' },
+            { envId: 'env-r', view: 'settings' },
             { envId: 'env r', view: 'triggers', triggerId: triggerKey({ project_path: '/tmp/a', id: 'nightly' }) },
             { envId: 'env-r', view: 'overview' },
         ]
         for (const place of places) expect(parsePlaceHash(placeHash(place))).toEqual(place)
         expect(placeHash(places[1])).toBe('#/triggers/nightly?project=%2Ftmp%2Fa&env=env%20r')
-        expect(placeHash({ envId: null, view: 'runs', runId: 'run-1' })).toBe(buildRunsHash('run-1'))
-        expect(parsePlaceHash(buildRunsHash('run-1'))).not.toHaveProperty('envId')
     })
 
     it('names no place for unknown or malformed hashes', () => {
@@ -96,8 +60,7 @@ describe('runsRouting helpers', () => {
 describe('HistoryRoutingController', () => {
     beforeEach(() => {
         resetHash()
-        useStore.setState({ viewMode: 'home', projectPagePath: null, activeProjectPath: null, activeFlow: null, runDetailSessionsByRunId: {} })
-        useStore.getState().setRunsSelectedRunId(null)
+        useStore.setState({ viewMode: 'home', projectPagePath: null, activeProjectPath: null })
         useStore.getState().updateTriggersSession({ triggers: [], selectedTriggerId: null })
     })
 
@@ -107,49 +70,18 @@ describe('HistoryRoutingController', () => {
         window.innerWidth = 1024
     })
 
-    it('applies a deep link hash to the store on mount', async () => {
-        window.history.replaceState(null, '', buildRunsHash('run-deep-link', 'deploy'))
-
-        render(<HistoryRoutingController />)
-
-        await waitFor(() => {
-            expect(useStore.getState().viewMode).toBe('runs')
-        })
-        expect(selectSelectedRunId(useStore.getState())).toBe('run-deep-link')
-        expect(
-            useStore.getState().runDetailSessionsByRunId['run-deep-link']?.selectedNodeId,
-        ).toBe('deploy')
-    })
-
-    it('applies hashchange navigation to the store', async () => {
-        render(<HistoryRoutingController />)
-
-        act(() => {
-            window.location.hash = buildRunsHash('run-live', 'verify')
-            window.dispatchEvent(new HashChangeEvent('hashchange'))
-        })
-
-        await waitFor(() => {
-            expect(selectSelectedRunId(useStore.getState())).toBe('run-live')
-        })
-        expect(useStore.getState().viewMode).toBe('runs')
-        expect(
-            useStore.getState().runDetailSessionsByRunId['run-live']?.selectedNodeId,
-        ).toBe('verify')
-    })
-
     it('opens a view named by a bare hash link', async () => {
         render(<HistoryRoutingController />)
 
         act(() => {
-            window.location.hash = '#/flows'
+            window.location.hash = '#/settings'
             window.dispatchEvent(new HashChangeEvent('hashchange'))
         })
 
         await waitFor(() => {
-            expect(useStore.getState().viewMode).toBe('editor')
+            expect(useStore.getState().viewMode).toBe('settings')
         })
-        expect(window.location.hash).toBe('#/flows')
+        expect(window.location.hash).toBe('#/settings')
     })
 
     it('puts the URL back to where the app is when a link names no place', async () => {
@@ -167,97 +99,6 @@ describe('HistoryRoutingController', () => {
             expect(window.location.hash).toBe('#/overview')
         })
         expect(useStore.getState().viewMode).toBe('overview')
-    })
-
-    it('reflects store selection into the hash while on the runs tab', async () => {
-        render(<HistoryRoutingController />)
-
-        act(() => {
-            const state = useStore.getState()
-            state.setViewMode('runs')
-            state.setRunsSelectedRunId('run-store')
-            state.updateRunDetailSession('run-store', { selectedNodeId: 'lint' })
-        })
-
-        await waitFor(() => {
-            expect(window.location.hash).toBe(buildRunsHash('run-store', 'lint'))
-        })
-    })
-
-    it('names the view in the hash after leaving the runs tab', async () => {
-        render(<HistoryRoutingController />)
-
-        act(() => {
-            const state = useStore.getState()
-            state.setViewMode('runs')
-            state.setRunsSelectedRunId('run-leaving')
-        })
-        await waitFor(() => {
-            expect(window.location.hash).toBe(buildRunsHash('run-leaving'))
-        })
-
-        act(() => {
-            useStore.getState().setViewMode('home')
-        })
-
-        await waitFor(() => {
-            expect(window.location.hash).toBe('#/chats')
-        })
-    })
-
-    it('adds one history entry per place, so Back returns to the view a run was opened from', async () => {
-        useStore.setState({ viewMode: 'overview' })
-        render(<HistoryRoutingController />)
-        const start = window.history.length
-
-        // The view and its run change in separate updates, as when a run opens from the Overview.
-        await act(async () => {
-            useStore.getState().setRunsSelectedRunId('run-opened')
-            useStore.getState().setViewMode('runs')
-        })
-        expect(window.history.length).toBe(start + 1)
-        // Picking a node rewrites the entry rather than adding one.
-        await act(async () => {
-            useStore.getState().updateRunDetailSession('run-opened', { selectedNodeId: 'build' })
-        })
-        expect(window.history.length).toBe(start + 1)
-        expect(window.location.hash).toBe(buildRunsHash('run-opened', 'build'))
-
-        act(() => {
-            window.history.back()
-        })
-        await waitFor(() => {
-            expect(useStore.getState().viewMode).toBe('overview')
-        })
-        expect(window.location.hash).toBe('#/overview')
-
-        act(() => {
-            window.history.forward()
-        })
-        await waitFor(() => {
-            expect(useStore.getState().viewMode).toBe('runs')
-        })
-        expect(selectSelectedRunId(useStore.getState())).toBe('run-opened')
-        expect(useStore.getState().runDetailSessionsByRunId['run-opened']?.selectedNodeId).toBe('build')
-    })
-
-    it('rewrites the entry of a linked run that isn\'t there, so Back doesn\'t reopen it', async () => {
-        window.history.replaceState(null, '', buildRunsHash('run-gone'))
-        render(<HistoryRoutingController />)
-        await waitFor(() => expect(selectSelectedRunId(useStore.getState())).toBe('run-gone'))
-        const start = window.history.length
-        // The server says there is no such run.
-        await act(async () => {
-            useStore.getState().clearRunDetailSession('run-gone')
-        })
-        expect(useStore.getState().runsListSession.missingRunId).toBe('run-gone')
-        expect(window.location.hash).toBe('#/runs')
-        expect(window.history.length).toBe(start)
-        // Opening another run puts the notice away.
-        await act(async () => {
-            useStore.getState().setRunsSelectedRunId('run-here')
-        })
-        expect(useStore.getState().runsListSession.missingRunId).toBeNull()
     })
 
     it('keeps the URL true when a confirmation holds a move', async () => {
@@ -282,7 +123,7 @@ describe('HistoryRoutingController', () => {
             // A held link's own entry says where the app still is.
             const length = window.history.length
             act(() => {
-                window.location.hash = '#/flows'
+                window.location.hash = '#/chats'
                 window.dispatchEvent(new HashChangeEvent('hashchange'))
             })
             await waitFor(() => {
@@ -293,30 +134,6 @@ describe('HistoryRoutingController', () => {
         } finally {
             window.removeEventListener('spark:before-navigation', hold)
         }
-    })
-
-    it('adds an entry per flow opened in Flows, so Back reopens the previous flow', async () => {
-        useStore.setState({ viewMode: 'editor', activeProjectPath: '/tmp/project-a' })
-        render(<HistoryRoutingController />)
-        const start = window.history.length
-
-        await act(async () => {
-            useStore.getState().setActiveFlow('fix-bug')
-        })
-        await act(async () => {
-            useStore.getState().setActiveFlow('release-check')
-        })
-        expect(window.history.length).toBe(start + 2)
-        expect(window.location.hash).toBe('#/flows/release-check?project=%2Ftmp%2Fproject-a')
-
-        act(() => {
-            window.history.back()
-        })
-        await waitFor(() => {
-            expect(useStore.getState().activeFlow).toBe('fix-bug')
-        })
-        expect(useStore.getState().viewMode).toBe('editor')
-        expect(window.location.hash).toBe('#/flows/fix-bug?project=%2Ftmp%2Fproject-a')
     })
 
     it('opens a saved mission link in Chats with its original conversation ID', () => {
@@ -330,18 +147,6 @@ describe('HistoryRoutingController', () => {
         window.history.replaceState(null, '', '#/roles/reviewer?project=%2Ftmp%2Fproject-b')
         render(<HistoryRoutingController />)
         expect(useStore.getState()).toMatchObject({ viewMode: 'home', projectPagePath: '/tmp/project-b' })
-    })
-
-    it('reopens a linked flow in its project', async () => {
-        useStore.setState({ activeProjectPath: '/tmp/project-a', activeFlow: 'release-check' })
-        window.history.replaceState(null, '', placeHash({ view: 'editor', projectPath: '/tmp/project-b', flow: 'demos/fix-bug' }))
-
-        render(<HistoryRoutingController />)
-
-        expect(useStore.getState().viewMode).toBe('editor')
-        expect(useStore.getState().activeProjectPath).toBe('/tmp/project-b')
-        expect(useStore.getState().activeFlow).toBe('demos/fix-bug')
-        expect(window.location.hash).toBe('#/flows/demos%2Ffix-bug?project=%2Ftmp%2Fproject-b')
     })
 
     it('adds an entry per trigger picked, but not when Triggers picks one itself', async () => {
@@ -410,9 +215,11 @@ describe('HistoryRoutingController', () => {
 
 describe('routing across environments', () => {
     const savedRoute = () => JSON.parse(window.localStorage.getItem(ROUTE_STATE_STORAGE_KEY) ?? '{}')
-    const selectRun = (runId: string) => act(() => {
-        useStore.getState().setRunsSelectedRunId(runId)
-        useStore.getState().setViewMode('runs')
+    const key = (id: string) => triggerKey({ project_path: '/work', id })
+    const triggerLink = (id: string) => placeHash({ view: 'triggers', triggerId: key(id) })
+    const selectTrigger = (id: string) => act(() => {
+        useStore.getState().updateTriggersSession({ selectedTriggerId: key(id) })
+        useStore.getState().setViewMode('triggers')
     })
     // As the app does: the switch resets the store while the workspace is still mounted, which then
     // remounts in the environment switched to.
@@ -420,7 +227,7 @@ describe('routing across environments', () => {
     const showEnvironment = (environmentId: string | null) => act(() => switchEnvironment(environmentId))
     // Follows another environment's link from here, which gives its entry no place of its own.
     const followForeignLink = async () => {
-        const link = `${buildRunsHash('foreign-run')}?env=review-a`
+        const link = `${triggerLink('foreign')}&env=review-a`
         act(() => {
             window.location.hash = link
             window.dispatchEvent(new HashChangeEvent('hashchange'))
@@ -446,63 +253,63 @@ describe('routing across environments', () => {
 
     it('keeps the entry a switch leaves for Back and Forward, leaving this machine where it is on another environment\'s entry', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
-        selectRun('local-run')
-        await waitFor(() => expect(window.location.hash).toBe(buildRunsHash('local-run')))
+        selectTrigger('local')
+        await waitFor(() => expect(window.location.hash).toBe(triggerLink('local')))
         const entries = window.history.length
 
         await showEnvironment('env-r')
         expect(window.history.length).toBe(entries + 1)
         // The local entry the switch happened on opens nothing remotely.
-        expect(selectSelectedRunId(useStore.getState())).toBeNull()
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        expect(useStore.getState().triggersSession.selectedTriggerId).toBeNull()
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         await showEnvironment(null)
         expect(window.history.length).toBe(entries + 3)
-        expect(useStore.getState().viewMode).toBe('runs')
-        expect(selectSelectedRunId(useStore.getState())).toBe('local-run')
-        expect(window.location.hash).toBe(buildRunsHash('local-run'))
+        expect(useStore.getState().viewMode).toBe('triggers')
+        expect(useStore.getState().triggersSession.selectedTriggerId).toBe(key('local'))
+        expect(window.location.hash).toBe(triggerLink('local'))
 
-        // Back reaches the remote run's entry: nothing here changes, nor the entry.
+        // Back reaches the remote trigger's entry: nothing here changes, nor the entry.
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
-        expect(selectSelectedRunId(useStore.getState())).toBe('local-run')
-        expect(savedRoute()).toMatchObject({ selectedRunId: 'local-run' })
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
+        expect(useStore.getState().triggersSession.selectedTriggerId).toBe(key('local'))
+        expect(savedRoute()).toMatchObject({ selectedTriggerId: key('local') })
         act(() => window.history.forward())
-        await waitFor(() => expect(window.location.hash).toBe(buildRunsHash('local-run')))
+        await waitFor(() => expect(window.location.hash).toBe(triggerLink('local')))
 
         // Back past both switches reaches this machine's earlier entries.
         act(() => window.history.go(-4))
         await waitFor(() => expect(useStore.getState().viewMode).toBe('home'))
-        expect(savedRoute()).toMatchObject({ selectedRunId: 'local-run' })
+        expect(savedRoute()).toMatchObject({ selectedTriggerId: key('local') })
     })
 
     it('adds an entry of this machine\'s own for a project page opened here while a remote environment\'s entry shows', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         expect(useStore.getState().viewMode).toBe('home')
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         // The project page's link names no more than Chats', yet the move still leaves the remote entry.
         act(() => useStore.getState().openProjectPage('/tmp/project'))
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home', projectPagePath: '/tmp/project' })
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         expect(useStore.getState().projectPagePath).toBe('/tmp/project')
     })
 
     it('adds an entry of this machine\'s own for another chat chosen here while a remote environment\'s entry shows', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         act(() => {
             useStore.getState().updateProjectSessionState('/tmp/project', { conversationId: 'chat-1' })
@@ -510,34 +317,34 @@ describe('routing across environments', () => {
         })
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         // No link names the chat, yet choosing another still leaves the remote entry.
         act(() => useStore.getState().updateProjectSessionState('/tmp/project', { conversationId: 'chat-2' }))
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         expect(useStore.getState().projectSessionsByPath['/tmp/project']?.conversationId).toBe('chat-2')
     })
 
     it('adds a clean entry of this machine\'s own for a settings category chosen here while a remote environment\'s entry shows', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         act(() => useStore.getState().setViewMode('settings'))
         await waitFor(() => expect(window.location.hash).toBe('#/settings'))
         act(() => window.history.go(-2))
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         act(() => useStore.getState().setSettingsCategory('appearance'))
         await waitFor(() => expect(window.location.hash).toBe('#/settings'))
         expect(window.history.state).toEqual({ sparkPlace: { envId: null, view: 'settings' } })
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         expect(useStore.getState().settingsCategory).toBe('appearance')
     })
 
@@ -557,13 +364,13 @@ describe('routing across environments', () => {
         answerAddingProject()
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         act(() => useStore.getState().hydrateProjectRegistry([toHydratedProjectRecord({ project_path: '/tmp/project', is_favorite: false })]))
         const addProject = renderHook(useAddProject)
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         await act(() => addProject.result.current.onOpenProjectDirectoryChooser())
         await act(() => addProject.result.current.onSelectProjectBrowserDirectory())
@@ -571,7 +378,7 @@ describe('routing across environments', () => {
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state).toEqual({ sparkPlace: { envId: null, view: 'home', projectPagePath: null } })
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         expect(useStore.getState().activeProjectPath).toBe('/tmp/added')
     })
 
@@ -582,13 +389,13 @@ describe('routing across environments', () => {
         answerAddingProject()
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         if (loaded) act(() => useStore.getState().hydrateProjectRegistry([]))
         const addProject = renderHook(useAddProject)
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         await act(() => addProject.result.current.onOpenProjectDirectoryChooser())
         await act(() => addProject.result.current.onSelectProjectBrowserDirectory())
@@ -596,27 +403,27 @@ describe('routing across environments', () => {
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state).toEqual({ sparkPlace: { envId: null, view: 'home', projectPagePath: null } })
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         expect(useStore.getState().activeProjectPath).toBe('/tmp/added')
     })
 
     it('adds a clean entry of this machine\'s own for the New Trigger form opened here while a remote environment\'s entry shows', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         act(() => useStore.getState().setViewMode('triggers'))
         await waitFor(() => expect(window.location.hash).toBe('#/triggers'))
         act(() => window.history.go(-2))
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         // As New Trigger does; no link names the form.
         act(() => useStore.getState().updateTriggersSession({ createFormOpen: true }))
         await waitFor(() => expect(window.location.hash).toBe('#/triggers'))
         expect(window.history.state).toEqual({ sparkPlace: { envId: null, view: 'triggers', triggerId: null } })
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         expect(useStore.getState().triggersSession.createFormOpen).toBe(true)
     })
 
@@ -627,8 +434,8 @@ describe('routing across environments', () => {
             const nightly = triggerKey({ project_path: '/tmp/project-a', id: 'nightly' })
             render(<><EnvironmentBootstrap /><Workspace /></>)
             await showEnvironment('env-r')
-            selectRun('remote-run')
-            await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+            selectTrigger('remote')
+            await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
             await showEnvironment(null)
             act(() => {
                 useStore.getState().setViewMode('triggers')
@@ -636,15 +443,15 @@ describe('routing across environments', () => {
             })
             await waitFor(() => expect(window.location.hash).toBe(placeHash({ view: 'triggers', triggerId: nightly })))
             act(() => window.history.go(-2))
-            await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+            await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
             // As All triggers does: the trigger is still listed, so you closed it.
             act(() => useStore.getState().updateTriggersSession({ createFormOpen: false, selectedTriggerId: null }))
             await waitFor(() => expect(window.location.hash).toBe('#/triggers'))
             expect(window.history.state).toEqual({ sparkPlace: { envId: null, view: 'triggers', triggerId: null } })
             act(() => window.history.back())
-            await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
-            expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+            await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
+            expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
             expect(useStore.getState().triggersSession.selectedTriggerId).toBeNull()
         } finally {
             window.innerWidth = width
@@ -658,26 +465,26 @@ describe('routing across environments', () => {
             : new Response('{}', { status: 404 }))))
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         act(() => useStore.getState().hydrateProjectRegistry([
             toHydratedProjectRecord({ project_path: '/tmp/home', is_favorite: false, is_default: true }),
             toHydratedProjectRecord({ project_path: '/tmp/project', is_favorite: false }),
         ]))
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
-        // Work starts in the project, as a launched run's does, saving its state; Back is taken before the answer.
+        // Work starts in the project, saving its state; Back is taken before the answer.
         const marking = markProjectUsed('/tmp/project')
         const entries = window.history.length
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         saved.resolve(new Response(JSON.stringify({ project_id: 'project', project_path: '/tmp/project', display_name: 'project', is_favorite: false, active_conversation_id: null, last_accessed_at: '2026-09-02T00:00:00Z' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
         await act(() => marking)
         expect(useStore.getState().projectRegistry['/tmp/project']?.lastAccessedAt).toBe('2026-09-02T00:00:00Z')
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(window.history.length).toBe(entries)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         act(() => window.history.forward())
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
@@ -693,8 +500,8 @@ describe('routing across environments', () => {
         }))
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         act(() => {
             useStore.getState().hydrateProjectRegistry([
@@ -715,14 +522,14 @@ describe('routing across environments', () => {
         await waitFor(() => expect(saves).toHaveLength(2))
         const entries = window.history.length
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         saves[0].resolve(new Response(JSON.stringify({ project_id: 'project', project_path: '/tmp/project', display_name: 'project', is_favorite: false, active_conversation_id: 'chat-1', last_accessed_at: '2026-09-02T00:00:00Z' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
         await act(() => first)
         expect(useStore.getState().projectRegistry['/tmp/project']?.lastAccessedAt).toBe('2026-09-02T00:00:00Z')
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(window.history.length).toBe(entries)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         act(() => window.history.forward())
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
@@ -779,8 +586,8 @@ describe('routing across environments', () => {
         }
         render(<><EnvironmentBootstrap /><Gated /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        const remote = `${buildRunsHash('remote-run')}?env=env-r`
+        selectTrigger('remote')
+        const remote = `${triggerLink('remote')}&env=env-r`
         await waitFor(() => expect(window.location.hash).toBe(remote))
         await showEnvironment(null)
         const local = window.location.hash
@@ -796,7 +603,7 @@ describe('routing across environments', () => {
         expect(screen.getByTestId('workspace')).toBeTruthy()
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(window.history.length).toBe(entries)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         act(() => window.history.forward())
         await waitFor(() => expect(window.location.hash).toBe(local))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null })
@@ -835,58 +642,32 @@ describe('routing across environments', () => {
     it('adds an entry of this machine\'s own for an open project page\'s Settings opened here while a remote environment\'s entry shows', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         act(() => useStore.getState().openProjectPage('/tmp/project'))
         await waitFor(() => expect(window.history.state?.sparkPlace).toMatchObject({ projectPagePath: '/tmp/project' }))
         act(() => window.history.go(-2))
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         // The page stays as it is; only its Settings open.
         act(() => useStore.getState().openProjectPage('/tmp/project', 'settings'))
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state).toEqual({ sparkPlace: { envId: null, view: 'home', projectPagePath: '/tmp/project' } })
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         expect(useStore.getState().projectPageSettingsRequest).not.toBeNull()
-    })
-
-    it('leaves Back and Forward as they are when this machine\'s Runs opens its first run by itself while a remote environment\'s entry shows', async () => {
-        render(<><EnvironmentBootstrap /><Workspace /></>)
-        await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
-        await showEnvironment(null)
-        act(() => useStore.getState().setViewMode('runs'))
-        await waitFor(() => expect(window.location.hash).toBe('#/runs'))
-        const entries = window.history.length
-        act(() => window.history.go(-2))
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
-
-        // As Runs does once its list loads with none open.
-        act(() => {
-            useStore.getState().setRunsSelectedRunId('first-run', { keepFilters: true })
-            useStore.getState().updateRunsListSession({ autoOpenedRunId: 'first-run', missingRunId: null })
-        })
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(window.history.length).toBe(entries)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
-        expect(selectSelectedRunId(useStore.getState())).toBe('first-run')
-        act(() => window.history.forward())
-        await waitFor(() => expect(window.location.hash).toBe('#/chats'))
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
     })
 
     it('leaves Back and Forward as they are when this machine\'s projects load, opening one and its chat, while a remote environment\'s entry shows', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         const entries = window.history.length
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         act(() => useStore.getState().hydrateProjectRegistry([
             toHydratedProjectRecord({ project_path: '/tmp/home', is_favorite: false, is_default: true }),
@@ -896,7 +677,7 @@ describe('routing across environments', () => {
         expect(useStore.getState().projectSessionsByPath['/tmp/project']?.conversationId).toBe('chat-1')
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(window.history.length).toBe(entries)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         act(() => window.history.forward())
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
@@ -905,8 +686,8 @@ describe('routing across environments', () => {
     it('leaves Back and Forward as they are when a background project registry refresh adds or removes projects while a remote environment\'s entry shows', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        const remote = `${buildRunsHash('remote-run')}?env=env-r`
+        selectTrigger('remote')
+        const remote = `${triggerLink('remote')}&env=env-r`
         await waitFor(() => expect(window.location.hash).toBe(remote))
         await showEnvironment(null)
         act(() => {
@@ -931,7 +712,7 @@ describe('routing across environments', () => {
         expect(Object.keys(useStore.getState().projectRegistry)).toEqual(['/tmp/home', '/tmp/project-a', '/tmp/project-b'])
         expect(window.history.length).toBe(entries)
         expect(window.location.hash).toBe(remote)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
 
         // Background live refresh removes the active/open project: falls back without clobbering foreign history.
         act(() => useStore.getState().hydrateProjectRegistry([
@@ -943,7 +724,7 @@ describe('routing across environments', () => {
         expect(useStore.getState().projectPagePath).toBeNull()
         expect(window.history.length).toBe(entries)
         expect(window.location.hash).toBe(remote)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
 
         // Forward still reaches this machine's existing entry, and a real user action afterward still pushes.
         act(() => window.history.forward())
@@ -966,12 +747,12 @@ describe('routing across environments', () => {
         const Chats = () => <HomeSessionController key={useActiveEnvironment().activeEnvironmentId ?? 'local'} />
         render(<><EnvironmentBootstrap /><Workspace /><Chats /></>)
         await showEnvironment('env-r')
-        selectRun('remote-run')
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        selectTrigger('remote')
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         await showEnvironment(null)
         const entries = window.history.length
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
 
         // The projects load, opening the last used one, with no chat saved; its list answers later, opening its latest.
         act(() => useStore.getState().hydrateProjectRegistry([
@@ -984,20 +765,20 @@ describe('routing across environments', () => {
         await waitFor(() => expect(useStore.getState().projectSessionsByPath['/tmp/project']?.conversationId).toBe('chat-1'))
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(window.history.length).toBe(entries)
-        expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`)
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         act(() => window.history.forward())
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
 
         // A chat chosen here still adds an entry of this machine's own.
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
         act(() => useStore.getState().updateProjectSessionState('/tmp/project', { conversationId: 'chat-2' }))
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
         act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe(`${buildRunsHash('remote-run')}?env=env-r`))
+        await waitFor(() => expect(window.location.hash).toBe(`${triggerLink('remote')}&env=env-r`))
     })
 
     it('leaves Back and Forward as they are, and the chat and its draft, when a new chat\'s refused first send opens it again by itself while a remote environment\'s entry shows, and when the mode change of the chat it replaced answers after', async () => {
@@ -1014,7 +795,7 @@ describe('routing across environments', () => {
             toHydratedProjectRecord({ project_path: '/tmp/project', is_favorite: false, active_conversation_id: 'chat-1', last_accessed_at: '2026-09-01T00:00:00Z' }),
         ]))
         const openChat = () => useStore.getState().projectSessionsByPath['/tmp/project']?.conversationId
-        const remote = `${buildRunsHash('remote-run')}?env=env-r`
+        const remote = `${triggerLink('remote')}&env=env-r`
         render(<><EnvironmentBootstrap /><Workspace /></>)
         loadProjects()
         // A new chat's first message, sent before a remote environment shows.
@@ -1027,7 +808,7 @@ describe('routing across environments', () => {
         }).onChatComposerSubmit()
         await waitFor(() => expect(turns()).toHaveLength(1))
         await showEnvironment('env-r')
-        selectRun('remote-run')
+        selectTrigger('remote')
         await waitFor(() => expect(window.location.hash).toBe(remote))
         await showEnvironment(null)
         loadProjects()
@@ -1054,7 +835,7 @@ describe('routing across environments', () => {
             expect(useStore.getState().homeProjectSessionsByPath['/tmp/project']?.chatDraft).toBe('Hello there')
             expect(window.history.length).toBe(entries)
             expect(window.location.hash).toBe(remote)
-            expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+            expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         }
 
         // Refused now, on the chat its projects loaded on: the app opens the refused chat again by itself.
@@ -1095,7 +876,7 @@ describe('routing across environments', () => {
         ]))
         const openChat = () => useStore.getState().projectSessionsByPath['/tmp/project']?.conversationId
         const setDraft = (chatDraft: string) => act(() => useStore.getState().updateHomeProjectSession('/tmp/project', { chatDraft }))
-        const remote = `${buildRunsHash('remote-run')}?env=env-r`
+        const remote = `${triggerLink('remote')}&env=env-r`
         // As the app gates it: the workspace unmounts while another environment connects, or fails to.
         const Gated = () => {
             const { activeEnvironmentId, selectedEnvironmentId, status } = useActiveEnvironment()
@@ -1115,7 +896,7 @@ describe('routing across environments', () => {
         }).onChatComposerSubmit()
         await waitFor(() => expect(turns()).toHaveLength(1))
         await showEnvironment('env-r')
-        selectRun('remote-run')
+        selectTrigger('remote')
         await waitFor(() => expect(window.location.hash).toBe(remote))
         await showEnvironment(null)
         loadProjects()
@@ -1140,7 +921,7 @@ describe('routing across environments', () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(window.history.length).toBe(entries)
         expect(window.location.hash).toBe(remote)
-        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', triggerId: key('remote') })
         act(() => window.history.forward())
         await waitFor(() => expect(window.location.hash).toBe('#/chats'))
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
@@ -1159,7 +940,7 @@ describe('routing across environments', () => {
     it('keeps a remote environment\'s entries for Back and Forward to reach once it shows again', async () => {
         render(<><EnvironmentBootstrap /><Workspace /></>)
         await showEnvironment('env-r')
-        for (const view of ['runs', 'triggers', 'settings'] as const) {
+        for (const view of ['overview', 'triggers', 'settings'] as const) {
             act(() => useStore.getState().setViewMode(view))
             await waitFor(() => expect(window.location.hash).toBe(`#/${view}?env=env-r`))
         }
@@ -1186,29 +967,8 @@ describe('routing across environments', () => {
         expect(window.location.hash).toBe('#/triggers?env=env-r')
     })
 
-    it('adds an entry after a remote environment\'s entry for a move made here while it shows', async () => {
-        render(<><EnvironmentBootstrap /><Workspace /></>)
-        selectRun('local-run')
-        await waitFor(() => expect(window.location.hash).toBe(buildRunsHash('local-run')))
-        await showEnvironment('env-r')
-        for (const view of ['runs', 'triggers'] as const) {
-            act(() => useStore.getState().setViewMode(view))
-            await waitFor(() => expect(window.location.hash).toBe(`#/${view}?env=env-r`))
-        }
-        await showEnvironment(null)
-        act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe('#/triggers?env=env-r'))
-
-        // A node change, which only rewrites its own entry, leaves the remote one as it is.
-        act(() => useStore.getState().updateRunDetailSession('local-run', { selectedNodeId: 'build' }))
-        await waitFor(() => expect(window.location.hash).toBe(buildRunsHash('local-run', 'build')))
-        act(() => window.history.back())
-        await waitFor(() => expect(window.location.hash).toBe('#/triggers?env=env-r'))
-        expect(selectSelectedRunId(useStore.getState())).toBe('local-run')
-    })
-
     it('opens nothing from a remote environment\'s link a page opens on this machine, replacing its entry so one Back leaves', async () => {
-        window.history.replaceState(null, '', `${buildRunsHash('remote-run')}?env=env-r`)
+        window.history.replaceState(null, '', `${triggerLink('remote')}&env=env-r`)
         const entries = window.history.length
         // A page opened anew on the link: its modules load fresh, so routing has run nowhere yet.
         vi.resetModules()
@@ -1220,21 +980,21 @@ describe('routing across environments', () => {
         expect(window.location.hash).toBe('#/chats')
         expect(window.history.length).toBe(entries)
         expect(store.getState().viewMode).toBe('home')
-        expect(selectSelectedRunId(store.getState())).toBeNull()
-        expect(savedRoute()).not.toMatchObject({ selectedRunId: 'remote-run' })
+        expect(store.getState().triggersSession.selectedTriggerId).toBeNull()
+        expect(savedRoute()).not.toMatchObject({ selectedTriggerId: key('remote') })
     })
 
     it('keeps each environment\'s view across switches', async () => {
-        act(() => useStore.getState().setViewMode('runs'))
+        act(() => useStore.getState().setViewMode('triggers'))
         await switchEnvironment('env-r')
         resetStoreForEnvironmentSwitch(false)
         expect(useStore.getState().viewMode).toBe('overview')
         act(() => useStore.getState().setViewMode('settings'))
-        expect(window.sessionStorage.getItem(`${VIEW_MODE_SESSION_KEY}:local`)).toBe('runs')
+        expect(window.sessionStorage.getItem(`${VIEW_MODE_SESSION_KEY}:local`)).toBe('triggers')
 
         await switchEnvironment(null)
         resetStoreForEnvironmentSwitch(true)
-        expect(useStore.getState().viewMode).toBe('runs')
+        expect(useStore.getState().viewMode).toBe('triggers')
         await switchEnvironment('env-r')
         resetStoreForEnvironmentSwitch(false)
         expect(useStore.getState().viewMode).toBe('settings')

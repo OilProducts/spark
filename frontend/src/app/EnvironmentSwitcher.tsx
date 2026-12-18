@@ -5,7 +5,6 @@ import { DisclosureSummary } from '@/components/app/disclosure-summary'
 import { Button } from '@/components/ui/button'
 import { useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
 import { resetModelOptionsCache } from '@/components/model-chooser/useModelOptions'
-import { useRunJournalStore } from '@/features/runs/state/runJournalStore'
 import {
     describeEnvironmentVersion,
     machineLabelFor,
@@ -28,7 +27,6 @@ function ensureEnvironmentResetHandler() {
     resetHandlerRegistered = true
     registerEnvironmentResetHandler((targetEnvironmentId) => {
         resetStoreForEnvironmentSwitch(targetEnvironmentId === null)
-        useRunJournalStore.setState({ byRunId: {} })
         useLiveThinkingStore.getState().clear()
         resetAttentionState()
         resetModelOptionsCache()
@@ -182,7 +180,7 @@ export function RemoteEnvironmentGate() {
             <DialogPrimitive.Portal>
                 <DialogPrimitive.Content
                     aria-describedby={undefined}
-                    // Keys pressed here stay here: shortcuts of the hidden workspace, such as the flow editor's undo, listen on the document.
+                    // Keys pressed here stay here: shortcuts of the hidden workspace listen on the document.
                     onKeyDown={(event) => event.stopPropagation()}
                     className="fixed inset-0 z-50 flex flex-col bg-ground text-foreground antialiased outline-none"
                 >

@@ -151,8 +151,7 @@ export function DialogProvider({ children }: PropsWithChildren) {
   const [dialogs, setDialogs] = useState<DialogRequest[]>([])
   const activeEnvironmentId = useSyncExternalStore(subscribeActiveEnvironment, getActiveEnvironmentId)
   // While the error gate hides the workspace, its dialogs wait: those open as it came up stay under it, and those asked
-  // since show once it opens again, such as a launch's confirmation, which must not start a run on a blocked
-  // environment. A question about leaving, such as a switch's confirmation, comes over it.
+  // since show once it opens again. A question about leaving, such as a switch's confirmation, comes over it.
   const blocked = useSyncExternalStore(subscribeActiveEnvironment, () => isWorkspaceBlocked(getActiveEnvironmentState()))
   const [blockedAfter, setBlockedAfter] = useState<number | null>(null)
   useLayoutEffect(() => {
@@ -166,7 +165,7 @@ export function DialogProvider({ children }: PropsWithChildren) {
   }, [blocked])
   const shown = blockedAfter === null ? dialogs : dialogs.filter((dialog) => dialog.id <= blockedAfter || leaving(dialog))
   // Keys pressed in one, such as a switch's confirmation over the gate, stay in it, as in the gate: the hidden
-  // workspace's shortcuts, such as the flow editor's undo, listen on the document.
+  // workspace's shortcuts listen on the document.
   const ownKeys = blockedAfter === null ? undefined : (event: KeyboardEvent) => event.stopPropagation()
   // A switch to another environment closes, unanswered, the dialogs asked in the one before, such as a deletion's
   // confirmation, before they show over the workspace they would now act in.

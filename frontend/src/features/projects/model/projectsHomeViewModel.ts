@@ -10,12 +10,12 @@ import {
     getConversationTimelineEntries,
     type NormalizedConversationRecord,
 } from './projectsHomeState'
-import type {
-    ConversationTimelineEntry,
-    ProjectFlowLaunch,
-    ProjectFlowRunRequest,
-    ProjectRunRecovery,
-} from './types'
+import type { ConversationTimelineEntry } from './types'
+
+export type HistoricalWorkflowNotice = {
+    title: string
+    detail?: string
+}
 
 type BuildProjectsHomeViewModelArgs = {
     activeConversationId: string | null
@@ -33,9 +33,7 @@ export type ProjectsHomeViewModel = {
     activeProjectChatModel: string
     activeProjectChatReasoningEffort: string
     activeConversationHistory: ConversationTimelineEntry[]
-    activeFlowLaunchesById: Map<string, ProjectFlowLaunch>
-    activeFlowRunRequestsById: Map<string, ProjectFlowRunRequest>
-    activeRunRecoveriesById: Map<string, ProjectRunRecovery>
+    historicalWorkflowNoticesById: Map<string, HistoricalWorkflowNotice>
     activeProjectGitMetadata: ProjectGitMetadata
     chatSendButtonLabel: string
     hasActiveAssistantTurn: boolean
@@ -44,8 +42,6 @@ export type ProjectsHomeViewModel = {
     isChatInputDisabled: boolean
     /** Sending waits only for the server to accept the previous send. */
     isConversationTurnStarting: boolean
-    latestFlowLaunchId: string | null
-    latestFlowRunRequestId: string | null
 }
 
 /**
@@ -56,12 +52,32 @@ export function isPendingMessageRecorded(record: NormalizedConversationRecord | 
     return Boolean(record?.turnsById[messageId] || record?.segmentsById[`segment-user-message-${messageId}`])
 }
 
-function buildIdMap<T extends { id: string }>(items: T[]) {
-    return new Map(items.map((item) => [item.id, item]))
-}
-
-function getLatestArtifactId<T extends { id: string }>(items: T[]) {
-    return items.length > 0 ? items[items.length - 1]?.id || null : null
+function buildHistoricalWorkflowNotices(record: NormalizedConversationRecord | null): Map<string, HistoricalWorkflowNotice> {
+    const notices = new Map<string, HistoricalWorkflowNotice>()
+    if (!record) return notices
+    const statusText = (status: string) => status.replace(/_/g, ' ')
+    for (const request of getConversationFlowRunRequests(record)) {
+        notices.set(request.id, {
+            title: `Workflow request · ${request.summary || request.flow_name} (${statusText(request.status)})`,
+            detail: [request.flow_name, request.run_id, request.review_message, request.launch_error].filter(Boolean).join(' · ') || undefined,
+        })
+    }
+    for (const launch of getConversationFlowLaunches(record)) {
+        notices.set(launch.id, {
+            title: `Workflow launch · ${launch.summary || launch.flow_name} (${statusText(launch.status)})`,
+            detail: [launch.flow_name, launch.run_id, launch.launch_error].filter(Boolean).join(' · ') || undefined,
+        })
+    }
+    for (const recovery of Object.values(record.runRecoveriesById)) {
+        const action = recovery.operation === 'continue'
+            ? `Continue ${recovery.source_run_id}${recovery.start_node ? ` from ${recovery.start_node}` : ''}`
+            : `Retry ${recovery.source_run_id}`
+        notices.set(recovery.id, {
+            title: `Run recovery · ${action} (${statusText(recovery.status)})`,
+            detail: [recovery.flow_name, recovery.result_run_id, recovery.recovery_error].filter(Boolean).join(' · ') || undefined,
+        })
+    }
+    return notices
 }
 
 export function buildProjectsHomeViewModel({
@@ -78,8 +94,7 @@ export function buildProjectsHomeViewModel({
     const activeConversationHistory = unrecordedMessages.length > 0
         ? [...committedHistory, ...unrecordedMessages]
         : committedHistory
-    const activeFlowRunRequests = getConversationFlowRunRequests(activeConversationRecord)
-    const activeFlowLaunches = getConversationFlowLaunches(activeConversationRecord)
+    const historicalWorkflowNoticesById = buildHistoricalWorkflowNotices(activeConversationRecord)
     const hasRenderableConversationHistory = activeConversationHistory.some((entry) => (
         entry.kind === 'mode_change'
         || entry.kind === 'context_compaction'
@@ -122,9 +137,7 @@ export function buildProjectsHomeViewModel({
             ?? ''
         ),
         activeConversationHistory,
-        activeFlowLaunchesById: buildIdMap(activeFlowLaunches),
-        activeFlowRunRequestsById: buildIdMap(activeFlowRunRequests),
-        activeRunRecoveriesById: new Map(Object.entries(activeConversationRecord?.runRecoveriesById ?? {})),
+        historicalWorkflowNoticesById,
         activeProjectGitMetadata: activeProjectPath
             ? projectGitMetadata[activeProjectPath] || EMPTY_PROJECT_GIT_METADATA
             : EMPTY_PROJECT_GIT_METADATA,
@@ -134,7 +147,5 @@ export function buildProjectsHomeViewModel({
         hasRenderableConversationHistory,
         isChatInputDisabled: isConversationTurnStarting || hasActiveAssistantTurn,
         isConversationTurnStarting,
-        latestFlowLaunchId: getLatestArtifactId(activeFlowLaunches),
-        latestFlowRunRequestId: getLatestArtifactId(activeFlowRunRequests),
     }
 }

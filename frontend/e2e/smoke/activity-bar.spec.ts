@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
-import { createFlowForSmokeTest, deleteFlowAfterSmoke, ensureScreenshotDir, screenshotPath } from '../fixtures/smoke-helpers'
+import { ensureScreenshotDir, screenshotPath } from '../fixtures/smoke-helpers'
 
 const group = (page: Page, projectPath: string) => page.locator(`[data-testid="chats-project-group"][data-project-path="${projectPath}"]`)
 
@@ -19,12 +19,6 @@ const createChat = async (page: Page, projectPath: string, id: string) => {
     expect((await page.request.put(`/workspace/api/conversations/${id}/settings`, { data: { project_path: projectPath, expected_revision: '0' } })).ok()).toBeTruthy()
 }
 
-const run = (runId: string, projectPath: string, title: string) => ({
-    run_id: runId, title, flow_name: 'smoke/activity.yaml', status: 'completed', outcome: 'success',
-    working_directory: projectPath, project_path: projectPath, model: 'gpt-5', started_at: '2026-10-01T10:00:00Z',
-    ended_at: '2026-10-01T10:05:00Z', last_error: '', token_usage: null,
-})
-
 test.beforeAll(() => {
     ensureScreenshotDir()
 })
@@ -32,30 +26,29 @@ test.beforeAll(() => {
 test('every activity-bar view opens its panel with items from more than one project, and no top tabs or project selector remain', async ({ page }, testInfo) => {
     const { alpha, beta, home } = await seedProjects(page, testInfo)
     const stamp = Date.now()
-    const flowName = await createFlowForSmokeTest(page, 'activity-bar', home)
+    const alphaChat = `conversation-alpha-${stamp}`
+    const betaChat = `conversation-beta-${stamp}`
     await createChat(page, home, `conversation-home-${stamp}`)
-    await createChat(page, alpha, `conversation-alpha-${stamp}`)
-    // Each trigger belongs to a project; a bundled flow is one every project sees.
-    const createTrigger = async (projectPath: string, name: string) => {
+    await createChat(page, alpha, alphaChat)
+    await createChat(page, beta, betaChat)
+    const createTrigger = async (projectPath: string, name: string, conversationId: string) => {
         const response = await page.request.post('/workspace/api/triggers', { data: {
             project_path: projectPath, name, enabled: false, source_type: 'schedule',
-            action: { flow_name: 'examples/simple-linear', static_context: {} },
+            action: { mode: 'conversation', conversation_id: conversationId, message: '' },
             source: { kind: 'interval', interval_seconds: 3600 },
         } })
         expect(response.ok(), await response.text()).toBeTruthy()
         return response
     }
-    const alphaTrigger = await createTrigger(alpha, `Alpha target ${stamp}`)
-    const betaTrigger = await createTrigger(beta, `Beta target ${stamp}`)
-    await page.route('**/attractor/runs', (route) => route.fulfill({ json: { runs: [
-        run(`run-alpha-${stamp}`, alpha, 'Alpha run'),
-        run(`run-beta-${stamp}`, beta, 'Beta run'),
-    ] } }))
+    const alphaTrigger = await createTrigger(alpha, `Alpha target ${stamp}`, alphaChat)
+    const betaTrigger = await createTrigger(beta, `Beta target ${stamp}`, betaChat)
 
     try {
         await page.goto('/')
         await page.getByTestId('activity-chats').click()
         await expect(page.getByTestId('activity-bar')).toBeVisible()
+        await expect(page.getByTestId('activity-runs')).toHaveCount(0)
+        await expect(page.getByTestId('activity-flows')).toHaveCount(0)
         await expect(page.getByTestId('view-mode-tabs')).toHaveCount(0)
         await expect(page.getByTestId('top-nav-project-switcher')).toHaveCount(0)
         await expect(page.getByTestId('top-nav-project-settings-button')).toHaveCount(0)
@@ -66,16 +59,6 @@ test('every activity-bar view opens its panel with items from more than one proj
         await group(page, alpha).getByTestId('chats-project-toggle').click()
         await expect(group(page, alpha).locator('[data-testid="chats-chat-row"]')).toHaveCount(1)
         await page.screenshot({ path: screenshotPath('20a-activity-chats.png'), fullPage: true })
-
-        // Runs: every project's runs, with the project on each row and a project filter.
-        await page.getByTestId('activity-runs').click()
-        const runs = page.getByTestId('runs-view').getByTestId('side-panel')
-        await expect(runs.locator(`[data-run-id="run-alpha-${stamp}"]`)).toContainText('alpha-project')
-        await expect(runs.locator(`[data-run-id="run-beta-${stamp}"]`)).toContainText('beta-project')
-        await page.getByTestId('runs-project-filter').selectOption(beta)
-        await expect(runs.locator(`[data-run-id="run-alpha-${stamp}"]`)).toHaveCount(0)
-        await expect(runs.locator(`[data-run-id="run-beta-${stamp}"]`)).toBeVisible()
-        await page.getByTestId('runs-project-filter').selectOption('')
 
         // Triggers: every project's triggers, each naming the project that holds it.
         await page.getByTestId('activity-triggers').click()
@@ -92,14 +75,14 @@ test('every activity-bar view opens its panel with items from more than one proj
             await page.getByTestId('activity-triggers').click()
             await expect(row).toHaveAttribute('aria-current', 'true')
         }
+        await page.screenshot({ path: screenshotPath('20b-activity-triggers.png'), fullPage: true })
 
-        // Flows: the installed flows, grouped by folder, with the editor in the main area.
-        await page.getByTestId('activity-flows').click()
-        await page.getByTestId('flows-view').getByRole('button', { name: flowName }).click()
-        await expect(page.getByTestId('flows-view').getByTestId('view-main').getByTestId('editor-run-button')).toBeVisible()
-        await page.screenshot({ path: screenshotPath('20b-activity-flows.png'), fullPage: true })
+        // Settings and Overview remain reachable from the activity bar.
+        await page.getByTestId('activity-settings').click()
+        await expect(page.getByTestId('settings-panel')).toBeVisible()
+        await page.getByTestId('activity-overview').click()
+        await expect(page.getByTestId('overview-view')).toBeVisible()
     } finally {
-        await deleteFlowAfterSmoke(page, flowName)
         for (const created of [alphaTrigger, betaTrigger]) {
             const { id, revision, project_path: projectPath } = await created.json()
             await page.request.delete(`/workspace/api/triggers/${id}?project_path=${encodeURIComponent(projectPath)}&expected_revision=${encodeURIComponent(revision)}`).catch(() => undefined)
@@ -208,58 +191,6 @@ test('a chat keeps its unsent draft across its project page', async ({ page }, t
     await expect(composer).toHaveValue('alpha draft')
 })
 
-test('a flow run asks which project, suggesting the last used and the chat\'s project', async ({ page }, testInfo) => {
-    const { alpha, beta } = await seedProjects(page, testInfo)
-    const flowName = await createFlowForSmokeTest(page, 'activity-run-picker', beta)
-    try {
-        await page.goto('/')
-        await page.getByTestId('activity-chats').click()
-        // Opening a chat in beta makes it the chat you came from.
-        await group(page, beta).hover()
-        await group(page, beta).getByTestId('chats-project-new-chat').click()
-        await expect(page.getByTestId('chat-project')).toContainText('beta-project')
-
-        // Reopened straight into Flows, with no chat to come from, a run suggests the last used project.
-        await page.getByTestId('activity-flows').click()
-        await page.getByRole('button', { name: flowName }).click()
-        expect((await page.request.patch('/workspace/api/projects/state', {
-            data: { project_path: alpha, last_accessed_at: new Date().toISOString() },
-        })).ok()).toBeTruthy()
-        await page.reload()
-        await page.getByTestId('editor-run-button').click()
-        const runPicker = page.getByTestId('run-flow-project-picker')
-        await expect(runPicker.getByTestId('project-picker-item').first()).toHaveAttribute('data-project-path', alpha)
-        await page.keyboard.press('Escape')
-
-        // Coming from beta's chat, a run suggests beta.
-        await page.getByTestId('activity-chats').click()
-        await expect(page.getByTestId('chat-project')).toContainText('beta-project')
-        await page.getByTestId('activity-flows').click()
-        await page.getByTestId('editor-run-button').click()
-        await expect(runPicker.getByTestId('project-picker-item').first()).toHaveAttribute('data-project-path', beta)
-        await runPicker.locator(`[data-project-path="${alpha}"]`).click()
-        await expect(page.getByTestId('editor-run-panel')).toBeVisible()
-        await expect(page.getByTestId('launch-panel-start-button')).toHaveText('Run in alpha-project')
-        // With no explicit working directory, the run works in the chosen project.
-        await expect(page.getByTestId('launch-panel-working-directory-input')).toHaveValue(alpha)
-        await page.screenshot({ path: screenshotPath('20c-run-asks-project.png'), fullPage: true })
-
-        // An explicit editor working directory survives choosing a project.
-        await page.getByTestId('launch-panel-close-button').click()
-        const explicitWorkingDirectory = testInfo.outputPath('explicit-working-directory')
-        // The editor's run defaults live in Flow settings, which a flow opens with closed.
-        await page.getByRole('button', { name: 'Flow settings', exact: true }).click()
-        await page.locator('#graph-run-working-directory').fill(explicitWorkingDirectory)
-        await page.getByTestId('editor-run-button').click()
-        await runPicker.locator(`[data-project-path="${alpha}"]`).click()
-        await expect(page.getByTestId('launch-panel-working-directory-input')).toHaveValue(explicitWorkingDirectory)
-        await page.getByTestId('launch-panel-close-button').click()
-        await page.locator('#graph-run-working-directory').fill('')
-    } finally {
-        await deleteFlowAfterSmoke(page, flowName)
-    }
-})
-
 test('the project page shows its chats and settings, marks a missing folder, and refuses to remove Home', async ({ page }, testInfo) => {
     const { alpha, beta, home } = await seedProjects(page, testInfo)
     await createChat(page, alpha, `conversation-page-${Date.now()}`)
@@ -299,7 +230,7 @@ test('Settings reopens the category you left it on, across views and reloads', a
     await page.getByTestId('activity-settings').click()
     await page.getByRole('tab', { name: 'Execution' }).click()
     await expect(page.getByRole('tab', { name: 'Execution' })).toHaveAttribute('aria-selected', 'true')
-    await page.getByTestId('activity-runs').click()
+    await page.getByTestId('activity-triggers').click()
     await page.getByTestId('activity-settings').click()
     await expect(page.getByRole('tab', { name: 'Execution' })).toHaveAttribute('aria-selected', 'true')
     await page.reload()

@@ -130,108 +130,13 @@
 }
 
 @layer components {
-  .flow-surface {
-    background: hsl(var(--background));
-  }
-
-  .flow-canvas .react-flow__pane {
-    background: transparent;
-  }
-
-  .flow-canvas .react-flow__renderer,
-  .flow-canvas .react-flow__viewport {
-    background: transparent;
-  }
-
   .react-flow__background path {
     stroke: hsl(var(--border));
-  }
-
-  .flow-canvas .react-flow__selection {
-    border: 1px solid hsl(var(--ring) / 0.8);
-    background: hsl(var(--ring) / 0.12);
-  }
-
-  /* React Flow's stylesheet is unlayered, so it beats these layered rules unless marked !important. */
-  .react-flow__minimap {
-    border: 1px solid hsl(var(--border)) !important;
-    border-radius: calc(var(--radius) - 2px) !important;
-    background: hsl(var(--background)) !important;
-    box-shadow: none;
-  }
-
-  /* What lies out of view is shaded, so the part on screen reads as the clear window. */
-  .react-flow__minimap-mask {
-    fill: hsl(var(--foreground) / 0.08) !important;
-  }
-
-  .react-flow__minimap-node {
-    fill: hsl(var(--muted-foreground) / 0.45) !important;
-    stroke: none !important;
-    stroke-width: 1 !important;
   }
 
   .react-flow__attribution,
   .react-flow__attribution a {
     background: transparent !important;
     color: hsl(var(--muted-foreground)) !important;
-  }
-
-  .flow-canvas .react-flow__handle {
-    width: 9px !important;
-    height: 9px !important;
-    border: 1px solid hsl(var(--background)) !important;
-    background: hsl(var(--muted-foreground) / 0.7) !important;
-    transition:
-      scale 120ms ease,
-      background-color 120ms ease;
-  }
-
-  /* `scale`, not `transform`: React Flow positions handles with transform: translate(). */
-  .flow-canvas .react-flow__handle:hover {
-    scale: 1.12;
-    background: hsl(var(--primary)) !important;
-  }
-
-  /* Canvas text grows as the view zooms out, keeping about 11px (labels) and 10px (captions, route
-     labels) on screen down to a 0.6 zoom, and shrinks with the view past its cap. */
-  .canvas-node-label {
-    font-size: clamp(16px, calc(11px / var(--canvas-zoom, 1)), 19px);
-    line-height: 1.25;
-  }
-
-  .canvas-node-caption,
-  .canvas-route-label {
-    font-size: clamp(12px, calc(10px / var(--canvas-zoom, 1)), 17px);
-  }
-
-  .canvas-node-caption {
-    line-height: 1.35;
-  }
-
-  .canvas-node-meta {
-    font-size: clamp(11px, calc(9px / var(--canvas-zoom, 1)), 14px);
-    line-height: 1.25;
-  }
-
-  /* React Flow paints edge paths and arrowheads from this variable; ValidationEdge sets the width. */
-  .react-flow {
-    --xy-edge-stroke: hsl(var(--muted-foreground) / 0.8);
-  }
-
-  .react-flow__edge.flow-edge .react-flow__edge-path {
-    transition: stroke 140ms ease, stroke-width 140ms ease, filter 140ms ease,
-      opacity 140ms ease, stroke-dasharray 140ms ease;
-  }
-
-  .flow-canvas .react-flow__edge-interaction {
-    stroke: transparent;
-    pointer-events: stroke;
-  }
-
-  .react-flow__edge.flow-edge.selected .react-flow__edge-path {
-    stroke: hsl(var(--primary));
-    stroke-width: 2;
-    opacity: 1;
   }
 }

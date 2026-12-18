@@ -68,9 +68,7 @@ describe('fetchPendingAttention', () => {
                 id: 'request-1',
                 title: 'final-echo',
                 question: 'Should we ship this?',
-                flow_name: undefined,
                 project_path: '/work/app',
-                run_id: undefined,
                 conversation_id: 'conv-1',
                 conversation_handle: 'final-echo',
                 updated_at: '2026-12-18T10:00:00Z',
@@ -80,9 +78,7 @@ describe('fetchPendingAttention', () => {
                 id: 'request-2',
                 title: 'reviewer',
                 question: 'Check the copy',
-                flow_name: undefined,
                 project_path: '/work/app',
-                run_id: undefined,
                 conversation_id: 'conv-role',
                 conversation_handle: 'reviewer',
                 updated_at: '2026-12-18T10:01:00Z',
@@ -161,8 +157,8 @@ describe('answerUserRequest', () => {
             return json({
                 environment_id: 'env-remote',
                 display_name: 'Remote',
-                protocol_version: 2,
-                ui_api_version: 4,
+                protocol_version: 3,
+                ui_api_version: 5,
             })
         }))
         const changed = vi.fn()

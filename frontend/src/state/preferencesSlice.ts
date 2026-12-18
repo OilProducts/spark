@@ -7,19 +7,13 @@ import type { AppState, PreferencesSlice } from './store-types'
 export const initialPreferencesState = () => ({
     clientPreferencesLoaded: false,
     chatProjectOrder: [],
-    clientRunPresentation: {},
     preferredShowThinking: true,
     preferredHomeSidebarPrimarySplitRatio: null,
     uiDefaults: { ...DEFAULT_UI_DEFAULTS },
 }) satisfies Partial<PreferencesSlice>
 
-export const createPreferencesSlice: StateCreator<AppState, [], [], PreferencesSlice> = (set, get) => ({
+export const createPreferencesSlice: StateCreator<AppState, [], [], PreferencesSlice> = (set) => ({
     ...initialPreferencesState(),
-    setClientRunPresentation: (patch) => {
-        const run_presentation = { ...get().clientRunPresentation, ...patch }
-        set({ clientRunPresentation: run_presentation })
-        completePreferenceInteraction({ run_presentation })
-    },
     setPreferredShowThinking: (show) => {
         set({ preferredShowThinking: show })
         completePreferenceInteraction({ show_thinking: show })

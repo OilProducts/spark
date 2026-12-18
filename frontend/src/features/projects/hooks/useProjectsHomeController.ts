@@ -22,7 +22,6 @@ import {
 import { useScrollFollow } from './useScrollFollow'
 import { useConversationComposer } from './useConversationComposer'
 import { useComposerAttachments } from './useComposerAttachments'
-import { useConversationReviews } from './useConversationReviews'
 import { useConversationInstructions } from './useConversationInstructions'
 import { useProjectConversationCache } from './useProjectConversationCache'
 import { useProjectsHomeInteractionState } from './useProjectsHomeInteractionState'
@@ -69,10 +68,7 @@ export function useProjectsHomeController() {
     const clearHomeConversationSession = useStore((state) => state.clearHomeConversationSession)
     const updateProjectSessionState = useStore((state) => state.updateProjectSessionState)
     const projectGitMetadata = useStore((state) => state.homeProjectGitMetadataByPath)
-    const model = useStore((state) => state.model)
     const uiDefaults = useStore((state) => state.uiDefaults)
-    const setRunsSelectedRunId = useStore((state) => state.setRunsSelectedRunId)
-    const setViewMode = useStore((state) => state.setViewMode)
 
     const persistProjectState = usePersistProjectState(upsertProjectRegistryEntry)
 
@@ -157,15 +153,11 @@ export function useProjectsHomeController() {
         activeProjectChatProvider: storedChatProvider,
         activeProjectChatModel: storedChatModel,
         activeProjectChatReasoningEffort: storedChatReasoningEffort,
-        activeFlowLaunchesById,
-        activeFlowRunRequestsById,
-        activeRunRecoveriesById,
+        historicalWorkflowNoticesById,
         chatSendButtonLabel,
         hasRenderableConversationHistory,
         isChatInputDisabled,
         isConversationTurnStarting,
-        latestFlowLaunchId,
-        latestFlowRunRequestId,
     } = projectsHomeViewModel
     const recordModelView = activeConversationRecord?.model_settings_view
     const inheritsWorkspace = Boolean(
@@ -469,26 +461,6 @@ export function useProjectsHomeController() {
         persistProjectState,
     })
 
-    const {
-        onReviewFlowRunRequest,
-        pendingFlowRunRequestId,
-    } = useConversationReviews({
-        activeConversationId,
-        activeProjectPath,
-        applyConversationBatch,
-        formatErrorMessage: extractApiErrorMessage,
-        model,
-        setPanelError,
-    })
-
-    const onOpenFlowRun = useCallback((request: { run_id?: string | null; flow_name: string }) => {
-        if (!request.run_id) {
-            return
-        }
-        setRunsSelectedRunId(request.run_id)
-        setViewMode('runs')
-    }, [setRunsSelectedRunId, setViewMode])
-
     const onOpenPeerConversation = useCallback((sender: ConversationPeerIdentity) => {
         openPeerConversation(sender, onSelectConversationThread)
     }, [onSelectConversationThread])
@@ -583,23 +555,16 @@ export function useProjectsHomeController() {
             isConversationHistoryLoading,
             hasRenderableConversationHistory,
             activeConversationHistory,
-            activeFlowRunRequestsById,
-            activeFlowLaunchesById,
-            activeRunRecoveriesById,
-            latestFlowRunRequestId,
-            latestFlowLaunchId,
+            historicalWorkflowNoticesById,
             expandedToolCalls,
             expandedThinkingEntries,
             showThinking,
-            pendingFlowRunRequestId,
             requestUserInputActionError,
             submittingRequestUserInputIds,
             formatConversationTimestamp,
             onSubmitRequestUserInput,
             onToggleToolCallExpanded: toggleToolCallExpanded,
             onToggleThinkingEntryExpanded: toggleThinkingEntryExpanded,
-            onReviewFlowRunRequest,
-            onOpenFlowRun,
             onOpenPeerConversation,
             onRetryTurn,
             isConversationUnavailable,

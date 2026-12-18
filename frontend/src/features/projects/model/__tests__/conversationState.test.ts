@@ -14,7 +14,6 @@ const summary = (id: string, updatedAt: string, revision = 1) => {
         created_at: updatedAt,
         updated_at: updatedAt,
         revision,
-        launched_run_ids: [],
     }])).rows[0] as Extract<ConversationRow, { kind: 'conversation' }>
     return conversationSummaryFromRow({ ...row, payload: row.payload! })
 }

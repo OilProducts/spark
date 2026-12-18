@@ -3,6 +3,8 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import * as api from '@/lib/api/conversationsApi'
 import * as overview from '../hooks/useOverviewChats'
 import { useAgentData, useAgentGraph } from '../hooks/useAgentGraph'
+import { computeElkLayout } from '../model/agentLayout'
+import { buildRoundedPolylinePath } from '@/lib/edgeRouting'
 import { agentGraph, agentNetwork, agentsById, requestGraph } from '../model/agentGraph'
 
 const listeners = new Set<() => void>()
@@ -143,4 +145,12 @@ it('coalesces changes during an in-flight load and fetches once more before goin
     expect(result.current.links).toEqual([link('a', 'b', 1)])
     expect(links).toHaveBeenCalledTimes(2)
     unmount()
+})
+
+it('positions linked chats and routes their connection', async () => {
+    const nodes = ['curator', 'artist'].map(id => ({ id, width: 270, height: 166, position: { x: 0, y: 0 }, data: {} }))
+    const { layoutMap, routes } = await computeElkLayout(nodes, [{ id: 'message', source: 'curator', target: 'artist' }])
+    expect(layoutMap.get('artist')!.y).toBeGreaterThan(layoutMap.get('curator')!.y!)
+    const section = routes[0].sections![0]
+    expect(buildRoundedPolylinePath([section.startPoint, ...section.bendPoints ?? [], section.endPoint])).toMatch(/^M .+ L /)
 })

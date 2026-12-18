@@ -14,8 +14,8 @@ const INVITES = '/environment/invites'
 const descriptor = {
     environment_id: 'env-local-1',
     display_name: 'mac-studio',
-    protocol_version: 2,
-    ui_api_version: 4,
+    protocol_version: 3,
+    ui_api_version: 5,
     spark_version: '0.1.0',
 }
 type Link = { environment_id: string; origin: string; label: string; cert_sha256?: string; created_at: string }
@@ -1457,7 +1457,7 @@ it('keeps a local action failure off a remote card after switching and shows it 
     const gpuDescriptor = {
         environment_id: 'env-gpu',
         display_name: 'GPU box',
-        protocol_version: 2,
+        protocol_version: 3,
         ui_api_version: descriptor.ui_api_version,
     }
     backend.replies[`${LINKS}/env-gpu/proxy/environment`] = gpuDescriptor
@@ -1727,7 +1727,7 @@ it('hides local-owner-only sharing and invite controls when switched to a remote
     const gpuDescriptor = {
         environment_id: 'env-gpu',
         display_name: 'GPU box',
-        protocol_version: 2,
+        protocol_version: 3,
         ui_api_version: descriptor.ui_api_version,
         spark_version: '0.1.0',
     }
@@ -1841,7 +1841,7 @@ it('agrees with EnvironmentSwitcher on the active remote machine name and shows 
     const gpuDescriptor = {
         environment_id: 'env-gpu',
         display_name: 'GPU box',
-        protocol_version: 2,
+        protocol_version: 3,
         ui_api_version: descriptor.ui_api_version,
         spark_version: '0.1.0',
     }

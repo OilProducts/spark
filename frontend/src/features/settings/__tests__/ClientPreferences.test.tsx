@@ -14,8 +14,8 @@ vi.mock('../services/clientPreferences', async (original) => ({ ...await origina
 afterEach(() => { cleanup(); vi.resetAllMocks() })
 
 const prefs = (revision: string, appearance: Appearance): ClientPreferencesView => ({ client_id: 'browser-one', revision,
-    stored: { editor_mode: null, editor_sidebar_width: null, appearance },
-    effective: { editor_mode: 'structured', editor_sidebar_width: 288, appearance } })
+    stored: { show_thinking: false, appearance },
+    effective: { show_thinking: false, appearance } })
 
 type Server = 'local' | 'remote'
 // Each environment's preferences server, picked as the requests do; `wait` can hold an answer.
@@ -36,40 +36,31 @@ function servePreferences(servers: Record<Server, ClientPreferencesView>, wait: 
     })
 }
 
-it('reads an unknown stored editor mode, such as the retired raw mode, as structured', () => {
-    const parse = (mode: unknown) => parseClientPreferences({ preferences: { scope: 'client', client_id: 'c', revision: 'r',
-        stored: { editor_mode: mode, editor_sidebar_width: null }, effective: { editor_mode: mode, editor_sidebar_width: 288 } } }, '/workspace/api/settings')
-    expect(parse('raw')).toMatchObject({ stored: { editor_mode: null }, effective: { editor_mode: 'structured' } })
-    expect(parse('files')).toMatchObject({ stored: { editor_mode: 'files' }, effective: { editor_mode: 'files' } })
-})
-
 it('retains the draft and original revision after live conflicts, and reloads on Discard', async () => {
     const view: ClientPreferencesView = { client_id: 'browser-one', revision: 'first',
-        stored: { editor_mode: 'structured', editor_sidebar_width: 288 },
-        effective: { editor_mode: 'structured', editor_sidebar_width: 288 } }
+        stored: { show_thinking: false },
+        effective: { show_thinking: false } }
     vi.mocked(fetchClientPreferences).mockResolvedValue(view)
     render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
     const user = userEvent.setup()
-    const mode = await screen.findByLabelText('Editor mode')
-    await user.selectOptions(mode, 'files')
-    const other = { ...view, revision: 'other', stored: { ...view.stored, editor_mode: 'structured' as const, show_advanced_controls: true } }
+    const toggle = await screen.findByLabelText('Show thinking')
+    await user.click(toggle)
+    const other = { ...view, revision: 'other', stored: { ...view.stored, show_thinking: false } }
     vi.mocked(fetchClientPreferences).mockResolvedValue(other)
     act(() => window.dispatchEvent(new Event('spark:settings-live-event')))
     await screen.findByText('Settings changed elsewhere. Your draft is retained; Discard reloads the latest values.')
     vi.mocked(saveClientPreferences).mockRejectedValue(new Error('Conflict: reload before saving.'))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Conflict: reload before saving.')
-    expect(mode).toHaveValue('files')
-    expect(saveClientPreferences).toHaveBeenCalledWith(view, { ...view.stored, editor_mode: 'files' }, null)
+    expect(toggle).toBeChecked()
+    expect(saveClientPreferences).toHaveBeenCalledWith(view, { ...view.stored, show_thinking: true }, null)
     await user.click(screen.getByRole('button', { name: /^Discard/ }))
-    expect(mode).toHaveValue('structured')
-    expect(screen.getByLabelText('Show advanced controls')).toBeChecked()
+    expect(toggle).not.toBeChecked()
 })
 
-it('Reset layout clears dragged sizes in the draft, and Save applies it', async () => {
-    const view: ClientPreferencesView = { client_id: 'browser-one', revision: 'first',
-        stored: { editor_mode: null, editor_sidebar_width: 400, home_sidebar_primary_split_ratio: 0.4, run_presentation: { sort: 'oldest', graph_height: 700 } },
-        effective: { editor_mode: 'structured', editor_sidebar_width: 400, home_sidebar_primary_split_ratio: 0.4, run_presentation: { sort: 'oldest', graph_height: 700 } } }
+it('resets the sidebar while preserving historical and unknown preferences on save', async () => {
+    const stored = { home_sidebar_primary_split_ratio: 0.4, editor_mode: 'raw', run_presentation: { sort: 'oldest' }, other: { key: 2 } }
+    const view = parseClientPreferences({ preferences: { client_id: 'browser-one', revision: 'first', scope: 'client', stored, effective: {} } }, '/workspace/api/settings')
     vi.mocked(fetchClientPreferences).mockResolvedValue(view)
     vi.mocked(saveClientPreferences).mockImplementation(async (_, preferences) => ({ ...view, revision: 'second', stored: preferences }))
     render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
@@ -81,19 +72,19 @@ it('Reset layout clears dragged sizes in the draft, and Save applies it', async 
     expect(saveClientPreferences).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved.')
-    expect(saveClientPreferences).toHaveBeenCalledWith(view, { ...view.stored, editor_sidebar_width: null, home_sidebar_primary_split_ratio: null, run_presentation: { sort: 'oldest', graph_height: null } }, null)
+    expect(saveClientPreferences).toHaveBeenCalledWith(view, { ...stored, home_sidebar_primary_split_ratio: null }, null)
 })
 
 it('defaults Show thinking on and toggles it as a switch in the settings editor', async () => {
     const view = parseClientPreferences({ preferences: { scope: 'client', client_id: 'c', revision: 'r',
-        stored: { editor_mode: null, editor_sidebar_width: null, show_thinking: false },
-        effective: { editor_mode: 'structured', editor_sidebar_width: 288, show_thinking: false } } }, '/workspace/api/settings')
+        stored: { show_thinking: false },
+        effective: { show_thinking: false } } }, '/workspace/api/settings')
     expect(view.stored.show_thinking).toBe(false)
     expect(() => parseClientPreferences({ preferences: { scope: 'client', client_id: 'c', revision: 'r',
-        stored: { editor_mode: null, editor_sidebar_width: null, show_thinking: 'yes' },
-        effective: { editor_mode: 'structured', editor_sidebar_width: 288 } } }, '/workspace/api/settings')).toThrow('Invalid show_thinking')
+        stored: { show_thinking: 'yes' },
+        effective: { show_thinking: false } } }, '/workspace/api/settings')).toThrow('Invalid show_thinking')
     vi.mocked(fetchClientPreferences).mockResolvedValue({ client_id: 'c', revision: 'r',
-        stored: { editor_mode: null, editor_sidebar_width: null }, effective: { editor_mode: 'structured', editor_sidebar_width: 288, show_thinking: true } })
+        stored: {  }, effective: { show_thinking: true } })
     render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
     const toggle = await screen.findByRole('switch', { name: 'Show thinking' })
     expect(toggle).toBeChecked()
@@ -110,7 +101,7 @@ it('saves a theme with another preference to this machine, applying it only once
     const theme = await screen.findByLabelText('Theme')
     await waitFor(() => expect(theme).toHaveValue('light'))
     await user.selectOptions(theme, 'dark')
-    await user.click(screen.getByLabelText('Show advanced controls'))
+    await user.click(screen.getByLabelText('Show thinking'))
 
     // A refused save changes neither the theme in use nor the draft.
     vi.mocked(saveClientPreferences).mockRejectedValueOnce(new Error('Conflict: reload before saving.'))
@@ -120,17 +111,17 @@ it('saves a theme with another preference to this machine, applying it only once
     expect(document.documentElement).not.toHaveClass('dark')
     expect(cachedAppearance()).toBe('light')
     expect(theme).toHaveValue('dark')
-    expect(screen.getByLabelText('Show advanced controls')).toBeChecked()
+    expect(screen.getByLabelText('Show thinking')).toBeChecked()
     await user.click(screen.getByRole('button', { name: /^Discard/ }))
     await waitFor(() => expect(theme).toHaveValue('light'))
-    expect(screen.getByLabelText('Show advanced controls')).not.toBeChecked()
+    expect(screen.getByLabelText('Show thinking')).not.toBeChecked()
 
     await user.selectOptions(theme, 'dark')
-    await user.click(screen.getByLabelText('Show advanced controls'))
+    await user.click(screen.getByLabelText('Show thinking'))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved.')
-    expect(saveClientPreferences).toHaveBeenLastCalledWith(prefs('local-1', 'light'), expect.objectContaining({ appearance: 'dark', show_advanced_controls: true }), null)
-    expect(servers.local.stored).toMatchObject({ appearance: 'dark', show_advanced_controls: true })
+    expect(saveClientPreferences).toHaveBeenLastCalledWith(prefs('local-1', 'light'), expect.objectContaining({ appearance: 'dark', show_thinking: true }), null)
+    expect(servers.local.stored).toMatchObject({ appearance: 'dark', show_thinking: true })
     expect(servers.remote.revision).toBe('remote-1')
     expect(document.documentElement).toHaveClass('dark')
     expect(theme).toHaveValue('dark')
@@ -148,11 +139,11 @@ it('applies a theme saved in another environment\'s Settings, saving it only the
     await waitFor(() => expect(theme).toHaveValue('light'))
 
     await user.selectOptions(theme, 'dark')
-    await user.click(screen.getByLabelText('Show advanced controls'))
+    await user.click(screen.getByLabelText('Show thinking'))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved.')
     expect(document.documentElement).toHaveClass('dark')
-    expect(servers.remote.stored).toMatchObject({ appearance: 'dark', show_advanced_controls: true })
+    expect(servers.remote.stored).toMatchObject({ appearance: 'dark', show_thinking: true })
     expect(fetchClientPreferences).not.toHaveBeenCalledWith(null)
     expect(servers.local.revision).toBe('local-1')
 
@@ -199,11 +190,11 @@ it('saves another preference from another environment\'s Settings, showing this 
     const user = userEvent.setup()
     await waitFor(() => expect(screen.getByLabelText('Theme')).toBeEnabled())
     expect(screen.getByLabelText('Theme')).toHaveValue('light')
-    await user.click(screen.getByLabelText('Show advanced controls'))
+    await user.click(screen.getByLabelText('Show thinking'))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved.')
 
-    expect(servers.remote.stored).toMatchObject({ appearance: 'dark', show_advanced_controls: true })
+    expect(servers.remote.stored).toMatchObject({ appearance: 'dark', show_thinking: true })
     expect(servers.local.revision).toBe('local-1')
     expect(cachedAppearance()).toBe('light')
     expect(screen.getByLabelText('Theme')).toHaveValue('light')
@@ -275,10 +266,10 @@ it('saves a theme to another environment that answers after a switch here, leavi
     expect(theme).toHaveValue('light')
     expect(screen.getByRole('button', { name: /^Save/ })).toBeDisabled()
 
-    await user.selectOptions(screen.getByLabelText('Editor mode'), 'files')
+    await user.click(screen.getByLabelText('Show thinking'))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved.')
-    expect(saveClientPreferences).toHaveBeenLastCalledWith(prefs('local-1', 'light'), expect.objectContaining({ editor_mode: 'files', appearance: 'light' }), null)
+    expect(saveClientPreferences).toHaveBeenLastCalledWith(prefs('local-1', 'light'), expect.objectContaining({ show_thinking: true, appearance: 'light' }), null)
     expect(cachedAppearance()).toBe('light')
     expect(document.documentElement).not.toHaveClass('dark')
     expect(servers.local.revision).toBe('local-1+')
@@ -296,7 +287,7 @@ it('keeps a remote save refused after a switch for that environment\'s Settings,
     await waitFor(() => expect(screen.getByLabelText('Theme')).toBeEnabled())
     expect(screen.getByLabelText('Theme')).toHaveValue('light')
     await user.selectOptions(screen.getByLabelText('Theme'), 'dark')
-    await user.click(screen.getByLabelText('Show advanced controls'))
+    await user.click(screen.getByLabelText('Show thinking'))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await waitFor(() => expect(saveClientPreferences).toHaveBeenCalledOnce())
     remoteSettings.unmount()
@@ -308,7 +299,7 @@ it('keeps a remote save refused after a switch for that environment\'s Settings,
     expect(screen.getByLabelText('Theme')).toHaveValue('light')
     await act(async () => refused.reject(new Error('Conflict: reload before saving.')))
     expect(screen.queryByText('Conflict: reload before saving.')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Show advanced controls')).not.toBeChecked()
+    expect(screen.getByLabelText('Show thinking')).not.toBeChecked()
     expect(cachedAppearance()).toBe('light')
     localSettings.unmount()
 
@@ -316,18 +307,18 @@ it('keeps a remote save refused after a switch for that environment\'s Settings,
     await switchEnvironment('env-r')
     const reopened = render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
     expect(await screen.findByText('Conflict: reload before saving.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Show advanced controls')).toBeChecked()
+    expect(screen.getByLabelText('Show thinking')).toBeChecked()
     expect(screen.getByLabelText('Theme')).toHaveValue('dark')
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved.')
-    expect(saveClientPreferences).toHaveBeenLastCalledWith(prefs('remote-1', 'light'), expect.objectContaining({ appearance: 'dark', show_advanced_controls: true }), 'env-r')
+    expect(saveClientPreferences).toHaveBeenLastCalledWith(prefs('remote-1', 'light'), expect.objectContaining({ appearance: 'dark', show_thinking: true }), 'env-r')
     expect(document.documentElement).toHaveClass('dark')
     expect(servers.local.revision).toBe('local-1')
 
     // Saved, it is not offered again.
     reopened.unmount()
     render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
-    await waitFor(() => expect(screen.getByLabelText('Show advanced controls')).toBeChecked())
+    await waitFor(() => expect(screen.getByLabelText('Show thinking')).toBeChecked())
     expect(screen.queryByText('Conflict: reload before saving.')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Save/ })).toBeDisabled()
 })
@@ -339,8 +330,8 @@ it('drops a refused save once Discard reloads the settings, or leaving them disc
     applyTheme('light')
     const settings = render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
     const user = userEvent.setup()
-    await waitFor(() => expect(screen.getByLabelText('Show advanced controls')).toBeEnabled())
-    await user.click(screen.getByLabelText('Show advanced controls'))
+    await waitFor(() => expect(screen.getByLabelText('Show thinking')).toBeEnabled())
+    await user.click(screen.getByLabelText('Show thinking'))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Conflict: reload before saving.')
     settings.unmount()
@@ -348,16 +339,16 @@ it('drops a refused save once Discard reloads the settings, or leaving them disc
     const reopened = render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
     await screen.findByText('Conflict: reload before saving.')
     await user.click(screen.getByRole('button', { name: /^Discard/ }))
-    await waitFor(() => expect(screen.getByLabelText('Show advanced controls')).not.toBeChecked())
+    await waitFor(() => expect(screen.getByLabelText('Show thinking')).not.toBeChecked())
     reopened.unmount()
 
     const again = render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
-    await waitFor(() => expect(screen.getByLabelText('Show advanced controls')).toBeEnabled())
+    await waitFor(() => expect(screen.getByLabelText('Show thinking')).toBeEnabled())
     expect(screen.queryByText('Conflict: reload before saving.')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Show advanced controls')).not.toBeChecked()
+    expect(screen.getByLabelText('Show thinking')).not.toBeChecked()
 
     vi.mocked(saveClientPreferences).mockRejectedValueOnce(new Error('Conflict: reload before saving.'))
-    await user.click(screen.getByLabelText('Show advanced controls'))
+    await user.click(screen.getByLabelText('Show thinking'))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Conflict: reload before saving.')
     const leave = vi.fn()
@@ -367,7 +358,7 @@ it('drops a refused save once Discard reloads the settings, or leaving them disc
     again.unmount()
 
     render(<DialogProvider><ClientPreferencesEditor /></DialogProvider>)
-    await waitFor(() => expect(screen.getByLabelText('Show advanced controls')).toBeEnabled())
+    await waitFor(() => expect(screen.getByLabelText('Show thinking')).toBeEnabled())
     expect(screen.queryByText('Conflict: reload before saving.')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Show advanced controls')).not.toBeChecked()
+    expect(screen.getByLabelText('Show thinking')).not.toBeChecked()
 })

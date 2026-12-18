@@ -1,10 +1,7 @@
 import { useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
 import { ClientPreferencesController } from '@/features/settings/ClientPreferencesController'
 import { ModelDefaultsController } from '@/features/settings/ModelDefaultsController'
-import { selectSelectedRunId } from '@/state/runsSessionSelectors'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AppNotice } from '@/components/app/app-notice'
-import { dismissRefusedFlowSave, refusedFlowSaves, refusedFlowSaveStatus, subscribeRefusedFlowSaves } from '@/lib/flowPersistence'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { usePersistProjectState } from '@/features/projects/hooks/usePersistProjectState'
 import { useConversationStream } from '@/features/projects/hooks/useConversationStream'
@@ -17,20 +14,16 @@ import {
     resetConversationInCache,
     type ConversationSummaryResponse,
 } from '@/features/projects/model/projectsHomeState'
-import { useRunDetailResources } from '@/features/runs/hooks/useRunDetailResources'
-import { useRunsList } from '@/features/runs/hooks/useRunsList'
 import { useTriggersList } from '@/features/triggers/hooks/useTriggersList'
 import { buildWorkspaceLiveEventsUrl, dispatchConversationLiveEnvelope } from '@/features/workspace/services/liveEvents'
 import { notifyPeerChanges, peerStreamClosed } from '@/features/workspace/services/peerChanges'
-import { compareRevisions, type ConversationBatch } from '@/lib/api/workspaceApi'
+import type { ConversationBatch } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 import type { AppState } from '@/state/store-types'
 import { openByItself, opensByItself } from '@/state/homeSessionSlice'
 import { isHydratingProjectRegistry } from '@/state/workspaceSlice'
 import { getActiveEnvironmentId, getActiveEnvironmentState, isFinalCheck, reverifyActiveEnvironment, subscribeActiveEnvironment } from '@/lib/activeEnvironment'
-import { resolveRunJournalLiveCursor, useRunJournalStore } from '@/features/runs/state/runJournalStore'
-import { reportRunsTransportLost, requestRunsTransportReconnect, useRunsTransportReconnectSignal } from '@/features/runs/services/runsTransportReconnect'
-import { addsEntry, closesTrigger, historyPlace, parsePlaceHash, placeHash, placeOf, type Place } from './runsRouting'
+import { addsEntry, closesTrigger, historyPlace, parsePlaceHash, placeHash, placeOf, type Place } from './routing'
 import { defaultProjectChoice } from '@/features/projects/model/projectChoices'
 import { openChat as showChat, refreshAttention } from './useAttention'
 import { DesktopUpdateNotice } from './DesktopUpdateNotice'
@@ -252,75 +245,29 @@ export function HomeSessionController() {
     )
 }
 
-export function RunsSessionController() {
-    const selectedRunId = useStore(selectSelectedRunId)
-    useRunsList({ selectedRunId, manageSync: true })
-    useRunDetailResources({ selectedRunId, manageSync: true })
-    return null
-}
-
 export function TriggersSessionController() {
     useTriggersList({ manageSync: true })
     return null
 }
 
 export function WorkspaceLiveEventsController() {
-    const reconnectSignal = useRunsTransportReconnectSignal(true)
-    // The live connection failed since one last opened and passed its check; it outlasts restarts, such as Try again's.
+    // The live connection failed since one last opened and passed its check; it outlasts restarts, including a chat switch.
     const unverified = useRef(false)
-    // Distinguishes routine URL scope changes (switching active chat/run/visit while connected) from initial connect or recovery.
+    // Distinguishes routine URL scope changes (switching active chat while connected) from initial connect or recovery.
     const hasConnectedOnce = useRef(false)
-    const lastReconnectSignal = useRef(reconnectSignal)
-    const runsOverviewCursor = useRef<{ generation: string; revision: string } | null>(null)
-    const viewMode = useStore((state) => state.viewMode)
     const activeProjectPath = useStore((state) => state.activeProjectPath)
     const projectSessionsByPath = useStore((state) => state.projectSessionsByPath)
-    const selectedRunId = useStore(selectSelectedRunId)
-    const selectedRunLifetime = useStore((state) => (
-        selectedRunId ? state.runDetailSessionsByRunId[selectedRunId]?.lifetime : undefined
-    ))
-    const selectedVisitConversation = useStore((state) => (
-        selectedRunId ? state.runDetailSessionsByRunId[selectedRunId]?.selectedVisitConversation ?? null : null
-    ))
-    const selectedRunLiveCursor = useRunJournalStore((state) => (
-        selectedRunId ? resolveRunJournalLiveCursor(state.byRunId[selectedRunId]) : null
-    ))
-    const selectedRunLiveReady = selectedRunLiveCursor !== null
-    const homeConversationId = activeProjectPath
+    const activeConversationId = activeProjectPath
         ? projectSessionsByPath[activeProjectPath]?.conversationId ?? null
         : null
-    const useVisitConversation = viewMode === 'runs' && selectedVisitConversation !== null
-    const activeConversationId = useVisitConversation
-        ? selectedVisitConversation.conversationId
-        : homeConversationId
-    const latestRunSequenceById = useRef<Record<string, number>>({})
-    const conversationProjectPath = useVisitConversation
-        ? selectedVisitConversation.projectPath
-        : (homeConversationId ? activeProjectPath : null)
-
-    useEffect(() => {
-        if (
-            selectedRunId
-            && typeof selectedRunLiveCursor === 'number'
-            && Number.isFinite(selectedRunLiveCursor)
-        ) {
-            latestRunSequenceById.current[selectedRunId] = selectedRunLiveCursor
-        }
-    }, [selectedRunId, selectedRunLiveCursor])
-
     const liveEventsUrl = useMemo(() => {
         const params = new URLSearchParams()
         if (activeConversationId) {
             params.set('conversation_id', activeConversationId)
-            if (conversationProjectPath) {
-                params.set('conversation_project_path', conversationProjectPath)
+            if (activeProjectPath) {
+                params.set('conversation_project_path', activeProjectPath)
             }
         }
-        if (selectedRunId && selectedRunLiveReady) {
-            params.set('run_id', selectedRunId)
-        }
-        // Runs and triggers follow every project, so every list stays live.
-        params.set('include_runs_overview', 'true')
         params.set('include_triggers', 'true')
         params.set('include_conversations', 'true')
         params.set('include_settings', 'true')
@@ -329,9 +276,7 @@ export function WorkspaceLiveEventsController() {
         return buildWorkspaceLiveEventsUrl(params)
     }, [
         activeConversationId,
-        conversationProjectPath,
-        selectedRunLiveReady,
-        selectedRunId,
+        activeProjectPath,
     ])
 
     useEffect(() => {
@@ -366,18 +311,8 @@ export function WorkspaceLiveEventsController() {
                 url.searchParams.set('conversations_generation', cache.summaryCursor.generation)
                 url.searchParams.set('conversations_revision', cache.summaryCursor.watermark)
             }
-            if (runsOverviewCursor.current) {
-                url.searchParams.set('runs_overview_generation', runsOverviewCursor.current.generation)
-                url.searchParams.set('runs_overview_revision', runsOverviewCursor.current.revision)
-            }
             awaitingSummarySnapshot = !cache.summaryCursor
             bufferedSummaryChanges = []
-            if (selectedRunId) {
-                const sequence = latestRunSequenceById.current[selectedRunId]
-                if (typeof sequence === 'number' && Number.isFinite(sequence)) {
-                    url.searchParams.set('run_sequence', String(sequence))
-                }
-            }
             return `${url.pathname}${url.search}`
         }
 
@@ -409,9 +344,7 @@ export function WorkspaceLiveEventsController() {
             },
         }
 
-        const isCurrent = (source: EventSource) => !closed && eventSource === source && (
-            !selectedRunId || useStore.getState().runDetailSessionsByRunId[selectedRunId]?.lifetime === selectedRunLifetime
-        )
+        const isCurrent = (source: EventSource) => !closed && eventSource === source
 
         const handleMessage = (event: MessageEvent<string>, source: EventSource) => {
             if (!isCurrent(source)) return
@@ -425,28 +358,7 @@ export function WorkspaceLiveEventsController() {
                     type?: string
                     project_path?: string | null
                     resource?: { kind?: string; id?: string | null }
-                    cursor?: { kind?: string; value?: number } | null
                     payload?: unknown
-                    sequence?: number
-                }
-                if (
-                    envelope.resource?.kind === 'run'
-                    && envelope.resource.id
-                    && envelope.cursor?.kind === 'run_sequence'
-                    && typeof envelope.cursor.value === 'number'
-                    && Number.isFinite(envelope.cursor.value)
-                ) {
-                    // The server subscribes before reading initial state, so an
-                    // entry committed in between arrives twice; drop the repeat.
-                    const previous = latestRunSequenceById.current[envelope.resource.id]
-                    if (typeof previous === 'number' && envelope.cursor.value <= previous) return
-                    latestRunSequenceById.current[envelope.resource.id] = envelope.cursor.value
-                }
-                if (typeof envelope.sequence === 'number' && selectedRunId) {
-                    window.dispatchEvent(new CustomEvent('spark:run-journal-entry', {
-                        detail: { runId: selectedRunId, entry: envelope },
-                    }))
-                    return
                 }
                 const payload = (
                     envelope.payload
@@ -476,16 +388,7 @@ export function WorkspaceLiveEventsController() {
                     return
                 }
                 if (envelope.type === 'resync_required') {
-                    if (envelope.resource?.kind === 'run' && envelope.resource.id) {
-                        window.dispatchEvent(new CustomEvent('spark:run-resync-required', {
-                            detail: { runId: envelope.resource.id, reason: payload.reason },
-                        }))
-                    } else if (envelope.resource?.kind === 'runs_overview') {
-                        runsOverviewCursor.current = null
-                        window.dispatchEvent(new CustomEvent('spark:runs-overview-resync-required', {
-                            detail: { projectPath: envelope.project_path ?? null, reason: payload.reason },
-                        }))
-                    } else if (envelope.resource?.kind === 'trigger') {
+                    if (envelope.resource?.kind === 'trigger') {
                         window.dispatchEvent(new CustomEvent('spark:triggers-resync-required', {
                             detail: { projectPath: envelope.project_path ?? null, reason: payload.reason },
                         }))
@@ -493,43 +396,6 @@ export function WorkspaceLiveEventsController() {
                     return
                 }
                 if (dispatchConversationLiveEnvelope(envelope, conversationHandlers)) {
-                    return
-                }
-                if (envelope.type === 'run.upsert') {
-                    const generation = typeof payload.generation === 'string' && payload.generation.length > 0
-                        ? payload.generation
-                        : null
-                    const watermark = typeof payload.watermark === 'string' && payload.watermark.length > 0
-                        ? payload.watermark
-                        : (envelope.cursor?.kind === 'runs_overview_revision'
-                            && typeof envelope.cursor.value === 'number'
-                            && Number.isFinite(envelope.cursor.value)
-                            ? String(envelope.cursor.value)
-                            : null)
-                    if (generation && watermark) {
-                        const current = runsOverviewCursor.current
-                        if (
-                            !current
-                            || current.generation !== generation
-                            || compareRevisions(watermark, current.revision) > 0
-                        ) {
-                            runsOverviewCursor.current = { generation, revision: watermark }
-                        }
-                    }
-                    window.dispatchEvent(new CustomEvent('spark:run-upsert', {
-                        detail: { run: payload.run },
-                    }))
-                    return
-                }
-                if (
-                    (envelope.type === 'run.journal_entry'
-                        || envelope.type === 'run.question_pending'
-                        || envelope.type === 'run.question_answered')
-                    && envelope.resource?.id
-                ) {
-                    window.dispatchEvent(new CustomEvent('spark:run-journal-entry', {
-                        detail: { runId: envelope.resource.id, entry: payload },
-                    }))
                     return
                 }
                 if (
@@ -577,7 +443,6 @@ export function WorkspaceLiveEventsController() {
             if (closed) {
                 return
             }
-            // So does a connection this effect opens anew, as when a Run's journal loads and moves it.
             if (final()) return waitForCheck()
             closeStream()
             held = null
@@ -589,18 +454,10 @@ export function WorkspaceLiveEventsController() {
                 }
                 reconnectTimer = window.setTimeout(open, 500)
             }
-            // A connection closed before it delivered anything; from the second in a row, Spark is unreachable and
-            // runs say so instead of looking live.
-            const failed = () => {
-                failedConnects += 1
-                if (failedConnects === 2) reportRunsTransportLost()
-            }
             const connected = () => {
                 const isRoutineScopeChange = hasConnectedOnce.current
                     && !unverified.current
-                    && lastReconnectSignal.current === reconnectSignal
                 hasConnectedOnce.current = true
-                lastReconnectSignal.current = reconnectSignal
                 // This connection's first frames restore whatever is still thinking; the rest ended unseen.
                 useLiveThinkingStore.getState().clear()
                 if (!isRoutineScopeChange) {
@@ -610,10 +467,9 @@ export function WorkspaceLiveEventsController() {
                 if (unverified.current) {
                     window.dispatchEvent(new Event('spark:projects-live-event'))
                 }
-                // Back after an outage: reload what failed meanwhile, as Reconnect would.
+                // Back after an outage: reload what failed meanwhile, including the Inbox.
                 if (failedConnects >= 2) {
                     refreshAttention()
-                    requestRunsTransportReconnect()
                 }
                 failedConnects = 0
                 unverified.current = false
@@ -634,7 +490,7 @@ export function WorkspaceLiveEventsController() {
                         return
                     }
                     closeStream()
-                    failed()
+                    failedConnects += 1
                     if (final()) waitForCheck()
                     else reconnect()
                 })
@@ -645,7 +501,7 @@ export function WorkspaceLiveEventsController() {
                     return
                 }
                 closeStream()
-                failed()
+                failedConnects += 1
                 unverified.current = true
                 // ponytail: a check per failed attempt while a peer is down; back off if that load matters.
                 void reverifyActiveEnvironment().then(() => {
@@ -670,7 +526,7 @@ export function WorkspaceLiveEventsController() {
             }
             closeStream()
         }
-    }, [activeConversationId, liveEventsUrl, reconnectSignal, selectedRunId, selectedRunLifetime])
+    }, [activeConversationId, liveEventsUrl])
 
     return null
 }
@@ -705,24 +561,11 @@ function applyPlace(place: Place): boolean {
         const current = useStore.getState()
         return current.viewMode === 'home' && openChat(current) === place.conversationId
     }
-    if (place.runId !== undefined && selectSelectedRunId(state) !== place.runId) {
-        state.setRunsSelectedRunId(place.runId)
-    }
-    if (place.runId && place.nodeId !== undefined
-        && useStore.getState().runDetailSessionsByRunId[place.runId]?.selectedNodeId !== place.nodeId) {
-        state.updateRunDetailSession(place.runId, { selectedNodeId: place.nodeId })
-    }
     if (place.projectPagePath !== undefined && state.projectPagePath !== place.projectPagePath) {
         state.openProjectPage(place.projectPagePath)
     }
     if (place.projectPath !== undefined && state.activeProjectPath !== place.projectPath) {
         state.setActiveProjectPath(place.projectPath)
-    }
-    // A flow's name only names it within its project, so the flow opens once its project has.
-    const { activeProjectPath, activeFlow } = useStore.getState()
-    if (place.flow !== undefined && activeFlow !== place.flow
-        && (place.projectPath === undefined || activeProjectPath === place.projectPath)) {
-        state.setActiveFlow(place.flow)
     }
     if (place.triggerId !== undefined && state.triggersSession.selectedTriggerId !== place.triggerId) {
         state.updateTriggersSession({ selectedTriggerId: place.triggerId, createFormOpen: false })
@@ -741,8 +584,8 @@ function applyPlace(place: Place): boolean {
 let routedEnvironment: string | null | undefined
 
 /**
- * Keeps the browser's Back and Forward in step with the app: opening a view, a run, a project
- * page, a flow or a trigger adds a history entry, and the URL hash names it so a link reopens it.
+ * Keeps the browser's Back and Forward in step with the app: opening a view, a project
+ * page or a trigger adds a history entry, and the URL hash names it so a link reopens it.
  */
 export function HistoryRoutingController() {
     useEffect(() => {
@@ -798,10 +641,8 @@ export function HistoryRoutingController() {
                 // Back or Forward left another environment's entry showing: a move here follows it, never
                 // rewriting it. What moves by itself leaves history as it is: the projects loading or
                 // refreshing from the server, a project's saved state answering, and what `addsEntry`
-                // finds opened by itself, such as a run.
+                // finds opened by itself, such as a trigger.
                 const moved = addsEntry(state, current, next)
-                    // Only you choose a node of the open run, close a trigger the list still has, and what no place names.
-                    || (next.runId === current.runId && next.nodeId !== current.nodeId)
                     || closesTrigger(state, current, next)
                     || chosenHere(state).some((value, index) => value !== chosen[index])
                     || chatChosen
@@ -874,43 +715,6 @@ export function HistoryRoutingController() {
 }
 
 /**
- * Flow saves this environment refused out of sight, by flow and project, until dismissed. Behind another
- * view of the editor that still has the edits, the notice reports them; the editor shows them itself.
- * Otherwise it shows them to review and make again by hand; nothing sends them over the flow.
- */
-export function RefusedFlowSaveNotices() {
-    const [environmentId] = useState(getActiveEnvironmentId)
-    const refused = useSyncExternalStore(subscribeRefusedFlowSaves, refusedFlowSaves)
-    const editorShown = useStore((state) => state.viewMode === 'editor')
-    return refused.filter((save) => save.environmentId === environmentId).flatMap((save) => {
-        const status = refusedFlowSaveStatus(save)
-        if (status === 'open' && editorShown) return []
-        const { content } = save
-        const edits = 'flow' in content ? JSON.stringify(content.flow, null, 2)
-            : [...content.files.map((file) => `${file.name}:\n${file.content}`), ...(content.deleted_files ?? []).map((file) => `${file}: deleted`)].join('\n')
-        const next = status === 'open' ? 'Its edits are still in the editor.'
-            : 'These edits weren’t saved. Review and copy them below if you still want to apply them.'
-        return [
-            <AppNotice
-                key={`${save.projectPath}\n${save.name}`}
-                data-testid="refused-flow-save"
-                // The same flow name in another project is another flow, with its own edits.
-                title={`Couldn’t save ${save.name}${save.projectPath ? ` in ${save.projectPath}` : ''}`}
-                onDismiss={() => dismissRefusedFlowSave(save)}
-                actions={status === 'open' ? undefined : (
-                    <details className="w-full">
-                        <summary>These edits</summary>
-                        <pre data-testid="refused-flow-save-edits" className="max-h-48 overflow-auto whitespace-pre-wrap">{edits}</pre>
-                    </details>
-                )}
-            >
-                {`${save.message} ${next}`}
-            </AppNotice>,
-        ]
-    })
-}
-
-/**
  * Problems with the whole app, as banners above the open view. They take their own room rather
  * than float, so they never cover a control such as a composer's Send button.
  */
@@ -920,7 +724,6 @@ export function AppNotices() {
             <DesktopUpdateNotice />
             <ModelDefaultsController />
             <ClientPreferencesController />
-            <RefusedFlowSaveNotices />
         </div>
     )
 }
@@ -930,7 +733,6 @@ export function AppSessionControllers() {
         <>
             <WorkspaceLiveEventsController />
             <HomeSessionController />
-            <RunsSessionController />
             <TriggersSessionController />
             <HistoryRoutingController />
         </>

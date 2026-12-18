@@ -60,11 +60,8 @@ it('opens a linked chat from Chats across a reset and remount, then a chat back 
     expect(useStore.getState().projectSessionsByPath['/repo'].conversationId).toBe('host')
 })
 
-it.each([
-    ['/other', null],
-    ['/repo', 'some-flow'],
-])('opens a host chat after discarding remote edits with a saved flow in %s', async (activeProjectPath, expectedFlow) => {
-    useStore.setState({ activeProjectPath, activeFlow: 'some-flow' })
+it.each(['/other', '/repo'])('opens a host chat after discarding remote edits from %s', async (activeProjectPath) => {
+    useStore.setState({ activeProjectPath })
     openPeerConversation(peer)
     await waitFor(() => expect(getActiveEnvironmentState().activeEnvironmentId).toBe('B'))
     renderHook(() => useSettingsNavigationProtection(true), { wrapper: DialogProvider })
@@ -74,9 +71,15 @@ it.each([
     fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }))
     await waitFor(() => expect(getActiveEnvironmentState().activeEnvironmentId).toBeNull())
     expect(useStore.getState()).toMatchObject({
-        viewMode: 'home', activeProjectPath: '/repo', activeFlow: expectedFlow,
+        viewMode: 'home', activeProjectPath: '/repo',
         projectSessionsByPath: { '/repo': { conversationId: 'host' } },
     })
+})
+
+it('shows historical remote run summaries without offering navigation', () => {
+    render(<RemoteWorkLink work={{ kind: 'run', environment_id: 'B', target_id: 'old', summary: 'Archived report' }} />)
+    expect(screen.getByText(/Archived report/)).toBeVisible()
+    expect(screen.queryByRole('button')).toBeNull()
 })
 
 it('opens historical remote work in its chat and blocks an unlinked third machine', async () => {

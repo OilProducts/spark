@@ -1,16 +1,11 @@
 import type {
-    DiagnosticEntry,
-    FlowDefinitionMetadata,
-    FlowMetadataErrors,
     ProjectSessionState,
     RouteState,
     UiDefaults,
     ViewMode,
 } from './store-types'
-import type { ModelSettings } from '@/lib/api/settingsApi'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { isAbsoluteProjectPath, normalizeProjectPath } from '@/lib/projectPaths'
-import { sessionConfigText } from '@/lib/llmSuggestions'
 
 export const DEFAULT_UI_DEFAULTS: UiDefaults = {
     llm_model: '',
@@ -18,156 +13,27 @@ export const DEFAULT_UI_DEFAULTS: UiDefaults = {
     reasoning_effort: '',
 }
 
-/**
- * The model settings a flow's agent steps run with when they set none, resolved as a launch does
- * over `below`, the workspace's effective settings: a flow that names a harness owns its defaults
- * wholesale; one that names none tweaks below's, and naming its own model takes no Service tier
- * from below.
- */
-export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, below: ModelSettings | undefined) => {
-    const text = (value: unknown) => value == null ? '' : String(value)
-    const flowHarness = flow.llm_provider || ''
-    const own = flowHarness ? undefined : below
-    return {
-        llm_provider: flowHarness ? text(flow.llm_provider) : text(below?.provider),
-        llm_model: flow.llm_model || text(own?.model),
-        reasoning_effort: flow.reasoning_effort || text(own?.reasoning_effort),
-        reasoning_summary: flow.reasoning_summary || text(own?.reasoning_summary),
-        service_tier: flow.service_tier || (flow.llm_model ? '' : text(own?.service_tier)),
-        session_config: flow.session_config || sessionConfigText(own?.session_config),
-    }
-}
-
 export const ROUTE_STATE_STORAGE_KEY = 'spark.ui_route_state'
 export const VIEW_MODE_SESSION_KEY = 'spark.ui_view_mode'
-const VIEW_MODES: ViewMode[] = ['overview', 'home', 'editor', 'triggers', 'settings', 'runs']
-export const DEFAULT_WORKING_DIRECTORY = './test-app'
+const VIEW_MODES: ViewMode[] = ['overview', 'home', 'triggers', 'settings']
 
 export const DEFAULT_PROJECT_SESSION_STATE: ProjectSessionState = {
-    workingDir: DEFAULT_WORKING_DIRECTORY,
     conversationId: null,
-}
-
-const STRING_GRAPH_ATTR_KEYS: (keyof FlowDefinitionMetadata)[] = [
-    'schema_version',
-    'id',
-    'title',
-    'description',
-    'inputs',
-    'spark.result_node',
-    'goal',
-    'llm_model',
-    'llm_provider',
-    'reasoning_effort',
-    'reasoning_summary',
-    'service_tier',
-    'session_config',
-]
-
-const MAX_RETRIES_KEY: keyof FlowDefinitionMetadata = 'max_retries'
-
-export const buildDiagnosticMaps = (diagnostics: DiagnosticEntry[]) => {
-    const nodeDiagnostics: Record<string, DiagnosticEntry[]> = {}
-    const edgeDiagnostics: Record<string, DiagnosticEntry[]> = {}
-
-    diagnostics.forEach((diag) => {
-        if (diag.node_id) {
-            if (!nodeDiagnostics[diag.node_id]) {
-                nodeDiagnostics[diag.node_id] = []
-            }
-            nodeDiagnostics[diag.node_id].push(diag)
-        }
-        if (diag.edge && diag.edge.length === 2) {
-            const key = `${diag.edge[0]}->${diag.edge[1]}`
-            if (!edgeDiagnostics[key]) {
-                edgeDiagnostics[key] = []
-            }
-            edgeDiagnostics[key].push(diag)
-        }
-    })
-
-    return { nodeDiagnostics, edgeDiagnostics }
-}
-
-const isKnownGraphAttrKey = (key: string): boolean => {
-    if (key === MAX_RETRIES_KEY) {
-        return true
-    }
-    return STRING_GRAPH_ATTR_KEYS.includes(key as keyof FlowDefinitionMetadata)
-}
-
-export const normalizeGraphAttrValue = (key: keyof FlowDefinitionMetadata, value: string): string => {
-    if (key === MAX_RETRIES_KEY) {
-        const trimmed = value.trim()
-        if (!trimmed) return ''
-        if (!/^\d+$/.test(trimmed)) return trimmed
-        return `${Math.max(0, parseInt(trimmed, 10))}`
-    }
-    // Text keeps its spaces while being typed; saving trims it (buildFlowDefinitionFromCanonicalFlowModel).
-    return value
-}
-
-export const validateGraphAttrValue = (key: keyof FlowDefinitionMetadata, value: string): string | null => {
-    if (key === MAX_RETRIES_KEY) {
-        if (!value) return null
-        if (!/^\d+$/.test(value)) {
-            return 'Max retries default must be a non-negative integer.'
-        }
-        return null
-    }
-    return null
-}
-
-export const normalizeGraphAttrs = (attrs: FlowDefinitionMetadata): FlowDefinitionMetadata => {
-    const normalized: Record<string, unknown> = {}
-    const entries = Object.entries(attrs) as [string, unknown][]
-    entries.forEach(([key, rawValue]) => {
-        if (rawValue === undefined) {
-            return
-        }
-        if (!isKnownGraphAttrKey(key)) {
-            normalized[key] = rawValue
-            return
-        }
-        if (rawValue !== null) {
-            normalized[key] = normalizeGraphAttrValue(key as keyof FlowDefinitionMetadata, String(rawValue))
-        }
-    })
-    return normalized as FlowDefinitionMetadata
-}
-
-export const deriveGraphAttrErrors = (attrs: FlowDefinitionMetadata): FlowMetadataErrors => {
-    const errors: FlowMetadataErrors = {}
-    const entries = Object.entries(attrs) as [keyof FlowDefinitionMetadata, FlowDefinitionMetadata[keyof FlowDefinitionMetadata]][]
-    entries.forEach(([key, rawValue]) => {
-        const value = rawValue === undefined || rawValue === null ? '' : String(rawValue)
-        const normalizedValue = normalizeGraphAttrValue(key, value)
-        const error = validateGraphAttrValue(key, normalizedValue)
-        if (error) {
-            errors[key] = error
-        }
-    })
-    return errors
 }
 
 export const resolveProjectSessionState = (
     workspace: Partial<ProjectSessionState> | undefined,
-    projectPath: string | null,
 ): ProjectSessionState => {
-    const defaultWorkingDir = projectPath || DEFAULT_WORKING_DIRECTORY
     return {
         ...DEFAULT_PROJECT_SESSION_STATE,
         ...workspace,
-        workingDir: workspace?.workingDir || defaultWorkingDir,
     }
 }
 
 export const DEFAULT_ROUTE_STATE: RouteState = {
     activeProjectPath: null,
     projectPagePath: null,
-    selectedRunId: null,
     selectedTriggerId: null,
-    activeFlow: null,
     settingsCategory: 'models',
 }
 
@@ -189,9 +55,7 @@ export const loadRouteState = (): RouteState => {
         return {
             activeProjectPath: asAbsoluteProjectPath(parsed.activeProjectPath),
             projectPagePath: asAbsoluteProjectPath(parsed.projectPagePath),
-            selectedRunId: asId(parsed.selectedRunId),
             selectedTriggerId: asId(parsed.selectedTriggerId),
-            activeFlow: asId(parsed.activeFlow),
             settingsCategory: asId(parsed.settingsCategory) ?? DEFAULT_ROUTE_STATE.settingsCategory,
         }
     } catch {

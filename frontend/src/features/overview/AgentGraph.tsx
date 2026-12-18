@@ -18,7 +18,7 @@ import { buildRoundedPolylinePath } from '@/lib/edgeRouting'
 import { useStore } from '@/store'
 import { projectLabel } from '@/features/projects/model/projectChoices'
 import { formatConversationAgeShort, formatConversationTimestamp } from '@/features/projects/model/projectsHomeState'
-import { computeElkLayout } from '@/features/workflow-canvas/flowCanvasShared'
+import { computeElkLayout } from './model/agentLayout'
 import { requestGraph, type agentGraph, type Agent } from './model/agentGraph'
 
 type Graph = ReturnType<typeof agentGraph>

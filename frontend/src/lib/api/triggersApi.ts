@@ -11,12 +11,12 @@ export type TriggerSourceType = 'schedule' | 'poll' | 'webhook' | 'flow_event'
 
 export interface TriggerActionResponse {
     mode?: string
-    /** Retired legacy target fields preserved on read so legacy definitions can be shown for rebinding. */
+    /** Retired legacy target fields preserved on read so legacy definitions can be shown for rebinding or deletion. */
     mission_id?: string | null
     role?: string | null
+    flow_name?: string | null
     conversation_id?: string | null
     message?: string | null
-    flow_name: string
     static_context?: Record<string, unknown>
 }
 
@@ -104,8 +104,7 @@ export function parseTriggerResponse(payload: unknown, endpoint = '/workspace/ap
             role: asOptionalNullableString(actionRecord.role),
             conversation_id: asOptionalNullableString(actionRecord.conversation_id),
             message: asOptionalNullableString(actionRecord.message),
-            // Only a static action launches a flow, so only it must name one.
-            flow_name: (actionRecord.mode ?? 'static') === 'static' ? expectString(actionRecord.flow_name, endpoint, 'action.flow_name') : asOptionalNullableString(actionRecord.flow_name) ?? '',
+            flow_name: asOptionalNullableString(actionRecord.flow_name) ?? '',
             static_context: asUnknownRecord(actionRecord.static_context) ?? {},
         },
         source: asUnknownRecord(record.source) ?? {},

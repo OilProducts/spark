@@ -23,10 +23,10 @@ it('starts a replacement draft for invalid stored field types and requires expli
     await screen.findByText('Invalid runtime section.')
     await user.click(screen.getByRole('button', {name:'Reset to defaults'}))
     expect(writes).toHaveLength(0)
-    await user.type(screen.getByLabelText('Runs directory'), '/replacement')
+    await user.type(screen.getByLabelText('UI directory'), '/replacement')
     await user.click(screen.getByRole('button', {name: /^Save/}))
     await waitFor(() => expect(writes).toHaveLength(1))
-    expect(writes[0]).toEqual({expected_revision:'one',section:'runtime',value:{...defaults,runs_dir:'/replacement'}})
+    expect(writes[0]).toEqual({expected_revision:'one',section:'runtime',value:{...defaults,ui_dir:'/replacement'}})
 })
 
 it('treats unset workspace model defaults as valid without showing a repair error', async () => {

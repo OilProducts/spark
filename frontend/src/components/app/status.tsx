@@ -2,11 +2,6 @@ import type { ComponentProps } from 'react'
 
 import { cn } from '@/lib/utils'
 
-/**
- * One status vocabulary for marks. `danger`/`destructive` and `neutral`/`muted` are
- * synonyms so the transcript tones (SurfaceTone) and the runs tones (StatusTone in
- * features/runs/model/shared.ts) both fit without a mapping step.
- */
 export type StatusTone = 'neutral' | 'muted' | 'info' | 'success' | 'warning' | 'danger' | 'destructive'
 
 const TEXT: Record<StatusTone, string> = {

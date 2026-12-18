@@ -1,5 +1,5 @@
 import { type FocusEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react"
-import { Bell, Ellipsis, GitBranch, House, MessageSquare, Play, Settings, Zap, type LucideIcon } from "lucide-react"
+import { Bell, Ellipsis, House, MessageSquare, Settings, Zap, type LucideIcon } from "lucide-react"
 
 import { useStore, type ViewMode } from "@/store"
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
@@ -9,7 +9,6 @@ import { getActiveEnvironmentId, useActiveEnvironment } from '@/lib/activeEnviro
 import { useOverviewUnread } from '@/features/overview/hooks/useOverviewUnread'
 import {
     ATTENTION_KIND_LABELS,
-    attentionFlow,
     attentionItemKey,
     attentionTimes,
     attentionTitle,
@@ -33,7 +32,7 @@ import { projectLabel } from '@/features/projects/model/projectChoices'
 import { useChatRunning } from '@/features/projects/hooks/useChatRunning'
 import { cn } from '@/lib/utils'
 import { triggerProblem } from '@/features/triggers/model/triggerForm'
-import { formatRunDate } from '@/features/runs/model/runOverviewModel'
+import { formatDate } from '@/lib/format'
 import type { TriggerResponse } from '@/lib/api/triggersApi'
 import type { UsageHarness } from '@/lib/api/usageApi'
 import { useUsage, type HarnessUsage } from './useUsage'
@@ -43,16 +42,13 @@ type ActivityItem = { mode: ViewMode; label: string; icon: LucideIcon; testId: s
 export const ACTIVITY_ITEMS: ActivityItem[] = [
     { mode: 'overview', label: 'Overview', icon: House, testId: 'activity-overview' },
     { mode: 'home', label: 'Chats', icon: MessageSquare, testId: 'activity-chats' },
-    { mode: 'runs', label: 'Runs', icon: Play, testId: 'activity-runs' },
     { mode: 'triggers', label: 'Triggers', icon: Zap, testId: 'activity-triggers' },
-    { mode: 'editor', label: 'Flows', icon: GitBranch, testId: 'activity-flows' },
 ]
 const SETTINGS_ITEM: ActivityItem = { mode: 'settings', label: 'Settings', icon: Settings, testId: 'activity-settings' }
 // On phones, these views open from More.
-const PHONE_MORE_MODES = new Set<ViewMode>(['triggers', 'editor', 'settings'])
+const PHONE_MORE_MODES = new Set<ViewMode>(['triggers', 'settings'])
 const PHONE_MORE_ITEMS = [...ACTIVITY_ITEMS, SETTINGS_ITEM].filter((item) => PHONE_MORE_MODES.has(item.mode))
 
-const RUNNING_RUN_STATUSES = new Set(['running', 'queued', 'pause_requested', 'abort_requested', 'cancel_requested'])
 
 type ActivityDot = 'waiting' | 'running' | 'unread' | 'problem' | null
 const DOT_LABELS = { waiting: 'waiting on you', running: 'running', unread: 'new since you last looked', problem: 'something is failing' }
@@ -98,15 +94,10 @@ function usePopover() {
 /** Which views have something waiting on you or running, for the dots on their icons. */
 export function activityDots(
     attention: AttentionItem[],
-    runStatuses: string[],
     chatRunning = false,
 ): Partial<Record<ViewMode, ActivityDot>> {
-    const waiting = (kinds: AttentionItem['kind'][]) => attention.some((item) => kinds.includes(item.kind))
     return {
-        home: waiting(['chat_question', 'flow_run_request', 'user_request']) ? 'waiting' : chatRunning ? 'running' : null,
-        runs: waiting(['run_gate']) || runStatuses.includes('waiting')
-            ? 'waiting'
-            : runStatuses.some((status) => RUNNING_RUN_STATUSES.has(status)) ? 'running' : null,
+        home: attention.length > 0 ? 'waiting' : chatRunning ? 'running' : null,
     }
 }
 
@@ -135,7 +126,6 @@ function AttentionBell({
     const count = activeItems.length + triggers.length
     const snoozedCount = snoozedItems.length
     const registry = useStore((state) => state.projectRegistry)
-    const runs = useStore((state) => state.runsListSession.runs)
     const { activeEnvironmentId } = useActiveEnvironment()
     const attentionGeneration = useAttentionGeneration()
     const scopeKey = `${activeEnvironmentId ?? 'local'}:${attentionGeneration}`
@@ -191,7 +181,7 @@ function AttentionBell({
 
     // eslint-disable-next-line react-hooks/purity -- render-time clock for when each item asked; the list re-renders as it opens
     const now = Date.now()
-    const timeOf = attentionTimes(items, runs, now)
+    const timeOf = attentionTimes(items, now)
 
     const ariaLabel = count > 0
         ? `Inbox: ${count} ${count === 1 ? 'item' : 'items'} waiting on you${failed ? ' (couldn’t refresh)' : ''}`
@@ -205,9 +195,9 @@ function AttentionBell({
         const key = attentionItemKey(item)
         const isUserRequest = item.kind === 'user_request'
         const isReplying = isUserRequest && canAnswer && replyingId === item.id
-        const title = attentionTitle(item, runs)
+        const title = attentionTitle(item)
         const project = projectLabel(registry, item.project_path)
-        const canOpenSource = Boolean(item.run_id || item.conversation_id)
+        const canOpenSource = Boolean(item.conversation_id)
 
         const onPrimaryClick = () => {
             if (isUserRequest && canAnswer) toggleReply(item.id)
@@ -263,7 +253,7 @@ function AttentionBell({
                             </>
                         ) : (
                             <span className="w-full truncate text-xs text-muted-foreground">
-                                {[item.question, attentionFlow(item, runs), project].filter(Boolean).join(' · ')}
+                                {[item.question, project].filter(Boolean).join(' · ')}
                             </span>
                         )}
                     </button>
@@ -410,7 +400,7 @@ function AttentionBell({
                         >
                             <span className="flex w-full items-baseline justify-between gap-2 text-xs">
                                 <span className="font-semibold text-destructive">Trigger · {problem.label}</span>
-                                <span className="shrink-0 text-muted-foreground">{trigger.state.last_fired_at ? formatRunDate(trigger.state.last_fired_at, now) : ''}</span>
+                                <span className="shrink-0 text-muted-foreground">{trigger.state.last_fired_at ? formatDate(trigger.state.last_fired_at, now) : ''}</span>
                             </span>
                             <span className="w-full truncate text-sm">{trigger.name}</span>
                             <span className="w-full truncate text-xs text-muted-foreground" title={problem.detail}>
@@ -611,7 +601,6 @@ function PhoneMoreViews({ viewMode, dots, onOpen }: { viewMode: ViewMode; dots: 
 export function ActivityBar() {
     const viewMode = useStore((state) => state.viewMode)
     const setViewMode = useStore((state) => state.setViewMode)
-    const runs = useStore((state) => state.runsListSession.runs)
     const chatRunning = useChatRunning()
     const isNarrowViewport = useNarrowViewport()
     const loadedAttention = useAttentionItems()
@@ -630,7 +619,6 @@ export function ActivityBar() {
     const dots = {
         ...activityDots(
             activeAttention,
-            runs.map((run) => run.status),
             chatRunning,
         ),
         overview: overviewUnread ? 'unread' as const : null,

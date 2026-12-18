@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { orderProjects, projectLabel } from '@/features/projects/model/projectChoices'
 import { useStore } from '@/store'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
@@ -12,9 +12,6 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { LaunchInputsForm, groupFlows, useFlowSummaries, useOwnFlows } from '@/features/launch'
-import type { WorkspaceFlowResponse } from '@/lib/api/flowsApi'
-import type { LaunchInputDefinition } from '@/lib/flowContracts'
 import { useProjectConversations, type ProjectConversations } from '../hooks/useTriggerEditor'
 import {
     INTERVAL_UNITS,
@@ -24,14 +21,11 @@ import {
     firstIntervalRunHint,
     intervalSeconds,
     isLegacyActionMode,
-    triggerLaunchInputErrors,
+    isLegacySourceType,
     type TriggerFieldErrors,
     type TriggerFormState,
     type TriggerSourceType,
 } from '../model/triggerForm'
-
-/** A project's flows, and which of them are its own rather than bundled with Spark (null while unknown). */
-type ProjectFlows = { status: 'loading' | 'ready' | 'error'; flows: WorkspaceFlowResponse[]; own: ReadonlySet<string> | null; name: string }
 
 /** A label, the control, then its hint and error, which the control names with `describedBy`. */
 function TriggerField({
@@ -65,74 +59,24 @@ const describedBy = (id: string, error?: string, hint?: ReactNode) => ({
     'aria-describedby': [hint ? `${id}-hint` : '', error ? `${id}-error` : ''].join(' ').trim() || undefined,
 })
 
-/**
- * The project's flows by title, keeping a saved flow that is not among them.
- * If the list cannot load, the flow is typed by name instead.
- */
-function FlowSelect({
-    id,
-    label,
-    value,
-    onChange,
-    project,
-    emptyLabel,
-    hint,
-    error,
-    disabled,
-}: {
-    id: string
-    label: string
-    value: string
-    onChange: (value: string) => void
-    project: ProjectFlows
-    emptyLabel: string
-    hint: string
-    error?: string
-    disabled?: boolean
-}) {
-    const flow = project.flows.find((entry) => entry.name === value)
-    // As in Run a flow: the project's own flows first, then Spark's bundled flows by folder.
-    const { own, folders } = groupFlows(project.flows, '', project.own)
-    const option = (entry: WorkspaceFlowResponse) => (
-        <option key={entry.name} value={entry.name} title={entry.description || undefined}>{entry.title}</option>
-    )
-    const missing = Boolean(value) && project.status === 'ready' && !flow
-    const note = missing
-        ? <span className="text-destructive">This flow isn't in the project. Choose another.</span>
-        : value ? <span className="font-mono">{value}</span> : hint
-    return (
-        <TriggerField label={label} htmlFor={id} hint={note} error={error} className="text-sm">
-            {project.status === 'error' ? (
-                <Input id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="font-mono text-sm" {...describedBy(id, error, note)} />
-            ) : (
-                <NativeSelect id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="text-sm" {...describedBy(id, error, note)}>
-                    <option value="">{project.status === 'loading' ? 'Loading flows…' : emptyLabel}</option>
-                    {value && !flow ? <option value={value}>{missing ? `${value} (not found)` : value}</option> : null}
-                    {own.length > 0 ? <optgroup label={`${project.name}'s flows`}>{own.map(option)}</optgroup> : null}
-                    {folders.map((group) => (
-                        <optgroup key={group.label} label={project.own ? `Bundled with Spark: ${group.label}` : group.label}>{group.items.map(option)}</optgroup>
-                    ))}
-                </NativeSelect>
-            )}
-        </TriggerField>
-    )
-}
-
 function legacyActionOptionLabel(mode: string): string {
-    if (mode === 'mission') return 'Mission (retired — choose a new target)'
-    if (mode === 'role') return 'Standing role (retired — choose a new target)'
-    return `${mode} (retired — choose a new target)`
+    if (mode === 'static') return 'Flow (retired — rebind to a chat)'
+    if (mode === 'mission') return 'Mission (retired — rebind to a chat)'
+    if (mode === 'role') return 'Standing role (retired — rebind to a chat)'
+    return `${mode} (retired — rebind to a chat)`
 }
 
 function legacyActionSummary(mode: string, target: string, protectedTrigger: boolean): string {
-    const retired = mode === 'mission'
-        ? target ? `Mission "${target}" is retired.` : 'Mission actions are retired.'
-        : mode === 'role'
-            ? target ? `Standing role "${target}" is retired.` : 'Standing role actions are retired.'
-            : `Action type "${mode}" is retired.`
+    const retired = mode === 'static'
+        ? target ? `Flow "${target}" is retired.` : 'Flow actions are retired.'
+        : mode === 'mission'
+            ? target ? `Mission "${target}" is retired.` : 'Mission actions are retired.'
+            : mode === 'role'
+                ? target ? `Standing role "${target}" is retired.` : 'Standing role actions are retired.'
+                : `Action type "${mode}" is retired.`
     return protectedTrigger
-        ? `${retired} Update this system trigger's shared definition to rebind it to a flow or chat.`
-        : `${retired} Choose "Start a flow" or "Deliver to a chat" under Action, pick a target, turn on Enabled, and save to rebind.`
+        ? `${retired} This system trigger cannot be rebound here.`
+        : `${retired} Choose "Deliver to a chat" under Action, pick a chat, turn on Enabled, and save to rebind — or delete this trigger.`
 }
 
 /** Ordinary chats in the trigger's project, keeping a saved binding that isn't among them. */
@@ -256,25 +200,15 @@ export function TriggerEditor({
     mode,
     protectedTrigger,
     errors,
-    flowInputs = null,
 }: {
     form: TriggerFormState
     onChange: (value: TriggerFormState) => void
     mode: 'create' | 'edit'
     protectedTrigger: boolean
     errors: TriggerFieldErrors
-    /** The chosen flow's launch inputs; null while unknown. */
-    flowInputs?: LaunchInputDefinition[] | null
 }) {
-    const [launchInputsCollapsed, setLaunchInputsCollapsed] = useState(false)
     const projectRegistry = useStore((state) => state.projectRegistry)
     const conversations = useProjectConversations(form.actionMode === 'conversation', form.projectPath)
-    const summaries = useFlowSummaries(form.projectPath || null)
-    const ownFlows = useOwnFlows(form.projectPath || null)
-    const projectName = projectLabel(projectRegistry, form.projectPath)
-    const projectFlows: ProjectFlows = !summaries ? { status: 'loading', flows: [], own: null, name: projectName }
-        : summaries.error ? { status: 'error', flows: [], own: null, name: projectName }
-        : { status: 'ready', flows: summaries.flows, own: ownFlows, name: projectName }
     // When a refused save first shows errors, move to the first field to fix.
     const rootRef = useRef<HTMLDivElement>(null)
     const hasErrors = Object.keys(errors).length > 0
@@ -304,13 +238,12 @@ export function TriggerEditor({
     const itemsHint = 'Where the list is in the response, such as items or data.results.'
     const itemIdHint = 'What identifies each item, such as id. Each new one starts the action.'
     const headersHint = <>A JSON object, such as <code>{'{"Authorization": "Bearer …"}'}</code>.</>
-    const statusesHint = 'completed, failed or validation_error, separated by commas. Leave empty for any.'
     // Editing: the status card shows the next run instead.
     const scheduleSeconds = intervalSeconds(form.scheduleInterval, form.scheduleIntervalUnit)
     const intervalHint = mode === 'create' && scheduleSeconds ? firstIntervalRunHint(scheduleSeconds) : undefined
-    const contextHint = <>Values the flow can read when this trigger starts it, written as JSON, such as <code>{'{"branch": "main"}'}</code>.</>
     const conversationMessageHint = 'Optional note delivered when this trigger fires; stored locally on this machine.'
     const legacyAction = isLegacyActionMode(form.actionMode)
+    const legacySource = isLegacySourceType(form.sourceType)
 
     return (
         // One two-column grid for every field; selects fill their cell like inputs.
@@ -337,29 +270,28 @@ export function TriggerEditor({
                         ))}
                     </NativeSelect>
                 </TriggerField>
-                <TriggerField {...field('actionMode', 'Action')} className="text-sm">
-                    <NativeSelect
-                        id={fieldId('actionMode')}
-                        value={form.actionMode}
-                        disabled={protectedTrigger}
-                        onChange={(event) => onChange({ ...form, actionMode: event.target.value })}
-                        className="text-sm"
-                        {...describedBy(fieldId('actionMode'), errors.actionMode)}
-                    >
-                        {legacyAction ? (
-                            <option value={form.actionMode} disabled>{legacyActionOptionLabel(form.actionMode)}</option>
-                        ) : null}
-                        <option value="static">Start a flow</option>
-                        <option value="conversation">Deliver to a chat</option>
-                    </NativeSelect>
-                </TriggerField>
                 {legacyAction ? (
-                    <TriggerField label="Target" htmlFor={fieldId('actionMode')} className="text-sm">
-                        <Well data-testid="trigger-legacy-action" className="p-2.5 text-xs text-muted-foreground">
-                            {legacyActionSummary(form.actionMode, form.legacyTarget, protectedTrigger)}
-                        </Well>
-                    </TriggerField>
-                ) : form.actionMode === 'conversation' ? (
+                    <>
+                        <TriggerField {...field('actionMode', 'Action')} className="text-sm">
+                            <NativeSelect
+                                id={fieldId('actionMode')}
+                                value={form.actionMode}
+                                disabled={protectedTrigger || legacySource}
+                                onChange={(event) => onChange({ ...form, actionMode: event.target.value })}
+                                className="text-sm"
+                                {...describedBy(fieldId('actionMode'), errors.actionMode)}
+                            >
+                                <option value={form.actionMode} disabled>{legacyActionOptionLabel(form.actionMode)}</option>
+                                <option value="conversation">Deliver to a chat</option>
+                            </NativeSelect>
+                        </TriggerField>
+                        <TriggerField label="Target" htmlFor={fieldId('actionMode')} className="text-sm">
+                            <Well data-testid="trigger-legacy-action" className="p-2.5 text-xs text-muted-foreground">
+                                {legacyActionSummary(form.actionMode, form.legacyTarget, protectedTrigger)}
+                            </Well>
+                        </TriggerField>
+                    </>
+                ) : (
                     <ConversationSelect
                         id={fieldId('conversationId')}
                         value={form.conversationId}
@@ -369,30 +301,22 @@ export function TriggerEditor({
                         error={errors.conversationId}
                         disabled={protectedTrigger}
                     />
-                ) : (
-                    <FlowSelect
-                        id={fieldId('flowName')}
-                        label="Flow to start"
-                        value={form.flowName}
-                        onChange={(flowName) => onChange({ ...form, flowName })}
-                        project={projectFlows}
-                        emptyLabel="Choose a flow"
-                        hint="Flows this project can run."
-                        error={errors.flowName}
-                    />
                 )}
-                <TriggerField label="Starts when" htmlFor={fieldId('sourceType')} className="text-sm">
+                <TriggerField {...field('sourceType', 'Starts when')} className="text-sm">
                     <NativeSelect
                         id={fieldId('sourceType')}
                         value={form.sourceType}
                         onChange={(event) => onChange({ ...form, sourceType: event.target.value as TriggerSourceType })}
                         disabled={sourceTypeDisabled}
                         className="text-sm"
+                        {...describedBy(fieldId('sourceType'), errors.sourceType)}
                     >
+                        {legacySource ? (
+                            <option value="flow_event" disabled>Flow event (retired — delete and recreate)</option>
+                        ) : null}
                         <option value="schedule">On a schedule</option>
                         <option value="poll">A web address has new items</option>
                         <option value="webhook">Another service calls a webhook</option>
-                        <option value="flow_event">A flow run finishes</option>
                     </NativeSelect>
                 </TriggerField>
 
@@ -489,22 +413,10 @@ export function TriggerEditor({
                 </>
             ) : null}
 
-            {form.sourceType === 'flow_event' ? (
-                <>
-                    <FlowSelect
-                        id={fieldId('flowEventFlowName')}
-                        label="Watched flow"
-                        value={form.flowEventFlowName}
-                        onChange={(flowEventFlowName) => onChange({ ...form, flowEventFlowName })}
-                        project={projectFlows}
-                        emptyLabel="Any flow"
-                        hint="Runs of any flow in this project."
-                        disabled={sourceConfigurationDisabled}
-                    />
-                    <TriggerField {...field('flowEventStatuses', 'When the run ends as', statusesHint)} className="text-sm">
-                        <Input {...text('flowEventStatuses', statusesHint)} disabled={sourceConfigurationDisabled} className="text-sm" placeholder="completed,failed" />
-                    </TriggerField>
-                </>
+            {legacySource ? (
+                <Well data-testid="trigger-legacy-source" className="p-3 text-xs text-muted-foreground sm:col-span-2">
+                    Flow event triggers are retired and cannot be edited or activated. Delete this trigger and create a schedule, poll, or webhook trigger instead.
+                </Well>
             ) : null}
 
             {form.sourceType === 'webhook' ? (
@@ -512,25 +424,6 @@ export function TriggerEditor({
                     <WebhookDestination then=", with a key and secret that Spark creates for it." />
                 </Well>
             ) : null}
-
-            {form.actionMode === 'static' && !protectedTrigger && flowInputs?.length ? (
-                <div className="sm:col-span-2">
-                    <LaunchInputsForm
-                        title="What each run needs"
-                        flowName={`${mode}-trigger-${form.flowName}`}
-                        parsedLaunchInputs={{ entries: flowInputs, error: null }}
-                        launchInputValues={form.launchInputValues}
-                        errors={errors.launchInputValues ? triggerLaunchInputErrors(form, flowInputs) : {}}
-                        launchInputsCollapsed={launchInputsCollapsed}
-                        onToggleCollapsed={() => setLaunchInputsCollapsed((collapsed) => !collapsed)}
-                        onInputChange={(entry, value) => onChange({ ...form, launchInputValues: { ...form.launchInputValues, [entry.key]: value } })}
-                    />
-                </div>
-            ) : null}
-
-            {form.actionMode === 'static' && <TriggerField {...field('staticContextText', 'Extra data for the run (optional)', contextHint)} className="text-sm sm:col-span-2">
-                <Textarea {...text('staticContextText', contextHint)} disabled={protectedTrigger} className="min-h-20 font-mono text-sm" />
-            </TriggerField>}
 
             {form.actionMode === 'conversation' ? (
                 <TriggerField {...field('conversationMessage', 'Message (optional)', conversationMessageHint)} className="text-sm sm:col-span-2">

@@ -5,7 +5,6 @@ import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { getTauriInvoke } from '@/lib/tauri'
 
 export type ActiveWorkSummary = {
-    active_runs: number
     active_sessions: number
 }
 
@@ -153,11 +152,10 @@ function parseInstallOutcome(payload: unknown): InstallUpdateOutcome | null {
     }
     if (record.kind === 'blocked_by_active_work' && record.active_work && typeof record.active_work === 'object') {
         const work = record.active_work as Record<string, unknown>
-        if (typeof work.active_runs === 'number' && typeof work.active_sessions === 'number') {
+        if (typeof work.active_sessions === 'number') {
             return {
                 kind: 'blocked_by_active_work',
                 active_work: {
-                    active_runs: work.active_runs,
                     active_sessions: work.active_sessions,
                 },
             }
@@ -270,14 +268,8 @@ export async function openDesktopReleaseNotes(url: string): Promise<void> {
 }
 
 export function formatActiveWorkWarning(activeWork: ActiveWorkSummary): string {
-    const parts: string[] = []
-    if (activeWork.active_runs > 0) {
-        parts.push(`${activeWork.active_runs} active ${activeWork.active_runs === 1 ? 'run' : 'runs'}`)
-    }
-    if (activeWork.active_sessions > 0) {
-        parts.push(`${activeWork.active_sessions} active ${activeWork.active_sessions === 1 ? 'session' : 'sessions'}`)
-    }
-    const summary = parts.length > 0 ? parts.join(' and ') : 'active work'
+    const count = activeWork.active_sessions
+    const summary = count > 0 ? `${count} active ${count === 1 ? 'session' : 'sessions'}` : 'active work'
     return `Spark currently has ${summary} in progress. Installing this update now will interrupt running work and restart Spark Desktop.`
 }
 

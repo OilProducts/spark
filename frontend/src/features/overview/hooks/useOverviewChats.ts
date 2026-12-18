@@ -7,7 +7,7 @@ import type { Chat } from '../model/overviewModel'
 
 /**
  * Every registered project's chats, loaded into the shared thread-list cache when the Overview
- * opens; the live summary feed then keeps them current as chats talk and launch.
+ * opens; the live summary feed then keeps them current as chats change.
  */
 export function useOverviewChats() {
     const registry = useStore((state) => state.projectRegistry)

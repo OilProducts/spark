@@ -30,7 +30,6 @@ const conversationWireRow = (instructions?: string | null, revision = '5') => ({
         preview_role: null,
         running: false,
         needs_attention: false,
-        launched_run_ids: [],
         metadata: {
             chat_mode: 'chat',
             ...(instructions !== undefined ? { instructions } : {}),

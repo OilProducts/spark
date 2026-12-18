@@ -12,7 +12,7 @@ import {
   resetConversationInCache,
   type ProjectConversationCacheState,
 } from '@/features/projects/model/projectsHomeState'
-import { lastChat, sourceOf, tally } from '@/features/overview/model/overviewModel'
+import { lastChat } from '@/features/overview/model/overviewModel'
 import {
     parseConversationBatchResponse,
     parseConversationPageResponse,
@@ -766,39 +766,20 @@ describe('summary snapshots', () => {
 
 describe('thread-list summaries the Overview reads', () => {
   const projectPath = '/tmp/project-contract-behavior'
-  const run = (run_id: string, status: string, ended_at: string) => ({
-    run_id, flow_name: 'implementation.dot', status, working_directory: projectPath, project_path: projectPath, model: 'gpt', started_at: '2026-03-06T15:00:30Z', ended_at,
-  })
   const chats = (cache: typeof EMPTY_PROJECT_CONVERSATION_CACHE_STATE) => cache.summariesByProjectPath[projectPath] ?? []
 
-  it('keep a chat\'s launched runs through window and committed live updates', () => {
-    const runs = [run('run', 'completed', '2026-03-06T16:00:00Z')]
-
+  it('keeps the latest chat summary updated across window and committed live updates', () => {
     const afterWindow = open(buildSnapshot({
       revision: 1,
-      flow_launches: [buildFlowLaunch({ status: 'launched', run_id: 'run' }), buildFlowLaunch({ id: 'launch-pending' })],
+      updated_at: '2026-03-06T16:00:00Z',
     }))
-    expect(chats(afterWindow)[0]?.launched_run_ids).toEqual(['run'])
-    expect(sourceOf({ kind: 'run', id: 'run' }, chats(afterWindow))).toEqual(chats(afterWindow)[0])
-    const last = lastChat(chats(afterWindow), runs)
-    expect(last?.at).toBe(Date.parse('2026-03-06T16:00:00Z'))
-    expect(tally(last!.started)).toEqual({ completed: 1 })
+    expect(lastChat(chats(afterWindow))).toMatchObject({ conversation_id: ID, updated_at: '2026-03-06T16:00:00Z' })
 
-    // A message turn carries no launches; the conversation row of one that launches another run adds it.
-    const afterTurn = live(afterWindow, [turn(buildTurn({ id: 'turn-next', content: 'More.', timestamp: '2026-03-06T15:02:00Z' }), 2)])
-    expect(chats(afterTurn)[0]?.launched_run_ids).toEqual(['run'])
-
-    const afterLaunch = live(afterTurn, [
-      conversation(3, { launched_run_ids: ['run', 'run-2'] }),
-      segment(buildSegment({ id: 'segment-launch-2', turn_id: 'turn-next', kind: 'flow_launch', artifact_id: 'launch-2' }), 3),
-      artifactRow(ID, 'flow_launches', buildFlowLaunch({ id: 'launch-2', status: 'launched', run_id: 'run-2' }), '3', 3),
+    const afterTurn = live(afterWindow, [
+      conversation(2, { updated_at: '2026-03-06T17:00:00Z' }),
+      turn(buildTurn({ id: 'turn-next', content: 'More.', timestamp: '2026-03-06T17:00:00Z' }), 2),
     ])
-    const latest = chats(afterLaunch)
-    expect(latest[0]?.launched_run_ids).toEqual(['run', 'run-2'])
-    expect(sourceOf({ kind: 'run', id: 'run' }, latest)).toEqual(latest[0])
-    const withSecond = lastChat(latest, [...runs, run('run-2', 'failed', '2026-03-06T17:00:00Z')])
-    expect(withSecond?.at).toBe(Date.parse('2026-03-06T17:00:00Z'))
-    expect(tally(withSecond!.started)).toEqual({ completed: 1, failed: 1 })
+    expect(lastChat(chats(afterTurn))).toMatchObject({ conversation_id: ID, updated_at: '2026-03-06T17:00:00Z' })
   })
 })
 

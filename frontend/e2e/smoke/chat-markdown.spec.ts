@@ -10,7 +10,7 @@ const segment = { id: 'segment', turn_id: 'assistant', order: 1, kind: 'assistan
 test('real chat math and Mermaid render while streaming and contain wide content', async ({ page }) => {
     await page.setViewportSize({ width: 720, height: 900 })
     await page.addInitScript(({ projectPath }) => {
-        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'projects', activeProjectPath: projectPath, activeFlow: null }))
+        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'home', activeProjectPath: projectPath }))
     }, { projectPath })
     await page.route('**/workspace/api/projects', (route) => route.fulfill({ json: [{
         project_id: 'markdown', project_path: projectPath, display_name: 'Markdown', created_at: timestamp,

@@ -3,40 +3,27 @@ import { expect, it } from 'vitest'
 import type { AttentionItem } from '@/lib/api/attentionApi'
 
 import { activityDots } from '../ActivityBar'
-import { attentionFlow, attentionTimes } from '../useAttention'
-import { formatRunDate, formatRunTime } from '@/features/runs/model/runOverviewModel'
+import { attentionTimes } from '../useAttention'
+import { formatDate, formatTime } from '@/lib/format'
 
 const item = (kind: AttentionItem['kind']): AttentionItem => ({ kind, id: kind, title: '', project_path: '/p', updated_at: '' })
 
 it('marks a view waiting when something there needs you, else running while work is in flight', () => {
-    expect(activityDots([], [])).toEqual({ home: null, runs: null })
-    expect(activityDots([], ['completed', 'running'])).toEqual({ home: null, runs: 'running' })
-    expect(activityDots([], ['queued'])).toMatchObject({ runs: 'running' })
-    // Waiting outranks running.
-    expect(activityDots([item('run_gate')], ['running'])).toEqual({ home: null, runs: 'waiting' })
-    expect(activityDots([item('flow_run_request')], [])).toMatchObject({ home: 'waiting' })
-    expect(activityDots([], [], true)).toMatchObject({ home: 'running' })
+    expect(activityDots([])).toEqual({ home: null })
+    expect(activityDots([], true)).toMatchObject({ home: 'running' })
     // A chat waiting on your answer is waiting, though its turn is still in flight.
-    expect(activityDots([item('chat_question')], [], true)).toMatchObject({ home: 'waiting' })
-    expect(activityDots([item('flow_run_request')], [], true)).toMatchObject({ home: 'waiting' })
-    expect(activityDots([item('flow_run_request')], ['waiting'])).toEqual({ home: 'waiting', runs: 'waiting' })
-    expect(activityDots([{ ...item('user_request'), conversation_id: 'c1' }], [])).toEqual({ home: 'waiting', runs: null })
+    expect(activityDots([item('chat_question')], true)).toMatchObject({ home: 'waiting' })
+    expect(activityDots([{ ...item('user_request'), conversation_id: 'c1' }])).toEqual({ home: 'waiting' })
 })
 
 it('times repeated items of one title that share a minute to the second, and others to the minute', () => {
     const now = new Date(2026, 10, 12, 9, 0).getTime()
     const at = (minute: number, second: number) => new Date(2026, 10, 12, 0, minute, second).toISOString()
-    const gate = (id: string, title: string, updated_at: string): AttentionItem => ({ kind: 'run_gate', id, title, project_path: '/p', updated_at })
-    const items = [gate('a', 'Gate sweep', at(52, 7)), gate('b', 'Gate sweep', at(52, 31)), gate('c', 'Release', at(52, 40)), gate('d', 'Gate sweep', at(53, 0))]
-    const timeOf = attentionTimes(items, [], now)
+    const question = (id: string, title: string, updated_at: string): AttentionItem => ({ kind: 'chat_question', id, title, project_path: '/p', updated_at })
+    const items = [question('a', 'Forecast', at(52, 7)), question('b', 'Forecast', at(52, 31)), question('c', 'Release', at(52, 40)), question('d', 'Forecast', at(53, 0))]
+    const timeOf = attentionTimes(items, now)
     expect(timeOf(items[0])).not.toBe(timeOf(items[1]))
-    expect(timeOf(items[0])).toBe(formatRunTime(items[0].updated_at, true))
-    expect(timeOf(items[2])).toBe(formatRunDate(items[2].updated_at, now))
-    expect(timeOf(items[3])).toBe(formatRunDate(items[3].updated_at, now))
-})
-
-it("names a waiting run's flow by its declared title once the run is loaded", () => {
-    const gate: AttentionItem = { kind: 'run_gate', id: 'g', run_id: 'run-1', title: 'Ship 1.2', flow_name: 'release-check', project_path: '/p', updated_at: '' }
-    expect(attentionFlow(gate, [])).toBe('Release Check')
-    expect(attentionFlow(gate, [{ run_id: 'run-1', title: 'Ship 1.2', flow_name: 'release-check', flow_title: 'Release readiness' }])).toBe('Release readiness')
+    expect(timeOf(items[0])).toBe(formatTime(items[0].updated_at, true))
+    expect(timeOf(items[2])).toBe(formatDate(items[2].updated_at, now))
+    expect(timeOf(items[3])).toBe(formatDate(items[3].updated_at, now))
 })

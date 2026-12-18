@@ -2,28 +2,26 @@ import type { TriggerResponse, TriggerSourceType } from '@/lib/api/workspaceApi'
 import { normalizeProjectPath } from '@/lib/projectPaths'
 import type { RegisteredProject } from '@/state/store-types'
 import { isUnregisteredTarget, projectLabel } from '@/features/projects/model/projectChoices'
-import { buildLaunchContextFromValues, launchContextToFormValues, type LaunchInputDefinition } from '@/lib/flowContracts'
 
 export type { TriggerSourceType }
 
-/** True for retired or unknown action modes (e.g. legacy mission or role triggers) that must be rebound. */
-export const isLegacyActionMode = (mode: string): boolean => mode !== 'static' && mode !== 'conversation'
+/** True for retired or unknown action modes (e.g. legacy flow, mission, or role triggers) that must be rebound or deleted. */
+export const isLegacyActionMode = (mode: string): boolean => mode !== 'conversation'
+
+/** True for retired trigger sources that can no longer be edited or activated. */
+export const isLegacySourceType = (sourceType: TriggerSourceType): boolean => sourceType === 'flow_event'
 
 export type TriggerFormState = {
     name: string
     enabled: boolean
     sourceType: TriggerSourceType
     actionMode: string
-    /** Read-only identifier from a retired legacy action (e.g. role name or mission id), shown for rebinding. */
+    /** Read-only identifier from a retired legacy action (e.g. flow name, role name, or mission id), shown for rebinding. */
     legacyTarget: string
     conversationId: string
     conversationMessage: string
-    flowName: string
     /** The project the trigger belongs to; chosen only on create. */
     projectPath: string
-    staticContextText: string
-    /** The flow's launch inputs as typed, by input key; saved into the static context under those keys. */
-    launchInputValues: Record<string, string>
     scheduleKind: 'once' | 'interval' | 'weekly'
     /** A `datetime-local` value, in the browser's time zone. */
     scheduleRunAt: string
@@ -42,21 +40,16 @@ export type TriggerFormState = {
     pollHeadersText: string
     pollItemsPath: string
     pollItemIdPath: string
-    flowEventFlowName: string
-    flowEventStatuses: string
 }
 
 const BASE_TRIGGER_FORM: Omit<TriggerFormState, 'projectPath' | 'scheduleTimezone'> = {
     name: '',
     enabled: true,
     sourceType: 'schedule',
-    actionMode: 'static',
+    actionMode: 'conversation',
     legacyTarget: '',
     conversationId: '',
     conversationMessage: '',
-    flowName: '',
-    staticContextText: '',
-    launchInputValues: {},
     scheduleKind: 'interval',
     scheduleRunAt: '',
     scheduleInterval: '5',
@@ -69,8 +62,6 @@ const BASE_TRIGGER_FORM: Omit<TriggerFormState, 'projectPath' | 'scheduleTimezon
     pollHeadersText: '',
     pollItemsPath: 'items',
     pollItemIdPath: 'id',
-    flowEventFlowName: '',
-    flowEventStatuses: 'completed,failed',
 }
 
 export const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -110,10 +101,13 @@ export function formatTriggerTimestamp(value?: string | null, now = Date.now()):
  * What is wrong with a trigger, for its row and the views that flag it; null when nothing is.
  * A disabled trigger fires no more, so only a failed activation still counts for it.
  */
-export function triggerProblem(trigger: Pick<TriggerResponse, 'enabled' | 'state'> & Partial<Pick<TriggerResponse, 'action'>>): { label: string; detail: string } | null {
+export function triggerProblem(trigger: Pick<TriggerResponse, 'enabled' | 'state'> & Partial<Pick<TriggerResponse, 'action' | 'source_type'>>): { label: string; detail: string } | null {
     if (trigger.state.activation_error) return { label: 'Not running', detail: trigger.state.activation_error }
+    if (trigger.source_type && isLegacySourceType(trigger.source_type)) {
+        return { label: 'Retired source', detail: 'Flow event triggers are retired. Delete this trigger and create a schedule, poll, or webhook trigger instead.' }
+    }
     if (trigger.action && isLegacyActionMode(trigger.action.mode ?? 'static')) {
-        return { label: 'Needs rebinding', detail: 'This trigger uses a retired action. Choose a flow or a chat to rebind it.' }
+        return { label: 'Needs rebinding', detail: 'This trigger uses a retired action. Rebind it to a chat or delete it.' }
     }
     if (trigger.enabled && (trigger.state.last_result === 'failed' || trigger.state.last_result === 'failure')) {
         return { label: 'Last firing failed', detail: trigger.state.last_error || 'Its last firing failed.' }
@@ -192,7 +186,7 @@ export function triggerSourceSummary(trigger: TriggerResponse): string {
     if (trigger.source_type === 'webhook') {
         return 'Webhook'
     }
-    return typeof source.flow_name === 'string' && source.flow_name ? `When ${source.flow_name} finishes` : 'When any flow finishes'
+    return 'Flow event (retired)'
 }
 
 type Registry = Record<string, RegisteredProject>
@@ -211,7 +205,6 @@ export function toLocalDateTimeInput(iso: string): string {
     return Number.isNaN(time) ? '' : new Date(time - new Date(time).getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
 
-const splitList = (text: string) => text.split(',').map((entry) => entry.trim().toLowerCase()).filter(Boolean)
 const parseJsonObject = (text: string): Record<string, unknown> | null => {
     if (!text.trim()) return {}
     try {
@@ -226,41 +219,29 @@ const TIME_INPUT = /^([01]\d|2[0-3]):[0-5]\d$/
 export type TriggerFieldErrors = Partial<Record<keyof TriggerFormState, string>>
 
 /**
- * What is wrong with each of the flow's launch inputs, by key. A disabled trigger
- * starts no run, so it may leave a required input unset; a value it sets must still be valid.
- */
-export const triggerLaunchInputErrors = (form: TriggerFormState, inputs: LaunchInputDefinition[]) => (
-    buildLaunchContextFromValues(form.enabled ? inputs : inputs.map((entry) => ({ ...entry, required: false })), form.launchInputValues).errors
-)
-
-/**
  * What must be fixed before saving, by field, in plain words. A protected
- * trigger only edits its name and flow. `inputs` are the chosen flow's launch inputs.
+ * trigger only edits its name and enabled state.
  */
 export function validateTriggerForm(
     form: TriggerFormState,
     protectedTrigger = false,
-    inputs: LaunchInputDefinition[] = [],
     rebindingLegacy = false,
 ): TriggerFieldErrors {
     const errors: TriggerFieldErrors = {}
-    const json = (key: 'staticContextText' | 'pollHeadersText', example: string) => {
-        if (!parseJsonObject(form[key])) errors[key] = `This isn't a valid JSON object. Write it in braces, like ${example}, or leave it empty.`
-    }
     if (!form.name.trim()) errors.name = 'Give the trigger a name.'
+    if (isLegacySourceType(form.sourceType)) {
+        errors.sourceType = protectedTrigger
+            ? 'This system trigger uses a retired flow event source.'
+            : 'Flow event triggers are retired and cannot be saved. Delete this trigger and create a new one.'
+    }
     if (isLegacyActionMode(form.actionMode)) {
         errors.actionMode = protectedTrigger
-            ? 'This system trigger uses a retired action. Update its shared definition to rebind it.'
-            : 'This action type is retired. Choose a flow or a chat to rebind this trigger.'
+            ? 'This system trigger uses a retired action.'
+            : 'This action type is retired. Choose "Deliver to a chat" to rebind this trigger, or delete it.'
     }
-    if (form.actionMode === 'static' && !form.flowName.trim()) errors.flowName = 'Choose the flow to start.'
     if (protectedTrigger) return errors
     if (form.actionMode === 'conversation' && (form.enabled || rebindingLegacy) && !form.conversationId.trim()) {
         errors.conversationId = 'Choose a chat to send to.'
-    }
-    if (form.actionMode === 'static') json('staticContextText', '{"branch": "main"}')
-    if (form.actionMode === 'static' && Object.keys(triggerLaunchInputErrors(form, inputs)).length) {
-        errors.launchInputValues = 'Fill in what each run needs.'
     }
     if (form.sourceType === 'schedule' && form.scheduleKind === 'interval' && !intervalSeconds(form.scheduleInterval, form.scheduleIntervalUnit)) {
         errors.scheduleInterval = 'Enter a number greater than zero.'
@@ -277,7 +258,9 @@ export function validateTriggerForm(
         if (!intervalSeconds(form.pollInterval, form.pollIntervalUnit)) errors.pollInterval = 'Enter a number greater than zero.'
         if (!form.pollItemsPath.trim()) errors.pollItemsPath = 'Enter where the list of items is, such as items.'
         if (!form.pollItemIdPath.trim()) errors.pollItemIdPath = 'Enter the field that identifies each item, such as id.'
-        json('pollHeadersText', '{"Authorization": "Bearer …"}')
+        if (!parseJsonObject(form.pollHeadersText)) {
+            errors.pollHeadersText = 'This isn\'t a valid JSON object. Write it in braces, like {"Authorization": "Bearer …"}, or leave it empty.'
+        }
     }
     return errors
 }
@@ -314,57 +297,39 @@ export function buildTriggerSourcePayload(form: TriggerFormState): Record<string
             item_id_path: form.pollItemIdPath.trim(),
         }
     }
-    if (form.sourceType === 'flow_event') {
-        return {
-            flow_name: form.flowEventFlowName.trim() || null,
-            statuses: splitList(form.flowEventStatuses),
-        }
+    if (form.sourceType === 'webhook') {
+        return {}
     }
-    return {}
+    throw new Error(`Retired trigger source type "${form.sourceType}" cannot be saved.`)
 }
 
-/** The action as the server takes it; launch inputs join the static context under their keys. */
-export function buildTriggerActionPayload(form: TriggerFormState, inputs: LaunchInputDefinition[] = []): Record<string, unknown> {
-    if (form.actionMode === 'conversation') {
-        return {
-            mode: 'conversation',
-            conversation_id: form.conversationId.trim(),
-            message: form.conversationMessage.trim(),
-        }
-    }
-    if (form.actionMode !== 'static') {
+/** The action as the server takes it; chat-only. */
+export function buildTriggerActionPayload(form: TriggerFormState): Record<string, unknown> {
+    if (form.actionMode !== 'conversation') {
         throw new Error(`Retired trigger action mode "${form.actionMode}" must be rebound before saving.`)
     }
-
     return {
-        flow_name: form.flowName.trim(),
-        static_context: {
-            ...parseJsonObject(form.staticContextText),
-            ...buildLaunchContextFromValues(inputs, form.launchInputValues).launchContext,
-        },
+        mode: 'conversation',
+        conversation_id: form.conversationId.trim(),
+        message: form.conversationMessage.trim(),
     }
 }
 
 const pad = (value: number) => String(value).padStart(2, '0')
 const jsonText = (value: unknown) => value && typeof value === 'object' && Object.keys(value).length ? JSON.stringify(value, null, 2) : ''
 
-/**
- * The trigger as a form. The flow's launch inputs (`inputs`, when known)
- * come out of the static context into their own fields; the rest stays extra data.
- */
-export function triggerToFormState(trigger: TriggerResponse, inputs: LaunchInputDefinition[] = []): TriggerFormState {
+/** The trigger as a form. */
+export function triggerToFormState(trigger: TriggerResponse): TriggerFormState {
     const source = trigger.source
-    const staticContext = { ...trigger.action.static_context }
-    const setInputs = inputs.filter((entry) => entry.key in staticContext)
-    const launchInputValues = launchContextToFormValues(setInputs, staticContext)
-    setInputs.forEach((entry) => delete staticContext[entry.key])
     const interval = splitInterval(typeof source.interval_seconds === 'number' ? source.interval_seconds : 300)
     const actionMode = trigger.action.mode ?? 'static'
-    const legacyTarget = actionMode === 'role'
-        ? trigger.action.role ?? ''
-        : actionMode === 'mission'
-            ? trigger.action.mission_id ?? ''
-            : ''
+    const legacyTarget = actionMode === 'static'
+        ? trigger.action.flow_name ?? ''
+        : actionMode === 'role'
+            ? trigger.action.role ?? ''
+            : actionMode === 'mission'
+                ? trigger.action.mission_id ?? ''
+                : ''
     return {
         name: trigger.name,
         enabled: trigger.enabled,
@@ -373,10 +338,7 @@ export function triggerToFormState(trigger: TriggerResponse, inputs: LaunchInput
         legacyTarget,
         conversationId: trigger.action.conversation_id ?? '',
         conversationMessage: trigger.action.message ?? '',
-        flowName: trigger.action.flow_name ?? '',
         projectPath: trigger.project_path,
-        staticContextText: jsonText(staticContext),
-        launchInputValues,
         scheduleKind: (typeof source.kind === 'string' ? source.kind : 'interval') as 'once' | 'interval' | 'weekly',
         scheduleRunAt: typeof source.run_at === 'string' ? toLocalDateTimeInput(source.run_at) : '',
         scheduleInterval: interval.value,
@@ -391,7 +353,5 @@ export function triggerToFormState(trigger: TriggerResponse, inputs: LaunchInput
         pollHeadersText: jsonText(source.headers),
         pollItemsPath: typeof source.items_path === 'string' ? source.items_path : 'items',
         pollItemIdPath: typeof source.item_id_path === 'string' ? source.item_id_path : 'id',
-        flowEventFlowName: typeof source.flow_name === 'string' ? source.flow_name : '',
-        flowEventStatuses: Array.isArray(source.statuses) ? source.statuses.map((entry) => String(entry)).join(',') : 'completed,failed',
     }
 }
