@@ -211,7 +211,7 @@ impl ConversationRepository {
             .read(|read| read.summaries(project_path.as_deref()))
     }
 
-    /// Live conversations with pending review artifacts, newest first.
+    /// Live conversations with pending questions, newest first.
     pub fn attention_summaries(&self) -> Result<Vec<EntityRow>> {
         self.store
             .database()
@@ -408,23 +408,6 @@ impl ConversationRepository {
                 "SELECT payload FROM segments WHERE conversation_id = ?1 AND segment_id = ?2 \
                  AND deleted = 0",
                 [conversation_id, segment_id],
-            )
-        })
-    }
-
-    /// One artifact of a live conversation, by collection and id.
-    pub fn read_artifact(
-        &self,
-        conversation_id: &str,
-        collection: crate::conversation::ArtifactCollection,
-        artifact_id: &str,
-    ) -> Result<Option<Value>> {
-        self.store.database().read(|read| {
-            crate::conversation::payload(
-                read.connection(),
-                "SELECT payload FROM artifacts WHERE conversation_id = ?1 AND collection = ?2 \
-                 AND artifact_id = ?3 AND deleted = 0",
-                [conversation_id, collection.key(), artifact_id],
             )
         })
     }

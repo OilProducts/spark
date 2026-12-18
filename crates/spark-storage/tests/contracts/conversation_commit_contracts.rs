@@ -3,10 +3,9 @@ use std::fs;
 
 use serde_json::{json, Value};
 use spark_storage::conversation::{
-    record_from_snapshot, snapshot_from_record, Accepted, Admission, Answer, ArtifactChange,
-    ArtifactCollection, ArtifactOutcome, CommitNotice, ConversationCommit,
-    ConversationMetadataPatch, Delivery, EntityKind, EntityRow, ExecutionOutcome,
-    FlowRequestApproval, MessageInput, Settlement, TransientStreamBody, TransientStreamEvent,
+    record_from_snapshot, snapshot_from_record, Accepted, Admission, Answer, CommitNotice,
+    ConversationCommit, ConversationMetadataPatch, Delivery, EntityKind, EntityRow,
+    ExecutionOutcome, MessageInput, Settlement, TransientStreamBody, TransientStreamEvent,
     TOOL_OUTPUT_INLINE_LIMIT_BYTES,
 };
 use spark_storage::{ConversationRepository, ConversationStore, ProjectRegistry, StorageError};
@@ -1120,18 +1119,6 @@ fn operations_on_missing_conversations_or_turns_write_nothing() {
         error,
         StorageError::ConversationCommitRejected { .. }
     ));
-    let error = repo
-        .change_artifacts(
-            "conversation-d",
-            project_path,
-            Vec::new(),
-            Some("flow launched".to_string()),
-        )
-        .expect_err("artifacts of an unknown conversation");
-    assert!(matches!(
-        error,
-        StorageError::ConversationCommitRejected { .. }
-    ));
     assert_eq!(watermark(), 0);
     assert!(repo
         .read_snapshot("conversation-d", Some(project_path))
@@ -1158,7 +1145,7 @@ fn operations_on_missing_conversations_or_turns_write_nothing() {
 }
 
 #[test]
-fn settings_updates_and_workflow_events_commit_as_rows() {
+fn settings_updates_commit_as_rows() {
     let project_path = "/projects/commit-metadata";
     let (_temp, repo) = setup(project_path);
 
@@ -1193,24 +1180,6 @@ fn settings_updates_and_workflow_events_commit_as_rows() {
         .any(|row| row.kind == EntityKind::Turn
             && row.payload.as_ref().unwrap()["kind"] == "mode_change"));
 
-    // The workflow event is its own row.
-    let (event, outcome) = repo
-        .change_artifacts(
-            "conversation-e",
-            project_path,
-            Vec::new(),
-            Some("flow launched".to_string()),
-        )
-        .expect("event commit");
-    assert_eq!(outcome, ArtifactOutcome::Changed(Vec::new()));
-    assert!(event
-        .expect("event commit")
-        .changes
-        .rows
-        .iter()
-        .any(|row| row.kind == EntityKind::Artifact
-            && row.collection.as_deref() == Some("event_log")));
-
     let (cleared, _) = repo
         .update_settings(
             "conversation-e",
@@ -1240,7 +1209,6 @@ fn settings_updates_and_workflow_events_commit_as_rows() {
         .expect("snapshot");
     assert_eq!(persisted["chat_mode"], "plan");
     assert_eq!(persisted["model"], Value::Null);
-    assert_eq!(persisted["event_log"][0]["message"], "flow launched");
 }
 
 #[test]
@@ -1367,128 +1335,6 @@ fn tool_events_externalize_oversized_outputs() {
 /// waits for it; a newer decision or an earlier result keeps its state,
 /// except a run started before its request's rejection.
 #[test]
-fn results_apply_only_to_artifacts_still_waiting_for_them() {
-    let project_path = "/projects/commit-artifact-results";
-    let (_temp, repo) = setup(project_path);
-    start(&repo, "conversation-r", project_path, "Plan it");
-    settle(&repo, "conversation-r", project_path);
-    let change = |change: ArtifactChange| {
-        repo.change_artifacts("conversation-r", project_path, vec![change], None)
-            .expect("artifact operation")
-            .1
-    };
-    let create = |collection: ArtifactCollection, id: &str, status: &str| {
-        let outcome = change(ArtifactChange::Create {
-            collection,
-            artifact: json!({"id": id, "status": status}),
-            owner: None,
-            anchor_kind: "artifact".to_string(),
-        });
-        assert!(
-            matches!(outcome, ArtifactOutcome::Changed(_)),
-            "{outcome:?}"
-        );
-    };
-    let refused = |outcome: ArtifactOutcome, expected: &str| match outcome {
-        ArtifactOutcome::NotAllowed { status, .. } => assert_eq!(status, expected),
-        outcome => panic!("expected a refusal in {expected}: {outcome:?}"),
-    };
-    let launched = |collection, artifact_id: &str, result: Result<&str, &str>| {
-        change(ArtifactChange::LaunchResult {
-            collection,
-            artifact_id: artifact_id.to_string(),
-            result: result.map(str::to_string).map_err(str::to_string),
-        })
-    };
-    create(ArtifactCollection::FlowRunRequests, "request-r", "pending");
-    create(ArtifactCollection::FlowLaunches, "launch-r", "pending");
-    create(ArtifactCollection::RunRecoveries, "recovery-r", "pending");
-
-    // A request rejected while its approval launches keeps its rejection
-    // through a failed launch, and links the run of one that started.
-    change(ArtifactChange::ApproveFlowRequest {
-        request_id: "request-r".to_string(),
-        message: "Go.".to_string(),
-        approval: FlowRequestApproval {
-            flow_name: "ops/review".to_string(),
-            ..FlowRequestApproval::default()
-        },
-    });
-    change(ArtifactChange::RejectFlowRequest {
-        request_id: "request-r".to_string(),
-        message: "Stop.".to_string(),
-    });
-    refused(
-        launched(
-            ArtifactCollection::FlowRunRequests,
-            "request-r",
-            Err("late"),
-        ),
-        "rejected",
-    );
-    assert!(matches!(
-        launched(
-            ArtifactCollection::FlowRunRequests,
-            "request-r",
-            Ok("run-1"),
-        ),
-        ArtifactOutcome::Changed(_)
-    ));
-    refused(
-        launched(
-            ArtifactCollection::FlowRunRequests,
-            "request-r",
-            Ok("run-5"),
-        ),
-        "launched",
-    );
-    // A direct launch and a recovery take one result.
-    assert!(matches!(
-        launched(ArtifactCollection::FlowLaunches, "launch-r", Ok("run-2")),
-        ArtifactOutcome::Changed(_)
-    ));
-    refused(
-        launched(ArtifactCollection::FlowLaunches, "launch-r", Err("late")),
-        "launched",
-    );
-    let recovered = || {
-        change(ArtifactChange::RecoveryResult {
-            recovery_id: "recovery-r".to_string(),
-            status: "started".to_string(),
-            result_run_id: "run-3".to_string(),
-            error: None,
-        })
-    };
-    assert!(matches!(recovered(), ArtifactOutcome::Changed(_)));
-    refused(recovered(), "started");
-
-    let after = snapshot(&repo, "conversation-r");
-    let artifact = |collection: &str, id: &str| {
-        after[collection]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|artifact| artifact["id"] == id)
-            .cloned()
-            .unwrap_or_else(|| panic!("{collection} {id}"))
-    };
-    let request = artifact("flow_run_requests", "request-r");
-    assert_eq!(
-        (&request["status"], &request["run_id"]),
-        (&json!("launched"), &json!("run-1"))
-    );
-    let launch = artifact("flow_launches", "launch-r");
-    assert_eq!(
-        (&launch["status"], &launch["run_id"]),
-        (&json!("launched"), &json!("run-2"))
-    );
-    assert!(launch.get("launch_error").is_none());
-    let recovery = artifact("run_recoveries", "recovery-r");
-    assert_eq!(recovery["status"], "started");
-    assert_eq!(recovery["result_run_id"], "run-3");
-}
-
-#[test]
 fn commit_snapshot_projection_round_trips_read_snapshot_output() {
     let project_path = "/projects/commit-roundtrip";
     let (_temp, repo) = setup(project_path);
@@ -1502,24 +1348,6 @@ fn commit_snapshot_projection_round_trips_read_snapshot_output() {
     )
     .expect("agent event");
     settle(&repo, "conversation-f", project_path);
-    let (_, outcome) = repo
-        .change_artifacts(
-            "conversation-f",
-            project_path,
-            vec![ArtifactChange::Create {
-                collection: ArtifactCollection::FlowRunRequests,
-                artifact: json!({"id": "request-a", "status": "pending"}),
-                owner: None,
-                anchor_kind: "flow_run_request".to_string(),
-            }],
-            None,
-        )
-        .expect("artifact commit");
-    assert!(
-        matches!(outcome, ArtifactOutcome::Changed(_)),
-        "{outcome:?}"
-    );
-
     let snapshot = repo
         .read_snapshot("conversation-f", Some(project_path))
         .expect("read")
@@ -1529,12 +1357,6 @@ fn commit_snapshot_projection_round_trips_read_snapshot_output() {
     assert!(segments
         .iter()
         .any(|segment| segment.extra.get("event_kind") == Some(&json!("session_start"))));
-    let anchor = segments
-        .iter()
-        .find(|segment| segment.artifact_id.as_deref() == Some("request-a"))
-        .expect("anchor segment");
-    assert_eq!(anchor.kind, "flow_run_request");
-    assert_eq!(anchor.turn_id, "turn-assistant");
     let reprojected = snapshot_from_record(&record);
     assert_eq!(reprojected, snapshot);
 }
@@ -2129,9 +1951,9 @@ fn process_kill_child() {
 fn inbox_event(id: &str) -> spark_storage::conversation::NewInboxEvent {
     spark_storage::conversation::NewInboxEvent {
         id: id.to_string(),
-        kind: "run.completed".to_string(),
-        source: format!("run-{id}"),
-        payload: json!({"status": "completed"}),
+        kind: "human.message".to_string(),
+        source: format!("user-{id}"),
+        payload: json!({"message": "Hello"}),
     }
 }
 
@@ -2384,6 +2206,56 @@ fn inbox_batch(
 }
 
 #[test]
+fn historical_approvals_and_reports_stay_readable_without_waking_chats() {
+    let path = "/projects/legacy";
+    let (_temp, repo) = setup(path);
+    repo.touch_conversation("chat", path).unwrap();
+    write_rows(repo.store(), |tx, revision| {
+        tx.execute(
+            "UPDATE conversations SET needs_attention=1, launched_run_ids=?1 WHERE id='chat'",
+            [json!(["old"]).to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO artifacts (conversation_id, collection, artifact_id, status, updated_at, revision, payload)
+             VALUES ('chat','flow_run_requests','old','pending','t',?1,?2)",
+            rusqlite::params![revision, json!({"id":"old","status":"pending"}).to_string()],
+        )
+    });
+    assert!(repo.attention_summaries().unwrap().is_empty());
+    for kind in ["run.question", "mission.updated"] {
+        let mut event = inbox_event(kind);
+        event.kind = kind.into();
+        repo.append_inbox_event("chat", event).unwrap();
+    }
+    assert!(repo.pending_inbox_conversations().unwrap().is_empty());
+    assert_eq!(repo.inbox_delivery_boundary("chat").unwrap(), 0);
+    assert_eq!(repo.inbox_sequence("chat").unwrap(), (0, 0));
+    repo.append_inbox_event("chat", inbox_event("new")).unwrap();
+    assert_eq!(pending_ids(&repo, "chat"), ["new"]);
+    let batch = inbox_batch(&repo, "chat", path, "turn", 3)
+        .unwrap()
+        .unwrap();
+    assert!(batch.message.contains("[Inbox: 1 event "));
+    let history = repo.inbox_events("chat").unwrap();
+    assert_eq!(history.len(), 3);
+    assert!(history[..2]
+        .iter()
+        .all(|event| event.delivered_at.is_none()));
+    assert!(history[2].delivered_at.is_some());
+    assert_eq!(snapshot(&repo, "chat")["flow_run_requests"][0]["id"], "old");
+    let summary = repo
+        .store()
+        .database()
+        .read(|r| r.conversation_row("chat"))
+        .unwrap()
+        .unwrap()
+        .payload
+        .unwrap();
+    assert_eq!(summary["needs_attention"], false);
+    assert_eq!(summary["launched_run_ids"], json!(["old"]));
+}
+
+#[test]
 fn inbox_appends_deduplicate_by_id_and_reach_only_live_conversations() {
     let project_path = "/projects/inbox-append";
     let (_temp, repo) = setup(project_path);
@@ -2419,25 +2291,14 @@ fn inbox_appends_deduplicate_by_id_and_reach_only_live_conversations() {
     );
     assert_eq!(watermark(&repo), before, "inbox rows allocate no revision");
     assert_eq!(pending_ids(&repo, "inbox-a"), vec!["e1", "e2"]);
-    assert!(repo
-        .register_inbox_run("inbox-a", "run-1", "flow", "Summary")
-        .unwrap());
 
     repo.delete_conversation("inbox-a", project_path).unwrap();
     assert!(repo.inbox_events("inbox-a").unwrap().is_empty());
-    assert!(repo.inbox_runs("inbox-a").unwrap().is_empty());
     // Late callbacks are rejected and recreate nothing.
     assert!(repo
         .append_inbox_event("inbox-a", inbox_event("e3"))
         .is_err());
-    assert!(repo
-        .register_inbox_run("inbox-a", "run-2", "flow", "Summary")
-        .is_err());
-    assert!(repo
-        .set_inbox_run_status("inbox-a", "run-1", "completed")
-        .is_err());
     assert!(repo.inbox_events("inbox-a").unwrap().is_empty());
-    assert!(repo.inbox_runs("inbox-a").unwrap().is_empty());
     assert!(repo.pending_inbox_conversations().unwrap().is_empty());
 }
 
@@ -2455,122 +2316,14 @@ fn deleting_a_project_removes_its_inboxes_and_rejects_appends() {
     repo.touch_conversation("inbox-p", &project_path).unwrap();
     repo.append_inbox_event("inbox-p", inbox_event("e1"))
         .unwrap();
-    repo.register_inbox_run("inbox-p", "run-1", "flow", "Summary")
-        .unwrap();
-    assert_eq!(repo.in_flight_inbox_runs().unwrap().len(), 1);
 
     let deleted = registry.deletable_project(&project_path).unwrap();
     store.delete_project(&deleted, &|_| {}).unwrap();
     assert!(repo.inbox_events("inbox-p").unwrap().is_empty());
-    assert!(repo.in_flight_inbox_runs().unwrap().is_empty());
     assert!(repo.pending_inbox_conversations().unwrap().is_empty());
     assert!(repo
         .append_inbox_event("inbox-p", inbox_event("e2"))
         .is_err());
-}
-
-#[test]
-fn remote_roster_distinguishes_identical_run_ids_and_trims_only_finished_entries() {
-    let project = "/projects/inbox-roster";
-    let (temp, repo) = setup(project);
-    let owner = "inbox-r";
-    repo.touch_conversation(owner, project).unwrap();
-    let work = spark_storage::environment::RemoteOwner {
-        environment_id: "env-b".into(),
-        kind: "run".into(),
-        target_id: "same".into(),
-        project_path: "/other".into(),
-        caller: format!("conversation:{owner}"),
-        owner_conversation_id: Some(owner.into()),
-    };
-    repo.register_inbox_run(owner, "same", "local", "Local")
-        .unwrap();
-    repo.record_remote_launch(&work, "build", "Remote").unwrap();
-    let receipt = &snapshot(&repo, owner)["turns"][0];
-    assert_eq!(receipt["remote_work"]["environment_id"], "env-b");
-    assert_eq!(receipt["remote_work"]["target_id"], "same");
-    assert!(repo.inbox_events(owner).unwrap().is_empty());
-    assert_eq!(
-        repo.in_flight_inbox_runs().unwrap(),
-        [(owner.into(), "same".into())]
-    );
-    repo.set_inbox_run_status(owner, "same", "completed")
-        .unwrap();
-    let runs = repo.inbox_runs(owner).unwrap();
-    assert_eq!(runs.len(), 2);
-    assert!(runs[0].environment_id.is_none());
-    assert_eq!(runs[0].status, "completed");
-    assert_eq!(runs[1].environment_id.as_deref(), Some("env-b"));
-    assert!(runs[1].in_flight());
-    repo.trim_inbox_runs(owner, 0).unwrap();
-    assert_eq!(repo.inbox_runs(owner).unwrap(), [runs[1].clone()]);
-    repo.store()
-        .database()
-        .write_connection(|conn| {
-            assert!(work.update(conn, "failed", None, true)?);
-            assert!(!work.update(conn, "running", None, false)?);
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(repo.inbox_runs(owner).unwrap()[0].status, "failed");
-    repo.trim_inbox_runs(owner, 0).unwrap();
-    assert!(repo.inbox_runs(owner).unwrap().is_empty());
-    assert_eq!(
-        spark_storage::environment::EnvironmentRepository::new(temp.path().join("spark-home"))
-            .owns_remote("env-b", "run", "same", &work.caller)
-            .unwrap(),
-        Some(true)
-    );
-}
-
-#[test]
-fn inbox_rosters_keep_final_statuses_and_the_newest_finished_runs() {
-    let project_path = "/projects/inbox-roster";
-    let (_temp, repo) = setup(project_path);
-    repo.touch_conversation("inbox-r", project_path).unwrap();
-    for run in ["run-1", "run-2", "run-3", "run-4"] {
-        assert!(repo
-            .register_inbox_run("inbox-r", run, "flow", run)
-            .unwrap());
-    }
-    assert!(!repo
-        .register_inbox_run("inbox-r", "run-1", "flow", "again")
-        .unwrap());
-    assert!(repo
-        .set_inbox_run_status("inbox-r", "run-1", "waiting")
-        .unwrap());
-    assert!(!repo
-        .set_inbox_run_status("inbox-r", "run-1", "waiting")
-        .unwrap());
-    for run in ["run-1", "run-2", "run-3"] {
-        assert!(repo
-            .set_inbox_run_status("inbox-r", run, "completed")
-            .unwrap());
-    }
-    // A finished run keeps its final status.
-    assert!(!repo
-        .set_inbox_run_status("inbox-r", "run-1", "running")
-        .unwrap());
-    repo.trim_inbox_runs("inbox-r", 2).unwrap();
-    let runs: Vec<(String, String)> = repo
-        .inbox_runs("inbox-r")
-        .unwrap()
-        .into_iter()
-        .map(|run| (run.run_id, run.status))
-        .collect();
-    assert_eq!(
-        runs,
-        vec![
-            ("run-2".to_string(), "completed".to_string()),
-            ("run-3".to_string(), "completed".to_string()),
-            ("run-4".to_string(), "running".to_string()),
-        ],
-        "launch order, newest finished kept"
-    );
-    assert_eq!(
-        repo.in_flight_inbox_runs().unwrap(),
-        vec![("inbox-r".to_string(), "run-4".to_string())]
-    );
 }
 
 #[test]
@@ -2689,8 +2442,6 @@ fn inbox_batches_admit_exactly_the_pending_events_they_take() {
             .unwrap()
             .is_none()
     );
-    repo.register_inbox_run("inbox-b", "run-e1", "implement", "Fix the bug")
-        .unwrap();
     repo.append_inbox_event("inbox-b", inbox_event("e1"))
         .unwrap();
     repo.append_inbox_event("inbox-b", inbox_event("e2"))
@@ -2711,12 +2462,9 @@ fn inbox_batches_admit_exactly_the_pending_events_they_take() {
         message.contains("[Inbox: 2 events delivered asynchronously"),
         "{message}"
     );
-    assert!(message.contains("[event e1 from run-e1]"), "{message}");
-    assert!(
-        message.contains("Run run-e1 (implement, \"Fix the bug\") ended completed."),
-        "{message}"
-    );
-    assert!(message.contains("[event e2 from run-e2]"), "{message}");
+    assert!(message.contains("[event e1 from user-e1]"), "{message}");
+    assert!(message.contains("User: Hello"), "{message}");
+    assert!(message.contains("[event e2 from user-e2]"), "{message}");
     assert!(!message.contains("e3"), "{message}");
     let persisted = snapshot(&repo, "inbox-b");
     let user = persisted["turns"]
@@ -2732,10 +2480,10 @@ fn inbox_batches_admit_exactly_the_pending_events_they_take() {
     assert_eq!(stored_events.len(), 2);
     assert_eq!(stored_events[0]["id"], "e1");
     assert_eq!(stored_events[0]["seq"], 1);
-    assert_eq!(stored_events[0]["kind"], "run.completed");
-    assert_eq!(stored_events[0]["source"], "run-e1");
+    assert_eq!(stored_events[0]["kind"], "human.message");
+    assert_eq!(stored_events[0]["source"], "user-e1");
     assert!(stored_events[0]["at"].is_string());
-    assert_eq!(stored_events[0]["payload"]["status"], "completed");
+    assert_eq!(stored_events[0]["payload"]["message"], "Hello");
     assert_eq!(stored_events[1]["id"], "e2");
     assert_eq!(stored_events[1]["seq"], 2);
     assert_eq!(pending_ids(&repo, "inbox-b"), vec!["e3"]);
@@ -3007,602 +2755,6 @@ fn output_only_tool_update_adopts_parent_call_id_into_the_existing_segment() {
 }
 
 #[test]
-fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
-    use spark_storage::conversation::{ConversationScope, ExecutionState};
-
-    // ExecutionOutcome serializes and deserializes cleanly for both variants.
-    for outcome in [
-        ExecutionOutcome::Returned {
-            final_text: Some("done".to_string()),
-            token_usage: Some(json!({"input_tokens": 10, "output_tokens": 5})),
-            token_usage_breakdown: Some(json!({"total": 15})),
-            app_thread_id: Some("th-1".to_string()),
-            app_turn_id: Some("turn-1".to_string()),
-            thread_resume_failure: Some(("lost".to_string(), Some("code".to_string()), None)),
-            continued_question: Some("q-1".to_string()),
-        },
-        ExecutionOutcome::Failed {
-            message: "boom".to_string(),
-            error_code: Some("err".to_string()),
-            details: Some(json!({"detail": true})),
-        },
-    ] {
-        let encoded = serde_json::to_string(&outcome).expect("serialize");
-        let decoded: ExecutionOutcome = serde_json::from_str(&encoded).expect("deserialize");
-        assert_eq!(decoded, outcome);
-    }
-
-    let project_path = "/projects/run-node-lifecycle";
-    let (_temp, repo) = setup(project_path);
-
-    // 1. start_execution_transcript creates user "prompt" (pos 0, complete) and
-    //    assistant "response" (pos 1, streaming, settled = 0) with scope = run_node and handle = NULL.
-    let conv_id = "run-1:node-a";
-    let rev1 = repo
-        .start_execution_transcript(
-            conv_id,
-            project_path,
-            "Build the thing",
-            json!({"model": "m1"}),
-        )
-        .expect("start execution transcript");
-    assert!(rev1 >= 1);
-
-    let stored = repo
-        .store()
-        .database()
-        .read(|read| read.conversation(conv_id))
-        .unwrap()
-        .expect("stored");
-    assert_eq!(stored.scope, ConversationScope::RunNode);
-    assert_eq!(stored.handle, None);
-    assert_eq!(stored.turns.len(), 2);
-    assert_eq!(stored.turns[0].0, "prompt");
-    assert_eq!(stored.turns[0].1, 0);
-    assert_eq!(stored.turns[0].2["role"], "user");
-    assert_eq!(stored.turns[0].2["status"], "complete");
-    assert_eq!(stored.turns[0].2["content"], "Build the thing");
-    assert_eq!(stored.turns[1].0, "response");
-    assert_eq!(stored.turns[1].1, 1);
-    assert_eq!(stored.turns[1].2["role"], "assistant");
-    assert_eq!(stored.turns[1].2["status"], "streaming");
-    assert_eq!(
-        stored.turns[1].2["execution_settings"],
-        json!({"model": "m1"})
-    );
-
-    // 2. Unified steering & record_delivery on RunNode:
-    //    - Unaccepted delivery reports (delivered true or false) are rejected uniformly,
-    //      matching workspace conversations.
-    //    - accept_live_steer writes delivery_pending; record_message_delivery(..., false)
-    //      removes the pending segment without queueing a follow-up user turn.
-    //    - accept_live_steer -> record_message_delivery(..., true) -> user_message_delivered
-    //      transitions delivery_pending -> complete -> delivered_at (flushing held prose),
-    //      duplicate delivered is idempotent, and user_message_not_delivered marks it failed.
-    let mut exec = ExecutionState::new(repo.clone(), conv_id, project_path, "response", None);
-    exec.set_base_revision(rev1);
-    exec.ingest(
-        serde_json::from_value(json!({
-            "kind": "content_delta",
-            "channel": "assistant",
-            "content_delta": "Working on it...",
-            "source": {"app_thread_id": "thread-rn-1", "app_turn_id": "at-1", "item_id": "item-a1"},
-        }))
-        .unwrap(),
-    )
-    .expect("stream delta");
-    // Runtime session recording still works on run_node rows.
-    assert!(repo
-        .read_runtime_session(conv_id, Some(project_path))
-        .unwrap()
-        .is_some());
-    // Unaccepted delivery reports (both delivered and not delivered) are rejected on RunNode.
-    for kind in ["user_message_not_delivered", "user_message_delivered"] {
-        let error = exec
-            .ingest(
-                serde_json::from_value(json!({
-                    "kind": kind,
-                    "message": "unaccepted",
-                    "source": {"item_id": "missing-msg"},
-                }))
-                .unwrap(),
-            )
-            .expect_err("unaccepted delivery report must be rejected on run_node");
-        assert!(
-            matches!(error, StorageError::ConversationCommitRejected { .. }),
-            "{kind}: {error:?}"
-        );
-    }
-    assert!(repo
-        .read_segment(conv_id, "segment-user-message-missing-msg")
-        .unwrap()
-        .is_none());
-
-    // Live steer whose send fails cleans up delivery_pending without queueing a follow-up turn.
-    repo.accept_live_steer(conv_id, project_path, "steer-dropped", "Missed window")
-        .expect("accept dropped steer");
-    let pending_dropped = repo
-        .read_segment(conv_id, "segment-user-message-steer-dropped")
-        .unwrap()
-        .expect("pending steer segment");
-    assert_eq!(pending_dropped["status"], "delivery_pending");
-    assert_eq!(pending_dropped["turn_id"], "response");
-    assert_eq!(pending_dropped["content"], "Missed window");
-    let (drop_commit, drop_delivery) = repo
-        .record_message_delivery(conv_id, project_path, "steer-dropped", false)
-        .expect("record failed live steer");
-    assert!(drop_commit.is_some());
-    assert_eq!(drop_delivery, Delivery::Rejected);
-    assert!(repo
-        .read_segment(conv_id, "segment-user-message-steer-dropped")
-        .unwrap()
-        .is_none());
-    assert!(
-        repo.read_turn(conv_id, "steer-dropped").unwrap().is_none(),
-        "run_node failed steer must not queue a follow-up user turn"
-    );
-
-    // Accepted live steer transitions delivery_pending -> complete -> delivered_at and flushes prose.
-    repo.accept_live_steer(conv_id, project_path, "steer-1", "Steer this way")
-        .expect("accept steer-1");
-    let pending_seg = repo
-        .read_segment(conv_id, "segment-user-message-steer-1")
-        .unwrap()
-        .expect("pending steer-1");
-    assert_eq!(pending_seg["status"], "delivery_pending");
-    assert!(pending_seg.get("delivered_at").is_none());
-    let (_, delivery) = repo
-        .record_message_delivery(conv_id, project_path, "steer-1", true)
-        .expect("handed to provider");
-    assert_eq!(delivery, Delivery::Accepted);
-    let handed_seg = repo
-        .read_segment(conv_id, "segment-user-message-steer-1")
-        .unwrap()
-        .expect("handed steer-1");
-    assert_eq!(handed_seg["status"], "complete");
-    assert!(handed_seg.get("delivered_at").is_none());
-
-    exec.ingest(
-        serde_json::from_value(json!({
-            "kind": "user_message_delivered",
-            "message": "Steer this way",
-            "source": {"item_id": "steer-1"},
-        }))
-        .unwrap(),
-    )
-    .expect("delivered updates accepted segment");
-    let flushed = repo
-        .read_segment(conv_id, "segment-assistant-at-1-item-a1")
-        .unwrap()
-        .expect("flushed assistant segment");
-    assert_eq!(flushed["content"], "Working on it...");
-    assert!(flushed.get("completed_at").is_some());
-    let delivered_seg = repo
-        .read_segment(conv_id, "segment-user-message-steer-1")
-        .unwrap()
-        .expect("delivered user message");
-    assert_eq!(delivered_seg["kind"], "user_message");
-    assert_eq!(delivered_seg["status"], "complete");
-    assert_eq!(delivered_seg["content"], "Steer this way");
-    assert!(delivered_seg["delivered_at"].is_string(), "{delivered_seg}");
-    assert!(delivered_seg["order"].as_i64().unwrap() > flushed["order"].as_i64().unwrap());
-    // Duplicate delivered is idempotent.
-    exec.ingest(
-        serde_json::from_value(json!({
-            "kind": "user_message_delivered",
-            "message": "Steer this way",
-            "source": {"item_id": "steer-1"},
-        }))
-        .unwrap(),
-    )
-    .expect("duplicate delivered is idempotent");
-    // Subsequent not_delivered marks the existing segment failed.
-    exec.ingest(
-        serde_json::from_value(json!({
-            "kind": "user_message_not_delivered",
-            "message": "Turn ended before reading",
-            "source": {"item_id": "steer-1"},
-        }))
-        .unwrap(),
-    )
-    .expect("not delivered marks existing failed");
-    let failed_seg = repo
-        .read_segment(conv_id, "segment-user-message-steer-1")
-        .unwrap()
-        .expect("failed user message");
-    assert_eq!(failed_seg["status"], "failed");
-    assert_eq!(failed_seg["error"], "Turn ended before reading");
-    // Delivered after not-delivered is rejected.
-    let late_error = exec
-        .ingest(
-            serde_json::from_value(json!({
-                "kind": "user_message_delivered",
-                "message": "Steer this way",
-                "source": {"item_id": "steer-1"},
-            }))
-            .unwrap(),
-        )
-        .expect_err("delivered after not-delivered must reject");
-    assert!(matches!(
-        late_error,
-        StorageError::ConversationCommitRejected { .. }
-    ));
-
-    // 3. Simulate crash recovery: leaves open assistant segment failed and response turn failed+settled.
-    exec.ingest(
-        serde_json::from_value(json!({
-            "kind": "content_delta",
-            "channel": "assistant",
-            "content_delta": "Interrupted output",
-            "source": {"app_turn_id": "at-1", "item_id": "item-crashed"},
-        }))
-        .unwrap(),
-    )
-    .expect("open delta before crash");
-    drop(exec);
-    repo.recover_interrupted(conv_id, project_path, true)
-        .expect("recover interrupted run_node");
-    let after_crash = repo.read_turn(conv_id, "response").unwrap().unwrap();
-    assert_eq!(after_crash["status"], "failed");
-    let crashed_seg = repo
-        .read_segment(conv_id, "segment-assistant-at-1-item-crashed-after-steer-1")
-        .unwrap()
-        .or_else(|| {
-            repo.read_segment(conv_id, "segment-assistant-at-1-item-crashed")
-                .unwrap()
-        })
-        .expect("crashed segment");
-    assert_eq!(crashed_seg["status"], "failed");
-
-    // 4. Reopen via start_execution_transcript: clears errors, sets streaming & settled = 0,
-    //    updates execution_settings, and preserves all previously committed segments.
-    let rev2 = repo
-        .start_execution_transcript(
-            conv_id,
-            project_path,
-            "Ignored new prompt",
-            json!({"model": "m2"}),
-        )
-        .expect("reopen run_node");
-    assert!(rev2 > rev1);
-    let reopened = repo.read_turn(conv_id, "response").unwrap().unwrap();
-    assert_eq!(reopened["status"], "streaming");
-    assert!(reopened.get("error").is_none());
-    assert_eq!(reopened["execution_settings"], json!({"model": "m2"}));
-    assert!(repo
-        .read_segment(conv_id, "segment-assistant-at-1-item-a1")
-        .unwrap()
-        .is_some());
-
-    // 5. Tool-only resumed execution (even with a prior failed segment from crash recovery and
-    //    a pending request_user_input) settles terminally as complete without MISSING_FINAL_ANSWER_ERROR.
-    let mut exec2 = ExecutionState::new(repo.clone(), conv_id, project_path, "response", None);
-    exec2.set_base_revision(rev2);
-    exec2
-        .ingest(
-            serde_json::from_value(json!({
-                "kind": "tool_call_completed",
-                "tool_call": {"id": "call-only", "kind": "command_execution", "title": "Check", "status": "completed", "output": "ok"},
-            }))
-            .unwrap(),
-        )
-        .expect("tool call");
-    exec2
-        .ingest(
-            serde_json::from_value(json!({
-                "kind": "request_user_input_requested",
-                "request_user_input": {
-                    "request_id": "req-1",
-                    "questions": [{"id": "q1", "question": "Proceed?", "question_type": "TEXT"}],
-                },
-            }))
-            .unwrap(),
-        )
-        .expect("question");
-    let settlement = exec2
-        .settle(ExecutionOutcome::Returned {
-            final_text: None,
-            token_usage: None,
-            token_usage_breakdown: None,
-            app_thread_id: None,
-            app_turn_id: None,
-            thread_resume_failure: None,
-            continued_question: None,
-        })
-        .expect("settle tool-only run_node");
-    assert!(settlement.settled, "run_node settlement is always terminal");
-    let completed = repo.read_turn(conv_id, "response").unwrap().unwrap();
-    assert_eq!(completed["status"], "complete");
-    let settled_steer_err = repo
-        .accept_live_steer(conv_id, project_path, "steer-after-settle", "Too late")
-        .expect_err("accept_live_steer must reject after settlement");
-    assert!(
-        matches!(
-            settled_steer_err,
-            StorageError::ConversationCommitRejected { .. }
-        ),
-        "{settled_steer_err:?}"
-    );
-    assert!(repo
-        .read_segment(conv_id, "segment-user-message-steer-after-settle")
-        .unwrap()
-        .is_none());
-
-    // 6. Empty-text execution also settles as complete, while provider Error still fails the turn.
-    let empty_id = "run-1:empty-node";
-    repo.start_execution_transcript(empty_id, project_path, "Do nothing", json!({}))
-        .unwrap();
-    let mut empty_exec =
-        ExecutionState::new(repo.clone(), empty_id, project_path, "response", None);
-    let empty_settlement = empty_exec
-        .settle(ExecutionOutcome::Returned {
-            final_text: None,
-            token_usage: None,
-            token_usage_breakdown: None,
-            app_thread_id: None,
-            app_turn_id: None,
-            thread_resume_failure: None,
-            continued_question: None,
-        })
-        .unwrap();
-    assert!(empty_settlement.settled);
-    assert_eq!(
-        repo.read_turn(empty_id, "response").unwrap().unwrap()["status"],
-        "complete"
-    );
-
-    let failed_id = "run-1:error-node";
-    repo.start_execution_transcript(failed_id, project_path, "Fail", json!({}))
-        .unwrap();
-    let mut err_exec = ExecutionState::new(repo.clone(), failed_id, project_path, "response", None);
-    err_exec
-        .ingest(
-            serde_json::from_value(json!({
-                "kind": "error",
-                "error": "Provider crashed",
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    let err_settlement = err_exec
-        .settle(ExecutionOutcome::Returned {
-            final_text: None,
-            token_usage: None,
-            token_usage_breakdown: None,
-            app_thread_id: None,
-            app_turn_id: None,
-            thread_resume_failure: None,
-            continued_question: None,
-        })
-        .unwrap();
-    assert!(err_settlement.settled);
-    let failed_turn = repo.read_turn(failed_id, "response").unwrap().unwrap();
-    assert_eq!(failed_turn["status"], "failed");
-    assert_eq!(failed_turn["error"], "Provider crashed");
-
-    // 7. Reopening a run_node transcript that already has a completed final_answer
-    //    segment picks the LAST (newest) completed non-subagent final_answer on settle.
-    let reopen_id = "run-1:reopen-final";
-    let r1 = repo
-        .start_execution_transcript(reopen_id, project_path, "Try again", json!({}))
-        .unwrap();
-    let mut first_exec =
-        ExecutionState::new(repo.clone(), reopen_id, project_path, "response", None);
-    first_exec.set_base_revision(r1);
-    first_exec
-        .ingest(
-            serde_json::from_value(json!({
-                "kind": "content_completed",
-                "channel": "assistant",
-                "phase": "final_answer",
-                "message": "First attempt answer",
-                "source": {"app_turn_id": "attempt-1", "item_id": "final-response"},
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    first_exec
-        .settle(ExecutionOutcome::Returned {
-            final_text: Some("First attempt answer".to_string()),
-            token_usage: None,
-            token_usage_breakdown: None,
-            app_thread_id: None,
-            app_turn_id: None,
-            thread_resume_failure: None,
-            continued_question: None,
-        })
-        .unwrap();
-    assert_eq!(
-        repo.read_turn(reopen_id, "response").unwrap().unwrap()["content"],
-        "First attempt answer"
-    );
-
-    let r2 = repo
-        .start_execution_transcript(reopen_id, project_path, "Try again", json!({}))
-        .unwrap();
-    let mut second_exec =
-        ExecutionState::new(repo.clone(), reopen_id, project_path, "response", None);
-    second_exec.set_base_revision(r2);
-    second_exec
-        .ingest(
-            serde_json::from_value(json!({
-                "kind": "content_completed",
-                "channel": "assistant",
-                "phase": "final_answer",
-                "message": "Second attempt answer",
-                "source": {"app_turn_id": "attempt-2", "item_id": "final-response"},
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    // A subagent's final_answer after the node's own must never win.
-    second_exec
-        .ingest(
-            serde_json::from_value(json!({
-                "kind": "content_completed",
-                "channel": "assistant",
-                "phase": "final_answer",
-                "message": "Subagent answer",
-                "source": {"app_turn_id": "attempt-2", "item_id": "sub-1", "parent_call_id": "call-sub"},
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    second_exec
-        .settle(ExecutionOutcome::Returned {
-            final_text: Some("Second attempt answer".to_string()),
-            token_usage: None,
-            token_usage_breakdown: None,
-            app_thread_id: None,
-            app_turn_id: None,
-            thread_resume_failure: None,
-            continued_question: None,
-        })
-        .unwrap();
-    assert_eq!(
-        repo.read_turn(reopen_id, "response").unwrap().unwrap()["content"],
-        "Second attempt answer"
-    );
-}
-
-#[test]
-fn run_node_scope_isolation_and_unregistered_or_deleting_projects() {
-    use spark_storage::conversation::{CheckpointFault, ExecutionState};
-
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().join("spark-home");
-    let store = ConversationStore::open(&home).unwrap();
-    let repo = ConversationRepository::new(store.clone());
-
-    // 1. RunNode on an unregistered project neither fails nor registers the project.
-    let unregistered = "/projects/never-registered";
-    let rn_unreg = "run-unreg:node-1";
-    repo.start_execution_transcript(rn_unreg, unregistered, "Prompt", json!({}))
-        .expect("run_node succeeds on unregistered project");
-    assert!(
-        ProjectRegistry::new(&home)
-            .list_project_records()
-            .unwrap()
-            .is_empty(),
-        "run_node must not register spurious projects"
-    );
-    assert_eq!(repo.find_conversation_handle(rn_unreg).unwrap(), None);
-    assert!(repo.conversation_summaries(None).unwrap().is_empty());
-    assert!(repo
-        .list_conversation_ids_for_project(unregistered)
-        .unwrap()
-        .is_empty());
-
-    // 2. Cross-scope mutations are rejected with ConversationCommitRejected.
-    let registered = "/projects/registered";
-    repo.create_conversation("ws-chat", registered, ConversationMetadataPatch::default())
-        .unwrap();
-    let rn_reg = "run-reg-node-1";
-    repo.start_execution_transcript(rn_reg, registered, "Node prompt", json!({}))
-        .unwrap();
-
-    // Workspace mutations against a run_node row fail closed.
-    assert!(matches!(
-        repo.accept_message(rn_reg, registered, message("u1", "a1", "hi")),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-    assert!(matches!(
-        repo.update_settings(
-            rn_reg,
-            registered,
-            None,
-            ConversationMetadataPatch::default()
-        ),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-    assert!(matches!(
-        repo.touch_conversation(rn_reg, registered),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-    assert!(matches!(
-        repo.append_system_turn(rn_reg, registered, "notice", "hi"),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-    assert!(matches!(
-        repo.append_inbox_event(rn_reg, inbox_event("e1")),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-    assert!(matches!(
-        repo.create_attachment(rn_reg, registered, "file.txt", b"hello"),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-    assert!(matches!(
-        repo.answer_question(
-            rn_reg,
-            registered,
-            "req-1",
-            &BTreeMap::from([("q1".to_string(), "yes".to_string())]),
-            None,
-        ),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-    // delete_conversation skips run_node rows.
-    repo.delete_conversation(rn_reg, registered).unwrap();
-    assert!(repo.read_turn(rn_reg, "response").unwrap().is_some());
-
-    // RunNode mutation against a workspace row fails closed.
-    assert!(matches!(
-        repo.start_execution_transcript("ws-chat", registered, "Prompt", json!({})),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-    assert!(matches!(
-        repo.answer_run_node_question(
-            "ws-chat",
-            registered,
-            "req-1",
-            &BTreeMap::from([("q1".to_string(), "yes".to_string())]),
-            None,
-        ),
-        Err(StorageError::ConversationCommitRejected { .. })
-    ));
-
-    // 3. RunNode works even while its project has a pending deletion marker.
-    let deleting_dir = temp.path().join("deleting-project");
-    fs::create_dir_all(&deleting_dir).unwrap();
-    let deleting = deleting_dir.to_string_lossy().to_string();
-    let registry = ProjectRegistry::new(&home);
-    registry.ensure_project_paths(&deleting).unwrap();
-    repo.create_conversation("ws-del", &deleting, ConversationMetadataPatch::default())
-        .unwrap();
-    let deleted = registry.deletable_project(&deleting).unwrap();
-    store
-        .database()
-        .fail_next_checkpoints([CheckpointFault::Busy]);
-    assert!(store.delete_project(&deleted, &|_| {}).is_err());
-    assert!(store.pending_project_deletion(&deleting).unwrap().is_some());
-
-    // Workspace creation is rejected while deletion is pending, but run_node proceeds.
-    assert!(repo
-        .create_conversation("ws-new", &deleting, ConversationMetadataPatch::default())
-        .is_err());
-    let rn_del = "run-del:node-1";
-    repo.start_execution_transcript(rn_del, &deleting, "Still running", json!({}))
-        .expect("run_node succeeds on deleting project");
-    let mut exec = ExecutionState::new(repo.clone(), rn_del, &deleting, "response", None);
-    let settled = exec
-        .settle(ExecutionOutcome::Returned {
-            final_text: Some("finished".to_string()),
-            token_usage: None,
-            token_usage_breakdown: None,
-            app_thread_id: None,
-            app_turn_id: None,
-            thread_resume_failure: None,
-            continued_question: None,
-        })
-        .expect("run_node settles on deleting project");
-    assert!(settled.settled);
-
-    // Project deletion cleanup still completes despite the live run_node row.
-    assert!(store.finish_project_deletion(&deleting).unwrap());
-    assert!(repo.read_turn(rn_del, "response").unwrap().is_some());
-}
-
-#[test]
 fn shared_execution_state_streams_segments_and_clears_thinking_on_settle_and_drop() {
     use spark_storage::conversation::ExecutionState;
     use std::sync::{Arc, Mutex};
@@ -3611,10 +2763,8 @@ fn shared_execution_state_streams_segments_and_clears_thinking_on_settle_and_dro
     let (_temp, repo) = setup(project_path);
 
     // Clearing active thinking on settle emits active=false once (not duplicated on Drop).
-    let conv_settle = "run-exec:settle";
-    let rev = repo
-        .start_execution_transcript(conv_settle, project_path, "Think", json!({}))
-        .unwrap();
+    let conv_settle = "chat-exec:settle";
+    let rev = start(&repo, conv_settle, project_path, "Think").revision;
     let frames = Arc::new(Mutex::new(Vec::<Value>::new()));
     {
         let sink = frames.clone();
@@ -3622,7 +2772,7 @@ fn shared_execution_state_streams_segments_and_clears_thinking_on_settle_and_dro
             repo.clone(),
             conv_settle,
             project_path,
-            "response",
+            "turn-assistant",
             Some(Arc::new(move |payload| {
                 sink.lock().unwrap().push(payload);
             })),
@@ -3662,9 +2812,8 @@ fn shared_execution_state_streams_segments_and_clears_thinking_on_settle_and_dro
     );
 
     // Dropping mid-thought without settling still emits active=false via Drop.
-    let conv_drop = "run-exec:drop";
-    repo.start_execution_transcript(conv_drop, project_path, "Think", json!({}))
-        .unwrap();
+    let conv_drop = "chat-exec:drop";
+    start(&repo, conv_drop, project_path, "Think");
     let drop_frames = Arc::new(Mutex::new(Vec::<Value>::new()));
     {
         let sink = drop_frames.clone();
@@ -3672,7 +2821,7 @@ fn shared_execution_state_streams_segments_and_clears_thinking_on_settle_and_dro
             repo.clone(),
             conv_drop,
             project_path,
-            "response",
+            "turn-assistant",
             Some(Arc::new(move |payload| {
                 sink.lock().unwrap().push(payload);
             })),

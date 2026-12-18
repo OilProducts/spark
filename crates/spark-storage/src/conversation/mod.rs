@@ -39,10 +39,9 @@ pub use database::{
 };
 pub use execution::ExecutionState;
 pub use operations::{
-    Accepted, Admission, Answer, AnsweredQuestion, ArtifactChange, ArtifactOutcome,
-    ConversationMetadataPatch, Delivery, EventOutcome, ExecutionOutcome, FlowRequestApproval,
-    InboxAdmission, InboxEvent, InboxRun, MessageInput, NewInboxEvent, Settlement,
-    TERMINAL_RUN_STATUSES,
+    Accepted, Admission, Answer, AnsweredQuestion, ConversationMetadataPatch, Delivery,
+    EventOutcome, ExecutionOutcome, InboxAdmission, InboxEvent, MessageInput, NewInboxEvent,
+    Settlement,
 };
 pub use peer_requests::PeerRequest;
 pub use projection::{record_from_snapshot, snapshot_from_record};

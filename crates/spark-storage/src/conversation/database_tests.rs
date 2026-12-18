@@ -29,7 +29,6 @@ fn conversation(id: &str, project_path: &str, updated_at: &str) -> ConversationR
         preview: String::new(),
         running: false,
         needs_attention: false,
-        launched_run_ids: Vec::new(),
         metadata: json!({"chat_mode": "chat"}),
     }
 }
@@ -859,7 +858,13 @@ fn listing_returns_live_summaries_in_update_order() {
             write.put_conversation(&conversation("c2", "/a", "2026-01-01T00:00:03Z"))?;
             let mut flagged = conversation("c3", "/b", "2026-01-01T00:00:02Z");
             flagged.needs_attention = true;
-            write.put_conversation(&flagged)
+            write.put_conversation(&flagged)?;
+            write.put_turn(&turn("c3", "t", 0))?;
+            write.put_segment(&SegmentRow {
+                kind: "request_user_input".into(),
+                status: "pending".into(),
+                ..segment("c3", "q", "t", 1)
+            })
         })
         .unwrap();
     let ids = |rows: Vec<crate::conversation::EntityRow>| {
@@ -892,9 +897,20 @@ fn run_node_scope_is_immutable_allows_null_handles_and_stays_out_of_workspace_li
         .write(|write| {
             write.put_conversation(&conversation("ws-1", "/a", "2026-01-01T00:00:01Z"))?;
             write.put_conversation(&run_node("rn-1", "/a", "2026-01-01T00:00:02Z"))?;
+            write.put_turn(&TurnRow {
+                role: "assistant".into(),
+                settled: false,
+                status: "streaming".into(),
+                ..turn("rn-1", "t", 0)
+            })?;
             write.put_conversation(&run_node("rn-2", "/a", "2026-01-01T00:00:03Z"))
         })
         .expect("multiple live run_node rows with NULL handle allowed");
+
+    assert!(database
+        .read(|r| r.unsettled_conversations())
+        .unwrap()
+        .is_empty());
 
     // Rewriting a run_node row with Workspace scope preserves its immutable scope.
     database

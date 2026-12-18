@@ -6,8 +6,7 @@
 //! activation, private bindings and runtime state live in the state database.
 //! A definition alone is available but inactive. This crate owns protected edit
 //! guards, credential mutation, and production source activation. Webhook
-//! dispatch is routed through the source runtime so Workspace-owned launch
-//! services can create real trigger-launched runs.
+//! dispatch uses the source runtime to deliver to a workspace conversation.
 
 pub mod credentials;
 mod error;
@@ -24,10 +23,9 @@ pub use credentials::{generate_webhook_credentials, verify_webhook_secret};
 pub use error::{TriggerError, TriggerResult};
 pub use models::{
     SerializedTrigger, TriggerAction, TriggerActivationOutcome, TriggerActivationRequest,
-    TriggerActivationSinkOutcome, TriggerCreateRequest, TriggerDefinition, TriggerDeleteResponse,
-    TriggerState, TriggerUpdateRequest, WebhookDispatchOutcome, WebhookHandleRequest,
-    WebhookHandleResponse, SOURCE_FLOW_EVENT, SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK,
-    TERMINAL_PIPELINE_STATUSES,
+    TriggerCreateRequest, TriggerDefinition, TriggerDeleteResponse, TriggerState,
+    TriggerUpdateRequest, WebhookDispatchOutcome, WebhookHandleRequest, WebhookHandleResponse,
+    SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK,
 };
 pub use sources::{
     AcceptAllTriggerActivationSink, DuePollTrigger, DueTriggerTick, TriggerActivationSink,
@@ -165,7 +163,7 @@ impl TriggerService {
         let enabled = request.enabled;
         let regenerate = request.regenerate_webhook_secret;
         let mut definition = normalize_trigger_update(current.bind(existing.clone()), request)?;
-        let replacing_retired = existing.action.retired_error().is_some();
+        let replacing_retired = existing.retired_error().is_some();
         let existing_binding = (
             current.conversation_id,
             current.conversation_message,
@@ -240,7 +238,7 @@ impl TriggerService {
 
     /// The explicit installation action that arms a trigger. Reconciles the
     /// project first, then validates the readable definition with its
-    /// private bindings, and `validate` (effective profiles and targets).
+    /// private bindings, and `validate` (conversation target).
     /// Success records the definition's fingerprint; failure leaves the
     /// trigger inactive with the reason in `state.activation_error`. A
     /// webhook trigger without credentials gets new ones, returned once.
@@ -258,7 +256,7 @@ impl TriggerService {
             .ok_or(TriggerError::UnknownTrigger)?;
         let states = self.repositories.runtime_state(project_path)?;
         let bound = states.load(trigger_id)?.bind(definition.clone());
-        let validation = if let Some(error) = bound.action.retired_error() {
+        let validation = if let Some(error) = bound.retired_error() {
             Err(TriggerError::Validation(error.into()))
         } else if bound.action.mode == "conversation" && bound.action.conversation_id.is_none() {
             Err(TriggerError::Validation(
@@ -419,7 +417,7 @@ pub fn serialize_trigger(
     webhook_secret: Option<String>,
 ) -> SerializedTrigger {
     // Even before reconciliation (or with no local state), a retired target is inactive.
-    if let Some(error) = definition.action.retired_error() {
+    if let Some(error) = definition.retired_error() {
         state.enabled = false;
         state.next_run_at = None;
         state.activation_error = Some(error.into());

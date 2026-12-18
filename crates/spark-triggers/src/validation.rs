@@ -6,10 +6,7 @@ use spark_storage::{
 };
 
 use crate::error::{TriggerError, TriggerResult};
-use crate::models::{
-    TriggerCreateRequest, TriggerUpdateRequest, SOURCE_FLOW_EVENT, SOURCE_POLL, SOURCE_SCHEDULE,
-    SOURCE_WEBHOOK,
-};
+use crate::models::{TriggerCreateRequest, TriggerUpdateRequest, SOURCE_WEBHOOK};
 
 /// The definition a create request describes; the caller places it in
 /// `request.project_path` and writes `enabled` and webhook credentials to
@@ -34,13 +31,15 @@ pub fn normalize_trigger_update(
     existing: TriggerDefinition,
     request: TriggerUpdateRequest,
 ) -> TriggerResult<TriggerDefinition> {
-    let next_action = existing.action.merged_payload(request.action.as_ref());
-    if let Some(error) = existing.action.retired_error() {
-        // A missing or null mode must never default a legacy target to a flow.
-        if !next_action.get("mode").is_some_and(Value::is_string) {
+    // A retired target has no fields that a new conversation should inherit.
+    let next_action = if let Some(error) = existing.retired_error() {
+        if existing.source_type == "flow_event" {
             return Err(validation(error));
         }
-    }
+        request.action.clone().ok_or_else(|| validation(error))?
+    } else {
+        existing.action.merged_payload(request.action.as_ref())
+    };
     if existing.protected {
         if request.source.is_some() {
             return Err(validation(
@@ -79,25 +78,17 @@ pub fn normalize_trigger_update(
             "Only webhook triggers can regenerate webhook secrets.",
         ));
     }
-    let next_source = match request.source {
-        Some(source) => normalize_source(&existing.source_type, &source)?,
-        None => existing.source.clone(),
-    };
-
     let mut definition = validate_trigger_definition_payload(
         Some(existing.id),
         request.name.unwrap_or(existing.name),
         existing.protected,
         existing.source_type,
         next_action,
-        next_source,
+        request.source.unwrap_or(existing.source),
         Some(existing.created_at),
         Some(iso_now()),
     )?;
-    if existing.action.retired_error().is_some()
-        && definition.action.mode == "conversation"
-        && definition.action.conversation_id.is_none()
-    {
+    if existing.action.retired_error().is_some() && definition.action.conversation_id.is_none() {
         return Err(validation(
             "Choose a conversation to replace the retired target.",
         ));
@@ -123,21 +114,8 @@ fn validate_trigger_definition_payload(
         return Err(validation("Trigger name is required."));
     }
     let source_type = source_type.trim().to_string();
-    if ![
-        SOURCE_SCHEDULE,
-        SOURCE_POLL,
-        SOURCE_WEBHOOK,
-        SOURCE_FLOW_EVENT,
-    ]
-    .contains(&source_type.as_str())
-    {
-        return Err(validation(format!(
-            "Unsupported trigger source type: {}",
-            source_type
-        )));
-    }
+    let source = normalize_trigger_source_payload(&source_type, &source)?;
     let action = normalize_trigger_action_payload(&action)?;
-    let source = normalize_source(&source_type, &source)?;
     let now = iso_now();
     Ok(TriggerDefinition {
         revision: String::new(),
@@ -151,13 +129,6 @@ fn validate_trigger_definition_payload(
         created_at: created_at.unwrap_or_else(|| now.clone()),
         updated_at: updated_at.unwrap_or(now),
     })
-}
-
-fn normalize_source(
-    source_type: &str,
-    payload: &Map<String, Value>,
-) -> TriggerResult<Map<String, Value>> {
-    normalize_trigger_source_payload(source_type, payload).map_err(Into::into)
 }
 
 fn generate_trigger_id() -> String {

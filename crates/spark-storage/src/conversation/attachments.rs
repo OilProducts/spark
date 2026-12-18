@@ -133,7 +133,6 @@ impl ConversationRepository {
                         preview: String::new(),
                         running: false,
                         needs_attention: false,
-                        launched_run_ids: Vec::new(),
                         metadata: to_object(&meta)?,
                     })?;
                     (true, project_created)

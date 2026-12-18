@@ -10,8 +10,6 @@ mod environment_contracts;
 mod isolated_spark_env;
 #[path = "contracts/migration_contracts.rs"]
 mod migration_contracts;
-#[path = "contracts/run_storage_contracts.rs"]
-mod run_storage_contracts;
 #[path = "contracts/storage_contracts.rs"]
 mod storage_contracts;
 #[path = "contracts/workspace_project_contracts.rs"]

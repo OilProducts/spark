@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use spark_common::segments::SegmentStore;
 
 use crate::error::{Result, StorageError};
@@ -25,7 +25,7 @@ use super::database::{
     TurnRow, WriteTransaction,
 };
 use super::records::{ConversationMeta, TranscriptSegment, TranscriptTurn};
-use super::store::{CommitNotice, ConversationStore, ALL_COLLECTIONS, EVENT_LOG_COLLECTION};
+use super::store::{CommitNotice, ConversationStore, EVENT_LOG_COLLECTION};
 use super::tool_output::take_oversized_tool_output;
 
 /// The result of one committed conversation operation: its revision and the
@@ -43,9 +43,6 @@ pub struct ConversationCommit {
 pub(crate) enum Open {
     WorkspaceExisting,
     WorkspaceCreate,
-    RunNodeExisting,
-    RunNodeCreate,
-    AnyExisting,
 }
 
 /// What a finished operation committed, for its notice.
@@ -156,7 +153,6 @@ pub(crate) struct Op<'a> {
     tx: &'a WriteTransaction<'a>,
     store: &'a ConversationStore,
     pub(crate) conversation_id: String,
-    pub(crate) scope: ConversationScope,
     /// The conversation's metadata; changes are written when it finishes.
     pub(crate) meta: ConversationMeta,
     stored_meta: ConversationMeta,
@@ -197,7 +193,7 @@ impl<'a> Op<'a> {
                 },
             )
             .optional()?;
-        let (scope, meta, created, project_created) = match row {
+        let (meta, created, project_created) = match row {
             Some((_, _, _, _, true)) => return Err(missing(conversation_id)),
             Some((stored_project, stored_scope, handle, metadata, false)) => {
                 let scope = ConversationScope::parse(&stored_scope).ok_or_else(|| {
@@ -206,24 +202,11 @@ impl<'a> Op<'a> {
                         reason: format!("Unknown conversation scope {stored_scope}"),
                     }
                 })?;
-                match open {
-                    Open::WorkspaceExisting | Open::WorkspaceCreate
-                        if scope != ConversationScope::Workspace =>
-                    {
-                        return Err(commit_rejected(
-                            conversation_id,
-                            "Conversation belongs to a workflow run node, not a workspace thread.",
-                        ));
-                    }
-                    Open::RunNodeExisting | Open::RunNodeCreate
-                        if scope != ConversationScope::RunNode =>
-                    {
-                        return Err(commit_rejected(
-                            conversation_id,
-                            "Conversation belongs to a workspace thread, not a workflow run node.",
-                        ));
-                    }
-                    _ => {}
+                if scope != ConversationScope::Workspace {
+                    return Err(commit_rejected(
+                        conversation_id,
+                        "Conversation belongs to a workflow run node, not a workspace thread.",
+                    ));
                 }
                 if stored_project != project_path {
                     return Err(commit_rejected(
@@ -231,26 +214,18 @@ impl<'a> Op<'a> {
                         "Conversation is already bound to a different project path.",
                     ));
                 }
-                if scope == ConversationScope::Workspace {
-                    store.admit_project(project_path)?;
-                }
+                store.admit_project(project_path)?;
                 let mut meta = parse_meta(conversation_id, &metadata)?;
                 meta.conversation_id = conversation_id.to_string();
                 meta.project_path = project_path.to_string();
                 meta.conversation_handle = handle.unwrap_or_default();
-                (scope, meta, false, false)
+                (meta, false, false)
             }
-            None if matches!(
-                open,
-                Open::WorkspaceExisting | Open::RunNodeExisting | Open::AnyExisting
-            ) =>
-            {
-                if open == Open::WorkspaceExisting {
-                    store.admit_project(project_path)?;
-                }
+            None if open == Open::WorkspaceExisting => {
+                store.admit_project(project_path)?;
                 return Err(missing(conversation_id));
             }
-            None if open == Open::WorkspaceCreate => {
+            None => {
                 store.admit_project(project_path)?;
                 let (_, project_created) = store
                     .registry()
@@ -277,39 +252,15 @@ impl<'a> Op<'a> {
                     preview: String::new(),
                     running: false,
                     needs_attention: false,
-                    launched_run_ids: Vec::new(),
                     metadata: to_object(&meta)?,
                 })?;
-                (ConversationScope::Workspace, meta, true, project_created)
-            }
-            None => {
-                let mut meta = ConversationMeta::new(conversation_id, project_path);
-                meta.created_at = now.clone();
-                meta.updated_at = now.clone();
-                meta.revision = tx.revision();
-                // Run-node conversations never register a project or hold a handle.
-                tx.put_conversation(&ConversationRow {
-                    id: conversation_id.to_string(),
-                    project_path: project_path.to_string(),
-                    scope: ConversationScope::RunNode,
-                    handle: None,
-                    created_at: now.clone(),
-                    updated_at: now.clone(),
-                    title: meta.title.clone(),
-                    preview: String::new(),
-                    running: false,
-                    needs_attention: false,
-                    launched_run_ids: Vec::new(),
-                    metadata: to_object(&meta)?,
-                })?;
-                (ConversationScope::RunNode, meta, true, false)
+                (meta, true, project_created)
             }
         };
         Ok(Self {
             tx,
             store,
             conversation_id: conversation_id.to_string(),
-            scope,
             stored_meta: meta.clone(),
             meta,
             now,
@@ -367,14 +318,11 @@ impl<'a> Op<'a> {
         }
         self.meta.revision = revision;
         let meta = &self.meta;
-        let handle = match self.scope {
-            ConversationScope::Workspace => Some(meta.conversation_handle.clone()),
-            ConversationScope::RunNode => None,
-        };
+        let handle = Some(meta.conversation_handle.clone());
         self.tx.put_conversation(&ConversationRow {
             id: self.conversation_id.clone(),
             project_path: meta.project_path.clone(),
-            scope: self.scope,
+            scope: ConversationScope::Workspace,
             handle,
             created_at: meta.created_at.clone(),
             updated_at: meta.updated_at.clone(),
@@ -382,7 +330,6 @@ impl<'a> Op<'a> {
             preview: summary.preview,
             running: summary.running,
             needs_attention: summary.needs_attention,
-            launched_run_ids: summary.launched_run_ids,
             metadata: to_object(meta)?,
         })?;
         Ok(Some(Finished {
@@ -462,15 +409,6 @@ impl<'a> Op<'a> {
             "SELECT payload FROM turns WHERE conversation_id = ?1 AND role = 'assistant' \
              AND settled = 0 AND deleted = 0 ORDER BY position DESC LIMIT 1",
             params![self.conversation_id],
-        )
-    }
-
-    pub(crate) fn artifact(&self, collection: &str, artifact_id: &str) -> Result<Option<Value>> {
-        payload(
-            self.connection(),
-            "SELECT payload FROM artifacts WHERE conversation_id = ?1 AND collection = ?2 \
-             AND artifact_id = ?3 AND deleted = 0",
-            params![self.conversation_id, collection, artifact_id],
         )
     }
 
@@ -565,19 +503,6 @@ impl<'a> Op<'a> {
         Ok(())
     }
 
-    /// Reopen a settled assistant turn for another attempt on the same transcript.
-    pub(crate) fn unsettle(&mut self, turn_id: &str) -> Result<()> {
-        let changed = self.connection().execute(
-            "UPDATE turns SET settled = 0, revision = ?1 WHERE conversation_id = ?2 \
-             AND turn_id = ?3 AND deleted = 0 AND settled = 1",
-            params![self.tx.revision(), self.conversation_id, turn_id],
-        )?;
-        if changed > 0 {
-            self.tx.touch(&self.conversation_id)?;
-        }
-        Ok(())
-    }
-
     /// Write a segment and any externalized tool output. An unassigned order is
     /// allocated at its first insert and kept after; an oversized tool output
     /// is truncated inline and stored in `tool_outputs` in the same transaction.
@@ -662,27 +587,6 @@ impl<'a> Op<'a> {
             self.closed
                 .push((segment.turn_id.clone(), segment.id.clone()));
         }
-        // The artifact this segment anchors may now have an owner.
-        if let Some(artifact_id) = segment.artifact_id.clone() {
-            for collection in ALL_COLLECTIONS {
-                let unowned: bool = self
-                    .connection()
-                    .query_row(
-                        "SELECT turn_id IS NULL FROM artifacts WHERE conversation_id = ?1 \
-                         AND collection = ?2 AND artifact_id = ?3 AND deleted = 0",
-                        params![self.conversation_id, collection.key(), artifact_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .unwrap_or(false);
-                if unowned {
-                    let artifact = self
-                        .artifact(collection.key(), &artifact_id)?
-                        .expect("artifact read above");
-                    self.write_artifact(collection.key(), &artifact_id, artifact)?;
-                }
-            }
-        }
         Ok(payload)
     }
 
@@ -700,40 +604,6 @@ impl<'a> Op<'a> {
         Ok(())
     }
 
-    /// Write an artifact of a known collection; a missing id is assigned.
-    /// Returns its id.
-    pub(crate) fn put_artifact(&mut self, collection: &str, mut artifact: Value) -> Result<String> {
-        if !artifact.is_object() {
-            return Err(commit_rejected(
-                &self.conversation_id,
-                "Artifact records must be JSON objects.",
-            ));
-        }
-        if !ALL_COLLECTIONS
-            .iter()
-            .any(|known| known.key() == collection)
-        {
-            return Err(commit_rejected(
-                &self.conversation_id,
-                &format!("Unknown artifact collection {collection}"),
-            ));
-        }
-        let id = match artifact.get("id").and_then(Value::as_str) {
-            Some(id) if !id.is_empty() => id.to_string(),
-            _ => {
-                let id = format!("artifact-{}", uuid::Uuid::new_v4().simple());
-                artifact["id"] = json!(id);
-                id
-            }
-        };
-        if self.artifact(collection, &id)?.as_ref() == Some(&artifact) {
-            return Ok(id);
-        }
-        self.write_artifact(collection, &id, artifact)?;
-        Ok(id)
-    }
-
-    /// Append a workflow event to the conversation's event log.
     pub(crate) fn append_event(&mut self, event: Value) -> Result<()> {
         self.tx.put_artifact(&ArtifactRow {
             conversation_id: self.conversation_id.clone(),
@@ -743,36 +613,6 @@ impl<'a> Op<'a> {
             status: event["status"].as_str().unwrap_or_default().to_string(),
             updated_at: self.now.clone(),
             payload: event,
-        })
-    }
-
-    /// Write an artifact row, resolving its owning turn: its source turn, or
-    /// the turn of the segment that anchors it.
-    fn write_artifact(&mut self, collection: &str, id: &str, artifact: Value) -> Result<()> {
-        let owner: Option<String> = match artifact.get("source_turn_id").and_then(Value::as_str) {
-            Some(turn_id) => Some(turn_id.to_string()),
-            None => self
-                .connection()
-                .query_row(
-                    "SELECT turn_id FROM segments WHERE conversation_id = ?1 AND deleted = 0 \
-                     AND json_extract(payload, '$.artifact_id') = ?2 LIMIT 1",
-                    params![self.conversation_id, id],
-                    |row| row.get(0),
-                )
-                .optional()?,
-        };
-        let owner = match owner {
-            Some(turn_id) if self.turn(&turn_id)?.is_some() => Some(turn_id),
-            _ => None,
-        };
-        self.tx.put_artifact(&ArtifactRow {
-            conversation_id: self.conversation_id.clone(),
-            collection: collection.to_string(),
-            id: id.to_string(),
-            turn_id: owner,
-            status: artifact["status"].as_str().unwrap_or_default().to_string(),
-            updated_at: self.now.clone(),
-            payload: artifact,
         })
     }
 
@@ -903,7 +743,6 @@ pub(crate) struct Summary {
     pub preview: String,
     pub running: bool,
     pub needs_attention: bool,
-    pub launched_run_ids: Vec<String>,
 }
 
 pub(crate) fn summary(connection: &Connection, conversation_id: &str) -> Result<Summary> {
@@ -932,34 +771,17 @@ pub(crate) fn summary(connection: &Connection, conversation_id: &str) -> Result<
         [conversation_id],
         |row| row.get(0),
     )?;
-    // A pending review, or a question the assistant waits on an answer to.
     let needs_attention = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM artifacts INDEXED BY artifacts_pending \
-         WHERE conversation_id = ?1 AND deleted = 0 AND \
-         status = 'pending' AND collection = 'flow_run_requests') OR \
-         EXISTS(SELECT 1 FROM segments INDEXED BY segments_status \
+        "SELECT EXISTS(SELECT 1 FROM segments INDEXED BY segments_status \
          WHERE status = 'pending' AND conversation_id = ?1 \
          AND kind = 'request_user_input' AND deleted = 0)",
         [conversation_id],
         |row| row.get(0),
     )?;
-    let ids = connection
-        .prepare_cached(
-            "SELECT trim(json_extract(payload, '$.run_id')) FROM artifacts \
-             WHERE conversation_id = ?1 AND collection = 'flow_launches' AND deleted = 0 \
-             ORDER BY position",
-        )?
-        .query_map([conversation_id], |row| row.get::<_, Option<String>>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Summary {
         preview,
         running,
         needs_attention,
-        launched_run_ids: ids
-            .into_iter()
-            .flatten()
-            .filter(|id| !id.is_empty())
-            .collect(),
     })
 }
 

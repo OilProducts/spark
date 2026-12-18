@@ -1,4 +1,4 @@
-//! Linked-environment discovery, transport and foreground submission.
+//! Linked-environment discovery, transport and authenticated peer requests.
 use super::review_artifact_contracts::settings;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
@@ -26,7 +26,7 @@ impl Home {
 }
 
 #[test]
-fn dropped_acceptance_is_uncertain_and_cannot_be_resubmitted_by_the_follower() {
+fn dropped_post_acceptance_is_uncertain_and_reported_without_retrying() {
     use std::io::Read;
     let home = Home::new();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -42,106 +42,28 @@ fn dropped_acceptance_is_uncertain_and_cannot_be_resubmitted_by_the_follower() {
         let (mut stream, _) = listener.accept().unwrap();
         let mut buf = [0; 4096];
         let n = stream.read(&mut buf).unwrap();
-        assert!(buf[..n].starts_with(b"POST /workspace/api/runs/launch "));
+        assert!(buf[..n].starts_with(b"POST /workspace/api/conversations/remote "));
         drop(stream);
         listener
     });
-    let store = crate::shared_store(&home.settings.data_dir);
-    let err = environments::launch(
+    let err = environments::linked_request(
         &home.settings,
-        &store,
         "mac",
-        "/repo",
-        None,
-        None,
-        json!({"flow_name":"x","summary":"s"}),
+        "/workspace/api/conversations/remote",
+        Some(&json!({"project_path": "/repo"})),
     )
     .unwrap_err();
     assert!(err.to_string().contains("confirm acceptance"), "{err}");
     let listener = peer.join().unwrap();
-    environments::Follower::default().tick(&home.settings, &store);
     listener.set_nonblocking(true).unwrap();
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(home.environments().pending_reports().unwrap().is_empty());
 }
 
 #[test]
-fn follower_still_collects_archived_remote_mission_reports_from_older_servers() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-
-    let home = Home::new();
-    let store = crate::shared_store(&home.settings.data_dir);
-    let repo = spark_storage::ConversationRepository::new(store.clone());
-    std::fs::create_dir_all(&home.settings.project_root).unwrap();
-    let project = home.settings.project_root.to_str().unwrap();
-    repo.touch_conversation("owner", project).unwrap();
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 4096];
-        let n = stream.read(&mut buf).unwrap();
-        let req = String::from_utf8_lossy(&buf[..n]).to_string();
-        let body = json!({
-            "target_id": "mission-old",
-            "status": "closed",
-            "questions": [],
-            "result": {"mission_id": "mission-old", "title": "Legacy", "status": "done", "reason": "Finished"}
-        })
-        .to_string();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nX-Spark-Environment-Id: old-peer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(response.as_bytes()).unwrap();
-        req
-    });
-
-    home.environments()
-        .save_link(
-            &EnvironmentLink {
-                environment_id: "old-peer".into(),
-                origin,
-                label: "Old Peer".into(),
-                cert_sha256: None,
-                created_at: String::new(),
-            },
-            "peer-token",
-        )
-        .unwrap();
-    let archived = spark_storage::environment::RemoteOwner {
-        environment_id: "old-peer".into(),
-        kind: "mission".into(),
-        target_id: "mission-old".into(),
-        project_path: "/remote/repo".into(),
-        caller: "conversation:owner".into(),
-        owner_conversation_id: Some("owner".into()),
-    };
-    repo.record_remote_launch(&archived, "", "Legacy").unwrap();
-
-    environments::Follower::default().tick(&home.settings, &store);
-
-    let req = server.join().unwrap();
-    assert!(
-        req.starts_with(
-            "GET /workspace/api/missions/mission-old/report?project_path=%2Fremote%2Frepo HTTP/"
-        ),
-        "{req}"
-    );
-    assert!(home.environments().pending_reports().unwrap().is_empty());
-    let events = repo.inbox_events("owner").unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "mission.closed");
-    assert_eq!(events[0].payload["report"]["reason"], "Finished");
-}
-
-#[test]
-fn a_proxies_project_and_flow_discovery_to_a_linked_environment() {
+fn a_proxies_project_discovery_and_linked_requests_to_a_linked_environment() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -152,16 +74,10 @@ fn a_proxies_project_and_flow_discovery_to_a_linked_environment() {
         let mut seen = Vec::new();
         for (status, content_type, body) in [
             (200, "application/json", r#"[{"project_path":"/b/repo"}]"#),
-            (200, "application/json", r#"[{"name":"ops/run"}]"#),
-            (
-                200,
-                "application/json",
-                r#"{"name":"ops/run","files":[{"name":"flow.md","content":"---\nid: run\n---\n"}]}"#,
-            ),
             (
                 404,
                 "application/json",
-                r#"{"detail":"Unknown flow: missing"}"#,
+                r#"{"detail":"Unknown conversation: missing"}"#,
             ),
             (401, "application/json", r#"{"detail":"Unknown token."}"#),
             (403, "application/json", r#"{"detail":"Revoked token."}"#),
@@ -195,19 +111,19 @@ fn a_proxies_project_and_flow_discovery_to_a_linked_environment() {
         )
         .unwrap();
 
-    // A flow name that would name another route is refused before any
-    // request; the server sees only the three below.
+    // An identifier that would name another route is refused before any
+    // request; the server never sees these.
     for bad in [
         ".",
         "..",
         "/../",
         "a/../b",
-        "ops/./run",
-        "ops//run",
+        "ops/./chat",
+        "ops//chat",
         "a\\b",
         "a\u{7}b",
     ] {
-        let refused = environments::link_flow_files(&home.settings, "env-b", bad, None);
+        let refused = environments::route_id("conversation", bad);
         assert!(
             matches!(&refused, Err(WorkspaceError::Validation(_))),
             "{bad:?}: {refused:?}"
@@ -215,30 +131,26 @@ fn a_proxies_project_and_flow_discovery_to_a_linked_environment() {
     }
     let projects = environments::link_projects(&home.settings, "env-b").unwrap();
     assert_eq!(projects[0]["project_path"], "/b/repo");
-    let flows = environments::link_flows(&home.settings, "env-b", Some("/b/repo")).unwrap();
-    assert_eq!(flows[0]["name"], "ops/run");
-    let files = environments::link_flow_files(
-        &home.settings,
-        "env-b",
-        "software-development/implement-change",
-        Some("/b/repo"),
-    )
-    .unwrap();
-    assert_eq!(files["files"][0]["name"], "flow.md");
 
     // The peer's refusals keep their meaning; an outage or a success that is
     // not JSON is this environment's 503, naming the peer.
     let origin = format!("http://127.0.0.1:{port}");
-    let flow = |name: &str| environments::link_flow_files(&home.settings, "env-b", name, None);
-    match flow("missing") {
-        Err(WorkspaceError::NotFound(detail)) => assert_eq!(detail, "Unknown flow: missing"),
+    match environments::linked_request(
+        &home.settings,
+        "env-b",
+        "/workspace/api/conversations/missing",
+        None,
+    ) {
+        Err(WorkspaceError::NotFound(detail)) => {
+            assert_eq!(detail, "Unknown conversation: missing")
+        }
         other => panic!("{other:?}"),
     }
     for (name, detail) in [
         ("unknown-token", "Unknown token."),
         ("revoked", "Revoked token."),
     ] {
-        match flow(name) {
+        match environments::link_projects(&home.settings, "env-b") {
             Err(WorkspaceError::Forbidden(message)) => assert!(
                 message.contains(detail) && message.contains("link it again"),
                 "{message}"
@@ -246,7 +158,7 @@ fn a_proxies_project_and_flow_discovery_to_a_linked_environment() {
             other => panic!("{name}: {other:?}"),
         }
     }
-    match environments::link_flows(&home.settings, "env-b", None) {
+    match environments::link_projects(&home.settings, "env-b") {
         Err(WorkspaceError::ServiceUnavailable(message)) => assert!(
             message.starts_with(&origin) && message.contains("Peer is starting."),
             "{message}"
@@ -266,10 +178,7 @@ fn a_proxies_project_and_flow_discovery_to_a_linked_environment() {
 
     let seen = server.join().unwrap();
     assert!(seen[0].starts_with("GET /workspace/api/projects HTTP/"));
-    assert!(seen[1].starts_with("GET /workspace/api/flows?project_path=%2Fb%2Frepo HTTP/"));
-    assert!(seen[2].starts_with(
-        "GET /workspace/api/flows/software-development%2Fimplement-change/files?project_path=%2Fb%2Frepo HTTP/"
-    ));
+    assert!(seen[1].starts_with("GET /workspace/api/conversations/missing HTTP/"));
     for request in &seen {
         let lower = request.to_ascii_lowercase();
         assert!(
@@ -458,15 +367,10 @@ mod tls_pinning_contracts {
                                         (401, json!({"detail": "Unauthorized"}))
                                     }
                                 }
-                                ("POST", "/workspace/api/runs/launch")
+                                ("POST", "/workspace/api/conversations/remote")
                                     if authorization.as_deref() == Some(&format!("Bearer {issued_token}")) =>
                                 {
-                                    (200, json!({"run_id":"run-tls-1","ok":true}))
-                                }
-                                ("GET", "/workspace/api/runs/run-tls-1/report?project_path=%2Fremote%2Fproj") =>
-                                {
-                                    (200, json!({"target_id":"run-tls-1", "status":"completed",
-                                        "questions":[], "result":{"status":"completed"}}))
+                                    (200, json!({"conversation_id":"conv-tls-1","ok":true}))
                                 }
                                 _ => (404, json!({"detail": "Not found"})),
                             };
@@ -524,7 +428,7 @@ mod tls_pinning_contracts {
     }
 
     #[test]
-    fn add_link_enforces_pin_before_pairing_and_supports_pinned_remote_launches() {
+    fn add_link_enforces_pin_before_pairing_and_supports_pinned_linked_requests() {
         let home = Home::new();
         let store = crate::shared_store(&home.settings.data_dir);
         let (_peer_dir, peer_id) = fresh_identity();
@@ -624,7 +528,7 @@ mod tls_pinning_contracts {
             Some(peer_id.cert_sha256.as_str())
         );
 
-        // Subsequent authenticated RPCs and remote launch succeed over pinned TLS.
+        // Subsequent authenticated GET and POST RPCs succeed over pinned TLS.
         peer.clear_requests();
         let projects =
             environments::link_projects(&home.settings, "env-tls-b").expect("link_projects");
@@ -635,30 +539,18 @@ mod tls_pinning_contracts {
         assert_eq!(seen[0].path, "/workspace/api/projects");
         assert_eq!(seen[0].authorization.as_deref(), Some("Bearer token-tls-b"));
 
-        let repo = spark_storage::ConversationRepository::new(store.clone());
-        std::fs::create_dir_all(&home.settings.project_root).unwrap();
-        let project = home.settings.project_root.to_str().unwrap();
-        repo.touch_conversation("source", project).unwrap();
-        let handle = repo.find_conversation_handle("source").unwrap().unwrap();
-        let launched = environments::launch(
+        let created = environments::linked_request(
             &home.settings,
-            &store,
             "env-tls-b",
-            "/remote/proj",
-            Some(&handle),
-            None,
-            json!({"flow_name":"ops/run","summary":"Pinned run"}),
+            "/workspace/api/conversations/remote",
+            Some(&json!({"project_path": "/remote/proj"})),
         )
         .unwrap();
-        assert_eq!(launched["run_id"], "run-tls-1");
+        assert_eq!(created["conversation_id"], "conv-tls-1");
         assert_eq!(
             peer.requests().last().unwrap().body["project_path"],
             "/remote/proj"
         );
-        repo.delete_conversation("source", project).unwrap();
-        assert_eq!(home.environments().pending_reports().unwrap().len(), 1);
-        environments::Follower::default().tick(&home.settings, &store);
-        assert!(home.environments().pending_reports().unwrap().is_empty());
     }
 
     #[test]
@@ -720,7 +612,7 @@ mod tls_pinning_contracts {
         // Peer B's own link still succeeds.
         assert!(environments::link_projects(&home.settings, "env-b").is_ok());
 
-        // Rotating Peer B's TLS cert breaks subsequent link_projects and remote launch calls
+        // Rotating Peer B's TLS cert breaks subsequent GET and POST linked requests
         // without transmitting Peer B's bearer token.
         peer_b.clear_requests();
         peer_b.set_identity(&id_rotated);
@@ -736,14 +628,11 @@ mod tls_pinning_contracts {
             peer_b.requests()
         );
 
-        assert!(environments::launch(
+        assert!(environments::linked_request(
             &home.settings,
-            &store,
             "env-b",
-            "/remote/proj",
-            None,
-            None,
-            json!({"flow_name":"ops/run","summary":"Should fail TLS"}),
+            "/workspace/api/conversations/remote",
+            Some(&json!({"project_path": "/remote/proj"})),
         )
         .is_err());
         assert!(peer_b.requests().is_empty());

@@ -1,14 +1,12 @@
 //! A Spark home among environments: its identity, the peer tokens and
-//! pairing codes it issues, its links to other homes, and the owners of
-//! accepted remote work. Rows live in the
-//! shared state database.
+//! pairing codes it issues and its links to other homes.
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use rustls_pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -23,11 +21,9 @@ pub const ENVIRONMENT_TLS_CERT_FILE_NAME: &str = "environment_tls_cert.pem";
 /// The home's persistent self-signed TLS private key (PEM).
 pub const ENVIRONMENT_TLS_KEY_FILE_NAME: &str = "environment_tls_key.pem";
 /// Peers require an exact match.
-pub const PROTOCOL_VERSION: u32 = 2;
-/// Frontend↔backend HTTP/SSE contract version for remote UI views; bump on
-/// breaking workspace/attractor API or SSE envelope changes. v4 uses native runs
-/// and missions for remote work.
-pub const UI_API_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 3;
+/// Remote UI HTTP/SSE contract. Version 5 supports remote chats only.
+pub const UI_API_VERSION: u32 = 5;
 /// How long a pairing code stays valid.
 pub const PAIRING_CODE_TTL: time::Duration = time::Duration::minutes(10);
 /// Reserved outside the UUIDs pairing issues. Never accept a former shared bearer.
@@ -357,62 +353,9 @@ pub fn resolve_link_id<'a>(
     found.ok_or_else(|| format!("No link to environment {selector:?}."))
 }
 
-/// Local ownership of an accepted remote run or mission. No launch payload is stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteOwner {
-    pub environment_id: String,
-    pub kind: String,
-    pub target_id: String,
-    pub project_path: String,
-    pub caller: String,
-    pub owner_conversation_id: Option<String>,
-}
-
-impl RemoteOwner {
-    pub(crate) fn insert(&self, conn: &Connection, flow: &str, summary: &str) -> Result<()> {
-        let status = if self.kind == "mission" {
-            "draft"
-        } else {
-            "running"
-        };
-        conn.execute(
-            "INSERT INTO remote_owners (environment_id, kind, target_id, project_path, caller, owner_conversation_id,
-              flow_name, summary, launched_at, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![self.environment_id, self.kind, self.target_id, self.project_path, self.caller,
-                    self.owner_conversation_id, flow, summary, crate::conversation::operations::launch_time(), status],
-        )?;
-        Ok(())
-    }
-
-    /// Terminal status and its inbox report commit together. A stale poll
-    /// cannot reopen completed work.
-    pub fn update(
-        &self,
-        conn: &Connection,
-        status: &str,
-        question: Option<&serde_json::Value>,
-        finished: bool,
-    ) -> Result<bool> {
-        Ok(conn.execute(
-            "UPDATE remote_owners SET status = ?4, question = ?5, finished = ?6
-             WHERE environment_id = ?1 AND kind = ?2 AND target_id = ?3 AND finished = 0
-             AND (status <> ?4 OR question IS NOT ?5 OR ?6)",
-            params![
-                self.environment_id,
-                self.kind,
-                self.target_id,
-                status,
-                question.map(ToString::to_string),
-                finished
-            ],
-        )? > 0)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentSession {
     Conversation(String),
-    Run(String),
 }
 
 /// Belongs to one open Spark home. No agent credential reaches SQLite.
@@ -763,49 +706,6 @@ impl EnvironmentRepository {
                 "DELETE FROM environment_links WHERE environment_id = ?1",
                 [environment_id],
             )? > 0)
-        })
-    }
-
-    pub fn record_remote_owner(&self, work: &RemoteOwner) -> Result<()> {
-        self.database()?
-            .write_connection(|conn| work.insert(conn, "", ""))
-    }
-
-    /// An unknown run may be a descendant of a recorded launch.
-    pub fn owns_remote(
-        &self,
-        environment: &str,
-        kind: &str,
-        target: &str,
-        caller: &str,
-    ) -> Result<Option<bool>> {
-        self.database()?.read_connection(|connection| {
-            Ok(connection.query_row(
-                "SELECT caller = ?4 OR COALESCE('conversation:' || owner_conversation_id = ?4, 0)
-                 FROM remote_owners WHERE environment_id = ?1 AND kind = ?2 AND target_id = ?3",
-                params![environment, kind, target, caller], |row| row.get(0)
-            ).optional()?)
-        })
-    }
-
-    pub fn pending_reports(&self) -> Result<Vec<RemoteOwner>> {
-        self.database()?.read_connection(|connection| {
-            let mut statement = connection.prepare_cached(
-                "SELECT environment_id, kind, target_id, project_path, caller, owner_conversation_id
-                 FROM remote_owners JOIN environment_links USING(environment_id)
-                 WHERE finished = 0 AND owner_conversation_id IS NOT NULL"
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok(RemoteOwner {
-                    environment_id: row.get(0)?,
-                    kind: row.get(1)?,
-                    target_id: row.get(2)?,
-                    project_path: row.get(3)?,
-                    caller: row.get(4)?,
-                    owner_conversation_id: row.get(5)?,
-                })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 }

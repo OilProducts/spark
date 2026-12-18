@@ -1,40 +1,27 @@
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use jiff::{SignedDuration, Timestamp};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde_json::{json, Map, Value};
-use spark_common::project::normalize_project_path;
+use serde_json::{json, Value};
 use spark_storage::TriggerRepositories;
 
 use crate::error::{TriggerError, TriggerResult};
 use crate::models::{
-    TriggerActivationOutcome, TriggerActivationRequest, TriggerActivationSinkOutcome,
-    TriggerDefinition, WebhookDispatchOutcome, WebhookHandleRequest, WebhookHandleResponse,
-    SOURCE_FLOW_EVENT, SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK, TERMINAL_PIPELINE_STATUSES,
+    TriggerActivationOutcome, TriggerActivationRequest, TriggerDefinition, WebhookDispatchOutcome,
+    WebhookHandleRequest, WebhookHandleResponse, SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK,
 };
 use crate::{authenticate_webhook_request, serialize_trigger, state};
 
 pub trait TriggerActivationSink: Send + Sync {
-    fn activate(
-        &self,
-        request: TriggerActivationRequest,
-    ) -> TriggerResult<TriggerActivationSinkOutcome>;
+    fn activate(&self, request: TriggerActivationRequest) -> TriggerResult<String>;
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct AcceptAllTriggerActivationSink;
 
 impl TriggerActivationSink for AcceptAllTriggerActivationSink {
-    fn activate(
-        &self,
-        _request: TriggerActivationRequest,
-    ) -> TriggerResult<TriggerActivationSinkOutcome> {
-        Ok(TriggerActivationSinkOutcome {
-            run_id: None,
-            message: Some("Trigger fired successfully.".to_string()),
-            no_op: false,
-        })
+    fn activate(&self, _request: TriggerActivationRequest) -> TriggerResult<String> {
+        Ok("Trigger fired successfully.".into())
     }
 }
 
@@ -341,119 +328,6 @@ impl TriggerSourceRuntime {
         self.finish_due_poll(due, payload)
     }
 
-    /// Fires the enabled `flow_event` triggers that match a terminal run, each
-    /// only for runs in its own project.
-    pub fn emit_flow_event(
-        &self,
-        payload: Map<String, Value>,
-    ) -> TriggerResult<Vec<TriggerActivationOutcome>> {
-        let flow_name = payload
-            .get("flow_name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        let status = payload
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let run_id = payload
-            .get("run_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        if flow_name.is_empty()
-            || run_id.is_empty()
-            || !TERMINAL_PIPELINE_STATUSES.contains(&status.as_str())
-        {
-            return Ok(Vec::new());
-        }
-        let delivery_id = format!("{run_id}:{status}");
-        let Some(run_project) = payload
-            .get("project_path")
-            .and_then(Value::as_str)
-            .and_then(|path| normalize_project_path(path).ok().flatten())
-        else {
-            return Ok(Vec::new());
-        };
-        let run_project_str = run_project.to_string_lossy();
-
-        let now = Timestamp::now();
-        let mut outcomes = Vec::new();
-        for definition in self
-            .repositories
-            .reconcile_project(&run_project_str)?
-            .definitions
-        {
-            if definition.source_type != SOURCE_FLOW_EVENT
-                || run_project.as_path() != Path::new(&definition.project_path)
-            {
-                continue;
-            }
-            let configured_flow_name = definition
-                .source
-                .get("flow_name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim();
-            if !configured_flow_name.is_empty() && configured_flow_name != flow_name {
-                continue;
-            }
-            let statuses = definition
-                .source
-                .get("statuses")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            if !statuses.is_empty()
-                && !statuses.iter().any(|value| {
-                    value
-                        .as_str()
-                        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(&status))
-                })
-            {
-                continue;
-            }
-            let states = self.repositories.runtime_state(&definition.project_path)?;
-            // Fast path on a pooled read: skip BEGIN IMMEDIATE when inactive or
-            // already delivered.
-            let Some(current) = states.get(&definition.id)? else {
-                continue;
-            };
-            if !current.is_active_for(&definition)
-                || current.flow_event_deliveries.contains(&delivery_id)
-            {
-                continue;
-            }
-            // Claimed in one immediate transaction before firing: every
-            // publish path re-emits a terminal run, and only the first claim
-            // fires.
-            let mut claimed = false;
-            states.update_existing(&definition.id, |trigger_state| {
-                claimed = trigger_state.is_active_for(&definition)
-                    && !trigger_state.flow_event_deliveries.contains(&delivery_id);
-                // ponytail: the list grows by one key per fired run, kept until
-                // the trigger is deleted; move keys to their own rows if it grows large.
-                if claimed {
-                    trigger_state
-                        .flow_event_deliveries
-                        .push(delivery_id.clone());
-                }
-            })?;
-            if !claimed {
-                continue;
-            }
-            outcomes.extend(self.execute_activation(
-                &definition,
-                Value::Object(payload.clone()),
-                now,
-                Some(delivery_id.clone()),
-            )?);
-        }
-        Ok(outcomes)
-    }
-
     pub fn process_webhook(
         &self,
         request: WebhookHandleRequest,
@@ -532,38 +406,23 @@ impl TriggerSourceRuntime {
         });
         let states = self.repositories.runtime_state(&definition.project_path)?;
         match sink_result {
-            Ok(sink_outcome) => {
-                let message = sink_outcome
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "Trigger fired successfully.".to_string());
+            Ok(message) => {
                 // Recorded on the latest state, in one transaction: a
                 // switch-off or secret rotation during the activation
                 // survives, and a removed activation is not recreated.
                 let trigger_state = states.update_existing(&definition.id, |trigger_state| {
-                    if sink_outcome.no_op {
-                        state::record_activation_no_op(
-                            definition,
-                            trigger_state,
-                            timestamp,
-                            message.clone(),
-                        );
-                    } else {
-                        state::record_activation_success(
-                            definition,
-                            trigger_state,
-                            timestamp,
-                            message.clone(),
-                            sink_outcome.run_id.clone(),
-                        );
-                    }
+                    state::record_activation_success(
+                        definition,
+                        trigger_state,
+                        timestamp,
+                        message.clone(),
+                    );
                 })?;
                 Ok(Some(TriggerActivationOutcome {
                     trigger_id: definition.id.clone(),
                     source_type: definition.source_type.clone(),
                     status: "success".to_string(),
                     message,
-                    run_id: sink_outcome.run_id,
                     source_payload,
                     trigger: serialize_trigger(
                         definition.clone(),
@@ -598,7 +457,6 @@ impl TriggerSourceRuntime {
             source_type: definition.source_type.clone(),
             status: "failed".to_string(),
             message,
-            run_id: None,
             source_payload,
             trigger: serialize_trigger(definition.clone(), trigger_state, None),
         })

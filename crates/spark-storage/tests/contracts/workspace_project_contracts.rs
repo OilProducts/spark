@@ -420,16 +420,14 @@ fn seed_private_rows(home: &std::path::Path, path: &str, project_id: &str) {
             state.secret_hash = Some("hash".into());
         })
         .unwrap();
-    spark_storage::StateDatabase::open_shared(home)
-        .unwrap()
-        .write_run::<_, StorageError>(|tx| {
-            tx.insert_workflow_milestone(
-                &format!("milestone-{project_id}"),
-                json!({"project_path": path}),
-            )?;
-            Ok(())
-        })
-        .unwrap();
+    db.execute(
+        "INSERT INTO workflow_milestones(milestone_id,entry) VALUES (?1,?2)",
+        rusqlite::params![
+            format!("milestone-{project_id}"),
+            json!({"project_path": path}).to_string()
+        ],
+    )
+    .unwrap();
 }
 
 /// Removal deletes the project's private rows, keeps its global milestone,
@@ -474,13 +472,12 @@ fn assert_private_rows_removed(home: &std::path::Path, path: &str, project_id: &
         Err(StorageError::ProjectNotRegistered { .. })
     ));
     assert_eq!(states.get("trigger-a").unwrap(), None);
-    assert!(spark_storage::StateDatabase::open_shared(home)
-        .unwrap()
-        .workflow_milestones_tail(100)
-        .unwrap()
-        .1
-        .iter()
-        .any(|entry| entry["project_path"] == path));
+    let stored_path: String = db.query_row(
+        "SELECT json_extract(entry, '$.project_path') FROM workflow_milestones WHERE milestone_id=?1",
+        [format!("milestone-{project_id}")],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(stored_path, path);
 }
 
 #[cfg(unix)]

@@ -27,20 +27,12 @@ const SOURCE_FLOW_EVENT: &str = "flow_event";
 const POLL_HEADERS: &str = "headers";
 const ACTION_MODE_STATIC: &str = "static";
 const WEEKDAY_ORDER: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-const TERMINAL_PIPELINE_STATUSES: &[&str] = &[
-    "completed",
-    "failed",
-    "validation_error",
-    "canceled",
-    "cancelled",
-];
+const RETIRED_SOURCE: &str =
+    "Flow events have been retired. Delete this trigger and create a schedule, poll or webhook instead.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TriggerAction {
-    #[serde(
-        default = "default_trigger_action_mode",
-        skip_serializing_if = "is_static_action_mode"
-    )]
+    #[serde(default = "default_trigger_action_mode")]
     pub mode: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub flow_name: String,
@@ -59,8 +51,8 @@ pub struct TriggerAction {
 impl TriggerAction {
     /// Old definitions are readable, but their targets never become chat bindings.
     pub fn retired_error(&self) -> Option<&'static str> {
-        matches!(self.mode.as_str(), "mission" | "role").then_some(
-            "Mission and role targets have been retired. Choose a conversation or flow before activating this trigger.",
+        matches!(self.mode.as_str(), ACTION_MODE_STATIC | "role" | "mission").then_some(
+            "This trigger target has been retired. Choose a conversation before activating this trigger.",
         )
     }
 
@@ -80,10 +72,6 @@ fn default_trigger_action_mode() -> String {
     ACTION_MODE_STATIC.to_string()
 }
 
-fn is_static_action_mode(value: &str) -> bool {
-    value == ACTION_MODE_STATIC
-}
-
 /// A trigger's definition, read from `<org>/triggers/<id>.toml` in the org
 /// repo of the project it belongs to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +89,21 @@ pub struct TriggerDefinition {
     pub source: Map<String, Value>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl TriggerDefinition {
+    pub fn retired_error(&self) -> Option<&'static str> {
+        let reason = if self.source_type == SOURCE_FLOW_EVENT {
+            RETIRED_SOURCE
+        } else {
+            self.action.retired_error()?
+        };
+        Some(if self.protected {
+            "This protected trigger has been retired. Update or remove its project definition."
+        } else {
+            reason
+        })
+    }
 }
 
 /// A trigger's private activation state, in the state database. A missing
@@ -143,8 +146,7 @@ pub struct TriggerState {
     /// they bind here and never enter the shared definition.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub poll_headers: Map<String, Value>,
-    /// `<run id>:<status>` keys of the flow events this trigger already fired
-    /// for, newest last, so a re-published terminal run fires it only once.
+    /// Retain historical delivery keys when saving a disarmed legacy trigger.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flow_event_deliveries: Vec<String>,
 }
@@ -153,16 +155,13 @@ impl TriggerState {
     /// Armed for exactly this definition's operational content.
     pub fn is_active_for(&self, definition: &TriggerDefinition) -> bool {
         self.enabled
-            && definition.action.retired_error().is_none()
+            && definition.retired_error().is_none()
             && self.fingerprint.as_deref() == Some(&definition_fingerprint(definition))
     }
 
     fn disarm(&mut self, definition: &TriggerDefinition) {
         self.enabled = false;
-        let reason = definition
-            .action
-            .retired_error()
-            .unwrap_or(DEFINITION_CHANGED);
+        let reason = definition.retired_error().unwrap_or(DEFINITION_CHANGED);
         self.activation_error = Some(reason.into());
     }
 
@@ -188,9 +187,7 @@ impl TriggerState {
 pub const DEFINITION_CHANGED: &str =
     "The definition's source or action changed; activate it again.";
 
-/// Identifies the operational content of a definition (its source and
-/// action, including the execution profile); descriptive fields and private
-/// bindings are excluded.
+/// Identifies the source and action, excluding descriptive fields and private bindings.
 pub fn definition_fingerprint(definition: &TriggerDefinition) -> String {
     let action = TriggerAction {
         mission_id: None,
@@ -347,7 +344,7 @@ impl TriggerDefinitionRepository {
         // Written as normalized, which drops anything the file never holds,
         // such as webhook credentials and poll headers.
         let normalized = parse_trigger_definition(&definition.id, &payload, &path)?;
-        if let Some(error) = normalized.action.retired_error() {
+        if let Some(error) = normalized.retired_error() {
             return Err(invalid_trigger(&path, error));
         }
         let text = trigger_definition_toml(&normalized);
@@ -804,6 +801,12 @@ impl TriggerRepositories {
 
 pub fn normalize_trigger_action_payload(payload: &Map<String, Value>) -> Result<TriggerAction> {
     let path = Path::new("trigger definition");
+    if !payload.contains_key("mode") && !payload.contains_key("flow_name") {
+        return Err(invalid_trigger(
+            path,
+            "Trigger action mode must be conversation.",
+        ));
+    }
     let action = normalize_trigger_action_payload_at(payload, path)?;
     if let Some(error) = action.retired_error() {
         return Err(invalid_trigger(path, error));
@@ -849,11 +852,12 @@ fn parse_trigger_definition(
     let source_type = toml_scalar_to_string(payload.get("source_type"))
         .trim()
         .to_string();
-    let mut source = normalize_trigger_source_payload_at(
-        &source_type,
-        &parse_source(source_payload, path)?,
-        path,
-    )?;
+    let mut source = parse_source(source_payload, path)?;
+    if source_type == SOURCE_FLOW_EVENT {
+        source.retain(|key, _| matches!(key.as_str(), "flow_name" | "statuses"));
+    } else {
+        source = normalize_trigger_source_payload_at(&source_type, &source, path)?;
+    }
     // Nor does it hold poll headers, which may be credentials.
     source.remove(POLL_HEADERS);
     Ok(TriggerDefinition {
@@ -918,7 +922,7 @@ fn normalize_trigger_action_payload_at(
     ) {
         return Err(invalid_trigger(
             path,
-            "Trigger action mode must be static or conversation.",
+            "Trigger action mode must be conversation.",
         ));
     }
     let flow_name = payload
@@ -1001,7 +1005,7 @@ fn normalize_trigger_source_payload_at(
         SOURCE_POLL => normalize_poll_source(payload, path),
         // Webhook credentials live in runtime state, not the definition.
         SOURCE_WEBHOOK => Ok(Map::new()),
-        SOURCE_FLOW_EVENT => normalize_flow_event_source(payload, path),
+        SOURCE_FLOW_EVENT => Err(invalid_trigger(path, RETIRED_SOURCE)),
         other => Err(invalid_trigger(
             path,
             format!("Unsupported trigger source type: {other}"),
@@ -1183,45 +1187,6 @@ fn normalize_poll_source(payload: &Map<String, Value>, path: &Path) -> Result<Ma
     ]))
 }
 
-fn normalize_flow_event_source(
-    payload: &Map<String, Value>,
-    path: &Path,
-) -> Result<Map<String, Value>> {
-    let flow_name = payload
-        .get("flow_name")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| Value::String(value.to_string()))
-        .unwrap_or(Value::Null);
-    let statuses = payload
-        .get("statuses")
-        .and_then(|value| value.as_array())
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|value| json_value_text(&value).trim().to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let normalized_statuses = statuses
-        .iter()
-        .filter(|status| TERMINAL_PIPELINE_STATUSES.contains(&status.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
-    if !statuses.is_empty() && normalized_statuses.is_empty() {
-        return Err(invalid_trigger(
-            path,
-            "Flow-event triggers require terminal statuses when statuses are provided.",
-        ));
-    }
-    Ok(Map::from_iter([
-        ("flow_name".to_string(), flow_name),
-        (
-            "statuses".to_string(),
-            Value::Array(normalized_statuses.into_iter().map(Value::String).collect()),
-        ),
-    ]))
-}
-
 fn coerce_positive_int(value: Option<&Value>, field_name: &str, path: &Path) -> Result<i64> {
     let number = coerce_int(value, field_name, path)?;
     if number <= 0 {
@@ -1273,15 +1238,7 @@ fn trigger_definition_toml(definition: &TriggerDefinition) -> String {
         String::new(),
         "[action]".to_string(),
     ];
-    if definition.action.mode != ACTION_MODE_STATIC {
-        lines.push(format!("mode = {}", toml_string(&definition.action.mode)));
-    }
-    if !definition.action.flow_name.is_empty() {
-        lines.push(format!(
-            "flow_name = {}",
-            toml_string(&definition.action.flow_name)
-        ));
-    }
+    lines.push(format!("mode = {}", toml_string(&definition.action.mode)));
     if !definition.action.static_context.is_empty() {
         lines.push(format!(
             "static_context_json = {}",
@@ -1424,8 +1381,8 @@ mod tests {
             protected: false,
             source_type: SOURCE_WEBHOOK.to_string(),
             action: TriggerAction {
-                mode: ACTION_MODE_STATIC.to_string(),
-                flow_name: "ops/v1.dot".to_string(),
+                mode: "conversation".into(),
+                flow_name: String::new(),
                 mission_id: None,
                 conversation_id: None,
                 message: None,
@@ -1438,12 +1395,15 @@ mod tests {
         };
         d1.revision = defs.put(&d1).expect("put d1");
         let stale_scan = TriggerRepositories::scan(&defs);
-        assert_eq!(stale_scan.definitions[0].action.flow_name, "ops/v1.dot");
+        assert_eq!(stale_scan.definitions[0].source_type, SOURCE_WEBHOOK);
 
         // Concurrent API edit + activation updates both the TOML file and the
         // activation row to D2 before reconcile_rows inspects stored_rows.
         let mut d2 = defs.get("trigger-race").unwrap().unwrap();
-        d2.action.flow_name = "ops/v2.dot".to_string();
+        d2.source_type = SOURCE_SCHEDULE.into();
+        d2.source =
+            serde_json::from_value(serde_json::json!({"kind":"interval","interval_seconds":120}))
+                .unwrap();
         d2.revision = defs.put(&d2).expect("put d2");
         let loaded_d2 = defs.get("trigger-race").unwrap().unwrap();
         let states = repos.runtime_state(&project).expect("states");
@@ -1458,7 +1418,7 @@ mod tests {
         let reconciled = repos
             .reconcile_rows(&defs, stale_scan)
             .expect("reconcile_rows");
-        assert_eq!(reconciled.definitions[0].action.flow_name, "ops/v2.dot");
+        assert_eq!(reconciled.definitions[0].source_type, SOURCE_SCHEDULE);
         let state = states.load("trigger-race").expect("load state");
         assert!(
             state.enabled,

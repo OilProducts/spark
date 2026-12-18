@@ -21,8 +21,8 @@ use spark_workspace::{
 
 use super::extract::{json_payload, query_payload};
 use super::{blocking_json, ApiResult};
+use crate::background::publish_trigger_upserts;
 use crate::live_hub::WorkspaceLiveHub;
-use crate::run_side_effects::publish_trigger_upserts;
 use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 // Private target changes do not change the file revision. Keep authorization
@@ -30,14 +30,16 @@ use crate::{HttpAppState, Principal, WorkspaceApiError};
 // ponytail: one lock for infrequent edits. Split by trigger if contention grows.
 static TRIGGER_EDITS: Mutex<()> = Mutex::new(());
 
-fn check_target(principal: &Principal, action: &TriggerAction) -> Result<(), WorkspaceError> {
-    if action.mode == "static" {
-        return Ok(());
-    }
+fn check_target(
+    principal: &Principal,
+    source_type: &str,
+    action: &TriggerAction,
+) -> Result<(), WorkspaceError> {
     match principal {
         Principal::LocalOwner => Ok(()),
         Principal::Conversation { conversation_id }
-            if action.mode == "conversation"
+            if source_type != "flow_event"
+                && action.mode == "conversation"
                 && action.conversation_id.as_ref() == Some(conversation_id) =>
         {
             Ok(())
@@ -107,14 +109,12 @@ async fn create_trigger(
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     payload: Result<Json<TriggerCreateRequest>, JsonRejection>,
 ) -> ApiResult<SerializedTrigger> {
-    if matches!(principal, Principal::Run { .. }) {
-        return Err(super::forbidden_caller().into());
-    }
     let request = json_payload(payload)?;
     let trigger = crate::run_blocking_result(move || {
         if !matches!(principal, Principal::LocalOwner) {
             check_target(
                 &principal,
+                &request.source_type,
                 &normalize_trigger_action_payload(&request.action)?,
             )?;
         }
@@ -157,9 +157,6 @@ async fn update_trigger(
     query: Result<Query<TriggerQuery>, QueryRejection>,
     payload: Result<Json<TriggerUpdateRequest>, JsonRejection>,
 ) -> ApiResult<SerializedTrigger> {
-    if matches!(principal, Principal::Run { .. }) {
-        return Err(super::forbidden_caller().into());
-    }
     let query = query_payload(query)?;
     let request = json_payload(payload)?;
     let trigger = crate::run_blocking_result(move || {
@@ -168,13 +165,15 @@ async fn update_trigger(
             .unwrap_or_else(|error| error.into_inner());
         let service = WorkspaceTriggerService::new((*settings).clone(), store.clone());
         if !matches!(principal, Principal::LocalOwner) {
-            let current = service
-                .get_trigger(&query.project_path, &trigger_id)?
-                .action;
-            check_target(&principal, &current)?;
+            let current = service.get_trigger(&query.project_path, &trigger_id)?;
+            check_target(&principal, &current.source_type, &current.action)?;
             if let Some(patch) = &request.action {
-                let action = current.merged_payload(Some(patch));
-                check_target(&principal, &normalize_trigger_action_payload(&action)?)?;
+                let action = current.action.merged_payload(Some(patch));
+                check_target(
+                    &principal,
+                    &current.source_type,
+                    &normalize_trigger_action_payload(&action)?,
+                )?;
             }
         }
         service.update_trigger(&query.project_path, &trigger_id, request)
@@ -201,9 +200,6 @@ async fn delete_trigger(
     AxumPath(trigger_id): AxumPath<String>,
     payload: Result<Query<TriggerDeleteQuery>, QueryRejection>,
 ) -> ApiResult<TriggerDeleteResponse> {
-    if matches!(principal, Principal::Run { .. }) {
-        return Err(super::forbidden_caller().into());
-    }
     let query = query_payload(payload)?;
     let deleted = crate::run_blocking_result(move || {
         let _edit = TRIGGER_EDITS
@@ -211,12 +207,8 @@ async fn delete_trigger(
             .unwrap_or_else(|error| error.into_inner());
         let service = WorkspaceTriggerService::new((*settings).clone(), store.clone());
         if !matches!(principal, Principal::LocalOwner) {
-            check_target(
-                &principal,
-                &service
-                    .get_trigger(&query.project_path, &trigger_id)?
-                    .action,
-            )?;
+            let current = service.get_trigger(&query.project_path, &trigger_id)?;
+            check_target(&principal, &current.source_type, &current.action)?;
         }
         service.delete_trigger(&query.project_path, &trigger_id, &query.expected_revision)
     })

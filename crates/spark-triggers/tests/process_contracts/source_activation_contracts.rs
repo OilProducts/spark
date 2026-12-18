@@ -12,8 +12,8 @@ use serde_json::{json, Map, Value};
 use spark_common::settings::SparkSettings;
 use spark_storage::{TriggerDefinition, TriggerRepositories, TriggerState};
 use spark_triggers::{
-    state, TriggerActivationRequest, TriggerActivationSink, TriggerActivationSinkOutcome,
-    TriggerCreateRequest, TriggerError, TriggerService, TriggerSourceRuntime, WebhookHandleRequest,
+    state, TriggerActivationRequest, TriggerActivationSink, TriggerCreateRequest, TriggerError,
+    TriggerService, TriggerSourceRuntime, WebhookHandleRequest,
 };
 
 #[tokio::test]
@@ -246,81 +246,7 @@ async fn poll_sources_record_failure_when_items_path_is_not_an_array() {
 }
 
 #[test]
-fn flow_event_sources_match_terminal_statuses_and_fire_once_per_run() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project = project(&settings, "project");
-    let created = TriggerService::new(settings.clone())
-        .create_trigger(TriggerCreateRequest {
-            project_path: project.clone(),
-            name: "Flow event".to_string(),
-            enabled: true,
-            source_type: "flow_event".to_string(),
-            action: action(),
-            source: Map::from_iter([
-                ("flow_name".to_string(), json!("ops/run.dot")),
-                ("statuses".to_string(), json!(["completed"])),
-            ]),
-        })
-        .expect("create flow event");
-    let runtime = TriggerSourceRuntime::new(TriggerRepositories::from_settings(&settings));
-
-    let event_for = |run_id: &str, status: &str, project_path: &str| {
-        Map::from_iter([
-            ("run_id".to_string(), json!(run_id)),
-            ("flow_name".to_string(), json!("ops/run.dot")),
-            ("project_path".to_string(), json!(project_path)),
-            ("status".to_string(), json!(status)),
-        ])
-    };
-    let event = |status: &str, project_path: &str| event_for("run-1", status, project_path);
-    let ignored = runtime
-        .emit_flow_event(event("running", &project))
-        .expect("running event");
-    assert!(ignored.is_empty());
-    // A matching run in another project never fires this project's trigger.
-    let other = project_dir(&settings, "other");
-    for project_path in [other.as_str(), ""] {
-        assert!(runtime
-            .emit_flow_event(event("completed", project_path))
-            .expect("other project event")
-            .is_empty());
-    }
-
-    let outcomes = runtime
-        .emit_flow_event(event("completed", &project))
-        .expect("completed event");
-    assert_eq!(outcomes.len(), 1);
-    assert_eq!(outcomes[0].trigger_id, created.id);
-    // Every publish path re-emits a terminal run; it fires only once.
-    assert!(runtime
-        .emit_flow_event(event("completed", &project))
-        .expect("repeated completed event")
-        .is_empty());
-    assert_eq!(
-        runtime
-            .emit_flow_event(event_for("run-2", "completed", &project))
-            .expect("another run's event")
-            .len(),
-        1
-    );
-    // However many runs fire it later, run-1 stays delivered.
-    for index in 3..=502 {
-        runtime
-            .emit_flow_event(event_for(&format!("run-{index}"), "completed", &project))
-            .expect("later run's event");
-    }
-    assert!(runtime
-        .emit_flow_event(event("completed", &project))
-        .expect("republished completed event")
-        .is_empty());
-    let state = load_state(&settings, &project, &created.id);
-    assert_eq!(state.last_result.as_deref(), Some("success"));
-    assert_eq!(state.flow_event_deliveries.len(), 502);
-}
-
-#[test]
-fn webhook_sources_authenticate_dispatch_and_record_duplicate_launches() {
+fn webhook_sources_authenticate_dispatch_and_record_duplicate_deliveries() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project = project(&settings, "project");
@@ -339,11 +265,11 @@ fn webhook_sources_authenticate_dispatch_and_record_duplicate_launches() {
         .expect("webhook key")
         .to_string();
     let webhook_secret = created.webhook_secret.expect("webhook secret");
-    let launches = Arc::new(AtomicUsize::new(0));
+    let deliveries = Arc::new(AtomicUsize::new(0));
     let runtime = TriggerSourceRuntime::with_sink(
         TriggerRepositories::from_settings(&settings),
         CountingSink {
-            launches: launches.clone(),
+            deliveries: deliveries.clone(),
         },
     );
 
@@ -386,18 +312,15 @@ fn webhook_sources_authenticate_dispatch_and_record_duplicate_launches() {
     assert!(first.response.ok);
     assert_eq!(first.response.trigger_id, created.id);
     assert_eq!(first.activation.status, "success");
-    assert_eq!(first.activation.run_id.as_deref(), Some("run-1"));
-    assert_eq!(second.activation.run_id.as_deref(), Some("run-2"));
-    assert_eq!(launches.load(Ordering::SeqCst), 2);
+    assert_eq!(second.activation.status, "success");
+    assert_eq!(deliveries.load(Ordering::SeqCst), 2);
     let state = load_state(&settings, &project, &created.id);
     assert_eq!(state.last_result.as_deref(), Some("success"));
     assert_eq!(state.recent_history.len(), 2);
-    assert_eq!(state.recent_history[0].run_id.as_deref(), Some("run-2"));
-    assert_eq!(state.recent_history[1].run_id.as_deref(), Some("run-1"));
 }
 
 #[test]
-fn webhook_sources_record_launch_failures_after_authentication() {
+fn webhook_sources_record_delivery_failures_after_authentication() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project = project(&settings, "project");
@@ -419,7 +342,7 @@ fn webhook_sources_record_launch_failures_after_authentication() {
     let runtime = TriggerSourceRuntime::with_sink(
         TriggerRepositories::from_settings(&settings),
         FailingSink {
-            message: "launch failed".to_string(),
+            message: "delivery failed".to_string(),
         },
     );
 
@@ -434,11 +357,10 @@ fn webhook_sources_record_launch_failures_after_authentication() {
 
     assert!(outcome.response.ok);
     assert_eq!(outcome.activation.status, "failed");
-    assert_eq!(outcome.activation.message, "launch failed");
-    assert!(outcome.activation.run_id.is_none());
+    assert_eq!(outcome.activation.message, "delivery failed");
     let state = load_state(&settings, &project, &created.id);
     assert_eq!(state.last_result.as_deref(), Some("failed"));
-    assert_eq!(state.last_error.as_deref(), Some("launch failed"));
+    assert_eq!(state.last_error.as_deref(), Some("delivery failed"));
     assert_eq!(state.recent_history.len(), 1);
 }
 
@@ -447,11 +369,11 @@ async fn due_sources_scan_every_registered_org_and_pick_up_hand_edits() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project = project(&settings, "project");
-    let launches = Arc::new(AtomicUsize::new(0));
+    let deliveries = Arc::new(AtomicUsize::new(0));
     let runtime = TriggerSourceRuntime::with_sink(
         TriggerRepositories::from_settings(&settings),
         CountingSink {
-            launches: launches.clone(),
+            deliveries: deliveries.clone(),
         },
     );
     let now = at("2026-06-24T10:00:00Z");
@@ -472,7 +394,7 @@ created_at = "2026-06-24T09:00:00Z"
 updated_at = "2026-06-24T09:00:00Z"
 
 [action]
-flow_name = "ops/run.dot"
+mode = "conversation"
 
 [source]
 kind = "once"
@@ -482,17 +404,31 @@ run_at = "2026-06-24T09:30:00Z"
     .unwrap();
     assert!(runtime.process_due_sources(now).await.unwrap().is_empty());
     let service = TriggerService::new(settings.clone());
-    assert!(
-        service
-            .activate_trigger(&project, "by-hand")
-            .unwrap()
-            .enabled
-    );
+    let bind = |id: &str| {
+        let trigger = service.get_trigger(&project, id).unwrap().unwrap();
+        assert!(!trigger.enabled);
+        assert!(
+            service
+                .update_trigger(
+                    &project,
+                    id,
+                    spark_triggers::TriggerUpdateRequest {
+                        expected_revision: trigger.revision,
+                        action: Some(action()),
+                        enabled: Some(true),
+                        ..Default::default()
+                    }
+                )
+                .unwrap()
+                .enabled
+        );
+    };
+    bind("by-hand");
     let outcomes = runtime.process_due_sources(now).await.unwrap();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].trigger_id, "by-hand");
     assert_eq!(outcomes[0].trigger.project_path, project);
-    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    assert_eq!(deliveries.load(Ordering::SeqCst), 1);
 
     // A hand edit to its source needs a new activation; deleting its file
     // removes its activation.
@@ -505,12 +441,7 @@ run_at = "2026-06-24T09:30:00Z"
             "kind = \"interval\"\ninterval_seconds = 60",
         );
     std::fs::write(&interval, &interval_text).unwrap();
-    assert!(
-        service
-            .activate_trigger(&project, "by-hand-interval")
-            .unwrap()
-            .enabled
-    );
+    bind("by-hand-interval");
     std::fs::write(
         &interval,
         interval_text.replace("interval_seconds = 60", "interval_seconds = 120"),
@@ -530,7 +461,7 @@ run_at = "2026-06-24T09:30:00Z"
         .unwrap()
         .is_empty());
     assert_eq!(states.get("by-hand-interval").unwrap(), None);
-    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    assert_eq!(deliveries.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -649,7 +580,7 @@ fn activation_recording_keeps_a_switch_off_and_secret_rotation_made_during_it() 
 }
 
 /// Switches its trigger off and rotates its secret while activating, as a
-/// user would during a slow launch.
+/// user would during a slow delivery.
 struct SwitchOffSink {
     service: TriggerService,
     project: String,
@@ -657,10 +588,7 @@ struct SwitchOffSink {
 }
 
 impl TriggerActivationSink for SwitchOffSink {
-    fn activate(
-        &self,
-        request: TriggerActivationRequest,
-    ) -> spark_triggers::TriggerResult<TriggerActivationSinkOutcome> {
+    fn activate(&self, request: TriggerActivationRequest) -> spark_triggers::TriggerResult<String> {
         self.service.update_trigger(
             &self.project,
             &request.trigger_id,
@@ -671,31 +599,20 @@ impl TriggerActivationSink for SwitchOffSink {
                 ..Default::default()
             },
         )?;
-        Ok(TriggerActivationSinkOutcome {
-            run_id: Some("run-1".into()),
-            message: None,
-            no_op: false,
-        })
+        Ok("Delivered".into())
     }
 }
 
 #[derive(Debug, Clone)]
 struct CountingSink {
-    launches: Arc<AtomicUsize>,
+    deliveries: Arc<AtomicUsize>,
 }
 
 impl TriggerActivationSink for CountingSink {
-    fn activate(
-        &self,
-        request: TriggerActivationRequest,
-    ) -> spark_triggers::TriggerResult<TriggerActivationSinkOutcome> {
-        let index = self.launches.fetch_add(1, Ordering::SeqCst) + 1;
-        assert_eq!(request.action.flow_name, "ops/run.dot");
-        Ok(TriggerActivationSinkOutcome {
-            run_id: Some(format!("run-{index}")),
-            message: Some("Trigger fired successfully.".to_string()),
-            no_op: false,
-        })
+    fn activate(&self, request: TriggerActivationRequest) -> spark_triggers::TriggerResult<String> {
+        self.deliveries.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(request.action.conversation_id.as_deref(), Some("chat"));
+        Ok("Trigger fired successfully.".into())
     }
 }
 
@@ -708,7 +625,7 @@ impl TriggerActivationSink for FailingSink {
     fn activate(
         &self,
         _request: TriggerActivationRequest,
-    ) -> spark_triggers::TriggerResult<TriggerActivationSinkOutcome> {
+    ) -> spark_triggers::TriggerResult<String> {
         Err(TriggerError::Validation(self.message.clone()))
     }
 }
@@ -758,8 +675,8 @@ fn at(value: &str) -> Timestamp {
 
 fn action() -> Map<String, Value> {
     Map::from_iter([
-        ("flow_name".to_string(), json!("ops/run.dot")),
-        ("static_context".to_string(), json!({"origin": "test"})),
+        ("mode".into(), json!("conversation")),
+        ("conversation_id".into(), json!("chat")),
     ])
 }
 
