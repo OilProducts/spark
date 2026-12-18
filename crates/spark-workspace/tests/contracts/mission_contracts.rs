@@ -23,7 +23,11 @@ fn message(text: &str) -> InboxPost {
 }
 pub(crate) fn project(settings: &SparkSettings) -> String {
     std::fs::create_dir_all(&settings.project_root).unwrap();
-    settings.project_root.to_str().unwrap().to_string()
+    spark_common::paths::canonicalize_clean(&settings.project_root)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string()
 }
 pub(crate) fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);

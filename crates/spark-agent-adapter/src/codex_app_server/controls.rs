@@ -11,6 +11,7 @@ use crate::stdio_transport::{Budget, Held, Stop, LIMITS};
 pub(super) struct SteerMessage {
     pub(super) id: String,
     pub(super) text: String,
+    pub(super) timeout: std::time::Duration,
     pub(super) accepted: mpsc::Sender<bool>,
     pub(super) _held: Held,
 }

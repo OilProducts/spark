@@ -3247,9 +3247,11 @@ fn run_node_scope_isolation_and_unregistered_or_deleting_projects() {
     // 3. RunNode works even while its project has a pending deletion marker.
     let deleting_dir = temp.path().join("deleting-project");
     fs::create_dir_all(&deleting_dir).unwrap();
-    let deleting = deleting_dir.to_string_lossy().to_string();
     let registry = ProjectRegistry::new(&home);
-    registry.ensure_project_paths(&deleting).unwrap();
+    let deleting = registry
+        .ensure_project_paths(&deleting_dir.to_string_lossy())
+        .unwrap()
+        .project_path;
     repo.create_conversation("ws-del", &deleting, ConversationMetadataPatch::default())
         .unwrap();
     let deleted = registry.deletable_project(&deleting).unwrap();

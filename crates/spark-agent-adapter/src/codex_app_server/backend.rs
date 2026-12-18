@@ -200,6 +200,26 @@ impl CodexAppServerBackend {
         message_id: &str,
         message: &str,
     ) -> bool {
+        self.send_message_with_timeout(
+            project_path,
+            conversation_id,
+            message_id,
+            message,
+            REQUEST_TIMEOUT,
+        )
+    }
+
+    /// Lets the stalled-stdin contract shorten just this steer's deadline.
+    #[doc(hidden)]
+    pub fn send_message_with_timeout(
+        &self,
+        project_path: &str,
+        conversation_id: &str,
+        message_id: &str,
+        message: &str,
+        timeout: Duration,
+    ) -> bool {
+        let timeout = timeout.min(REQUEST_TIMEOUT);
         let stop = {
             let registry = interrupt_registry().lock().unwrap();
             registry
@@ -221,6 +241,7 @@ impl CodexAppServerBackend {
             Some(messages) => messages.push_back(SteerMessage {
                 id: message_id.to_string(),
                 text: message.to_string(),
+                timeout,
                 accepted: sender,
                 _held: held,
             }),
@@ -230,7 +251,7 @@ impl CodexAppServerBackend {
         stop.wake.notify_one();
         // The turn loop answers once turn/steer returns; a turn that ends
         // first answers false.
-        match receiver.recv_timeout(REQUEST_TIMEOUT + Duration::from_secs(1)) {
+        match receiver.recv_timeout(timeout + Duration::from_secs(1)) {
             Ok(accepted) => accepted,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {

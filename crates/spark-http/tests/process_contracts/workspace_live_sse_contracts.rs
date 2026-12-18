@@ -4133,7 +4133,7 @@ async fn disconnected_clients_catch_up_with_changed_rows_and_tombstones() {
 
 /// Notifications are wakeups, not truth: a commit whose notice never
 /// arrives still reaches the subscriber, at its next heartbeat.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_commit_without_a_notice_arrives_at_the_next_heartbeat() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());

@@ -873,10 +873,14 @@ impl Worker {
         match self.write(io, payload).await {
             // The deadline starts once the request is taken, writer progress included.
             Ok(()) => {
+                let timeout = match &call {
+                    Call::Steer(message) => message.timeout,
+                    _ => REQUEST_TIMEOUT,
+                };
                 self.pending.insert(
                     id,
                     Pending {
-                        deadline: Instant::now() + REQUEST_TIMEOUT,
+                        deadline: Instant::now() + timeout,
                         call,
                     },
                 );

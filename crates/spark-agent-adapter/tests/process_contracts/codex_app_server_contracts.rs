@@ -772,7 +772,7 @@ fn a_message_sent_once_the_turn_has_completed_is_refused_at_once() {
         .any(|message| message["method"] == "turn/steer"));
 }
 
-/// A steer stays unread past its 60 s request deadline, so this takes a minute.
+/// A steer stays unread past its request deadline.
 #[cfg(unix)]
 #[test]
 fn a_steer_left_unread_past_its_deadline_is_refused_only_once_it_cannot_be_read() {
@@ -790,10 +790,23 @@ fn a_steer_left_unread_past_its_deadline_is_refused_only_once_it_cannot_be_read(
     // The app-server has its environment: the wait below holds up no other test.
     drop((env, pid, lock));
 
-    let taken = spawn_send_message(temp.path(), "codex-stalled-steer", "note-1");
+    let path = temp.path().to_string_lossy().into_owned();
+    let (sender, taken) = mpsc::channel();
+    let timeout = Duration::from_secs(2);
+    let started = std::time::Instant::now();
+    thread::spawn(move || {
+        sender.send(CodexAppServerBackend::new().send_message_with_timeout(
+            &path,
+            "codex-stalled-steer",
+            "note-1",
+            "Use the docs.",
+            timeout,
+        ))
+    });
     thread::sleep(Duration::from_millis(200));
     let queued = spawn_send_message(temp.path(), "codex-stalled-steer", "note-2");
-    assert_eq!(taken.recv_timeout(Duration::from_secs(75)), Ok(false));
+    assert_eq!(taken.recv_timeout(PROMPTLY), Ok(false));
+    assert!(started.elapsed() >= timeout);
     let app_server = fs::read_to_string(&pid_file).expect("pid file");
     let app_server = rustix::process::Pid::from_raw(app_server.parse().expect("pid")).expect("pid");
     assert!(

@@ -112,31 +112,49 @@ fn settings_resolution_preserves_precedence_and_derived_paths() {
 /// staging names and other local `.spark` data out.
 #[test]
 fn repository_ignore_rules_admit_definitions_and_exclude_staging() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let ignored = |path: &str| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["check-ignore", "-q", "--no-index", path])
-            .status()
-            .expect("git check-ignore")
-            .success()
-    };
-    for path in [
+    // A checkout can have its own private .spark/.gitignore.
+    let (_temp, repo) = canonical_tempdir();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitignore"),
+        repo.join(".gitignore"),
+    )
+    .unwrap();
+    assert!(std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .status()
+        .expect("git init")
+        .success());
+    let admitted = [
         ".spark/definitions/flows/review/flow.md",
         ".spark/definitions/roles/reviewer.md",
         ".spark/definitions/triggers/nightly.toml",
-    ] {
-        assert!(!ignored(path), "{path}");
-    }
-    for path in [
+    ];
+    let ignored = [
         ".spark/definitions/flows/.spark-deleting-abc/flow.md",
         ".spark/definitions/triggers/.spark-storage-abc",
         ".spark/state/checkouts/run/file",
         ".spark/tmp/file",
-    ] {
-        assert!(ignored(path), "{path}");
-    }
+    ];
+    let output = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["-c", "core.excludesFile=", "check-ignore", "--no-index"])
+        .args(admitted)
+        .args(ignored)
+        .output()
+        .expect("git check-ignore");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ignored
+    );
 }
 
 #[test]

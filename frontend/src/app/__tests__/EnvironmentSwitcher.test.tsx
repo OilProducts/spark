@@ -159,6 +159,8 @@ async function openSystemSettings() {
 
 describe('Same-window multi-environment switching', () => {
     beforeEach(() => {
+        // Let Testing Library's zero-delay callbacks run while we skip the reconnect delays.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true, advanceTimeDelta: 1 })
         resetActiveEnvironmentForTests()
         MockEventSource.instances.length = 0
         window.history.replaceState(null, '', window.location.pathname + window.location.search)
@@ -182,6 +184,7 @@ describe('Same-window multi-environment switching', () => {
         resetActiveEnvironmentForTests()
         MockEventSource.instances.length = 0
         delete window.__TAURI__
+        vi.useRealTimers()
         vi.restoreAllMocks()
         vi.unstubAllGlobals()
     })
@@ -403,6 +406,13 @@ describe('Same-window multi-environment switching', () => {
         expect(screen.getByTestId('remote-environment-indicator')).toBeVisible()
     })
 
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const winLive = () => MockEventSource.instances.filter((source) => !source.closed && source.url.startsWith(`${WIN}/workspace/api/live/events`)).at(-1)
+    async function expectReconnect() {
+        await advance(500)
+        expect(winLive()).toBeDefined()
+    }
+
     const upgradedLocal = () => json({ ...LOCAL_ENV, ui_api_version: 5 })
     it.each([
         // Restarted as an upgrade: down for one reconnect, which keeps the workspace, then open again.
@@ -419,11 +429,10 @@ describe('Same-window multi-environment switching', () => {
         await user.click(await screen.findByTestId('environment-tab-env-win'))
         await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-win'))
         const remoteShell = workspaceMounted()
-        const live = () => MockEventSource.instances.filter((source) => !source.closed && source.url.startsWith(`${WIN}/workspace/api/live/events`)).at(-1)
         const checks = () => backend.requests.filter((request) => request.url === WIN_AUTH).length
-        await waitFor(() => expect(live()).toBeDefined())
+        await waitFor(() => expect(winLive()).toBeDefined())
         // An open after no error checks nothing again.
-        let source = live()!
+        let source = winLive()!
         const before = checks()
         act(() => source.onopen?.(new Event('open')))
         expect(checks()).toBe(before)
@@ -436,9 +445,9 @@ describe('Same-window multi-environment switching', () => {
             await act(async () => {})
             expect(getActiveEnvironmentState().status).toBe('ready')
             expect(remoteShell).toBeVisible()
-            await waitFor(() => expect(live()).toBeDefined(), { timeout: 2000 })
-            expect(live()).not.toBe(source)
-            source = live()!
+            await expectReconnect()
+            expect(winLive()).not.toBe(source)
+            source = winLive()!
             delete routes[WIN_AUTH]
             routes[route] = answer
             act(() => source.onopen?.(new Event('open')))
@@ -460,7 +469,6 @@ describe('Same-window multi-environment switching', () => {
         expect(workspaceMounted()).toBe(remoteShell)
     })
 
-    const winLive = () => MockEventSource.instances.filter((source) => !source.closed && source.url.startsWith(`${WIN}/workspace/api/live/events`)).at(-1)
     async function mountWindows(routes: Record<string, Route> = {}, links?: typeof WIN_LINK[]) {
         const user = userEvent.setup()
         const backend = stubBackend(routes, links)
@@ -486,14 +494,14 @@ describe('Same-window multi-environment switching', () => {
         // An outage first: its check gets no answer, and the connection is tried again with the workspace still shown.
         routes[WIN_AUTH] = () => json({ detail: 'connection refused' }, 503)
         act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         expect(remoteShell).toBeVisible()
 
         // Then every handshake fails; the first failure's check answers late, so the connection is tried again meanwhile.
         const late = deferred<Response>()
         Object.assign(routes, failures, { [WIN_AUTH]: () => late.promise })
         act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         act(() => winLive()!.onerror?.(new Event('error')))
         routes[WIN_AUTH] = failures[WIN_AUTH]
         await act(async () => late.resolve(await failures[WIN_AUTH]()))
@@ -503,7 +511,7 @@ describe('Same-window multi-environment switching', () => {
         // Nothing is tried or checked again while it stays so.
         const tried = connects()
         const checked = checks()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
         expect(checks()).toBe(checked)
@@ -529,14 +537,14 @@ describe('Same-window multi-environment switching', () => {
         expect(getActiveEnvironmentState().activeCheck.status).toBe('unreachable')
 
         // No handshake opens again before the next check finds a final failure.
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         routes[WIN_AUTH] = answer
         routes[WIN_PUBLIC] = answer
         act(() => winLive()!.onerror?.(new Event('error')))
         expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent(message)
         const tried = connects()
         const checked = checks()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
         expect(checks()).toBe(checked)
@@ -568,7 +576,7 @@ describe('Same-window multi-environment switching', () => {
 
         const tried = connects()
         const checked = checks()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
         expect(checks()).toBe(checked)
@@ -577,7 +585,7 @@ describe('Same-window multi-environment switching', () => {
         links = [WIN_RELINKED]
         act(() => { window.dispatchEvent(new Event('focus')) })
         await waitFor(() => expect(getActiveEnvironmentState().links).toEqual([WIN_RELINKED]))
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
+        await advance(600)
         expect(gate).toHaveTextContent('Reload the page')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(remoteShell).not.toBeVisible()
@@ -591,7 +599,7 @@ describe('Same-window multi-environment switching', () => {
         const { remoteShell, checks } = await mountWindows(routes)
         const connects = () => MockEventSource.instances.filter((source) => source.url.startsWith(`${WIN}/workspace/api/live/events`)).length
         act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
 
         // This Spark was upgraded under the page while Windows restarts: the reopened connection's check waits on its 503.
         const peer = deferred<void>()
@@ -610,7 +618,7 @@ describe('Same-window multi-environment switching', () => {
 
         await act(async () => peer.resolve())
         const tried = connects()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('Version mismatch with Windows Workstation')
         expect(gate).toHaveTextContent('this Spark now runs UI API v5')
@@ -665,7 +673,7 @@ describe('Same-window multi-environment switching', () => {
         }
         await waitFor(() => expect(gate()).toHaveTextContent(message))
         const tried = connects()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(gate()).toHaveTextContent(message)
         expect(gate()).not.toHaveTextContent('Update Spark so both environments match')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status, activeCheck: { status } })
@@ -681,7 +689,7 @@ describe('Same-window multi-environment switching', () => {
         window.addEventListener(RUNS_TRANSPORT_LOST_EVENT, lost)
         routes[WIN_AUTH] = () => json({ detail: 'connection refused' }, 503)
         act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         expect(lost).not.toHaveBeenCalled()
 
         // Each connection that opens again fails its check, and closes before it delivers anything.
@@ -689,7 +697,7 @@ describe('Same-window multi-environment switching', () => {
             const reopened = winLive()!
             act(() => reopened.onopen?.(new Event('open')))
             await waitFor(() => expect(reopened.closed).toBe(true))
-            await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+            await expectReconnect()
         }
         expect(lost).toHaveBeenCalledTimes(1)
         expect(remoteShell).toBeVisible()
@@ -721,7 +729,7 @@ describe('Same-window multi-environment switching', () => {
 
         const tried = connects()
         const checked = checks()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
         expect(checks()).toBe(checked)
@@ -763,7 +771,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(getActiveEnvironmentState().links).toEqual([]))
         const tried = connects()
         await act(async () => late.resolve())
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
+        await advance(600)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         expect(gate).toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
@@ -788,7 +796,7 @@ describe('Same-window multi-environment switching', () => {
         act(() => winLive()!.onerror?.(new Event('error')))
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Couldn’t connect to Windows Workstation')
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
 
         // Retry during the outage: its check, sent while the link still exists, answers only later.
         const late = deferred<void>()
@@ -807,7 +815,7 @@ describe('Same-window multi-environment switching', () => {
 
         await act(async () => late.resolve())
         const tried = connects()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         expect(gate).toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
@@ -837,7 +845,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(checks()).toBe(before + 1))
 
         // Linked again meanwhile: the connection opens again, and its check, which passes, answers after that one.
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         const passes = deferred<void>()
         routes[WIN_AUTH] = () => passes.promise.then(() => json(WIN_ENV))
         act(() => winLive()!.onopen?.(new Event('open')))
@@ -848,7 +856,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(gate).toHaveTextContent('This connection was removed'))
         const tried = connects()
         await act(async () => passes.resolve())
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         expect(gate).toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
@@ -889,7 +897,7 @@ describe('Same-window multi-environment switching', () => {
         expect(gate).not.toHaveTextContent('This connection was removed')
         await act(async () => local.resolve())
         const tried = connects()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('this Spark now runs UI API v5')
         expect(gate).not.toHaveTextContent('This connection was removed')
@@ -925,7 +933,7 @@ describe('Same-window multi-environment switching', () => {
 
         await act(async () => peer.resolve())
         const tried = connects()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('this Spark now runs UI API v5')
         expect(gate).not.toHaveTextContent('This connection was removed')
@@ -967,7 +975,7 @@ describe('Same-window multi-environment switching', () => {
         // The check, outdated by that listing, then gets this Spark's upgraded descriptor.
         await act(async () => local.resolve())
         await waitFor(() => expect(gate).toHaveTextContent('Reload the page'))
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('this Spark now runs UI API v5')
         expect(gate).not.toHaveTextContent('This connection was removed')
@@ -996,13 +1004,13 @@ describe('Same-window multi-environment switching', () => {
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         expect(remoteShell).not.toBeVisible()
         const tried = connects()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
 
         await act(async () => local.resolve())
         await waitFor(() => expect(gate).toHaveTextContent('Reload the page'))
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
+        await advance(600)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
@@ -1092,7 +1100,7 @@ describe('Same-window multi-environment switching', () => {
         expect(gate()).toHaveTextContent('Version mismatch with Windows Workstation')
         expect(gate()).toHaveTextContent('Reload the page')
         expect(screen.getByLabelText('Command-line server URL')).toHaveValue('http://draft.example')
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
+        await advance(600)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
     })
@@ -1118,7 +1126,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(gate()).toHaveTextContent('build 0.3.0+gpu'))
         expect(gate()).toHaveTextContent('Version mismatch with GPU')
         expect(gate()).toHaveTextContent('Reload the page')
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
+        await advance(600)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
     })
@@ -1144,7 +1152,7 @@ describe('Same-window multi-environment switching', () => {
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: 'env-win', status: 'incompatible', localDescriptor: { ui_api_version: 5 } })
 
         await act(async () => peer.resolve())
-        await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+        await advance(600)
         expect(gate).toHaveTextContent('Reload the page')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: 'env-win', status: 'incompatible' })
         expect(workspaceMounted()).toBe(localShell)
@@ -1177,7 +1185,7 @@ describe('Same-window multi-environment switching', () => {
         const tried = connects()
 
         await act(async () => stale.resolve())
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', localDescriptor: { ui_api_version: 5 }, status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('Reload the page')
         expect(remoteShell).not.toBeVisible()
@@ -1206,7 +1214,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(getActiveEnvironmentState().links).toEqual([WIN_RELINKED]))
         await act(async () => late.resolve())
         const tried = connects()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         expect(gate).toHaveTextContent('has a new connection')
         expect(remoteShell).not.toBeVisible()
@@ -1232,7 +1240,7 @@ describe('Same-window multi-environment switching', () => {
         routes[WIN_PUBLIC] = () => json({ detail: 'Bad gateway' }, 502)
         act(() => winLive()!.onerror?.(new Event('error')))
         expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('Couldn’t connect to Windows Workstation')
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
 
         // The next failure's check goes out with the credential that pairing again then replaces; it answers late.
         const before = checks()
@@ -1255,7 +1263,7 @@ describe('Same-window multi-environment switching', () => {
         // Its live connection opens again, passes its own check and applies what it sends.
         const applied = vi.fn()
         window.addEventListener('spark:harness-checked', applied)
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         const recovered = winLive()!
         act(() => {
             recovered.onopen?.(new Event('open'))
@@ -1313,7 +1321,7 @@ describe('Same-window multi-environment switching', () => {
         await user.click(within(gate).getByRole('button', { name: 'Retry' }))
         await waitFor(() => expect(checks()).toBe(checked + 1))
         await act(async () => journal.resolve())
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
+        await advance(600)
         expect(screen.getByTestId('remote-environment-gate')).toHaveTextContent(message)
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
@@ -1332,7 +1340,7 @@ describe('Same-window multi-environment switching', () => {
         const { user, remoteShell, checks } = await mountWindows(routes)
         const connects = () => MockEventSource.instances.filter((source) => source.url.startsWith(`${WIN}/workspace/api/live/events`)).length
         act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
 
         // A connection opens again; the check it starts gets the refusal only later.
         const reopened = winLive()!
@@ -1347,7 +1355,7 @@ describe('Same-window multi-environment switching', () => {
 
         // It drops meanwhile, and its replacement's handshake stays pending.
         act(() => reopened.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         const replacement = winLive()!
 
         await act(async () => refusal.resolve())
@@ -1355,7 +1363,7 @@ describe('Same-window multi-environment switching', () => {
         expect(gate).toHaveTextContent('denied access')
         expect(replacement.closed).toBe(true)
         const tried = connects()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
 
@@ -1372,7 +1380,7 @@ describe('Same-window multi-environment switching', () => {
         const { user, remoteShell, checks } = await mountWindows(routes)
         const connects = () => MockEventSource.instances.filter((source) => source.url.startsWith(`${WIN}/workspace/api/live/events`)).length
         act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
 
         // A handshake accepted before the credential is revoked: the check it starts gets the refusal only later.
         const accepted = winLive()!
@@ -1388,7 +1396,7 @@ describe('Same-window multi-environment switching', () => {
         // That connection drops and the next handshake is accepted; the newer check it starts gets a 503.
         routes[WIN_AUTH] = () => json({ detail: 'connection refused' }, 503)
         act(() => accepted.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         const reopened = winLive()!
         act(() => reopened.onopen?.(new Event('open')))
         await waitFor(() => expect(reopened.closed).toBe(true))
@@ -1402,7 +1410,7 @@ describe('Same-window multi-environment switching', () => {
         expect(remoteShell).not.toBeVisible()
         const tried = connects()
         const checked = checks()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
         expect(checks()).toBe(checked)
@@ -1437,7 +1445,7 @@ describe('Same-window multi-environment switching', () => {
         // This machine's descriptor is still pending, and nothing is tried or checked again.
         const tried = connects()
         const checked = checks()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(localAsked).toBeGreaterThan(0)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -1465,7 +1473,7 @@ describe('Same-window multi-environment switching', () => {
         act(() => winLive()!.onerror?.(new Event('error')))
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Couldn’t connect to Windows Workstation')
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
 
         // The next failure's check gets this machine's 503 at once, and the peer's refusal of the credential only later.
         const refusal = deferred<void>()
@@ -1489,7 +1497,7 @@ describe('Same-window multi-environment switching', () => {
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         const tried = connects()
         const checked = checks()
-        await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
+        await advance(1200)
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
         expect(checks()).toBe(checked)
@@ -1523,7 +1531,7 @@ describe('Same-window multi-environment switching', () => {
         routes[WIN_AUTH] = () => outage.promise
         act(() => winLive()!.onerror?.(new Event('error')))
         await waitFor(() => expect(checks()).toBe(before + 1))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
 
         // Back, upgraded past this bundle, while the outage's check has no answer yet.
         routes[WIN_AUTH] = () => json(descriptor('env-win', { ui_api_version: 5 }))
@@ -1561,11 +1569,11 @@ describe('Same-window multi-environment switching', () => {
         expect(remoteShell).not.toBeVisible()
 
         // The outage outlasts the first connection that opens again: its check fails alike, and it is tried again.
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         const early = winLive()!
         act(() => early.onopen?.(new Event('open')))
         await waitFor(() => expect(early.closed).toBe(true))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         expect(screen.getByTestId('remote-environment-gate')).toBeInTheDocument()
 
         delete routes[WIN_AUTH]
@@ -1628,7 +1636,7 @@ describe('Same-window multi-environment switching', () => {
         window.addEventListener('spark:settings-live-event', refreshed)
         const frame = new MessageEvent('message', { data: JSON.stringify({ type: 'harness.checked' }) })
         act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(winLive()).toBeDefined(), { timeout: 2000 })
+        await expectReconnect()
         await act(async () => {})
 
         // Its first frame arrives before its check answers: neither it nor the reconnect's reloads apply yet.
@@ -1647,7 +1655,7 @@ describe('Same-window multi-environment switching', () => {
         await act(async () => check.resolve(json(descriptor('env-other'))))
         expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('different machine answered')
         expect(failing.closed).toBe(true)
-        await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+        await advance(600)
         expect(winLive()).toBeUndefined()
         expect(applied).not.toHaveBeenCalled()
         expect(refreshed).not.toHaveBeenCalled()
@@ -1679,14 +1687,13 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-win'))
         const remoteShell = workspaceMounted()
         const checks = () => backend.requests.filter((request) => request.url === WIN_AUTH).length
-        const live = () => MockEventSource.instances.filter((source) => !source.closed && source.url.startsWith(`${WIN}/workspace/api/live/events`)).at(-1)
-        await waitFor(() => expect(live()).toBeDefined())
+        await waitFor(() => expect(winLive()).toBeDefined())
 
         // While the GPU's check is pending, Windows refuses its reconnect for a revoked credential.
         await user.click(tab('env-gpu'))
         routes[WIN_AUTH] = () => json({ detail: 'Unauthorized' }, 401)
         const before = checks()
-        act(() => live()!.onerror?.(new Event('error')))
+        act(() => winLive()!.onerror?.(new Event('error')))
         await waitFor(() => expect(checks()).toBe(before + 1))
         await act(async () => {})
         expect(getActiveEnvironmentState()).toMatchObject({ selectedEnvironmentId: 'env-gpu', status: 'checking' })
@@ -2016,8 +2023,7 @@ describe('Same-window multi-environment switching', () => {
         render(<App />)
         await user.click(await screen.findByTestId('environment-tab-env-win'))
         await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-win'))
-        const live = () => MockEventSource.instances.filter((source) => !source.closed && source.url.startsWith(`${WIN}/workspace/api/live/events`)).at(-1)
-        await waitFor(() => expect(live()).toBeDefined())
+        await waitFor(() => expect(winLive()).toBeDefined())
         await openSystemSettings()
         await user.type(await screen.findByLabelText('Command-line server URL'), 'http://draft.example')
 
@@ -2025,10 +2031,10 @@ describe('Same-window multi-environment switching', () => {
         const dialog = await screen.findByRole('alertdialog')
         const checks = () => backend.requests.filter((request) => request.url === WIN_AUTH).length
         const before = checks()
-        const dropped = live()!
+        const dropped = winLive()!
         act(() => dropped.onerror?.(new Event('error')))
-        await waitFor(() => expect(live()).toBeDefined(), { timeout: 2000 })
-        act(() => live()!.onopen?.(new Event('open')))
+        await expectReconnect()
+        act(() => winLive()!.onopen?.(new Event('open')))
         await waitFor(() => expect(checks()).toBe(before + 2))
         await act(async () => {})
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'ready' })

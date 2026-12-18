@@ -269,10 +269,11 @@ describe('Editor step deletion', () => {
     await deleteStep(user, 'step_1')
     await waitFor(() => expect(canvasNode('step_1')).toBeNull())
 
-    await user.click(screen.getByRole('button', { name: 'Add step' }))
+    // Add and undo in the same task, before the debounced save can run.
+    fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     expect(canvasNode('step_2')).toHaveTextContent('New step 2')
     // The toolbar's Undo says what it takes back, as Cmd/Ctrl+Z does it.
-    await user.click(screen.getByRole('button', { name: 'Undo add step' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Undo add step' }))
     await waitFor(() => expect(canvasNode('step_2')).toBeNull())
     expect(canvasNode('step_1')).toBeNull()
     expect(screen.getByTestId('editor-undo')).toHaveAccessibleName('Undo delete')
@@ -281,9 +282,8 @@ describe('Editor step deletion', () => {
     // Nothing left to take back, and focus stays on the button.
     expect(screen.getByTestId('editor-undo')).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByTestId('editor-undo')).toHaveFocus()
-    // The new step led nowhere, so no save carried it.
-    expect(saves.some((save) => 'step_2' in save.flow.nodes)).toBe(false)
     await waitFor(() => expect(Object.keys(saves.at(-1)?.flow.nodes ?? {}).sort()).toEqual(['done', 'start', 'step_1']))
+    expect(saves.some((save) => 'step_2' in save.flow.nodes)).toBe(false)
     const saved = saves.at(-1)!.flow
     expect(saved.nodes.step_1).toMatchObject({
       label: 'Review',

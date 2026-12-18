@@ -25,11 +25,18 @@ install-linux-desktop-entry:
   EOF
 
 # Repository validation gate: fmt check, all Rust tests, frontend unit tests, frontend build.
-test: frontend-deps
+[parallel]
+test: rust-tests frontend-tests
+  npm --prefix frontend run build
+
+[private]
+rust-tests:
   cargo fmt --all -- --check
   {{ if os() == "windows" { "" } else { "ulimit -Sn 4096 && " } }}cargo test --workspace --all-features
+
+[private]
+frontend-tests: frontend-deps
   npm --prefix frontend run test:unit
-  npm --prefix frontend run build
 
 [private]
 frontend-deps:

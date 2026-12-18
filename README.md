@@ -156,7 +156,9 @@ just run-release
 
 ### Validation
 
-The default repository gate is:
+`just test` runs the Rust checks and frontend unit tests in parallel, then builds the frontend once both pass. Use `just --jobs 1 test` to run the checks in sequence.
+
+You can also run each step individually.
 
 ```bash
 cargo fmt --all -- --check
@@ -164,8 +166,6 @@ cargo test --workspace --all-features
 npm --prefix frontend run test:unit
 npm --prefix frontend run build
 ```
-
-`just test` runs the full cutover validation gate: Rust formatting, Cargo tests, frontend unit tests, and the frontend production build.
 
 Rust integration tests use grouped `contracts` and `process_contracts` targets. Focus a case with a module filter, such as `cargo test --workspace --all-features --test process_contracts llm_backend_contracts::case_name` (scoping it like the full gate reuses its build; `-p` builds a different feature set and recompiles). Debug builds retain line tables for backtraces while reducing artifact size.
 
