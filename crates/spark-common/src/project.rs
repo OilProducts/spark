@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use crate::error::{Result, SparkCommonError};
@@ -61,16 +60,12 @@ pub fn run_git(directory: &Path, args: &[&str]) -> std::result::Result<String, S
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// The project's Spark configuration: specification, profiles, standards,
-/// templates, decisions, flows, roles, playbooks and triggers.
+/// The project's assistant guides and trigger definitions.
 pub fn definitions_dir(project: &Path) -> PathBuf {
     project.join(".spark").join("definitions")
 }
 
-/// `G`, the installation's private storage for one project:
-/// `<home>/projects/<project-id>/`, holding `conversations/`,
-/// `memory/<role>/`, `runs/<run-id>/` (unless runs are configured elsewhere)
-/// and `work/`. Pure path arithmetic: nothing is created or registered.
+/// The installation's private storage for this project.
 pub fn project_storage_dir(home: &Path, project_id: &str) -> PathBuf {
     home.join("projects").join(project_id)
 }
@@ -83,7 +78,7 @@ pub fn project_storage_dir_for(home: &Path, project_path: &str) -> Result<PathBu
 /// The shell variable naming the active project path, for tools and agents.
 pub const PROJECT_PATH_ENV: &str = "SPARK_PROJECT_PATH";
 
-/// The shell variable naming a run's [`project_work_dir`], for tools and agents.
+/// The shell variable naming a conversation's [`project_work_dir`], for tools and agents.
 pub const PROJECT_WORK_DIR_ENV: &str = "SPARK_PROJECT_WORK_DIR";
 
 /// The shell variable naming the calling conversation's handle, for tools and agents.
@@ -93,41 +88,12 @@ pub const CONVERSATION_HANDLE_ENV: &str = "SPARK_CONVERSATION_HANDLE";
 /// for sanitizing inherited process environments.
 pub const MISSION_ID_ENV: &str = "SPARK_MISSION_ID";
 
-/// The shell variable naming the active flow run's ID, for tools and agents.
+/// Retired variable cleared from inherited agent environments.
 pub const RUN_ID_ENV: &str = "SPARK_RUN_ID";
 
-/// `G/work`: durable working files flows and agents keep for a project,
-/// bound to runs as `internal.project_work_dir` / `SPARK_PROJECT_WORK_DIR`.
+/// Durable working files shared by conversations in this project.
 pub fn project_work_dir(home: &Path, project_path: &str) -> Result<PathBuf> {
     Ok(project_storage_dir_for(home, project_path)?.join("work"))
-}
-
-/// Where pipeline run roots live.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunsRoot {
-    /// The installation home `H`: each project's runs are `G/runs/<run-id>`.
-    Home(PathBuf),
-    /// An explicitly configured root: `<root>/<project-id>/<run-id>`.
-    External(PathBuf),
-}
-
-impl RunsRoot {
-    /// The directory whose children are project ids.
-    pub fn projects_dir(&self) -> PathBuf {
-        match self {
-            Self::Home(home) => home.join("projects"),
-            Self::External(root) => root.clone(),
-        }
-    }
-
-    /// The directory whose children are one project's run roots.
-    pub fn project_runs_dir(&self, project_id: &str) -> PathBuf {
-        match self {
-            Self::Home(home) => project_storage_dir(home, project_id).join("runs"),
-            Self::External(root) => root.join(project_id),
-        }
-    }
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
