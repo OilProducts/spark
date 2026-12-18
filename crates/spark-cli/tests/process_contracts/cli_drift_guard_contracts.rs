@@ -1,4 +1,4 @@
-//! The drift guard: every `spark` command the guides, roles and prompts
+//! The drift guard: every `spark` command the guides, skills and prompts
 //! teach parses against the real command tree.
 
 use std::collections::BTreeMap;
@@ -8,11 +8,9 @@ use std::path::{Path, PathBuf};
 use spark_cli::{request_plan_with_args_env_and_stdin, EXIT_USAGE_ERROR};
 
 /// The Rust sources whose prompt strings teach `spark` commands.
-const PROMPT_SOURCES: [&str; 6] = [
+const PROMPT_SOURCES: [&str; 4] = [
     "crates/spark-workspace/src/conversations/frame.rs",
     "crates/spark-workspace/src/conversations/launch.rs",
-    "crates/spark-workspace/src/missions.rs",
-    "crates/spark-workspace/src/roles.rs",
     "crates/spark-workspace/src/environments.rs",
     "crates/spark-storage/src/conversation/operations.rs",
 ];
@@ -21,11 +19,9 @@ const PROMPT_SOURCES: [&str; 6] = [
 fn every_taught_spark_command_parses() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = PROMPT_SOURCES.map(|path| root.join(path)).to_vec();
-    for dir in ["guides", "roles"] {
-        files.extend(markdown_files(
-            &root.join("crates/spark-assets/assets").join(dir),
-        ));
-    }
+    files.extend(markdown_files(
+        &root.join("crates/spark-assets/assets/guides"),
+    ));
     for entry in fs::read_dir(root.join("crates/spark-assets/assets/skills")).unwrap() {
         files.push(entry.unwrap().path().join("SKILL.md"));
     }
@@ -41,10 +37,6 @@ fn every_taught_spark_command_parses() {
         (
             spark_common::project::PROJECT_PATH_ENV.to_string(),
             "/tmp/project".to_string(),
-        ),
-        (
-            spark_common::project::MISSION_ID_ENV.to_string(),
-            "mission-1".to_string(),
         ),
         (
             spark_common::project::RUN_ID_ENV.to_string(),
@@ -83,7 +75,7 @@ fn every_taught_spark_command_parses() {
 #[test]
 fn the_drift_guard_rejects_a_command_that_does_not_parse() {
     let env = BTreeMap::new();
-    let text = "Launch with `spark convo run-request --conversation {handle} --flow <name>`, `spark convo start`, or `spark mission bogus`.";
+    let text = "Launch with `spark convo run-request --conversation {handle} --flow <name>`, `spark convo start`, or `spark run bogus`.";
     let commands = taught_commands(text);
     assert_eq!(
         commands
@@ -93,7 +85,7 @@ fn the_drift_guard_rejects_a_command_that_does_not_parse() {
         [
             "spark convo run-request --conversation {handle} --flow <name>",
             "spark convo start",
-            "spark mission bogus",
+            "spark run bogus",
         ]
     );
     assert_eq!(
@@ -102,7 +94,7 @@ fn the_drift_guard_rejects_a_command_that_does_not_parse() {
     );
     assert_eq!(
         sample_arguments(&commands[2]),
-        ["spark", "mission", "bogus", "--help"]
+        ["spark", "run", "bogus", "--help"]
     );
     for command in &commands {
         let output = request_plan_with_args_env_and_stdin(sample_arguments(command), &env, "")

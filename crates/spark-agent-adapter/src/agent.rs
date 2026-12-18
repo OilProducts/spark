@@ -78,10 +78,6 @@ pub const PROJECT_WORK_DIR_METADATA_KEY: &str = "spark.runtime.project_work_dir"
 /// shell a turn starts sees it as `SPARK_CONVERSATION_HANDLE`.
 pub const CONVERSATION_HANDLE_METADATA_KEY: &str = "spark.runtime.conversation_handle";
 
-/// Metadata key for the active mission's ID; every agent process and
-/// shell a turn starts sees it as `SPARK_MISSION_ID`.
-pub const MISSION_ID_METADATA_KEY: &str = "spark.runtime.mission_id";
-
 /// Metadata key for the active flow run's ID; every agent process and
 /// shell a turn starts sees it as `SPARK_RUN_ID`.
 pub const RUN_ID_METADATA_KEY: &str = "spark.runtime.run_id";
@@ -115,10 +111,6 @@ pub(crate) fn agent_turn_env(request: Option<&AgentTurnRequest>) -> BTreeMap<Str
             CONVERSATION_HANDLE_METADATA_KEY,
             spark_common::project::CONVERSATION_HANDLE_ENV,
         ),
-        (
-            MISSION_ID_METADATA_KEY,
-            spark_common::project::MISSION_ID_ENV,
-        ),
         (RUN_ID_METADATA_KEY, spark_common::project::RUN_ID_ENV),
     ];
     crate::process_env::session_environment(None, identity)
@@ -131,6 +123,11 @@ pub(crate) fn agent_turn_env(request: Option<&AgentTurnRequest>) -> BTreeMap<Str
                 OsString::from(binding(meta_key).unwrap_or_default()),
             )
         }))
+        // Always clear any inherited retired SPARK_MISSION_ID.
+        .chain(std::iter::once((
+            spark_common::project::MISSION_ID_ENV.to_string(),
+            OsString::new(),
+        )))
         .collect()
 }
 

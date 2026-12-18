@@ -17,9 +17,6 @@ const TREE: &[(&str, &[&str])] = &[
             "usage",
             "connection",
             "project",
-            "mission",
-            "role",
-            "playbook",
             "model-profile",
             "trigger",
             "settings",
@@ -59,6 +56,7 @@ const TREE: &[(&str, &[&str])] = &[
             "delete",
             "settings",
             "answer",
+            "instructions",
         ],
     ),
     ("request", &["create", "resolve", "withdraw", "list"]),
@@ -66,14 +64,6 @@ const TREE: &[(&str, &[&str])] = &[
         "project",
         &["list", "register", "delete", "metadata", "state"],
     ),
-    (
-        "mission",
-        &[
-            "list", "get", "create", "update", "start", "cancel", "wait", "close",
-        ],
-    ),
-    ("role", &["list", "start", "stop", "get", "memory"]),
-    ("playbook", &["list", "get"]),
     ("model-profile", &["list", "get"]),
     (
         "trigger",
@@ -156,14 +146,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["--detached", "SPARK_CONVERSATION_HANDLE"][..],
         ),
         (
-            &["mission", "get", "--help"][..],
-            &["SPARK_MISSION_ID", "SPARK_PROJECT_PATH"][..],
-        ),
-        (
-            &["mission", "list", "--help"][..],
-            &["--all-projects", "SPARK_PROJECT_PATH"][..],
-        ),
-        (
             &["trigger", "list", "--help"][..],
             &["--all-projects", "SPARK_PROJECT_PATH"][..],
         ),
@@ -188,18 +170,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
         (
             &["project", "state", "--help"][..],
             &["--favorite", "Examples:"][..],
-        ),
-        (
-            &["role", "get", "--help"][..],
-            &["SPARK_PROJECT_PATH", "--text"][..],
-        ),
-        (
-            &["role", "memory", "--help"][..],
-            &["SPARK_PROJECT_PATH", "--file", "--text"][..],
-        ),
-        (
-            &["mission", "create", "--help"][..],
-            &["--environment", "--project", "--start"][..],
         ),
         (
             &["run", "start", "--help"][..],
@@ -273,6 +243,10 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "Examples:",
             ][..],
         ),
+        (
+            &["conversation", "instructions", "--help"][..],
+            &["--message", "--clear", "stdin", "Examples:"][..],
+        ),
         (&["run", "get", "--help"][..], &["SPARK_RUN_ID"][..]),
         (
             &["run", "journal", "--help"][..],
@@ -319,23 +293,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
             ][..],
         ),
         (
-            &["mission", "create", "--help"][..],
-            &[
-                "--title",
-                "--description",
-                "--playbook",
-                "--start",
-                "Examples:",
-                "\"fields\"",
-                "\"concurrent_runs\"",
-                "\"total_runs\"",
-            ][..],
-        ),
-        (
-            &["mission", "update", "--help"][..],
-            &["Examples:", "\"revision\"", "\"fields\"", "\"note\""][..],
-        ),
-        (
             &["trigger", "create", "--help"][..],
             &[
                 "Examples:",
@@ -344,7 +301,7 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "\"action\"",
                 "\"flow_name\"",
                 "\"static_context\"",
-                "\"mission_id\"",
+                "\"conversation_id\"",
             ][..],
         ),
         (
@@ -424,8 +381,6 @@ fn help_examples_build_valid_request_plans() {
         ),
     ]);
     let commands: &[&[&str]] = &[
-        &["mission", "create", "--help"],
-        &["mission", "update", "--help"],
         &["trigger", "create", "--help"],
         &["trigger", "update", "--help"],
         &["settings", "get", "--help"],
@@ -436,6 +391,7 @@ fn help_examples_build_valid_request_plans() {
         &["conversation", "create", "--help"],
         &["conversation", "settings", "--help"],
         &["conversation", "answer", "--help"],
+        &["conversation", "instructions", "--help"],
         &["project", "state", "--help"],
     ];
     let mut checked = 0usize;

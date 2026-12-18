@@ -13,12 +13,10 @@ use crate::conversations::{
 use crate::flows::{flow_files_text, flow_inputs_output, flow_list_text, flow_validation_output};
 use crate::inbox::{inbox, inbox_text};
 use crate::input::env_value;
-use crate::missions::create_and_start_mission;
 use crate::models::{models_text, provider_statuses};
 use crate::output::{failure, success_json, CommandOutput};
 use crate::plan::query;
 use crate::projects::{project_list_text, project_metadata_text};
-use crate::roles::role_memory_text;
 use crate::runs::{answer_open_run_question, run_result_text, stream_events};
 use crate::target::origin_url;
 use crate::triggers::{trigger_issues_text, trigger_list_text, trigger_text};
@@ -131,7 +129,6 @@ pub(crate) fn execute(
         View::AnswerOpenRunQuestion { run_id } => {
             return answer_open_run_question(plan, run_id, token)
         }
-        View::MissionCreateAndStart => return create_and_start_mission(plan, token),
         View::Conversation(action) => return conversation_action(plan, action, token),
         View::Providers {
             providers,
@@ -146,9 +143,9 @@ pub(crate) fn execute(
     };
     let shaped = match plan.view {
         View::FlowListText | View::ProjectListText | View::TriggerIssuesText => payload.is_array(),
-        View::FlowFilesText | View::FlowInputs | View::RoleFileText => payload["files"].is_array(),
+        View::FlowFilesText | View::FlowInputs => payload["files"].is_array(),
         View::Inbox { .. } => payload["items"].is_array(),
-        View::ProjectMetadataText | View::RoleMemoryText => payload.is_object(),
+        View::ProjectMetadataText => payload.is_object(),
         View::ConversationListText | View::ConversationReadText | View::RunTranscriptText => {
             payload["rows"].is_array()
         }
@@ -193,8 +190,6 @@ pub(crate) fn execute(
         View::Validation { text } => flow_validation_output(&payload, text),
         View::TriggerIssuesText => inert_text(trigger_issues_text(&payload)),
         View::ProjectMetadataText => inert_text(project_metadata_text(&payload)),
-        View::RoleFileText => inert_text(flow_files_text(&payload)),
-        View::RoleMemoryText => inert_text(role_memory_text(&payload)),
         View::Inbox { ref project, text } => {
             let inbox = inbox(&payload, project.as_deref());
             match text {
@@ -255,13 +250,6 @@ fn qualify_handles(mut result: Value, id: &str) -> Value {
         }
     };
     qualify(&mut result, "conversation_handle");
-    for key in ["roles", "missions"] {
-        if let Some(items) = result.get_mut(key).and_then(Value::as_array_mut) {
-            for item in items {
-                qualify(item, "conversation_handle");
-            }
-        }
-    }
     if let Some(rows) = result.get_mut("rows").and_then(Value::as_array_mut) {
         for row in rows {
             if row["kind"] == "conversation" {

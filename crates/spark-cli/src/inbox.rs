@@ -55,24 +55,19 @@ pub(crate) fn inbox_text(inbox: &Value) -> String {
                     None => format!("run {run_id} ({flow_name})"),
                 }
             }
-            "mission" => format!("mission {}", field(item, "mission_id")),
             "chat_question" | "flow_run_request" => format!(
                 "conversation {}, request {}",
                 field(item, "conversation_handle"),
                 field(item, "id")
             ),
             "user_request" => {
-                let mut parts = Vec::new();
-                let mission_id = field(item, "mission_id");
-                if !mission_id.is_empty() {
-                    parts.push(format!("mission {mission_id}"));
-                }
                 let handle = field(item, "conversation_handle");
-                if !handle.is_empty() {
-                    parts.push(format!("conversation {handle}"));
+                let id = field(item, "id");
+                if handle.is_empty() {
+                    format!("request {id}")
+                } else {
+                    format!("conversation {handle}, request {id}")
                 }
-                parts.push(format!("request {}", field(item, "id")));
-                parts.join(", ")
             }
             _ => format!("id {}", field(item, "id")),
         };

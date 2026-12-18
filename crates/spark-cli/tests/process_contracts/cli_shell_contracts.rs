@@ -734,7 +734,7 @@ fn conversation_requests_reject_remote_targets_and_invalid_input() {
 }
 
 #[test]
-fn send_messages_a_conversation_by_handle_and_replaces_the_role_and_mission_sends() {
+fn send_messages_a_conversation_by_handle_and_retired_domains_fail() {
     let env = BTreeMap::new();
     let plan = spark_cli::request_plan_with_args_env_and_stdin(
         [
@@ -827,9 +827,13 @@ fn send_messages_a_conversation_by_handle_and_replaces_the_role_and_mission_send
             "{missing}"
         );
     }
-    for removed in [
-        &["spark", "role", "send", "coordinator", "--project", "/p"][..],
-        &["spark", "mission", "send", "mission-1", "--project", "/p"][..],
+    for (domain, removed) in [
+        ("role", &["spark", "role", "list", "--project", "/p"][..]),
+        (
+            "mission",
+            &["spark", "mission", "list", "--project", "/p"][..],
+        ),
+        ("playbook", &["spark", "playbook", "list"][..]),
     ] {
         let output = run_with_args_and_env(removed.iter().copied(), &env);
         assert_eq!(output.exit_code, 2, "{output:?}");
@@ -837,7 +841,7 @@ fn send_messages_a_conversation_by_handle_and_replaces_the_role_and_mission_send
             stderr_json(&output)["error"]
                 .as_str()
                 .unwrap()
-                .contains("unrecognized subcommand 'send'"),
+                .contains(&format!("unrecognized subcommand '{domain}'")),
             "{}",
             output.stderr
         );
@@ -1409,22 +1413,32 @@ fn send_at_validates_inputs_schedules_once_trigger_and_surfaces_arm_failures() {
         failed.stderr
     );
 
-    // Non-ordinary conversations (mission/role/non-workspace scope) are rejected before POST /triggers.
-    for (id, scope) in [
-        ("mission-1", "workspace"),
-        ("role-ops", "workspace"),
-        ("conversation-run-1", "run"),
-    ] {
-        let non_ordinary = serde_json::json!({
+    // Migrated chats retain legacy ID prefixes; do not infer kind from prefix.
+    for id in ["mission-1", "role-ops"] {
+        let migrated_page = serde_json::json!({
             "rows": [{
                 "kind": "conversation",
                 "id": id,
-                "payload": { "handle": "amber-owl", "project_path": "/repo/app", "scope": scope }
+                "payload": { "handle": "amber-owl", "project_path": "/repo/app", "scope": "workspace" }
             }]
         })
         .to_string();
-        let (base_url, requests) = serve_once(HttpResponse::json(200, non_ordinary));
-        let rejected = run_with_args_and_env(
+        let armed = serde_json::json!({
+            "id": format!("trigger-{id}"),
+            "name": "Scheduled self-message",
+            "project_path": "/repo/app",
+            "enabled": true,
+            "source_type": "schedule",
+            "source": { "kind": "once", "run_at": "2030-01-01T10:00:00Z" },
+            "action": { "mode": "conversation", "conversation_id": id, "message": "Ping" },
+            "state": { "enabled": true, "next_run_at": "2030-01-01T10:00:00Z" }
+        })
+        .to_string();
+        let (base_url, requests) = serve_sequence(vec![
+            HttpResponse::json(200, migrated_page),
+            HttpResponse::json(200, armed),
+        ]);
+        let ok = run_with_args_and_env(
             [
                 "spark",
                 "send",
@@ -1439,17 +1453,48 @@ fn send_at_validates_inputs_schedules_once_trigger_and_surfaces_arm_failures() {
             ],
             &env,
         );
-        assert_eq!(rejected.exit_code, 1, "{id}/{scope}");
-        assert!(rejected.stdout.is_empty(), "{id}/{scope}");
-        assert!(
-            rejected.stderr.contains("ordinary local conversation"),
-            "{id}/{scope}: {}",
-            rejected.stderr
-        );
-        let req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(req.method, "GET");
-        assert!(requests.try_recv().is_err());
+        assert_eq!(ok.exit_code, 0, "{id}: {}", ok.stderr);
+        let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let post = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let body: Value = serde_json::from_str(&post.body).unwrap();
+        assert_eq!(body["action"]["conversation_id"], id);
     }
+
+    // Non-workspace scope conversations are rejected before POST /triggers.
+    let non_ordinary = serde_json::json!({
+        "rows": [{
+            "kind": "conversation",
+            "id": "conversation-run-1",
+            "payload": { "handle": "amber-owl", "project_path": "/repo/app", "scope": "run" }
+        }]
+    })
+    .to_string();
+    let (base_url, requests) = serve_once(HttpResponse::json(200, non_ordinary));
+    let rejected = run_with_args_and_env(
+        [
+            "spark",
+            "send",
+            "--to",
+            "self",
+            "--at",
+            "2030-01-01T10:00:00Z",
+            "--message",
+            "Ping",
+            "--base-url",
+            base_url.as_str(),
+        ],
+        &env,
+    );
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stdout.is_empty());
+    assert!(
+        rejected.stderr.contains("ordinary local conversation"),
+        "{}",
+        rejected.stderr
+    );
+    let req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(req.method, "GET");
+    assert!(requests.try_recv().is_err());
 }
 
 #[test]
@@ -1783,27 +1828,8 @@ fn validation_error_flow() -> Value {
 }
 
 #[test]
-fn mission_stdin_uses_structured_json_and_run_request_rejects_task_flags() {
+fn run_request_rejects_task_flags() {
     let env = BTreeMap::new();
-    let plan = request_plan_with_args_env_and_stdin(
-        [
-            "spark",
-            "mission",
-            "update",
-            "mission-123",
-            "--project",
-            "/project",
-            "--json",
-            "-",
-            "--base-url",
-            "http://localhost:8000",
-        ],
-        &env,
-        r#"{"revision":4,"fields":{"description":"One\nTwo"},"note":"Evidence"}"#,
-    )
-    .unwrap();
-    assert_eq!(plan.method, HttpMethod::Patch);
-    assert_eq!(plan.body.unwrap()["fields"]["description"], "One\nTwo");
     for flag in ["--task-id", "--task-stage"] {
         assert!(request_plan_with_args_env_and_stdin(
             [
@@ -1826,115 +1852,6 @@ fn mission_stdin_uses_structured_json_and_run_request_rejects_task_flags() {
         )
         .is_err());
     }
-}
-
-#[test]
-fn mission_commands_use_project_scope_and_minimal_payloads() {
-    let env = BTreeMap::new();
-    for command in ["list", "get", "create", "update"] {
-        let mut args = vec![
-            "spark",
-            "mission",
-            command,
-            "--project",
-            "/my project",
-            "--base-url",
-            "http://localhost:8000",
-        ];
-        if matches!(command, "get" | "update") {
-            args.insert(3, "mission-123");
-        }
-        if matches!(command, "create" | "update") {
-            args.extend(["--json", "-"]);
-        }
-        let payload = if command == "update" {
-            r#"{"revision":2,"fields":{"archived":true}}"#
-        } else {
-            r#"{"fields":{"title":"Title only"}}"#
-        };
-        let plan = request_plan_with_args_env_and_stdin(args, &env, payload).unwrap();
-        assert!(plan.path.ends_with("?project_path=%2Fmy%20project"));
-        if matches!(command, "get" | "list") {
-            assert_eq!(plan.method, HttpMethod::Get);
-            assert!(plan.body.is_none());
-        } else {
-            let body = plan.body.unwrap();
-            assert_eq!(body["actor"], "assistant");
-            assert!(body.get("conversation_id").is_none());
-            assert!(body.get("note").is_none());
-            if command == "create" {
-                assert_eq!(body["fields"], serde_json::json!({"title":"Title only"}));
-            }
-        }
-    }
-    let scoped = |command: &str, extra: &[&'static str]| {
-        let mut args = vec![
-            "spark",
-            "mission",
-            command,
-            "mission-1",
-            "--project",
-            "/p",
-            "--base-url",
-            "http://localhost:8000",
-        ];
-        args.extend_from_slice(extra);
-        request_plan_with_args_env_and_stdin(args, &env, "").unwrap()
-    };
-    let start = scoped("start", &[]);
-    assert_eq!(start.method, HttpMethod::Post);
-    assert_eq!(
-        start.path,
-        "/workspace/api/missions/mission-1/start?project_path=%2Fp"
-    );
-    let waiting = scoped("wait", &["--reason", "Review pending"]);
-    assert_eq!(waiting.method, HttpMethod::Post);
-    assert_eq!(
-        waiting.path,
-        "/workspace/api/missions/mission-1/wait?project_path=%2Fp"
-    );
-    assert_eq!(waiting.body.unwrap()["reason"], "Review pending");
-    let close = scoped("close", &["--status", "done", "--reason", "Shipped"]);
-    assert_eq!(close.method, HttpMethod::Post);
-    assert_eq!(
-        close.path,
-        "/workspace/api/missions/mission-1/close?project_path=%2Fp"
-    );
-    assert_eq!(
-        close.body.unwrap(),
-        serde_json::json!({"status":"done","reason":"Shipped","actor":"assistant"})
-    );
-    for invalid in [
-        &["--status", "finished", "--reason", "x"][..],
-        &["--status", "done"][..],
-    ] {
-        let mut args = vec![
-            "spark",
-            "mission",
-            "close",
-            "mission-1",
-            "--project",
-            "/p",
-            "--base-url",
-            "http://localhost:8000",
-        ];
-        args.extend_from_slice(invalid);
-        assert!(request_plan_with_args_env_and_stdin(args, &env, "").is_err());
-    }
-    for removed in ["events", "pause", "resume", "send"] {
-        assert!(request_plan_with_args_env_and_stdin(
-            ["spark", "mission", removed, "mission-1", "--project", "/p"],
-            &env,
-            ""
-        )
-        .is_err());
-    }
-    assert!(request_plan_with_args_env_and_stdin(
-        ["spark", "task", "list", "--project", "/p"],
-        &env,
-        ""
-    )
-    .is_err());
 }
 
 #[test]
@@ -2200,34 +2117,6 @@ fn a_leading_base_url_keeps_each_commands_error_guidance() {
 }
 
 #[test]
-fn mission_create_takes_a_project_or_a_conversation_not_both() {
-    // No target is configured: a usage error proves the check runs before
-    // the target is resolved or any request is sent.
-    let env = BTreeMap::new();
-    let output = run_with_args_and_env(
-        [
-            "spark",
-            "mission",
-            "create",
-            "--project",
-            "/repo",
-            "--conversation",
-            "amber-otter",
-            "--json",
-            "{}",
-        ],
-        &env,
-    );
-
-    assert_eq!(output.exit_code, 2, "{output:?}");
-    let message = stderr_json(&output)["error"].as_str().unwrap().to_string();
-    assert!(
-        message.contains("'--project <PATH>' cannot be used with '--conversation <HANDLE>'"),
-        "{message}"
-    );
-}
-
-#[test]
 fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_projects() {
     let env = BTreeMap::from([
         (
@@ -2237,10 +2126,6 @@ fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_proje
         (
             spark_common::project::PROJECT_PATH_ENV.to_string(),
             "/repo/ambient".to_string(),
-        ),
-        (
-            spark_common::project::MISSION_ID_ENV.to_string(),
-            "mission-ambient".to_string(),
         ),
     ]);
     let plan = |args: &[&str]| {
@@ -2266,61 +2151,12 @@ fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_proje
         format!("/attractor/runs?project_path={encoded}")
     );
     assert_eq!(
-        plan(&["spark", "mission", "list"]).path,
-        format!("/workspace/api/missions?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "mission", "get"]).path,
-        format!("/workspace/api/missions/mission-ambient?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "mission", "update", "--json", "{}"]).path,
-        format!("/workspace/api/missions/mission-ambient?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "mission", "start"]).path,
-        format!("/workspace/api/missions/mission-ambient/start?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "mission", "wait", "--reason", "Waiting"]).path,
-        format!("/workspace/api/missions/mission-ambient/wait?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "mission", "close", "--status", "done", "--reason", "Shipped"]).path,
-        format!("/workspace/api/missions/mission-ambient/close?project_path={encoded}")
-    );
-    // Explicit MISSION_ID overrides SPARK_MISSION_ID.
-    assert_eq!(
-        plan(&["spark", "mission", "get", "mission-explicit"]).path,
-        format!("/workspace/api/missions/mission-explicit?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "role", "list"]).path,
-        format!("/workspace/api/roles?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "role", "start", "reviewer"]).path,
-        format!("/workspace/api/roles/reviewer/start?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "role", "stop", "reviewer"]).path,
-        format!("/workspace/api/roles/reviewer/stop?project_path={encoded}")
-    );
-    assert_eq!(
         plan(&["spark", "model-profile", "list"]).path,
         format!("/workspace/api/model-profiles?project_path={encoded}")
     );
     assert_eq!(
         plan(&["spark", "model-profile", "get", "review"]).path,
         format!("/workspace/api/model-profiles/review?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "playbook", "list"]).path,
-        format!("/workspace/api/playbooks?project_path={encoded}")
-    );
-    assert_eq!(
-        plan(&["spark", "playbook", "get", "triage"]).path,
-        format!("/workspace/api/playbooks/triage?project_path={encoded}")
     );
     assert_eq!(
         plan(&["spark", "trigger", "list"]).path,
@@ -2401,23 +2237,11 @@ fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_proje
         plan(&["spark", "trigger", "list", "--all-projects"]).path,
         "/workspace/api/triggers"
     );
-    assert_eq!(
-        plan(&["spark", "mission", "list", "--all-projects"]).path,
-        "/workspace/api/missions"
-    );
     for command in [
         &["spark", "run", "list", "--all-projects", "--project", "/p"][..],
         &[
             "spark",
             "trigger",
-            "list",
-            "--all-projects",
-            "--project",
-            "/p",
-        ][..],
-        &[
-            "spark",
-            "mission",
             "list",
             "--all-projects",
             "--project",
@@ -2429,51 +2253,22 @@ fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_proje
         assert_eq!(err.exit_code, 2, "{command:?}: {err:?}");
     }
 
-    // Missing MISSION_ID or --project without ambient env produces a clear usage error naming both.
+    // Missing --project without ambient env produces a clear usage error naming both.
     let empty_env = BTreeMap::from([(
         "SPARK_API_BASE_URL".to_string(),
         "http://127.0.0.1:8010".to_string(),
     )]);
-    let missing_mission_id = request_plan_with_args_env_and_stdin(
-        ["spark", "mission", "get", "--project", "/p"],
-        &empty_env,
-        "",
-    )
-    .expect_err("mission get without id");
-    assert_eq!(missing_mission_id.exit_code, 2);
-    let msg = stderr_json(&missing_mission_id)["error"]
+    let missing_project =
+        request_plan_with_args_env_and_stdin(["spark", "trigger", "get", "t-1"], &empty_env, "")
+            .expect_err("missing project");
+    assert_eq!(missing_project.exit_code, 2);
+    let msg = stderr_json(&missing_project)["error"]
         .as_str()
         .unwrap()
         .to_string();
     assert!(
-        msg.contains("<MISSION_ID>") && msg.contains("SPARK_MISSION_ID"),
+        msg.contains("--project <PATH>") && msg.contains("SPARK_PROJECT_PATH"),
         "{msg}"
-    );
-
-    for args in [
-        &["spark", "mission", "get", "m-1"][..],
-        &["spark", "role", "list"][..],
-        &["spark", "trigger", "get", "t-1"][..],
-    ] {
-        let missing_project =
-            request_plan_with_args_env_and_stdin(args.iter().copied(), &empty_env, "")
-                .expect_err("missing project");
-        assert_eq!(missing_project.exit_code, 2, "{args:?}");
-        let msg = stderr_json(&missing_project)["error"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(
-            msg.contains("--project <PATH>") && msg.contains("SPARK_PROJECT_PATH"),
-            "{args:?}: {msg}"
-        );
-    }
-    // Unscoped mission list without env or flags lists across all projects.
-    assert_eq!(
-        request_plan_with_args_env_and_stdin(["spark", "mission", "list"], &empty_env, "")
-            .expect("unscoped mission list")
-            .path,
-        "/workspace/api/missions"
     );
 }
 
@@ -2705,53 +2500,27 @@ fn local_and_remote_launches_handle_simultaneous_session_env() {
     .expect_err("continue detached conflict");
     assert_eq!(cont_conflict.exit_code, 2);
 
-    // mission create with both conversation and project env prefers conversation without leaking project_path.
-    let mission_from_conv = request_plan_with_args_env_and_stdin(
-        ["spark", "mission", "create", "--json", "{}"],
-        &both_env,
-        "",
-    )
-    .expect("mission create from conv");
-    assert_eq!(
-        mission_from_conv.path,
-        "/workspace/api/missions?conversation_handle=amber-owl"
+    let mut remote = vec![
+        "spark",
+        "run",
+        "start",
+        "--flow",
+        "ops/check",
+        "--summary",
+        "Check",
+        "--environment",
+        "mac",
+    ];
+    assert!(request_plan_with_args_env_and_stdin(remote.clone(), &both_env, "").is_err());
+    remote.extend(["--project", "/remote/p"]);
+    let plan = request_plan_with_args_env_and_stdin(remote, &both_env, "").unwrap();
+    assert_eq!(plan.environment.as_deref(), Some("mac"));
+    assert!(
+        plan.path.contains("conversation_handle=amber-owl"),
+        "{}",
+        plan.path
     );
-    let mission_from_proj = request_plan_with_args_env_and_stdin(
-        ["spark", "mission", "create", "--json", "{}"],
-        &flow_only_env,
-        "",
-    )
-    .expect("mission create from project env");
-    assert_eq!(
-        mission_from_proj.path,
-        "/workspace/api/missions?project_path=%2Frepo%2Fambient"
-    );
-
-    for args in [
-        vec![
-            "spark",
-            "run",
-            "start",
-            "--flow",
-            "ops/check",
-            "--summary",
-            "Check",
-        ],
-        vec!["spark", "mission", "create", "--title", "Check"],
-    ] {
-        let mut remote = args;
-        remote.extend(["--environment", "mac"]);
-        assert!(request_plan_with_args_env_and_stdin(remote.clone(), &both_env, "").is_err());
-        remote.extend(["--project", "/remote/p"]);
-        let plan = request_plan_with_args_env_and_stdin(remote, &both_env, "").unwrap();
-        assert_eq!(plan.environment.as_deref(), Some("mac"));
-        assert!(
-            plan.path.contains("conversation_handle=amber-owl"),
-            "{}",
-            plan.path
-        );
-        assert!(plan.path.contains("project_path=%2Fremote%2Fp"));
-    }
+    assert!(plan.path.contains("project_path=%2Fremote%2Fp"));
 }
 
 #[test]
@@ -3439,293 +3208,6 @@ fn run_inspection_subcommands_and_optional_question_answer_contracts() {
         direct.path,
         "/attractor/pipelines/root-run/questions/q-1/answer"
     );
-}
-
-#[test]
-fn mission_create_ergonomic_flags_stdin_and_start_behavior() {
-    let env = BTreeMap::from([
-        (
-            "SPARK_API_BASE_URL".to_string(),
-            "http://127.0.0.1:8010".to_string(),
-        ),
-        (
-            spark_common::project::PROJECT_PATH_ENV.to_string(),
-            "/repo/project".to_string(),
-        ),
-    ]);
-
-    // Direct flags construct the same {"fields": {...}, "actor": "assistant"} body.
-    let plan = request_plan_with_args_env_and_stdin(
-        [
-            "spark",
-            "mission",
-            "create",
-            "--title",
-            "Ship v2",
-            "--description",
-            "Prepare the release",
-            "--playbook",
-            "ops/release",
-        ],
-        &env,
-        "",
-    )
-    .expect("mission create flags plan");
-    assert_eq!(plan.method, HttpMethod::Post);
-    assert_eq!(
-        plan.path,
-        "/workspace/api/missions?project_path=%2Frepo%2Fproject"
-    );
-    assert_eq!(
-        plan.body.expect("body"),
-        serde_json::json!({
-            "fields": {
-                "title": "Ship v2",
-                "description": "Prepare the release",
-                "playbook": "ops/release",
-            },
-            "actor": "assistant",
-        })
-    );
-
-    // `--description -` reads description from stdin via RuntimeStdin.
-    let stdin_plan = request_plan_with_args_env_and_stdin(
-        [
-            "spark",
-            "mission",
-            "create",
-            "--title",
-            "Ship v2",
-            "--description",
-            "-",
-        ],
-        &env,
-        "Line 1\nLine 2\n",
-    )
-    .expect("mission create stdin description");
-    assert_eq!(
-        stdin_plan.body.expect("body"),
-        serde_json::json!({
-            "fields": {
-                "title": "Ship v2",
-                "description": "Line 1\nLine 2",
-            },
-            "actor": "assistant",
-        })
-    );
-
-    // Requires either `--json` or `--title`, and direct flags conflict with `--json`.
-    for bad_args in [
-        vec!["spark", "mission", "create"],
-        vec!["spark", "mission", "create", "--description", "Only desc"],
-        vec![
-            "spark",
-            "mission",
-            "create",
-            "--json",
-            r#"{"fields":{"title":"A"}}"#,
-            "--title",
-            "B",
-        ],
-        vec![
-            "spark",
-            "mission",
-            "create",
-            "--json",
-            r#"{"fields":{"title":"A"}}"#,
-            "--description",
-            "Desc",
-        ],
-        vec![
-            "spark",
-            "mission",
-            "create",
-            "--json",
-            r#"{"fields":{"title":"A"}}"#,
-            "--playbook",
-            "release",
-        ],
-    ] {
-        let output = run_with_args_and_env(bad_args.clone(), &env);
-        assert_eq!(output.exit_code, 2, "{bad_args:?}: {output:?}");
-    }
-
-    // `--start` with `--title`: creates then starts using returned id and project_path.
-    let (base, requests) = serve_sequence(vec![
-        HttpResponse::json(
-            200,
-            r#"{"id":"mission-42","project_path":"/repo/my project","status":"draft"}"#,
-        ),
-        HttpResponse::json(
-            200,
-            r#"{"id":"mission-42","project_path":"/repo/my project","status":"running"}"#,
-        ),
-    ]);
-    let started = run_with_args_and_env(
-        [
-            "spark",
-            "mission",
-            "create",
-            "--title",
-            "Ship v2",
-            "--start",
-            "--base-url",
-            &base,
-        ],
-        &env,
-    );
-    assert_eq!(started.exit_code, 0, "{}", started.stderr);
-    assert_eq!(
-        serde_json::from_str::<Value>(&started.stdout).expect("started json")["status"],
-        "running"
-    );
-    let create_req = requests
-        .recv_timeout(Duration::from_secs(2))
-        .expect("create");
-    assert_eq!(create_req.method, "POST");
-    assert_eq!(
-        create_req.path,
-        "/workspace/api/missions?project_path=%2Frepo%2Fproject"
-    );
-    let start_req = requests
-        .recv_timeout(Duration::from_secs(2))
-        .expect("start");
-    assert_eq!(start_req.method, "POST");
-    assert_eq!(
-        start_req.path,
-        "/workspace/api/missions/mission-42/start?project_path=%2Frepo%2Fmy%20project"
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(&start_req.body).expect("start body"),
-        serde_json::json!({})
-    );
-
-    // `--start` also works with `--json`.
-    let (base, requests) = serve_sequence(vec![
-        HttpResponse::json(
-            200,
-            r#"{"id":"mission-99","project_path":"/repo/project","status":"draft"}"#,
-        ),
-        HttpResponse::json(
-            200,
-            r#"{"id":"mission-99","project_path":"/repo/project","status":"running"}"#,
-        ),
-    ]);
-    let started_json = run_with_args_and_env(
-        [
-            "spark",
-            "mission",
-            "create",
-            "--json",
-            r#"{"fields":{"title":"Via JSON"}}"#,
-            "--start",
-            "--base-url",
-            &base,
-        ],
-        &env,
-    );
-    assert_eq!(started_json.exit_code, 0, "{}", started_json.stderr);
-    assert_eq!(
-        serde_json::from_str::<Value>(&started_json.stdout).expect("started json")["id"],
-        "mission-99"
-    );
-    let _ = requests
-        .recv_timeout(Duration::from_secs(2))
-        .expect("create");
-    let start_req = requests
-        .recv_timeout(Duration::from_secs(2))
-        .expect("start");
-    assert_eq!(
-        start_req.path,
-        "/workspace/api/missions/mission-99/start?project_path=%2Frepo%2Fproject"
-    );
-
-    // Partial failure: create succeeds, start fails -> error names created mission ID.
-    let (base, _) = serve_sequence(vec![
-        HttpResponse::json(
-            200,
-            r#"{"id":"mission-partial-7","project_path":"/repo/project","status":"draft"}"#,
-        ),
-        HttpResponse::json(409, r#"{"detail":"Mission cannot start right now"}"#),
-    ]);
-    let partial = run_with_args_and_env(
-        [
-            "spark",
-            "mission",
-            "create",
-            "--title",
-            "Ship v2",
-            "--start",
-            "--base-url",
-            &base,
-        ],
-        &env,
-    );
-    assert_eq!(partial.exit_code, 1, "{partial:?}");
-    let err = stderr_json(&partial);
-    assert_eq!(err["status_code"], 409);
-    let message = err["error"].as_str().expect("error text");
-    assert!(message.contains("mission-partial-7"), "{message}");
-    assert!(
-        message.contains("Mission cannot start right now"),
-        "{message}"
-    );
-    assert!(
-        message.contains("spark mission start mission-partial-7"),
-        "{message}"
-    );
-}
-
-#[test]
-fn remote_mission_start_failure_keeps_the_created_id_and_destination() {
-    let (base, requests) = serve_sequence(vec![
-        HttpResponse::json(
-            200,
-            r#"{"links":[{"environment_id":"env-b","label":"Desk"}]}"#,
-        ),
-        HttpResponse::json(
-            200,
-            r#"{"id":"mission-42","project_path":"/repo b","status":"draft"}"#,
-        ),
-        HttpResponse::json(503, r#"{"detail":"Could not confirm acceptance"}"#),
-    ]);
-    let env = BTreeMap::from([
-        ("SPARK_PROJECT_PATH".into(), "/local".into()),
-        ("SPARK_CONVERSATION_HANDLE".into(), "amber-fox".into()),
-    ]);
-    let output = run_with_args_and_env(
-        [
-            "spark",
-            "--base-url",
-            &base,
-            "mission",
-            "create",
-            "--title",
-            "Check",
-            "--start",
-            "--environment",
-            "Desk",
-            "--project",
-            "/repo b",
-        ],
-        &env,
-    );
-    assert_ne!(output.exit_code, 0);
-    let err = stderr_json(&output);
-    let message = err["error"].as_str().unwrap();
-    assert!(
-        message.contains(r#"spark mission get mission-42 --environment env-b --project "/repo b""#),
-        "{message}"
-    );
-    for (method,path) in [
-        ("GET", "/workspace/api/environments/links"),
-        ("POST", "/workspace/api/environments/links/env-b/missions?conversation_handle=amber-fox&project_path=%2Frepo%20b"),
-        ("POST", "/workspace/api/environments/links/env-b/missions/mission-42/start?project_path=%2Frepo%20b")
-    ] {
-        let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(request.method,method);
-        assert_eq!(request.path,path);
-    }
 }
 
 #[test]
@@ -5061,7 +4543,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
 }
 
 #[test]
-fn inbox_trigger_issues_usage_connection_project_and_role_commands_plan_their_requests() {
+fn inbox_trigger_issues_usage_connection_and_project_commands_plan_their_requests() {
     let ambient = BTreeMap::from([
         (
             "SPARK_API_BASE_URL".to_string(),
@@ -5215,45 +4697,10 @@ fn inbox_trigger_issues_usage_connection_project_and_role_commands_plan_their_re
         &["project", "state", "/repo/app", "--favorite", "maybe"],
         &ambient,
     );
-
-    assert_eq!(
-        route(&["role", "get", "coordinator", "--text"]),
-        (
-            HttpMethod::Get,
-            "/workspace/api/roles/coordinator/file?project_path=%2Frepo%2Fambient".to_string(),
-            None,
-            View::RoleFileText
-        )
-    );
-    assert_eq!(
-        route(&["role", "memory", "coordinator"]),
-        (
-            HttpMethod::Get,
-            "/workspace/api/roles/coordinator/memory?project_path=%2Frepo%2Fambient".to_string(),
-            None,
-            View::Json
-        )
-    );
-    assert_eq!(
-        route(&[
-            "role",
-            "memory",
-            "coordinator",
-            "--project",
-            "/repo/app",
-            "--file",
-            "notes/a b.md",
-            "--text"
-        ])
-        .1,
-        "/workspace/api/roles/coordinator/memory?project_path=%2Frepo%2Fapp&file=notes%2Fa%20b.md"
-    );
-    assert!(usage_error(&["role", "get", "coordinator"], &bare).contains("SPARK_PROJECT_PATH"));
-    assert!(usage_error(&["role", "memory", "coordinator"], &bare).contains("SPARK_PROJECT_PATH"));
 }
 
 #[test]
-fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
+fn inbox_trigger_issues_usage_connection_and_project_text_views() {
     let env = BTreeMap::new();
     let run = |args: &[&str], base: &str| {
         let mut argv = vec!["spark"];
@@ -5275,8 +4722,6 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
         {"kind": "chat_question", "id": "req-1", "title": "Planning", "question": "Which branch?",
          "project_path": "/repo/other", "conversation_id": "c-1",
          "conversation_handle": "amber-owl", "updated_at": "2026-11-30T09:00:00Z"},
-        {"kind": "mission", "id": "m-1", "mission_id": "m-1", "title": "Release",
-         "project_path": "/repo/app", "updated_at": "2026-11-30T08:00:00Z"},
         {"kind": "flow_run_request", "id": "frr-1", "title": "Run checks",
          "project_path": "/repo/app", "conversation_id": "c-2",
          "conversation_handle": "brisk-fox", "updated_at": "2026-11-30T07:00:00Z"},
@@ -5286,18 +4731,17 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
          "updated_at": "2026-11-30T06:30:00Z"},
         {"kind": "user_request", "id": "request-2", "title": "Ship v2",
          "question": "Which branch?", "project_path": "/repo/app",
-         "mission_id": "m-2", "conversation_id": "m-2",
-         "conversation_handle": "quiet-lark", "updated_at": "2026-11-30T06:00:00Z"}
+         "conversation_id": "c-4", "conversation_handle": "quiet-lark",
+         "updated_at": "2026-11-30T06:00:00Z"}
     ]})
     .to_string();
     let (base, requests) = serve_once(HttpResponse::json(200, attention.clone()));
     assert_eq!(
         ok(run(&["inbox", "--project", "/repo/app", "--text"], &base)),
         "[run_gate] Ship \\u{1b}[31mit: Approve?\n  run run-1 (team/ship), question q1 in /repo/app at 2026-11-30T10:00:00Z\n\
-         [mission] Release\n  mission m-1 in /repo/app at 2026-11-30T08:00:00Z\n\
          [flow_run_request] Run checks\n  conversation brisk-fox, request frr-1 in /repo/app at 2026-11-30T07:00:00Z\n\
          [user_request] Release check: Approve \\u{1b}[31mdeploy?\n  conversation amber-owl, request request-1 in /repo/app at 2026-11-30T06:30:00Z\n\
-         [user_request] Ship v2: Which branch?\n  mission m-2, conversation quiet-lark, request request-2 in /repo/app at 2026-11-30T06:00:00Z\n"
+         [user_request] Ship v2: Which branch?\n  conversation quiet-lark, request request-2 in /repo/app at 2026-11-30T06:00:00Z\n"
     );
     assert_eq!(
         requests.recv_timeout(Duration::from_secs(2)).unwrap().path,
@@ -5305,7 +4749,7 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
     );
     let (base, _) = serve_once(HttpResponse::json(200, attention.clone()));
     let all: Value = serde_json::from_str(&ok(run(&["inbox"], &base))).unwrap();
-    assert_eq!(all["items"].as_array().unwrap().len(), 6);
+    assert_eq!(all["items"].as_array().unwrap().len(), 5);
     let (base, _) = serve_once(HttpResponse::json(200, attention.clone()));
     let other: Value =
         serde_json::from_str(&ok(run(&["inbox", "--project", "/repo/other"], &base))).unwrap();
@@ -5320,14 +4764,15 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
     let (base, _) = serve_once(HttpResponse::json(
         200,
         serde_json::json!({"items": [
-            {"kind": "mission", "id": "m-9", "mission_id": "m-9", "title": "Windows",
+            {"kind": "user_request", "id": "req-9", "title": "Windows",
+             "question": "Approve?", "conversation_handle": "amber-owl",
              "project_path": r"C:\Work\app", "updated_at": "2026-11-30T06:00:00Z"}
         ]})
         .to_string(),
     ));
     let windows: Value =
         serde_json::from_str(&ok(run(&["inbox", "--project", r"C:\Work\app"], &base))).unwrap();
-    assert_eq!(windows["items"][0]["mission_id"], "m-9", "{windows}");
+    assert_eq!(windows["items"][0]["id"], "req-9", "{windows}");
 
     // A path copied from the server's inbox matches as the server spells it,
     // even when a symlink here resolves it to another spelling.
@@ -5347,21 +4792,21 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
         );
         // Both spellings are server projects; --project selects exactly one.
         let both = serde_json::json!({"items": [
-            {"kind": "mission", "id": "m-2", "mission_id": "m-2", "title": "Linked",
+            {"kind": "user_request", "id": "req-2", "title": "Linked",
              "project_path": served, "updated_at": "2026-11-30T06:00:00Z"},
-            {"kind": "mission", "id": "m-3", "mission_id": "m-3", "title": "Real",
+            {"kind": "user_request", "id": "req-3", "title": "Real",
              "project_path": local, "updated_at": "2026-11-30T05:00:00Z"}
         ]})
         .to_string();
-        for (project, mission) in [
-            (served.clone(), "m-2"),
-            (local.to_string_lossy().into_owned(), "m-3"),
+        for (project, item_id) in [
+            (served.clone(), "req-2"),
+            (local.to_string_lossy().into_owned(), "req-3"),
         ] {
             let (base, _) = serve_once(HttpResponse::json(200, both.clone()));
             let selected: Value =
                 serde_json::from_str(&ok(run(&["inbox", "--project", &project], &base))).unwrap();
             assert_eq!(selected["items"].as_array().unwrap().len(), 1, "{selected}");
-            assert_eq!(selected["items"][0]["mission_id"], mission, "{selected}");
+            assert_eq!(selected["items"][0]["id"], item_id, "{selected}");
         }
         fs::remove_dir_all(&root).unwrap();
     }
@@ -5497,74 +4942,6 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
     assert_eq!(
         ok(run(&["project", "metadata", "/repo/app", "--text"], &base)),
         "Name: app\nDirectory: /repo/app\nBranch: main\nCommit: (none)\n"
-    );
-
-    let (base, _) = serve_once(HttpResponse::json(
-        200,
-        r#"{"kind":"role","name":"coordinator","layer":"project_copy","path":"roles/coordinator.md","files":[{"name":"coordinator.md","content":"---\nstanding: true\n---\nCoordinate\u001b]0;x\u0007."}],"bundled_diff":""}"#,
-    ));
-    assert_eq!(
-        ok(run(
-            &["role", "get", "coordinator", "--project", "/repo/app", "--text"],
-            &base
-        )),
-        "Layer: project_copy\nPath: roles/coordinator.md\n\n==> coordinator.md <==\n---\nstanding: true\n---\nCoordinate\\u{1b}]0;x\\u{7}.\n"
-    );
-    let (base, _) = serve_once(HttpResponse::json(
-        200,
-        r#"{"role":"coordinator","files":["index.md","log.md"]}"#,
-    ));
-    assert_eq!(
-        ok(run(
-            &[
-                "role",
-                "memory",
-                "coordinator",
-                "--project",
-                "/repo/app",
-                "--text"
-            ],
-            &base
-        )),
-        "index.md\nlog.md\n"
-    );
-    let (base, _) = serve_once(HttpResponse::json(
-        200,
-        r#"{"role":"coordinator","files":[]}"#,
-    ));
-    assert_eq!(
-        ok(run(
-            &[
-                "role",
-                "memory",
-                "coordinator",
-                "--project",
-                "/repo/app",
-                "--text"
-            ],
-            &base
-        )),
-        "No memory files.\n"
-    );
-    let (base, _) = serve_once(HttpResponse::json(
-        200,
-        r##"{"role":"coordinator","file":"index.md","content":"# Index"}"##,
-    ));
-    assert_eq!(
-        ok(run(
-            &[
-                "role",
-                "memory",
-                "coordinator",
-                "--project",
-                "/repo/app",
-                "--file",
-                "index.md",
-                "--text"
-            ],
-            &base
-        )),
-        "# Index\n"
     );
 }
 
@@ -5751,7 +5128,6 @@ fn remote_sessions_use_local_send_create_and_resolved_read_proxy() {
         detached.body.unwrap(),
         serde_json::json!({"environment":"Desk","message":"hi","detached":true})
     );
-    assert!(plan(&["spark", "role", "list", "--environment", "Desk"]).is_err());
     for handle in ["@desk", "blue-fox@", "blue-fox@a@b", "invalid@a"] {
         assert!(plan(&["spark", "conversation", "read", handle]).is_err());
     }
@@ -5781,23 +5157,6 @@ fn remote_sessions_use_local_send_create_and_resolved_read_proxy() {
             "conversations/by-handle/blue-fox?limit=3",
             rows,
         ),
-        (
-            vec![
-                "role",
-                "list",
-                "--environment",
-                "Desk",
-                "--project",
-                "/peer",
-            ],
-            "roles?project_path=%2Fpeer",
-            r#"{"roles":[{"conversation_handle":"blue-fox"}]}"#,
-        ),
-        (
-            vec!["mission", "list", "--environment", "Desk"],
-            "missions",
-            r#"{"missions":[{"conversation_handle":"blue-fox"}]}"#,
-        ),
     ] {
         let (base, requests) = serve_sequence(vec![
             HttpResponse::json(
@@ -5823,4 +5182,183 @@ fn remote_sessions_use_local_send_create_and_resolved_read_proxy() {
             format!("/workspace/api/environments/links/env-b/proxy/workspace/api/{path}")
         );
     }
+}
+
+#[test]
+fn conversation_instructions_resolves_handle_and_puts_or_clears_instructions() {
+    let env = BTreeMap::from([("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into())]);
+
+    // Validation: requires --message or --clear (mutually exclusive), local handle only, non-blank stdin.
+    for bad in [
+        "spark conversation instructions amber-owl",
+        "spark conversation instructions amber-owl --message Hi --clear",
+        "spark conversation instructions amber-owl@Desk --message Hi",
+        "spark conversation instructions amber-owl@Desk --clear",
+        "spark conversation instructions amber-owl --environment Desk --clear",
+        "spark conversation instructions amber-owl --message -",
+    ] {
+        let err =
+            request_plan_with_args_env_and_stdin(bad.split_whitespace(), &env, "  \n").unwrap_err();
+        assert_eq!(err.exit_code, 2, "{bad}");
+    }
+
+    let planned = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "conversation",
+            "instructions",
+            "amber-owl",
+            "--message",
+            "-",
+        ],
+        &env,
+        "Be concise.\n",
+    )
+    .unwrap();
+    assert_eq!(planned.method, HttpMethod::Put);
+    assert_eq!(
+        planned.path,
+        "/workspace/api/conversations/by-handle/amber-owl"
+    );
+    assert_eq!(
+        planned.view,
+        View::Conversation(spark_cli::ConversationAction::Instructions)
+    );
+    assert_eq!(
+        planned.body.unwrap(),
+        serde_json::json!({"instructions": "Be concise."})
+    );
+
+    let clear_plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "conversation",
+            "instructions",
+            "amber-owl",
+            "--clear",
+        ],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(clear_plan.method, HttpMethod::Put);
+    assert_eq!(
+        clear_plan.body.unwrap(),
+        serde_json::json!({"instructions": ""})
+    );
+
+    // Roundtrip: resolves handle first, then PUT /workspace/api/conversations/{id}/instructions
+    // with exact body {"instructions": ...} (including for migrated legacy-prefixed IDs).
+    for (conversation_id, args, stdin, expected_instructions) in [
+        (
+            "conversation-repo-abc",
+            vec![
+                "spark",
+                "conversation",
+                "instructions",
+                "amber-owl",
+                "--message",
+                "Focus on safety.",
+            ],
+            "",
+            "Focus on safety.",
+        ),
+        (
+            "mission-legacy-1",
+            vec![
+                "spark",
+                "conversation",
+                "instructions",
+                "amber-owl",
+                "--message",
+                "-",
+            ],
+            "Line 1\nLine 2\n",
+            "Line 1\nLine 2",
+        ),
+        (
+            "role-legacy-2",
+            vec![
+                "spark",
+                "conversation",
+                "instructions",
+                "amber-owl",
+                "--clear",
+            ],
+            "",
+            "",
+        ),
+    ] {
+        let page = serde_json::json!({
+            "rows": [{
+                "kind": "conversation",
+                "id": conversation_id,
+                "payload": {
+                    "handle": "amber-owl",
+                    "project_path": "/repo/app",
+                    "scope": "workspace"
+                }
+            }]
+        })
+        .to_string();
+        let updated = serde_json::json!({
+            "conversation_id": conversation_id,
+            "instructions": expected_instructions
+        })
+        .to_string();
+        let (base_url, requests) = serve_sequence(vec![
+            HttpResponse::json(200, page),
+            HttpResponse::json(200, updated),
+        ]);
+        let mut argv = args;
+        argv.extend(["--base-url", base_url.as_str()]);
+        let output = run_with_args_env_and_stdin(argv, &BTreeMap::new(), stdin);
+        assert_eq!(output.exit_code, 0, "{conversation_id}: {}", output.stderr);
+        let first = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first.method, "GET");
+        assert_eq!(
+            first.path,
+            "/workspace/api/conversations/by-handle/amber-owl"
+        );
+        let second = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(second.method, "PUT");
+        assert_eq!(
+            second.path,
+            format!("/workspace/api/conversations/{conversation_id}/instructions")
+        );
+        let sent: Value = serde_json::from_str(&second.body).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({"instructions": expected_instructions})
+        );
+    }
+
+    // Non-owner 403 rejection from the server is surfaced cleanly.
+    let page = serde_json::json!({
+        "rows": [{
+            "kind": "conversation",
+            "id": "conversation-repo-abc",
+            "payload": { "handle": "amber-owl", "project_path": "/repo/app" }
+        }]
+    })
+    .to_string();
+    let (base_url, _) = serve_sequence(vec![
+        HttpResponse::json(200, page),
+        HttpResponse::json(403, r#"{"detail":"Local owner only."}"#),
+    ]);
+    let forbidden = run_with_args_and_env(
+        [
+            "spark",
+            "conversation",
+            "instructions",
+            "amber-owl",
+            "--clear",
+            "--base-url",
+            base_url.as_str(),
+        ],
+        &BTreeMap::new(),
+    );
+    assert_eq!(forbidden.exit_code, 1);
+    assert_eq!(stderr_json(&forbidden)["status_code"], 403);
+    assert!(forbidden.stderr.contains("Local owner only."));
 }

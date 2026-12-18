@@ -105,10 +105,6 @@ pub(crate) fn env_project_path(env: &impl Environment) -> Option<String> {
     env_value(env, spark_common::project::PROJECT_PATH_ENV)
 }
 
-pub(crate) fn env_mission_id(env: &impl Environment) -> Option<String> {
-    env_value(env, spark_common::project::MISSION_ID_ENV)
-}
-
 pub(crate) fn env_run_id(env: &impl Environment) -> Option<String> {
     env_value(env, spark_common::project::RUN_ID_ENV)
 }

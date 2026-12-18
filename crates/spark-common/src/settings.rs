@@ -509,7 +509,7 @@ impl ModelSettings {
 #[serde(rename_all = "snake_case")]
 pub enum ModelSettingsSource {
     Workspace,
-    /// A standing role's file.
+    /// Historical source retained for parsing persisted settings records.
     Role,
     Conversation,
 }

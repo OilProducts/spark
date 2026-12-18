@@ -15,7 +15,7 @@ pub(crate) const CONNECTION_PROVIDERS: &[&str] = &["claude", "codex"];
 fn cli() -> Command {
     Command::new("spark")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Drive Spark from a shell: flows, runs, conversations, the inbox, models, provider usage and connections, projects, missions, roles, triggers, settings and linked environments.")
+        .about("Drive Spark from a shell: flows, runs, conversations, the inbox, models, provider usage and connections, projects, triggers, settings and linked environments.")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
@@ -34,9 +34,6 @@ fn cli() -> Command {
             provider_command("usage", "Print providers' usage windows.", USAGE_PROVIDERS),
             provider_command("connection", "Print providers' sign-in status.", CONNECTION_PROVIDERS),
             project_command(),
-            mission_command(),
-            role_command(),
-            playbook_command(),
             domain("model-profile", "Inspect reusable model settings.").subcommands([
                 leaf("list", "List model profiles and their settings.").arg(project(
                     "Include this project's profiles; defaults to SPARK_PROJECT_PATH",
@@ -123,7 +120,7 @@ fn run_command() -> Command {
             value(
                 "conversation",
                 "HANDLE",
-                "Start from this conversation, in its project and under its mission or role budget; defaults to SPARK_CONVERSATION_HANDLE when neither --detached nor --project is given",
+                "Start from this conversation, in its project; defaults to SPARK_CONVERSATION_HANDLE when neither --detached nor --project is given",
             ),
             project(
                 "Local detached project, or required destination project with --environment (keeps the current conversation unless detached)",
@@ -450,6 +447,29 @@ fn conversation_command() -> Command {
                  spark conversation answer amber-owl --request <REQUEST_ID> --answers '{\"q1\":\"Approve\",\"q2\":\"Use default\"}'\n  \
                  spark conversation answer amber-owl --form '{\"action\":\"accept\",\"content\":{\"branch\":\"main\"}}'",
             ),
+        leaf(
+            "instructions",
+            "Set or clear a conversation's custom instructions.",
+        )
+        .args([
+            handle(),
+            text_value(
+                "message",
+                "TEXT",
+                "Instructions text; - reads it from stdin",
+            ),
+            switch("clear", "Clear the conversation's custom instructions"),
+        ])
+        .group(
+            ArgGroup::new("instructions-value")
+                .args(["message", "clear"])
+                .required(true),
+        )
+        .after_help(
+            "Examples:\n  \
+             spark conversation instructions amber-owl --message \"Review PRs concisely.\"\n  \
+             spark conversation instructions amber-owl --clear",
+        ),
     ])
 }
 
@@ -467,7 +487,7 @@ fn models_command() -> Command {
 fn inbox_command() -> Command {
     leaf(
         "inbox",
-        "List what waits on a human: run gates, missions, chat questions, flow-run requests and user requests.",
+        "List what waits on a human: run gates, chat questions, flow-run requests and user requests.",
     )
     .args([
         project("Only items in this project, by its path exactly as spark project list shows it; every project's when omitted"),
@@ -603,133 +623,6 @@ fn request_command() -> Command {
     ])
 }
 
-fn mission_command() -> Command {
-    let mission_id = || {
-        Arg::new("id")
-            .value_name("MISSION_ID")
-            .help("Mission id, from spark mission list; defaults to SPARK_MISSION_ID")
-            .value_parser(non_blank)
-    };
-    let project = || project("The mission's project; defaults to SPARK_PROJECT_PATH");
-    domain("mission", "Manage a project's missions.").subcommands([
-        leaf("list", "List missions.").args([
-            environment_arg(),
-            self::project(
-                "Only this project's missions; defaults to SPARK_PROJECT_PATH unless --all-projects is set",
-            ),
-            all_projects("List missions across all projects, ignoring SPARK_PROJECT_PATH"),
-        ]),
-        leaf("get", "Print a mission.").args([mission_id(), project(), environment_arg()]),
-        leaf("create", "Create a mission.").arg(environment_arg())
-            .args([
-                self::project(
-                    "The mission's project. Required with --environment, which keeps the current conversation as the source",
-                ),
-                value(
-                    "conversation",
-                    "HANDLE",
-                    "Create it from this conversation, in its project; defaults to SPARK_CONVERSATION_HANDLE when --project is omitted",
-                ),
-                value(
-                    "json",
-                    "JSON",
-                    "Mission fields: inline JSON, a file path, or - for stdin",
-                )
-                .conflicts_with_all(["title", "description", "playbook"]),
-                text_value("title", "TEXT", "Mission title").conflicts_with("json"),
-                text_value(
-                    "description",
-                    "TEXT",
-                    "Mission description; - reads it from stdin",
-                )
-                .conflicts_with("json"),
-                value("playbook", "NAME", "Playbook name, from spark playbook list")
-                    .conflicts_with("json"),
-                switch("start", "Start the mission immediately after creating it"),
-            ])
-            .group(
-                ArgGroup::new("mission-body")
-                    .args(["json", "title"])
-                    .required(true),
-            )
-            .after_help(
-                "Examples:\n  \
-                 spark mission create --title \"Ship v2\" --description \"Prepare release\" --playbook release --start\n  \
-                 spark mission create --json '{\"fields\":{\"title\":\"Ship v2\",\"description\":\"Prepare release\",\"budget\":{\"concurrent_runs\":4,\"total_runs\":25}}}' --start",
-            ),
-        leaf("update", "Change a mission's fields.")
-            .args([
-                mission_id(),
-                project(),
-                value(
-                    "json",
-                    "JSON",
-                    "Fields to change: inline JSON, a file path, or - for stdin",
-                )
-                .required(true),
-            ])
-            .after_help(
-                "Examples:\n  \
-                 spark mission update <MISSION_ID> --json '{\"revision\":1,\"fields\":{\"title\":\"Ship v2.1\",\"description\":\"Updated scope\"},\"note\":\"Clarified scope\"}'",
-            ),
-        leaf("start", "Start a mission.").args([mission_id(), project(), environment_arg()]),
-        leaf("cancel", "Cancel a mission and its running workflows.").args([mission_id(), project(), environment_arg()]),
-        leaf("wait", "Mark a mission as waiting.").args([
-            mission_id(),
-            project(),
-            text_value("reason", "TEXT", "What the mission waits for").required(true),
-        ]),
-        leaf("close", "Close a mission.").arg(environment_arg()).args([
-            mission_id(),
-            project(),
-            Arg::new("status")
-                .long("status")
-                .value_name("STATUS")
-                .value_parser(["done", "failed", "canceled"])
-                .required(true)
-                .help("How the mission ended"),
-            text_value("reason", "TEXT", "Why").required(true),
-        ]),
-    ])
-}
-
-fn role_command() -> Command {
-    let name = || primary("NAME", "Role name, from spark role list");
-    let project = || project("The role's project; defaults to SPARK_PROJECT_PATH");
-    let text = |help| switch("text", help);
-    domain("role", "Start, stop and inspect a project's roles.").subcommands([
-        leaf("list", "List a project's roles.")
-            .args([project(), environment_arg().requires("project")]),
-        leaf("start", "Start a role.").args([name(), project()]),
-        leaf("stop", "Stop a role.").args([name(), project()]),
-        leaf("get", "Print a role's file as the project resolves it.").args([
-            name(),
-            project(),
-            text("Print the files as text instead of JSON"),
-        ]),
-        leaf("memory", "List a role's memory files, or read one.").args([
-            name(),
-            project(),
-            value("file", "PATH", "Memory file to read, from the list"),
-            text("Print the list or file as text instead of JSON"),
-        ]),
-    ])
-}
-
-fn playbook_command() -> Command {
-    domain("playbook", "Find mission playbooks.").subcommands([
-        leaf("list", "List playbooks.").arg(project(
-            "Include this project's playbooks; defaults to SPARK_PROJECT_PATH",
-        )),
-        leaf("get", "Print a playbook.").args([
-            primary("NAME", "Playbook name, from spark playbook list"),
-            project(
-                "Resolve the playbook through this project's definitions; defaults to SPARK_PROJECT_PATH",
-            ),
-        ]),
-    ])
-}
-
 fn trigger_command() -> Command {
     let trigger_id = || primary("TRIGGER_ID", "Trigger id, from spark trigger list");
     let project = || project("The trigger's project; defaults to SPARK_PROJECT_PATH");
@@ -766,7 +659,7 @@ fn trigger_command() -> Command {
             .after_help(
                 "Examples:\n  \
                  spark trigger create --json '{\"name\":\"Hourly check\",\"source_type\":\"schedule\",\"source\":{\"kind\":\"interval\",\"interval_seconds\":3600},\"action\":{\"mode\":\"static\",\"flow_name\":\"ops/check\",\"static_context\":{\"context.request.env\":\"prod\"}}}'\n  \
-                 spark trigger create --json '{\"name\":\"Nightly mission\",\"source_type\":\"schedule\",\"source\":{\"kind\":\"weekly\",\"weekdays\":[\"mon\"],\"hour\":9,\"minute\":0},\"action\":{\"mode\":\"mission\",\"mission_id\":\"<MISSION_ID>\"}}'",
+                 spark trigger create --json '{\"name\":\"Weekly check-in\",\"source_type\":\"schedule\",\"source\":{\"kind\":\"weekly\",\"weekdays\":[\"mon\"],\"hour\":9,\"minute\":0},\"action\":{\"mode\":\"conversation\",\"conversation_id\":\"<CONVERSATION_ID>\",\"message\":\"Review status\"}}'",
             ),
         leaf("update", "Change a trigger.")
             .args([

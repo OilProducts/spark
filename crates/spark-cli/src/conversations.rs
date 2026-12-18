@@ -217,11 +217,9 @@ pub(crate) fn conversation_action(
             );
         }
         ConversationAction::ScheduleSelfMessage => {
-            if conversation_id.starts_with("mission-")
-                || conversation_id.starts_with("role-")
-                || conversation["payload"]["scope"]
-                    .as_str()
-                    .is_some_and(|scope| scope != "workspace")
+            if conversation["payload"]["scope"]
+                .as_str()
+                .is_some_and(|scope| scope != "workspace")
             {
                 return json_error(
                     "spark send --at supports only an ordinary local conversation.",
@@ -239,6 +237,7 @@ pub(crate) fn conversation_action(
                 Err(error) => failure_output(&send, error, token),
             };
         }
+        ConversationAction::Instructions => (format!("{base}/instructions"), plan.body.clone()),
     };
     let send = ApiRequestPlan {
         path,

@@ -89,7 +89,8 @@ pub const PROJECT_WORK_DIR_ENV: &str = "SPARK_PROJECT_WORK_DIR";
 /// The shell variable naming the calling conversation's handle, for tools and agents.
 pub const CONVERSATION_HANDLE_ENV: &str = "SPARK_CONVERSATION_HANDLE";
 
-/// The shell variable naming the active mission's ID, for tools and agents.
+/// Retired shell variable formerly naming an active mission's ID; kept only
+/// for sanitizing inherited process environments.
 pub const MISSION_ID_ENV: &str = "SPARK_MISSION_ID";
 
 /// The shell variable naming the active flow run's ID, for tools and agents.

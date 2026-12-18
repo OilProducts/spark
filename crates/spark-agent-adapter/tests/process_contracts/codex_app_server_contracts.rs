@@ -1314,6 +1314,7 @@ fn app_server_runs_with_the_turns_project_work_dir() {
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("executable");
     let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", wrapper.as_os_str());
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
+    let _mission_guard = EnvVarGuard::set("SPARK_MISSION_ID", "stale-mission");
     let _runtime_guard = EnvVarGuard::set(
         "ATTRACTOR_CODEX_RUNTIME_ROOT",
         temp.path().join("codex-runtime"),
@@ -1332,10 +1333,6 @@ fn app_server_runs_with_the_turns_project_work_dir() {
         json!("amber-owl"),
     );
     request.metadata.insert(
-        spark_agent_adapter::MISSION_ID_METADATA_KEY.to_string(),
-        json!("mission-codex-1"),
-    );
-    request.metadata.insert(
         spark_agent_adapter::RUN_ID_METADATA_KEY.to_string(),
         json!("run-codex-1"),
     );
@@ -1346,7 +1343,7 @@ fn app_server_runs_with_the_turns_project_work_dir() {
 
     assert_eq!(
         fs::read_to_string(&seen).expect("recorded"),
-        "/repo/project|/spark-home/projects/p/work|amber-owl|mission-codex-1|run-codex-1"
+        "/repo/project|/spark-home/projects/p/work|amber-owl||run-codex-1"
     );
 }
 

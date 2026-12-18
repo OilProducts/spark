@@ -49,8 +49,6 @@ pub enum View {
     TriggerText,
     TriggerIssuesText,
     ProjectMetadataText,
-    RoleFileText,
-    RoleMemoryText,
     /// The attention items in `project` (every project's when `None`).
     Inbox {
         project: Option<String>,
@@ -84,8 +82,6 @@ pub enum View {
     AnswerOpenRunQuestion {
         run_id: String,
     },
-    /// Creates a mission, then immediately starts it using the created id and project_path.
-    MissionCreateAndStart,
     /// A node execution's transcript records as readable turns.
     RunTranscriptText,
     RunResultText,
@@ -118,6 +114,9 @@ pub enum ConversationAction {
     /// Creates an enabled one-shot schedule trigger delivering a message back
     /// to this ordinary local conversation.
     ScheduleSelfMessage,
+    /// Sets or clears the conversation's custom instructions via
+    /// `PUT /workspace/api/conversations/{conversation_id}/instructions`.
+    Instructions,
 }
 
 /// What a failed request adds to its error to name the next step.
