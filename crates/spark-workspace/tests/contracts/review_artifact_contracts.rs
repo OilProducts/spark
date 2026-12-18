@@ -732,6 +732,22 @@ fn pending_attention_aggregates_gates_and_requests() {
         .expect("request item");
     assert_eq!(request["conversation_id"], "conversation-attention");
     assert_eq!(request["title"], "Requested before launches were direct.");
+
+    // A second, unreadable project must not produce a successful partial list.
+    let other = temp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    let project = ProjectRegistry::new(settings.data_dir.clone())
+        .register_project(other.to_str().unwrap())
+        .unwrap();
+    spark_storage::workspace_records::RecordRepository::missions(
+        &settings.data_dir,
+        &project.project_id,
+    )
+    .write("invalid", &json!({}))
+    .unwrap();
+    let error = service.pending_attention().unwrap_err();
+    assert_eq!(error.status_code(), 503);
+    assert!(error.to_string().contains(other.to_str().unwrap()));
 }
 
 #[test]

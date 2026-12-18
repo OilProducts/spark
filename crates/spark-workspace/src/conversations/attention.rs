@@ -87,7 +87,12 @@ impl WorkspaceConversationService {
         for project in
             ProjectRegistry::new(self.settings.data_dir.clone()).list_project_records()?
         {
-            for mission in missions.list(&project.project_path).unwrap_or_default() {
+            for mission in missions.list(&project.project_path).map_err(|error| {
+                crate::WorkspaceError::ServiceUnavailable(format!(
+                    "Could not check missions in {}: {error}",
+                    project.project_path
+                ))
+            })? {
                 mission_ids.insert(mission.id.clone());
                 if !mission.fields.archived
                     && mission.status == crate::missions::MissionStatus::NeedsYou
@@ -112,7 +117,8 @@ impl WorkspaceConversationService {
             else {
                 continue;
             };
-            let Ok(Some(snapshot)) = repository.read_head(&conversation_id, Some(&project_path))
+            // A concurrent deletion is benign. A failed read must never look like a quiet Inbox.
+            let Some(snapshot) = repository.read_head(&conversation_id, Some(&project_path))?
             else {
                 continue;
             };
