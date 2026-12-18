@@ -1904,261 +1904,36 @@ async fn live_route_delivers_a_change_made_while_it_reads_initial_state() {
     assert_eq!(types, ["conversation.window", "trigger.snapshot"]);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn live_route_streams_mission_upserts_through_turn_delivery() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let project = project_path.to_string_lossy().to_string();
-    let app = crate::store_app(
-        settings,
-        Arc::new(StaticAgentTurnBackend::new("Starting now.")),
-    );
-    let live = request(
+async fn pin_chat(app: &axum::Router) {
+    let response = request(
         app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/live/events?include_missions=true&missions_project_path={}",
-            url_encode(&project)
-        ),
-        None,
+        "PUT",
+        "/workspace/api/conversations/chat/instructions",
+        Some(json!({"instructions":"Pinned"})),
     )
     .await;
-    let mut live_stream = live.into_body().into_data_stream();
-    assert_eq!(next_sse_chunk(&mut live_stream).await, ": keepalive\n\n");
-    let base = format!(
-        "/workspace/api/missions?project_path={}",
-        url_encode(&project)
-    );
-    let created = json_body(
-        request(
-            app.clone(),
-            "POST",
-            &base,
-            Some(json!({"fields": {"title": "Live mission"}})),
-        )
-        .await,
-    )
-    .await;
-    let id = created["id"].as_str().expect("mission id").to_string();
-    let upsert = next_envelope(&mut live_stream).await;
-    assert_eq!(upsert["type"], "mission.upsert");
-    assert_eq!(upsert["resource"], json!({"kind": "mission", "id": id}));
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+fn assert_pinned(envelope: &Value) {
+    let rows = rows_with_id(std::slice::from_ref(envelope), "chat");
     assert_eq!(
-        upsert["payload"]["mission"]["fields"]["title"],
-        "Live mission"
+        rows[0]["payload"]["metadata"]["instructions"], "Pinned",
+        "{envelope}"
     );
-    let started = request(
-        app.clone(),
-        "POST",
-        &format!(
-            "/workspace/api/missions/{id}/start?project_path={}",
-            url_encode(&project)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(started.status(), StatusCode::OK);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "mission never settled"
-        );
-        let frame = next_sse_chunk(&mut live_stream).await;
-        if !frame.contains("data: ") {
-            continue;
-        }
-        let envelope = sse_data_json(&frame);
-        if envelope["type"] != "mission.upsert" {
-            continue;
-        }
-        // The finished first turn leaves the mission waiting on the user.
-        let mission = &envelope["payload"]["mission"];
-        if mission["status"] == "needs_you" {
-            assert_eq!(mission["conversation_id"], json!(id));
-            break;
-        }
-    }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn thread_list_feed_follows_a_standing_roles_lifecycle_and_turns() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let roles = settings.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).expect("roles");
-    fs::write(
-        roles.join("chief-of-staff.md"),
-        include_str!("../../../spark-assets/assets/roles/chief-of-staff.md"),
-    )
-    .expect("role file");
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project");
-    let project = project_path.to_string_lossy().to_string();
-    // Hold each turn until the test has seen the role working.
-    let (open_gate, gate) = std::sync::mpsc::channel();
-    let app = crate::store_app(
-        settings,
-        Arc::new(GatedStreamingBackend {
-            before: Vec::new(),
-            after: Vec::new(),
-            output: StaticAgentTurnBackend::new("On it.").output,
-            gate: std::sync::Mutex::new(gate),
-        }),
-    );
-    let live = request(
-        app.clone(),
-        "GET",
-        "/workspace/api/live/events?include_conversations=true",
-        None,
-    )
-    .await;
-    let mut live_stream = live.into_body().into_data_stream();
-    assert_eq!(
-        next_envelope(&mut live_stream).await["type"],
-        "conversations.snapshot"
-    );
-    let control = |control: &str| {
-        format!(
-            "/workspace/api/roles/chief-of-staff/{control}?project_path={}",
-            url_encode(&project)
-        )
-    };
-    // The role's summary row reaching `state`, skipping other frames.
-    async fn summary_state(stream: &mut axum::body::BodyDataStream, state: &str) -> Value {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            assert!(tokio::time::Instant::now() < deadline, "role never {state}");
-            let envelope = next_envelope(stream).await;
-            if envelope["type"] != "conversations.changes" {
-                continue;
-            }
-            if let Some(conversation) = carried(std::slice::from_ref(&envelope), "conversation")
-                .into_iter()
-                .find(|conversation| {
-                    conversation["standing_role"]["name"] == "chief-of-staff"
-                        && conversation["standing_role"]["state"] == state
-                })
-            {
-                return conversation;
-            }
-        }
-    }
-
-    let started = request(app.clone(), "POST", &control("start"), None).await;
-    assert_eq!(started.status(), StatusCode::OK);
-    // A newly started role appears, works its first turn, and settles.
-    let working = summary_state(&mut live_stream, "working").await;
-    assert_eq!(working["title"], "Chief of Staff");
-    assert_eq!(working["running"], true);
-    // Release the first turn and any turn the resume below starts.
-    open_gate.send(()).expect("gate");
-    open_gate.send(()).expect("gate");
-    let idle = summary_state(&mut live_stream, "idle").await;
-    assert_eq!(idle["running"], false);
-    let stopped = json_body(request(app.clone(), "POST", &control("stop"), None).await).await;
-    assert_eq!(stopped["state"], "stopped");
-    summary_state(&mut live_stream, "stopped").await;
-    // The open conversation's own rows carry the same role state: the
-    // browser keeps whichever scope delivers a revision first.
-    let page = json_body(
-        request(
-            app.clone(),
-            "GET",
-            &format!(
-                "/workspace/api/conversations/{}?project_path={}",
-                stopped["conversation_id"].as_str().unwrap(),
-                url_encode(&project)
-            ),
-            None,
-        )
-        .await,
-    )
-    .await;
-    let row = page["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["kind"] == "conversation")
-        .unwrap();
-    assert_eq!(row["payload"]["standing_role"]["state"], "stopped", "{row}");
-    assert_eq!(row["payload"]["title"], "Chief of Staff");
-    let resumed = request(app.clone(), "POST", &control("start"), None).await;
-    assert_eq!(resumed.status(), StatusCode::OK);
-    summary_state(&mut live_stream, "idle").await;
-}
-
-/// An app whose bundled library holds the standing role `watcher`.
-fn role_app(settings: &SparkSettings) -> axum::Router {
-    let roles = settings.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).expect("roles");
-    fs::write(
-        roles.join("watcher.md"),
-        "---\ntype: Role\nstanding: true\n---\n\nYou watch.\n",
-    )
-    .expect("role file");
-    crate::store_app(
-        settings.clone(),
-        Arc::new(StaticAgentTurnBackend::new("On it.")),
-    )
-}
-
-/// Starts `watcher` and waits for its first turn to settle.
-async fn start_watcher(app: &axum::Router, project: &str) {
-    let uri = |path: &str| {
-        format!(
-            "/workspace/api/roles{path}?project_path={}",
-            url_encode(project)
-        )
-    };
-    let started = request(app.clone(), "POST", &uri("/watcher/start"), None).await;
-    assert_eq!(started.status(), StatusCode::OK);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let roles = json_body(request(app.clone(), "GET", &uri(""), None).await).await;
-        if roles["roles"][0]["state"] == "idle" {
-            return;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "{roles}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-fn watcher_state(envelope: &Value) -> Option<String> {
-    carried(std::slice::from_ref(envelope), "conversation")
-        .into_iter()
-        .find(|conversation| conversation["standing_role"]["name"] == "watcher")
-        .and_then(|conversation| {
-            conversation["standing_role"]["state"]
-                .as_str()
-                .map(str::to_string)
-        })
-}
-
-/// A role's summary change made while nobody is connected reaches a client
-/// reconnecting with the cursor it held, and so does a later change to
-/// another thread.
 #[tokio::test]
-async fn a_role_summary_change_during_a_disconnect_arrives_on_reconnect() {
+async fn pinned_instructions_changed_while_disconnected_arrive_on_reconnect() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project");
-    let project = project_path.to_string_lossy().to_string();
     seed_conversation(&settings, &project_path, "conversation-first");
-    let app = role_app(&settings);
-    start_watcher(&app, &project).await;
+    seed_conversation(&settings, &project_path, "chat");
+    let app = crate::store_app_default(settings.clone());
     let (generation, held) = store_cursor(&settings);
-    let control = format!(
-        "/workspace/api/roles/watcher/stop?project_path={}",
-        url_encode(&project)
-    );
-    let stopped = request(app.clone(), "POST", &control, None).await;
-    assert_eq!(stopped.status(), StatusCode::OK);
-    assert_eq!(json_body(stopped).await["state"], "stopped");
-
+    pin_chat(&app).await;
     let live = request(
         app.clone(),
         "GET",
@@ -2168,11 +1943,7 @@ async fn a_role_summary_change_during_a_disconnect_arrives_on_reconnect() {
     .await;
     let mut stream = live.into_body().into_data_stream();
     let envelope = next_of_type(&mut stream, "conversations.changes").await;
-    assert_eq!(
-        watcher_state(&envelope).as_deref(),
-        Some("stopped"),
-        "{envelope}"
-    );
+    assert_pinned(&envelope);
     // The change is behind the cursor it reports, so a later reconnect has no gap.
     let next_cursor = watermark(&envelope);
     assert!(next_cursor > held);
@@ -2203,27 +1974,18 @@ async fn a_role_summary_change_during_a_disconnect_arrives_on_reconnect() {
     );
 }
 
-/// A role's change is a committed row, so a change made in the gap and
-/// followed by a restart is in the catch-up as well as a fresh snapshot.
 #[tokio::test]
-async fn a_role_change_before_a_restart_reaches_catch_up_and_snapshots() {
+async fn pinned_instructions_before_a_restart_reach_catch_up_and_snapshots() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project");
-    let project = project_path.to_string_lossy().to_string();
-    let app = role_app(&settings);
-    start_watcher(&app, &project).await;
+    seed_conversation(&settings, &project_path, "chat");
+    let app = crate::store_app_default(settings.clone());
     let (generation, held) = store_cursor(&settings);
-    let control = format!(
-        "/workspace/api/roles/watcher/stop?project_path={}",
-        url_encode(&project)
-    );
-    let stopped = request(app.clone(), "POST", &control, None).await;
-    assert_eq!(stopped.status(), StatusCode::OK);
+    pin_chat(&app).await;
     drop(app);
-
-    let restarted = role_app(&settings);
+    let restarted = crate::store_app_default(settings.clone());
     let live = request(
         restarted.clone(),
         "GET",
@@ -2233,11 +1995,7 @@ async fn a_role_change_before_a_restart_reaches_catch_up_and_snapshots() {
     .await;
     let mut stream = live.into_body().into_data_stream();
     let caught_up = next_of_type(&mut stream, "conversations.changes").await;
-    assert_eq!(
-        watcher_state(&caught_up).as_deref(),
-        Some("stopped"),
-        "{caught_up}"
-    );
+    assert_pinned(&caught_up);
 
     let live = request(
         restarted,
@@ -2248,11 +2006,7 @@ async fn a_role_change_before_a_restart_reaches_catch_up_and_snapshots() {
     .await;
     let mut stream = live.into_body().into_data_stream();
     let snapshot = next_of_type(&mut stream, "conversations.snapshot").await;
-    assert_eq!(
-        watcher_state(&snapshot).as_deref(),
-        Some("stopped"),
-        "{snapshot}"
-    );
+    assert_pinned(&snapshot);
 }
 
 /// Opening a chat on a connection that already holds a summary cursor serves
@@ -4264,7 +4018,6 @@ async fn summary_snapshots_list_empty_one_and_every_project() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|row| row["payload"]["standing_role"].is_null())
             .map(|row| row["id"].as_str().unwrap().to_string())
             .collect();
         ids.sort();
@@ -4668,9 +4421,8 @@ async fn live_projects_invalidation_covers_implicit_auto_registration_only_when_
     let settings = settings(temp.path());
     let project_conv = temp.path().join("auto-conv");
     let project_att = temp.path().join("auto-att");
-    let project_mission = temp.path().join("auto-mission");
-    let project_role = temp.path().join("auto-role");
-    for dir in [&project_conv, &project_att, &project_mission, &project_role] {
+    let project_direct = temp.path().join("auto-direct");
+    for dir in [&project_conv, &project_att, &project_direct] {
         fs::create_dir_all(dir).expect("project dir");
     }
 
@@ -4740,42 +4492,15 @@ async fn live_projects_invalidation_covers_implicit_auto_registration_only_when_
         .expect("upload second attachment");
     assert_no_live_frame(&mut projects_stream).await;
 
-    // Implicit auto-registration via creating a mission on an unregistered path.
-    let mission_uri = format!(
-        "/workspace/api/missions?project_path={}",
-        url_encode(&project_mission.to_string_lossy())
-    );
-    let created_mission = request(
-        app.clone(),
-        "POST",
-        &mission_uri,
-        Some(json!({ "actor": "human", "fields": { "title": "First mission" } })),
-    )
-    .await;
-    assert_eq!(created_mission.status(), StatusCode::OK);
-    assert_projects_changed(&next_envelope(&mut projects_stream).await);
-
-    // Creating a second mission on the now-registered path does NOT fire again.
-    let second_mission = request(
-        app.clone(),
-        "POST",
-        &mission_uri,
-        Some(json!({ "actor": "human", "fields": { "title": "Second mission" } })),
-    )
-    .await;
-    assert_eq!(second_mission.status(), StatusCode::OK);
-    assert_no_live_frame(&mut projects_stream).await;
-
-    // Implicit auto-registration via store.ensure_project_paths (shared by roles/missions).
     store
-        .ensure_project_paths(&project_role.to_string_lossy())
-        .expect("ensure role project");
+        .ensure_project_paths(&project_direct.to_string_lossy())
+        .expect("ensure project");
     assert_projects_changed(&next_envelope(&mut projects_stream).await);
 
     // Calling ensure_project_paths on an already-registered project does NOT fire again.
     store
-        .ensure_project_paths(&project_role.to_string_lossy())
-        .expect("re-ensure role project");
+        .ensure_project_paths(&project_direct.to_string_lossy())
+        .expect("re-ensure project");
     assert_no_live_frame(&mut projects_stream).await;
 
     // None of the implicit auto-registrations emitted settings.changed.
@@ -5124,38 +4849,11 @@ async fn run_side_effects_delivers_inbox_transitions_without_deadlock_or_lock_le
     )
     .expect("build app");
 
-    // Create a mission so we can observe MissionStatus::NeedsYou clearing on external answer.
-    let mission_resp = request(
-        app.clone(),
-        "POST",
-        &format!(
-            "/workspace/api/missions?project_path={}",
-            url_encode(&project_text)
-        ),
-        Some(json!({ "actor": "human", "fields": { "title": "Side-effect mission" } })),
-    )
-    .await;
-    assert_eq!(mission_resp.status(), StatusCode::OK);
-    let mission = json_body(mission_resp).await;
-    let mission_id = mission["id"].as_str().expect("mission id").to_string();
-    let owner_conv_id = mission["conversation_id"]
-        .as_str()
-        .expect("mission conversation id")
-        .to_string();
-    let started_mission = request(
-        app.clone(),
-        "POST",
-        &format!(
-            "/workspace/api/missions/{mission_id}/start?project_path={}",
-            url_encode(&project_text)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(started_mission.status(), StatusCode::OK);
-
-    ConversationRepository::new(store.clone())
-        .register_inbox_run(&owner_conv_id, "run-owned-root", "ops/owned", "Owned run")
+    let owner_conv_id = "chat-owner".to_owned();
+    let repo = ConversationRepository::new(store.clone());
+    repo.touch_conversation(&owner_conv_id, &project_text)
+        .unwrap();
+    repo.register_inbox_run(&owner_conv_id, "run-owned-root", "ops/owned", "Owned run")
         .expect("register inbox run");
     let run_store = RunStore::for_settings(&settings);
     let mut root = RunRecord::new("run-owned-root", project_text.clone());
@@ -5214,7 +4912,7 @@ async fn run_side_effects_delivers_inbox_transitions_without_deadlock_or_lock_le
         }
     };
 
-    // 1. Child human_gate wakes RunSideEffectTask -> inbox_runs.status = "waiting" & mission NeedsYou.
+    // 1. Child human_gate wakes RunSideEffectTask -> inbox_runs.status = "waiting".
     let mut child_gate = RawRuntimeEvent::new("human_gate", "run-owned-child");
     child_gate
         .payload
@@ -5228,33 +4926,7 @@ async fn run_side_effects_delivers_inbox_transitions_without_deadlock_or_lock_le
         .expect("append child gate");
     wait_status("waiting").await;
 
-    let mission_url = format!(
-        "/workspace/api/missions/{mission_id}?project_path={}",
-        url_encode(&project_text)
-    );
-    let wait_mission_status = |expected: &str| {
-        let app = app.clone();
-        let mission_url = mission_url.clone();
-        let expected = expected.to_string();
-        async move {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let body = json_body(request(app.clone(), "GET", &mission_url, None).await).await;
-                if body["status"].as_str() == Some(&expected) {
-                    return;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "expected mission status == {expected:?}, got {}",
-                    body["status"]
-                );
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        }
-    };
-    wait_mission_status("needs_you").await;
-
-    // 2. External answer on child gate transitions inbox_runs back to "running", clearing NeedsYou.
+    // 2. An external answer on the child gate returns the root to running.
     let mut completed_interview = attractor_runtime::interview_completed_event(
         "run-owned-child",
         "gate",
@@ -5272,7 +4944,6 @@ async fn run_side_effects_delivers_inbox_transitions_without_deadlock_or_lock_le
         .transition_wait_status(&child_paths, false)
         .expect("resume child");
     wait_status("running").await;
-    wait_mission_status("running").await;
 
     // 3. Recovery wait transitions inbox_runs.status to "waiting".
     run_store
@@ -5320,7 +4991,23 @@ async fn run_side_effects_delivers_inbox_transitions_without_deadlock_or_lock_le
 
     // 6. Wait for the completion inbox turn to settle, then drop `store` and
     //    `app` and verify RunSideEffectTask released server.lock cleanly.
-    wait_mission_status("needs_you").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let events = repo.inbox_events(&owner_conv_id).unwrap();
+        if events
+            .iter()
+            .any(|event| event.id == "run-owned-root:completed" && event.delivered_at.is_some())
+            && repo.unsettled_conversations().unwrap().is_empty()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Completion report did not settle"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    drop(repo);
     drop(store);
     drop(app);
     let reopen_deadline = std::time::Instant::now() + Duration::from_secs(5);

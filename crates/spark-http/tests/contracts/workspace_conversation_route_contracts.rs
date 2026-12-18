@@ -8,7 +8,7 @@ use spark_storage::ProjectRegistry;
 use tower::ServiceExt;
 
 #[tokio::test]
-async fn inbox_pause_is_owner_only_and_updates_summary_detail_and_live_rows() {
+async fn inbox_pause_and_pinned_instructions_require_an_existing_chat_and_owner() {
     use super::environment_auth_route_contracts::agent_request;
     use spark_agent_adapter::AgentSession;
     use spark_storage::environment::EnvironmentRepository;
@@ -22,6 +22,7 @@ async fn inbox_pause_is_owner_only_and_updates_summary_detail_and_live_rows() {
     repo.touch_conversation("chat", "/project").unwrap();
     let path = "/workspace/api/conversations/chat/inbox";
     let pause = json!({"paused": true});
+    let pin = json!({"instructions":"Keep a daily log."});
     let env = EnvironmentRepository::new(&settings.data_dir);
     let (code, _) = env.create_pairing_code("peer").unwrap();
     let (_, peer) = env.pair(&code, "peer").unwrap().unwrap();
@@ -42,6 +43,15 @@ async fn inbox_pause_is_owner_only_and_updates_summary_detail_and_live_rows() {
             "PUT",
             path,
             pause.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        agent_request(
+            &app,
+            &token,
+            "PUT",
+            "/workspace/api/conversations/chat/instructions",
+            pin.clone(),
             StatusCode::FORBIDDEN,
         )
         .await;
@@ -91,13 +101,112 @@ async fn inbox_pause_is_owner_only_and_updates_summary_detail_and_live_rows() {
         ("unknown", StatusCode::NOT_FOUND),
         ("node", StatusCode::CONFLICT),
     ] {
-        let url = format!("/workspace/api/conversations/{id}/inbox");
-        assert_eq!(
-            request_json(app.clone(), "PUT", &url, Some(pause.clone()))
-                .await
-                .0,
-            expected
-        );
+        for (field, body) in [("inbox", &pause), ("instructions", &pin)] {
+            let url = format!("/workspace/api/conversations/{id}/{field}");
+            assert_eq!(
+                request_json(app.clone(), "PUT", &url, Some(body.clone()))
+                    .await
+                    .0,
+                expected
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn pinned_instructions_trim_limit_and_clear_in_conversation_detail() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let app = crate::store_app_default(settings.clone());
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    repo.touch_conversation("chat", "/project").unwrap();
+    let put = |body| {
+        request_json(
+            app.clone(),
+            "PUT",
+            "/workspace/api/conversations/chat/instructions",
+            Some(body),
+        )
+    };
+    let detail = || {
+        request_json(
+            app.clone(),
+            "GET",
+            "/workspace/api/conversations/chat?project_path=/project",
+            None,
+        )
+    };
+    let text = "é".repeat(16 * 1024);
+    let (status, result, _) = put(json!({"instructions":format!("  {text}\n")})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result, json!({"ok":true}));
+    for invalid in [
+        json!({}),
+        json!({"instructions":null}),
+        json!({"instructions":format!("{text}x")}),
+    ] {
+        assert_eq!(put(invalid).await.0, StatusCode::BAD_REQUEST);
+    }
+    let page = detail().await.1;
+    assert_eq!(page["rows"][0]["payload"]["metadata"]["instructions"], text);
+    assert_eq!(put(json!({"instructions":" \n "})).await.0, StatusCode::OK);
+    let cleared = detail().await.1;
+    assert!(cleared["rows"][0]["payload"]["metadata"]
+        .get("instructions")
+        .is_none());
+    assert_ne!(page["watermark"], cleared["watermark"]);
+}
+
+#[tokio::test]
+async fn pinned_instructions_reach_the_provider_and_clear_on_the_next_turn() {
+    use super::workspace_conversation_turn_route_contracts::{
+        wait_for_conversation_snapshot, ScriptedAgentTurnBackend,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    std::fs::create_dir_all(&settings.project_root).unwrap();
+    let project = settings.project_root.to_str().unwrap();
+    let backend = ScriptedAgentTurnBackend::new(vec![
+        spark_agent_adapter::AgentTurnOutput {
+            final_assistant_text: Some("Ready".into()),
+            ..Default::default()
+        };
+        2
+    ]);
+    let requests = backend.requests();
+    let app = crate::store_app(settings.clone(), std::sync::Arc::new(backend));
+    spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir))
+        .touch_conversation("chat", project)
+        .unwrap();
+    let pin = "Prefer silver apples.";
+    for (index, text) in [pin, ""].into_iter().enumerate() {
+        let (status, body, _) = request_json(
+            app.clone(),
+            "PUT",
+            "/workspace/api/conversations/chat/instructions",
+            Some(json!({"instructions":text})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status,body,_) = request_json(app.clone(),"POST","/workspace/api/conversations/chat/turns",
+            Some(json!({"project_path":project,"message":"Hello","provider":"codex","model":"gpt-route-agent"}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        wait_for_conversation_snapshot(&settings, "chat", project, |snapshot| {
+            snapshot["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|turn| turn["role"] == "assistant" && turn["status"] == "complete")
+                .count()
+                == index + 1
+        })
+        .await;
+        let captured = requests.lock().unwrap();
+        let instructions = captured[index].metadata
+            [spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
+            .as_str()
+            .unwrap();
+        assert_eq!(instructions.contains(pin), index == 0);
     }
 }
 
@@ -384,7 +493,6 @@ async fn empty_thread_created_through_settings_persists_until_deleted() {
     )
     .await;
     assert_eq!(listed.0, StatusCode::OK);
-    // A SummarySnapshot of the project's own threads; no started roles, no role rows.
     assert_eq!(listed.1["project_path"], "/projects/http-empty");
     let listed = crate::summary_entries(&listed.1);
     assert_eq!(listed.len(), 1);

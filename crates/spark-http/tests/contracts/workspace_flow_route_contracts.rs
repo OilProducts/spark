@@ -334,22 +334,11 @@ async fn workspace_flow_routes_return_json_errors_for_missing_and_unsafe_names()
 }
 
 #[tokio::test]
-async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
+async fn workspace_definition_routes_show_layers_and_copies_read_only() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    let bundled = settings.bundled_dir();
     write_flow(&settings, "shared", simple_flow("shared", "shared"));
     write_flow(&settings, "plain", simple_flow("plain", "plain"));
-    let role = "---\ntype: Role\n---\n\nYou review.\n";
-    std::fs::create_dir_all(bundled.join("roles")).expect("roles dir");
-    std::fs::write(bundled.join("roles/reviewer.md"), role).expect("role");
-    std::fs::write(bundled.join("roles/coordinator.md"), role).expect("role");
-    std::fs::write(bundled.join("roles/editor.md"), role).expect("role");
-    std::fs::write(
-        bundled.join("roles/watcher.md"),
-        "---\ntype: Role\nstanding: true\n---\n\nYou watch.\n",
-    )
-    .expect("role");
 
     let project = temp.path().join("project");
     let org = spark_common::project::definitions_dir(&project);
@@ -360,26 +349,12 @@ async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
     write_org_flow("shared", simple_flow("shared", "shared"));
     write_org_flow("local", reviewed_flow("local"));
     write_flow(&settings, "shared", simple_flow("shared", "Shared v2"));
-    std::fs::create_dir_all(org.join("roles")).expect("org roles");
     std::fs::create_dir_all(org.join("model-profiles")).unwrap();
     std::fs::write(
         org.join("model-profiles/review.md"),
         "---\ntype: ModelProfile\ntitle: Review\nmodel: custom\n---\n",
     )
     .unwrap();
-    let helper_role = "---\ntype: Role\ntitle: Helper\ndescription: Helps out.\n---\n\nYou help.\n";
-    std::fs::write(org.join("roles/helper.md"), helper_role).expect("role");
-    let edited_role = "---\ntype: Role\n---\n\nYou edit.\n";
-    std::fs::write(org.join("roles/editor.md"), edited_role).expect("copy");
-    let memory = spark_common::project::project_storage_dir_for(
-        &settings.data_dir,
-        &project.to_string_lossy(),
-    )
-    .expect("storage")
-    .join("memory/coordinator");
-    std::fs::create_dir_all(memory.join("notes")).expect("memory");
-    std::fs::write(memory.join("index.md"), "# Known\n").expect("index");
-    std::fs::write(memory.join("notes/a.md"), "note a\n").expect("note");
     let before = walk(&project);
 
     let app = build_app(settings.clone()).expect("app");
@@ -420,75 +395,12 @@ async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
     let (status, detail, _) = get(format!("/workspace/api/model-profiles/review?{query}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(detail, profile);
-    let helper = find("role", "helper");
-    assert_eq!(helper["layer"], "project");
-    assert_eq!(helper["title"], "Helper");
-    assert_eq!(helper["description"], "Helps out.");
-    assert_eq!(helper["standing"], false);
-    assert_eq!(helper["live"], Value::Null);
-    let reviewer = find("role", "reviewer");
-    assert_eq!(reviewer["layer"], "bundled");
-    assert!(reviewer.get("usage").is_none());
-    // No role is started implicitly, whatever its name.
-    let coordinator = find("role", "coordinator");
-    assert_eq!(coordinator["standing"], false);
-    assert_eq!(coordinator["live"], Value::Null);
-    let watcher = find("role", "watcher");
-    assert_eq!(watcher["standing"], true);
-    assert_eq!(watcher["live"], Value::Null);
-    assert_eq!(find("role", "editor")["layer"], "project_copy");
-
-    // A project copy carries its diff from today's bundled version.
-    let (status, copy, _) = get(format!("/workspace/api/roles/editor/file?{query}")).await;
-    assert_eq!(status, StatusCode::OK, "{copy}");
-    assert_eq!(copy["layer"], "project_copy");
-    assert_eq!(
-        copy["files"],
-        json!([{"name": "editor.md", "content": edited_role}])
-    );
-    let diff = copy["bundled_diff"].as_str().expect("diff");
-    assert!(
-        diff.contains("-You review.") && diff.contains("+You edit."),
-        "{diff}"
-    );
-    let (_, helper, _) = get(format!("/workspace/api/roles/helper/file?{query}")).await;
-    assert_eq!(helper["layer"], "project");
-    assert_eq!(
-        helper["files"],
-        json!([{"name": "helper.md", "content": helper_role}])
-    );
-    assert_eq!(helper["bundled_diff"], Value::Null);
-    // Copying the role again makes bundled match the copy.
-    std::fs::write(bundled.join("roles/editor.md"), edited_role).expect("role");
-    let (_, same, _) = get(format!("/workspace/api/roles/editor/file?{query}")).await;
-    assert_eq!(same["bundled_diff"], "");
-    // A whitespace-only change to bundled still counts.
-    std::fs::write(bundled.join("roles/editor.md"), format!("{edited_role}\n")).expect("role");
-    let (_, spaced, _) = get(format!("/workspace/api/roles/editor/file?{query}")).await;
-    assert_ne!(spaced["bundled_diff"], "");
-    let (status, missing, _) = get(format!("/workspace/api/roles/nobody/file?{query}")).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
-
-    let (status, files, _) = get(format!("/workspace/api/roles/coordinator/memory?{query}")).await;
-    assert_eq!(status, StatusCode::OK, "{files}");
-    assert_eq!(files["files"], json!(["index.md", "notes/a.md"]));
-    let (_, note, _) = get(format!(
-        "/workspace/api/roles/coordinator/memory?{query}&file=notes/a.md"
+    assert_eq!(items.len(), 4);
+    let unsafe_name = get(format!(
+        "/workspace/api/model-profiles/..%2Foutside?{query}"
     ))
     .await;
-    assert_eq!(note["content"], "note a\n");
-
-    // Paths stay inside the definitions, memory and the bundled root.
-    for uri in [
-        format!("/workspace/api/roles/coordinator/memory?{query}&file=../../flows/shared/flow.md"),
-        format!("/workspace/api/roles/coordinator/memory?{query}&file=/etc/passwd"),
-        format!("/workspace/api/roles/../memory?{query}&file=flows/shared/flow.md"),
-        format!("/workspace/api/roles/..%2Froles%2Freviewer/file?{query}"),
-        format!("/workspace/api/roles/..%2Fflows%2Fshared%2Fflow/file?{query}"),
-    ] {
-        let (status, body, _) = get(uri.clone()).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
-    }
+    assert_eq!(unsafe_name.0, StatusCode::BAD_REQUEST);
     // The organization routes are gone, with no aliases.
     for uri in [
         format!("/workspace/api/org?{query}"),
@@ -507,7 +419,6 @@ async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
 async fn workspace_definition_routes_surface_user_user_copy_and_project_copy_layers() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    let bundled = settings.bundled_dir();
     let user = settings.user_definitions_dir();
     let project = temp.path().join("project");
     let org = spark_common::project::definitions_dir(&project);
@@ -550,61 +461,6 @@ async fn workspace_definition_routes_surface_user_user_copy_and_project_copy_lay
         simple_flow("all-three", "Project Over All"),
     );
 
-    // Roles covering all five layer states.
-    std::fs::create_dir_all(bundled.join("roles")).expect("bundled roles");
-    std::fs::create_dir_all(user.join("roles")).expect("user roles");
-    std::fs::create_dir_all(org.join("roles")).expect("org roles");
-    std::fs::write(
-        bundled.join("roles/reviewer.md"),
-        "---\ntype: Role\ntitle: Bundled Reviewer\n---\n\nBundled reviewer.\n",
-    )
-    .expect("bundled reviewer");
-    std::fs::write(
-        bundled.join("roles/author.md"),
-        "---\ntype: Role\ntitle: Bundled Author\n---\n\nBundled author.\n",
-    )
-    .expect("bundled author");
-    std::fs::write(
-        bundled.join("roles/planner.md"),
-        "---\ntype: Role\ntitle: Bundled Planner\n---\n\nBundled planner.\n",
-    )
-    .expect("bundled planner");
-    std::fs::write(
-        user.join("roles/author.md"),
-        "---\ntype: Role\ntitle: User Author\n---\n\nUser author.\n",
-    )
-    .expect("user author");
-    std::fs::write(
-        user.join("roles/planner.md"),
-        "---\ntype: Role\ntitle: User Planner\n---\n\nUser planner.\n",
-    )
-    .expect("user planner");
-    std::fs::write(
-        user.join("roles/user-only-role.md"),
-        "---\ntype: Role\ntitle: User Only\n---\n\nUser only role.\n",
-    )
-    .expect("user only role");
-    std::fs::write(
-        user.join("roles/user-then-project.md"),
-        "---\ntype: Role\ntitle: User Base\n---\n\nUser base.\n",
-    )
-    .expect("user base");
-    std::fs::write(
-        org.join("roles/user-then-project.md"),
-        "---\ntype: Role\ntitle: Project Over User\n---\n\nProject over user.\n",
-    )
-    .expect("project over user");
-    std::fs::write(
-        org.join("roles/planner.md"),
-        "---\ntype: Role\ntitle: Project Planner\n---\n\nProject planner.\n",
-    )
-    .expect("project planner");
-    std::fs::write(
-        org.join("roles/project-only-role.md"),
-        "---\ntype: Role\ntitle: Project Only\n---\n\nProject only.\n",
-    )
-    .expect("project only role");
-
     let app = build_app(settings.clone()).expect("app");
     let query = format!("project_path={}", project.display());
     let get = |uri: String| {
@@ -633,66 +489,15 @@ async fn workspace_definition_routes_surface_user_user_copy_and_project_copy_lay
     );
     assert_eq!(find("flow", "all-three")["layer"], "project_copy");
 
-    assert_eq!(find("role", "reviewer")["layer"], "bundled");
-    assert_eq!(find("role", "user-only-role")["layer"], "user");
-    assert_eq!(find("role", "author")["layer"], "user_copy");
-    assert_eq!(find("role", "author")["title"], "User Author");
-    assert_eq!(find("role", "project-only-role")["layer"], "project");
-    assert_eq!(find("role", "user-then-project")["layer"], "project_copy");
-    assert_eq!(find("role", "planner")["layer"], "project_copy");
-    assert_eq!(find("role", "planner")["title"], "Project Planner");
-
-    // `user_copy` returns the user file and its diff from bundled.
-    let (status, user_copy, _) = get(format!("/workspace/api/roles/author/file?{query}")).await;
-    assert_eq!(status, StatusCode::OK, "{user_copy}");
-    assert_eq!(user_copy["layer"], "user_copy");
-    let user_diff = user_copy["bundled_diff"].as_str().expect("user_copy diff");
-    assert!(
-        user_diff.contains("-Bundled author.") && user_diff.contains("+User author."),
-        "{user_diff}"
-    );
-
-    // `user` has no bundled file so `bundled_diff` is null.
-    let (status, user_only, _) =
-        get(format!("/workspace/api/roles/user-only-role/file?{query}")).await;
-    assert_eq!(status, StatusCode::OK, "{user_only}");
-    assert_eq!(user_only["layer"], "user");
-    assert_eq!(user_only["bundled_diff"], Value::Null);
-
-    // `project_copy` shadowing user only (no bundled) has `bundled_diff: null`.
-    let (status, proj_over_user, _) = get(format!(
-        "/workspace/api/roles/user-then-project/file?{query}"
-    ))
-    .await;
-    assert_eq!(status, StatusCode::OK, "{proj_over_user}");
-    assert_eq!(proj_over_user["layer"], "project_copy");
-    assert_eq!(proj_over_user["bundled_diff"], Value::Null);
-
-    // `project_copy` shadowing user + bundled diffs against bundled.
-    let (status, proj_over_all, _) =
-        get(format!("/workspace/api/roles/planner/file?{query}")).await;
-    assert_eq!(status, StatusCode::OK, "{proj_over_all}");
-    assert_eq!(proj_over_all["layer"], "project_copy");
-    let planner_diff = proj_over_all["bundled_diff"]
-        .as_str()
-        .expect("project_copy diff against bundled");
-    assert!(
-        planner_diff.contains("-Bundled planner.") && planner_diff.contains("+Project planner."),
-        "{planner_diff}"
-    );
-
     // When a project's `.spark/definitions` coincides with `$SPARK_HOME/definitions`
     // (as Home does with default `~/.spark`), files unique to that dir are `project`, not `project_copy`.
     let mut home_settings = settings.clone();
     let home = temp.path().join("home");
     home_settings.data_dir = home.join(".spark");
-    std::fs::create_dir_all(home_settings.bundled_dir().join("roles")).expect("home bundled");
-    std::fs::create_dir_all(home_settings.user_definitions_dir().join("roles")).expect("home defs");
-    std::fs::write(
-        home_settings.user_definitions_dir().join("roles/solo.md"),
-        "---\ntype: Role\n---\n\nSolo.\n",
-    )
-    .expect("solo");
+    write_flow_at(
+        &home_settings.user_definitions_dir().join("flows/solo"),
+        simple_flow("solo", "Solo"),
+    );
     let home_app = build_app(home_settings).expect("home app");
     let (status, home_list, _) = request_json(
         home_app,
@@ -706,63 +511,9 @@ async fn workspace_definition_routes_surface_user_user_copy_and_project_copy_lay
         .as_array()
         .expect("items")
         .iter()
-        .find(|item| item["kind"] == "role" && item["name"] == "solo")
+        .find(|item| item["kind"] == "flow" && item["name"] == "solo")
         .expect("solo");
     assert_eq!(solo["layer"], "project");
-}
-
-#[tokio::test]
-async fn workspace_definition_routes_read_wildcard_and_unicode_role_names_literally() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let bundled = settings.bundled_dir().join("roles");
-    std::fs::create_dir_all(&bundled).expect("roles dir");
-    let project = temp.path().join("project");
-    let org = spark_common::project::definitions_dir(&project);
-    std::fs::create_dir_all(org.join("roles")).expect("org roles");
-    // `review1` exists too, so a glob `review[1]` would match it.
-    for name in ["review1", "review[1]", "réviseur"] {
-        let text = format!("---\ntype: Role\n---\n\n{name} reviews.\n");
-        std::fs::write(bundled.join(format!("{name}.md")), &text).expect("bundled role");
-        std::fs::write(org.join(format!("roles/{name}.md")), &text).expect("copy");
-    }
-    std::fs::write(
-        bundled.join("réviseur.md"),
-        "---\ntype: Role\n---\n\nMoved on.\n",
-    )
-    .expect("bundled moves on");
-
-    let app = build_app(settings).expect("app");
-    let query = format!("project_path={}", project.display());
-    let get = |uri: String| {
-        let app = app.clone();
-        async move { request_json(app, "GET", &uri, None).await }
-    };
-    let (status, bracketed, _) =
-        get(format!("/workspace/api/roles/review%5B1%5D/file?{query}")).await;
-    assert_eq!(status, StatusCode::OK, "{bracketed}");
-    assert_eq!(bracketed["layer"], "project_copy");
-    assert_eq!(
-        bracketed["files"][0]["content"],
-        "---\ntype: Role\n---\n\nreview[1] reviews.\n"
-    );
-    assert_eq!(bracketed["bundled_diff"], "");
-
-    let (status, unicode, _) =
-        get(format!("/workspace/api/roles/r%C3%A9viseur/file?{query}")).await;
-    assert_eq!(status, StatusCode::OK, "{unicode}");
-    assert_eq!(unicode["layer"], "project_copy");
-    assert_eq!(
-        unicode["files"],
-        json!([{
-            "name": "réviseur.md",
-            "content": "---\ntype: Role\n---\n\nréviseur reviews.\n",
-        }])
-    );
-    assert!(unicode["bundled_diff"]
-        .as_str()
-        .expect("diff")
-        .contains("-Moved on."));
 }
 
 #[cfg(unix)]
@@ -775,22 +526,29 @@ async fn workspace_definition_routes_refuse_symlinks_out_of_the_project_and_bund
     write_flow(&settings, "shared", simple_flow("shared", "shared"));
     let outside = temp.path().join("outside");
     std::fs::create_dir_all(&outside).expect("outside");
-    std::fs::write(outside.join("secret.md"), "secret\n").expect("secret");
+    std::fs::write(
+        outside.join("secret.md"),
+        "---\ntype: ModelProfile\ntitle: Outside Title\nmodel: custom\n---\n",
+    )
+    .unwrap();
     // An outside flow whose `review` node uses the review profile.
     write_flow_at(&outside.join("flow"), reviewed_flow("outside"));
-    std::fs::create_dir_all(bundled.join("roles")).expect("bundled roles");
-    std::fs::write(
-        bundled.join("roles/reviewer.md"),
-        "---\ntype: Role\n---\n\nYou review.\n",
+    std::fs::create_dir_all(bundled.join("model-profiles")).unwrap();
+    symlink(
+        outside.join("secret.md"),
+        bundled.join("model-profiles/bleak.md"),
     )
-    .expect("reviewer");
-    symlink(outside.join("secret.md"), bundled.join("roles/bleak.md")).expect("link");
+    .unwrap();
     symlink(outside.join("flow"), bundled.join("flows/linked")).expect("link");
 
     let project = temp.path().join("project");
     let org = spark_common::project::definitions_dir(&project);
-    std::fs::create_dir_all(org.join("roles")).expect("org roles");
-    symlink(outside.join("secret.md"), org.join("roles/leak.md")).expect("link");
+    std::fs::create_dir_all(org.join("model-profiles")).unwrap();
+    symlink(
+        outside.join("secret.md"),
+        org.join("model-profiles/leak.md"),
+    )
+    .unwrap();
     // A project copy whose node file leads outside, and a linked flow directory.
     let copy = org.join("flows/shared");
     std::fs::create_dir_all(&copy).expect("copy");
@@ -806,24 +564,16 @@ async fn workspace_definition_routes_refuse_symlinks_out_of_the_project_and_bund
     symlink(outside.join("flow/review.md"), nodelink.join("review.md")).expect("link");
     std::fs::create_dir_all(org.join("flows/loop")).expect("loop");
     symlink(org.join("flows"), org.join("flows/loop/back")).expect("link");
-    let memory = spark_common::project::project_storage_dir_for(
-        &settings.data_dir,
-        &project.to_string_lossy(),
-    )
-    .expect("storage")
-    .join("memory");
-    std::fs::create_dir_all(&memory).expect("memory");
-    symlink(&outside, memory.join("coordinator")).expect("link");
 
     let app = build_app(settings).expect("app");
     let query = format!("project_path={}", project.display());
     for uri in [
-        format!("/workspace/api/roles/leak/file?{query}"),
-        format!("/workspace/api/roles/bleak/file?{query}"),
+        format!("/workspace/api/model-profiles/leak?{query}"),
+        format!("/workspace/api/model-profiles/bleak?{query}"),
     ] {
         let (status, body, _) = request_json(app.clone(), "GET", &uri, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
-        assert!(!body.to_string().contains("secret\\n"), "{uri}: {body}");
+        assert!(!body.to_string().contains("Outside Title"));
     }
     // Listing neither follows escaping directories or cycles nor reads
     // escaping node files.
@@ -842,101 +592,7 @@ async fn workspace_definition_routes_refuse_symlinks_out_of_the_project_and_bund
         .map(|item| item["name"].as_str().expect("name"))
         .collect();
     assert_eq!(names, ["nodelink", "shared"], "{list}");
-    let reviewer = items
-        .iter()
-        .find(|item| item["kind"] == "role" && item["name"] == "reviewer")
-        .expect("reviewer");
-    assert!(reviewer.get("usage").is_none(), "{list}");
-    let (status, files, _) = request_json(
-        app.clone(),
-        "GET",
-        &format!("/workspace/api/roles/coordinator/memory?{query}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        (status, files["files"].clone()),
-        (StatusCode::OK, json!([]))
-    );
-    let (status, body, _) = request_json(
-        app,
-        "GET",
-        &format!("/workspace/api/roles/coordinator/memory?{query}&file=secret.md"),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn workspace_definition_role_titles_never_come_from_outside_the_roots() {
-    use std::os::unix::fs::symlink;
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    write_flow(&settings, "shared", simple_flow("shared", "shared"));
-    let outside = temp.path().join("outside");
-    std::fs::create_dir_all(&outside).expect("outside");
-    for (file, title) in [
-        ("project.md", "Outside Project Title"),
-        ("bundled.md", "Outside Bundled Title"),
-    ] {
-        std::fs::write(
-            outside.join(file),
-            format!("---\ntype: Role\ntitle: {title}\n---\n\nOutside.\n"),
-        )
-        .expect("outside role");
-    }
-    let bundled_roles = settings.bundled_dir().join("roles");
-    std::fs::create_dir_all(&bundled_roles).expect("bundled roles");
-    symlink(
-        outside.join("bundled.md"),
-        bundled_roles.join("coordinator.md"),
-    )
-    .expect("link");
-    let project = temp.path().join("project");
-    let org = spark_common::project::definitions_dir(&project);
-    let org_roles = org.join("roles");
-    std::fs::create_dir_all(&org_roles).expect("org roles");
-    symlink(outside.join("project.md"), org_roles.join("coordinator.md")).expect("link");
-
-    let app = build_app(settings).expect("app");
-    let list = || {
-        let app = app.clone();
-        let uri = format!(
-            "/workspace/api/definitions?project_path={}",
-            project.display()
-        );
-        async move {
-            let (status, list, _) = request_json(app, "GET", &uri, None).await;
-            assert_eq!(status, StatusCode::OK, "{list}");
-            list
-        }
-    };
-    let role_title = |list: &Value| {
-        list["items"]
-            .as_array()
-            .expect("items")
-            .iter()
-            .find(|item| item["name"] == "coordinator")
-            .map(|item| item["title"].clone())
-    };
-    // Project link escapes; the bundled one, next in line, escapes too.
-    let body = list().await;
-    assert!(!body.to_string().contains("Outside"), "{body}");
-    // Bundled link alone escapes.
-    std::fs::remove_file(org_roles.join("coordinator.md")).expect("unlink");
-    let body = list().await;
-    assert!(!body.to_string().contains("Outside"), "{body}");
-    // A role file inside its root still titles the role.
-    std::fs::write(
-        org_roles.join("coordinator.md"),
-        "---\ntype: Role\ntitle: Inside Title\n---\n\nYou coordinate.\n",
-    )
-    .expect("inside role");
-    let body = list().await;
-    assert_eq!(role_title(&body), Some(json!("Inside Title")), "{body}");
-    assert!(!body.to_string().contains("Outside"), "{body}");
+    assert!(!list.to_string().contains("Outside Title"));
 }
 
 #[tokio::test]
@@ -944,13 +600,6 @@ async fn workspace_definition_list_writes_nothing_for_an_unseen_project() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     write_flow(&settings, "shared", simple_flow("shared", "shared"));
-    let roles = settings.bundled_dir().join("roles");
-    std::fs::create_dir_all(&roles).expect("roles");
-    std::fs::write(
-        roles.join("coordinator.md"),
-        "---\ntype: Role\nstanding: true\n---\n\nYou coordinate.\n",
-    )
-    .expect("role");
     let app = build_app(settings).expect("app");
     let tree = || {
         let mut paths: Vec<_> = walk(temp.path());
@@ -971,15 +620,7 @@ async fn workspace_definition_list_writes_nothing_for_an_unseen_project() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{list}");
-    let coordinator = list["items"]
-        .as_array()
-        .expect("items")
-        .iter()
-        .find(|item| item["name"] == "coordinator")
-        .expect("coordinator")
-        .clone();
-    assert_eq!(coordinator["standing"], true);
-    assert_eq!(coordinator["live"], Value::Null);
+    assert_eq!(list["items"][0]["name"], "shared");
     assert_eq!(tree(), before);
 }
 

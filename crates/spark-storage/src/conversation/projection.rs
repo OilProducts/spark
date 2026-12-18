@@ -52,6 +52,9 @@ pub fn snapshot_from_record(record: &ConversationRecord) -> Value {
     );
     object.insert("revision".to_string(), json!(meta.revision));
     object.insert("inbox_paused".into(), json!(meta.inbox_paused));
+    if let Some(instructions) = &meta.instructions {
+        object.insert("instructions".into(), json!(instructions));
+    }
     object.insert(
         "conversation_id".to_string(),
         json!(meta.conversation_id.clone()),

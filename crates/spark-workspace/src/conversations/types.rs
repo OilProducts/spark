@@ -30,19 +30,9 @@ pub struct ConversationSummary {
     pub last_message_role: Option<String>,
     /// The runs this chat launched, oldest first, from its flow launches.
     pub launched_run_ids: Vec<String>,
-    /// Set on a standing role's conversation, which the Threads list pins first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing_role: Option<StandingRoleSummary>,
     /// An assistant turn is pending or streaming.
     #[serde(default)]
     pub running: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StandingRoleSummary {
-    pub name: String,
-    pub title: String,
-    pub state: crate::roles::RoleState,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

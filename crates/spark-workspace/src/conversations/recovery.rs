@@ -296,36 +296,25 @@ impl WorkspaceConversationService {
             return resume();
         };
         let id = &owner.conversation_id;
-        let result = crate::inbox::admit_launch(
-            &self.settings,
-            &self.store,
-            Some(id),
-            retry.then_some(owner.paths.run_id.as_str()),
-            || {
-                let result = resume()?;
-                if result["ok"] == true {
-                    let run = if retry {
-                        &owner.paths.run_id
-                    } else {
-                        result["run_id"].as_str().unwrap_or_default()
-                    };
-                    let record = attractor_api::RunStore::for_settings(&self.settings)
-                        .read_run_meta(run)
-                        .map_err(|e| WorkspaceError::Internal(e.to_string()))?
-                        .and_then(|meta| meta.record)
-                        .ok_or_else(|| {
-                            WorkspaceError::Internal(format!("Missing recovered run {run}"))
-                        })?;
-                    self.register_launch(
-                        id,
-                        run,
-                        &record.flow_name,
-                        record.title.as_deref().unwrap_or_default(),
-                    );
-                }
-                Ok(result)
-            },
-        )?;
+        let result = resume()?;
+        if result["ok"] == true {
+            let run = if retry {
+                &owner.paths.run_id
+            } else {
+                result["run_id"].as_str().unwrap_or_default()
+            };
+            let record = attractor_api::RunStore::for_settings(&self.settings)
+                .read_run_meta(run)
+                .map_err(|e| WorkspaceError::Internal(e.to_string()))?
+                .and_then(|meta| meta.record)
+                .ok_or_else(|| WorkspaceError::Internal(format!("Missing recovered run {run}")))?;
+            self.register_launch(
+                id,
+                run,
+                &record.flow_name,
+                record.title.as_deref().unwrap_or_default(),
+            );
+        }
         let _ = crate::inbox::process_conversation(&self.settings, &self.store, id);
         Ok(result)
     }

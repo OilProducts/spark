@@ -1,16 +1,14 @@
-//! What is waiting on a human across runs, missions and chats.
+//! What is waiting on a human across runs and chats.
 
 use serde_json::{json, Value};
-use spark_storage::ProjectRegistry;
 
 use crate::errors::WorkspaceResult;
-use crate::missions::MissionStatus;
 
 use super::WorkspaceConversationService;
 
 impl WorkspaceConversationService {
     /// Everything currently waiting on a human, across surfaces: runs parked
-    /// at a gate, missions, chat questions and agent flow-run requests.
+    /// at a gate, chat questions and agent flow-run requests.
     /// Derived entirely from state the runtime already records.
     pub fn pending_attention(&self) -> WorkspaceResult<Vec<Value>> {
         let mut items = Vec::new();
@@ -79,50 +77,13 @@ impl WorkspaceConversationService {
                 ),
             }));
         }
-        let missions = crate::missions::WorkspaceMissionService::new(
-            self.settings.clone(),
-            self.store.clone(),
-        );
         let repository = self.repository();
         let requests = repository.pending_user_requests()?;
-        let asking: std::collections::HashSet<_> =
-            requests.iter().map(|r| r.requester.as_str()).collect();
-        let mut mission_status = std::collections::HashMap::new();
-        for project in
-            ProjectRegistry::new(self.settings.data_dir.clone()).list_project_records()?
-        {
-            for mission in missions.list(&project.project_path).map_err(|error| {
-                crate::WorkspaceError::ServiceUnavailable(format!(
-                    "Could not check missions in {}: {error}",
-                    project.project_path
-                ))
-            })? {
-                mission_status.insert(mission.id.clone(), mission.status);
-                if !mission.fields.archived
-                    && mission.status == MissionStatus::NeedsYou
-                    // A specific request replaces only the idle mission reminder.
-                    && (!asking.contains(mission.id.as_str())
-                        || mission.inbox.in_flight() > 0
-                        || !repository.pending_questions(&mission.id)?.is_empty())
-                {
-                    items.push(json!({
-                        "kind": "mission", "id": mission.id, "mission_id": mission.id,
-                        "title": mission.fields.title,
-                        "project_path": project.project_path, "updated_at": mission.updated_at,
-                    }));
-                }
-            }
-        }
         for request in requests {
-            let mission_id = match mission_status.get(&request.requester) {
-                Some(MissionStatus::Closed) => continue,
-                Some(_) => Some(&request.requester),
-                None => None,
-            };
             items.push(json!({
                 "kind": "user_request", "id": request.id, "title": request.requester_handle,
                 "conversation_id": request.requester, "conversation_handle": request.requester_handle,
-                "mission_id": mission_id, "question": request.message,
+                "question": request.message,
                 "project_path": request.requester_project_path, "updated_at": request.updated_at,
             }));
         }
@@ -147,11 +108,7 @@ impl WorkspaceConversationService {
                 .cloned()
                 .unwrap_or_default();
             // A chat whose assistant waits on an answer: one item per question asked.
-            let questions = if mission_status.contains_key(&conversation_id) {
-                Vec::new()
-            } else {
-                repository.pending_questions(&conversation_id)?
-            };
+            let questions = repository.pending_questions(&conversation_id)?;
             for segment in questions {
                 let request = &segment["request_user_input"];
                 items.push(json!({

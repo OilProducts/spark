@@ -138,6 +138,7 @@ const HANDLE_NOUNS: &[&str] = &[
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnRequestContext {
+    pub instructions: Option<String>,
     pub latest_instructions_sha256: Option<String>,
     pub latest_model_usage: Option<Value>,
 }
@@ -278,11 +279,11 @@ impl ConversationRepository {
         let expected = self.expected_project(project_path)?;
         self.store.database().read(|read| {
             let connection = read.connection();
-            let Some(stored_project): Option<String> = connection
+            let Some((stored_project, instructions)): Option<(String, Option<String>)> = connection
                 .query_row(
-                    "SELECT project_path FROM conversations WHERE id = ?1 AND deleted = 0",
+                    "SELECT project_path, json_extract(metadata, '$.instructions') FROM conversations WHERE id = ?1 AND deleted = 0",
                     [conversation_id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
             else {
@@ -328,6 +329,7 @@ impl ConversationRepository {
                 None
             };
             Ok(Some(TurnRequestContext {
+                instructions,
                 latest_instructions_sha256,
                 latest_model_usage,
             }))

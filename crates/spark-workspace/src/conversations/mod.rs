@@ -17,10 +17,6 @@ mod turns;
 mod types;
 
 pub(crate) use backend::capture_execution_settings;
-pub(crate) use frame::{
-    peer_messaging_instructions, playbook_instructions, project_storage_instructions,
-    run_question_instructions, spark_control_surface,
-};
 pub(crate) use paths::absolute_path_string;
 pub(crate) use turns::InboxDelivery;
 pub use types::{
@@ -28,7 +24,7 @@ pub use types::{
     ConversationRequestUserInputAnswerRequest, ConversationSettingsUpdate, ConversationSummary,
     ConversationTurnRequest, CreateConversationRequest, FlowRunRequestCreateByHandleRequest,
     FlowRunRequestReviewRequest, MutationAck, PreparedConversationTurn, RunContinueRequest,
-    RunLaunchRequest, RunRetryRequest, StandingRoleSummary, TurnAcceptance,
+    RunLaunchRequest, RunRetryRequest, TurnAcceptance,
 };
 
 use std::sync::Arc;

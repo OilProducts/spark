@@ -15,10 +15,8 @@ mod conversations;
 mod extract;
 mod flows;
 mod live;
-mod missions;
 mod models;
 mod projects;
-mod roles;
 mod runs;
 mod settings;
 mod triggers;
@@ -55,8 +53,6 @@ pub fn router() -> Router<HttpAppState> {
         .nest("/claude", crate::claude_auth::router())
         .nest("/codex", crate::codex_auth::router())
         .merge(models::router())
-        .merge(missions::router())
-        .merge(roles::router())
         .merge(flows::router())
         .merge(projects::router())
         .merge(conversations::router())

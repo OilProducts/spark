@@ -137,10 +137,6 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
     let summaries = service
         .list_project_conversations(project_path)
         .expect("summaries");
-    // No role is started, so no role row is listed.
-    assert!(summaries
-        .iter()
-        .all(|summary| summary.standing_role.is_none()));
     assert_eq!(summaries[0].conversation_id, "conversation-a");
     assert_eq!(
         summaries[0].created_by_conversation_id.as_deref(),

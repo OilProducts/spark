@@ -472,6 +472,5 @@ fn live_query_subscribes(query: &spark_workspace::live::LiveQuery) -> bool {
         || query.include_runs_overview
         || query.include_triggers
         || query.include_workflow_log
-        || query.include_missions
         || query.include_conversations
 }

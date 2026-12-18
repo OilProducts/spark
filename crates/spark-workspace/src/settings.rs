@@ -755,32 +755,10 @@ fn utility_section(
     Ok(group)
 }
 
-/// Only read role defaults when a conversation inherits them. A broken
-/// reference must surface as a role error, never a workspace selection.
+/// Prefer explicit conversation settings, otherwise inherit workspace defaults.
 pub(crate) fn resolve_conversation_model(
     settings: &SparkSettings,
-    project: &str,
-    role: Option<&str>,
-    conversation: Option<&ModelSettings>,
-) -> Result<Option<(ModelSettings, ModelSettingsSource)>, (ModelSettingsSource, WorkspaceError)> {
-    let role = if let Some(name) = role.filter(|_| conversation.is_none()) {
-        crate::roles::role_file(settings, project, name)
-            .and_then(|file| crate::roles::role_model_settings(settings, project, &file))
-            .map_err(|error| (ModelSettingsSource::Role, error))?
-    } else {
-        None
-    };
-    conversation_model_settings(settings, project, role.as_ref(), conversation)
-}
-
-/// A conversation's own settings win, then its standing role's file
-/// (`role`, unset fields `None`), then workspace defaults. Returns
-/// `None` when no model is chosen at any level. On error, returns the level
-/// whose settings failed alongside the error.
-pub fn conversation_model_settings(
-    settings: &SparkSettings,
     project_path: &str,
-    role: Option<&ModelSettings>,
     conversation: Option<&ModelSettings>,
 ) -> std::result::Result<
     Option<(ModelSettings, ModelSettingsSource)>,
@@ -794,44 +772,6 @@ pub fn conversation_model_settings(
             conversation.clone(),
             ModelSettingsSource::Conversation,
         )));
-    }
-    // A role naming its provider starts from it, not from the workspace default.
-    if let Some(role) = role {
-        let mut group = if role.provider.is_some() {
-            ModelSettings {
-                provider: role.provider.clone(),
-                ..ModelSettings::default()
-            }
-        } else {
-            let defaults =
-                spark_agent_adapter::config::read_workspace_model_defaults(settings, work_area)
-                    .map_err(|error| {
-                        (
-                            ModelSettingsSource::Workspace,
-                            WorkspaceError::Validation(error),
-                        )
-                    })?;
-            defaults.ok_or_else(|| {
-                (
-                    ModelSettingsSource::Role,
-                    WorkspaceError::Validation(role.missing_harness_or_model_error().into()),
-                )
-            })?
-        };
-        group.model = role.model.clone().or(group.model);
-        group.reasoning_effort = role.reasoning_effort.clone().or(group.reasoning_effort);
-        group.reasoning_summary = role.reasoning_summary.clone().or(group.reasoning_summary);
-        // A tier is chosen with its model: a role naming a model takes none from below.
-        group.service_tier = match role.model {
-            Some(_) => role.service_tier.clone(),
-            None => role.service_tier.clone().or(group.service_tier),
-        };
-        if !role.session_config.is_empty() {
-            group.session_config = role.session_config.clone();
-        }
-        validate_model_settings_in_work_area(settings, work_area, &group)
-            .map_err(|error| (ModelSettingsSource::Role, error))?;
-        return Ok(Some((group, ModelSettingsSource::Role)));
     }
     spark_agent_adapter::config::read_workspace_model_defaults(settings, work_area)
         .map(|defaults| defaults.map(|group| (group, ModelSettingsSource::Workspace)))

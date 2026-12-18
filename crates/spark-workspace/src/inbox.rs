@@ -1,13 +1,11 @@
 //! Every conversation's inbox. Run reports, trigger deliveries and messages
 //! are appended to the conversation store and reach the conversation as
-//! turns: one batch per turn, at most one turn in flight. A mission or
-//! standing role gates delivery to its conversation; a chat has none (see
-//! `process_conversation`). A run's owner conversation is fixed at launch in
+//! turns: one batch per turn, at most one turn in flight. A run's owner is fixed at launch in
 //! `context.spark_owner`, and child runs report to their root's owner.
 use crate::conversations::{InboxDelivery, PreparedConversationTurn, WorkspaceConversationService};
 use crate::live::LiveEnvelope;
 use crate::{WorkspaceError, WorkspaceResult};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use spark_agent_adapter::AgentTurnBackend;
 use spark_common::settings::SparkSettings;
@@ -24,44 +22,6 @@ pub(crate) use requests::request_reminder;
 pub use requests::{list_requests, post_request, RequestPost, RequestQuery};
 
 pub const OWNER_CONTEXT_KEY: &str = "context.spark_owner";
-
-/// A mission's or role's inbox as its responses show it, read from its
-/// conversation's inbox; never stored in the record.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Inbox {
-    pub runs: Vec<RosterEntry>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub remote_missions: Vec<spark_storage::environment::RemoteMission>,
-    /// Sequence of the newest inbox event delivered to the conversation.
-    pub cursor: u64,
-    /// Sequence of the newest inbox event.
-    pub event_seq: u64,
-}
-impl Inbox {
-    pub fn in_flight(&self) -> usize {
-        self.runs.iter().filter(|run| run.in_flight()).count()
-            + self
-                .remote_missions
-                .iter()
-                .filter(|child| !child.finished)
-                .count()
-    }
-    /// The inbox of `conversation_id`; empty while the conversation has none.
-    pub(crate) fn read(
-        store: &Arc<ConversationStore>,
-        conversation_id: &str,
-    ) -> WorkspaceResult<Self> {
-        let repository = ConversationRepository::new(store.clone());
-        let (event_seq, cursor) = repository.inbox_sequence(conversation_id)?;
-        Ok(Self {
-            runs: repository.inbox_runs(conversation_id)?,
-            remote_missions: repository.remote_missions(conversation_id)?,
-            cursor: cursor as u64,
-            event_seq: event_seq as u64,
-        })
-    }
-}
 
 /// An event to append; a repeated `id` is dropped as a duplicate.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -191,14 +151,8 @@ pub(crate) fn conversations(
     )
 }
 
-pub(crate) fn now() -> String {
-    time::OffsetDateTime::now_utc().to_string()
-}
 pub(crate) fn invalid(message: impl Into<String>) -> WorkspaceError {
     WorkspaceError::Validation(message.into())
-}
-pub(crate) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> WorkspaceResult<T> {
-    serde_json::from_value(value).map_err(|e| invalid(e.to_string()))
 }
 
 /// Appends an event to a live conversation's inbox unless its id is already
@@ -242,33 +196,12 @@ fn peer_identity(
     peer: &spark_storage::ConversationHandleMatch,
 ) -> WorkspaceResult<Value> {
     let repository = ConversationRepository::new(store.clone());
-    let missions = crate::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
-    let roles = crate::roles::WorkspaceRoleService::new(settings.clone(), store.clone());
     let head = repository.read_head(&peer.conversation_id, Some(&peer.project_path))?;
-    let (conversation_kind, label, title, role_name) = if let Some(mission) =
-        missions.conversation_mission(&peer.project_path, &peer.conversation_id)
-    {
-        (
-            "mission",
-            Some(format!("mission {:?}", mission.fields.title)),
-            spark_common::segments::non_empty_string(&mission.fields.title),
-            None,
-        )
-    } else if let Some(role) = roles.conversation_role(&peer.project_path, &peer.conversation_id) {
-        (
-            "role",
-            Some(format!("standing role {}", role.name)),
-            spark_common::segments::non_empty_string(&role.title),
-            Some(role.name),
-        )
-    } else {
-        let title = head
-            .as_ref()
-            .and_then(|head| head["title"].as_str())
-            .and_then(spark_common::segments::non_empty_string)
-            .filter(|title| title != "New thread" && !title.starts_with("[Inbox:"));
-        ("chat", None, title, None)
-    };
+    let title = head
+        .as_ref()
+        .and_then(|head| head["title"].as_str())
+        .and_then(spark_common::segments::non_empty_string)
+        .filter(|title| title != "New thread" && !title.starts_with("[Inbox:"));
     let stored_model: Option<spark_common::settings::ModelSettings> = head
         .as_ref()
         .and_then(|head| head.get("model_settings").cloned())
@@ -277,7 +210,6 @@ fn peer_identity(
     let effective_model = crate::settings::resolve_conversation_model(
         settings,
         &peer.project_path,
-        role_name.as_deref(),
         stored_model.as_ref(),
     )
     .ok()
@@ -287,11 +219,8 @@ fn peer_identity(
         "conversation_id": peer.conversation_id,
         "project_path": peer.project_path,
         "conversation_handle": peer.conversation_handle,
-        "conversation_kind": conversation_kind,
+        "conversation_kind": "chat",
     });
-    if let Some(label) = label {
-        identity["label"] = json!(label);
-    }
     if let Some(title) = title {
         identity["title"] = json!(title);
     }
@@ -514,77 +443,6 @@ pub(crate) fn owned_launch_context(
     context
 }
 
-/// Hold the same project lock as close/stop until the launch is persisted.
-/// Mission and standing-role conversations are roots, never spawned chats.
-pub(crate) fn admit_launch<T>(
-    settings: &SparkSettings,
-    store: &Arc<ConversationStore>,
-    owner: Option<&str>,
-    retry: Option<&str>,
-    start: impl FnOnce() -> WorkspaceResult<T>,
-) -> WorkspaceResult<T> {
-    use spark_storage::workspace_records::RecordRepository;
-    let Some(owner) = owner else {
-        return start();
-    };
-    let conversations = ConversationRepository::new(store.clone());
-    for (id, project) in conversations.launch_lineage(owner)? {
-        let mission = id.starts_with("mission-");
-        if !mission && !id.starts_with("role-") {
-            continue;
-        }
-        let scope = conversations.project_paths(&project)?;
-        let records = if mission {
-            RecordRepository::missions(&settings.data_dir, &scope.project_id)
-        } else {
-            RecordRepository::roles(&settings.data_dir, &scope.project_id)
-        };
-        return records.locked(|repo| {
-            let (concurrent, total, kind, where_to_raise) = if mission {
-                let mission = crate::missions::WorkspaceMissionService::load(repo, &scope, &id)?;
-                if mission.closed.is_some() {
-                    return Err(WorkspaceError::Conflict("Mission is closed.".into()));
-                }
-                let budget = mission.fields.budget;
-                (
-                    budget.concurrent_runs,
-                    Some(budget.total_runs),
-                    "Mission",
-                    String::new(),
-                )
-            } else {
-                let role = crate::roles::WorkspaceRoleService::load_for_conversation(repo, &id)?
-                    .ok_or_else(|| WorkspaceError::Conflict("Role is no longer active.".into()))?;
-                if role.stopped_at.is_some() {
-                    return Err(WorkspaceError::Conflict("Role is stopped.".into()));
-                }
-                let budget = crate::roles::role_file(settings, &project, &role.name)?.budget;
-                (
-                    budget.concurrent_runs,
-                    budget.total_runs,
-                    "Role",
-                    format!(" in roles/{}.md", role.name),
-                )
-            };
-            let (active, launched) = conversations.launch_usage(&id, retry)?;
-            let limit = if active >= concurrent {
-                Some(format!("concurrent_runs ({concurrent})"))
-            } else {
-                total
-                    .filter(|cap| retry.is_none() && launched >= *cap)
-                    .map(|cap| format!("total_runs ({cap})"))
-            };
-            if let Some(limit) = limit {
-                return Err(WorkspaceError::Conflict(format!(
-                    "{kind} budget reached: {limit}. Wait for a run to finish, or ask the user to raise the budget{where_to_raise}."
-                )));
-            }
-            start()
-        });
-    }
-    start()
-}
-
 /// Adds a run launched from `conversation_id` to its roster, then reconciles
 /// it at once so a run that already finished still reports. Delivers
 /// nothing: the caller processes the conversation once it holds no lock.
@@ -608,10 +466,7 @@ pub(crate) fn register_launch(
     Ok(())
 }
 
-/// Delivers a conversation's pending inbox events through its gate: a
-/// mission or standing role under its own rules, a chat unless paused. Takes the
-/// mission or role record lock, so callers hold no record, turn or storage
-/// lock.
+/// Process pending events unless inbox delivery is paused.
 pub fn process_conversation(
     settings: &SparkSettings,
     store: &Arc<ConversationStore>,
@@ -622,17 +477,6 @@ pub fn process_conversation(
     else {
         return Ok(());
     };
-    let missions = crate::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
-    if missions
-        .conversation_mission(&project, conversation_id)
-        .is_some()
-    {
-        return missions.process(&project, conversation_id).map(drop);
-    }
-    let roles = crate::roles::WorkspaceRoleService::new(settings.clone(), store.clone());
-    if let Some(role) = roles.conversation_role(&project, conversation_id) {
-        return roles.process(&project, &role.name).map(drop);
-    }
     deliver_inbox(settings, store, conversation_id, &project, None).map(drop)
 }
 

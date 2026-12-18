@@ -14,11 +14,6 @@ use spark_workspace::WorkspaceError;
 
 use crate::WorkspaceApiError;
 
-#[derive(Debug, Deserialize)]
-pub(super) struct ProjectConversationsQuery {
-    pub(super) project_path: String,
-}
-
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ConversationQuery {
     pub(super) project_path: Option<String>,

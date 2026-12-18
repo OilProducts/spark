@@ -16,8 +16,6 @@ use super::types::{
 use super::WorkspaceConversationService;
 
 impl WorkspaceConversationService {
-    /// An agent's flow launch from its conversation: runs immediately, and a
-    /// mission's or standing role's conversation launches through its owner.
     pub fn create_flow_run_request_by_handle(
         &self,
         conversation_handle: &str,
@@ -149,21 +147,14 @@ impl WorkspaceConversationService {
                 .1,
         )?;
         let launch_artifact = approved.into_iter().next().unwrap_or_default();
-        let result = crate::inbox::admit_launch(
-            &self.settings,
-            &self.store,
-            Some(conversation_id),
-            None,
-            || {
-                self.launch_workspace_flow(
-                    conversation_id,
-                    &project_path,
-                    &approved_flow_name,
-                    &launch_artifact,
-                )
-            },
-        )
-        .map_err(|error| error.to_string());
+        let result = self
+            .launch_workspace_flow(
+                conversation_id,
+                &project_path,
+                &approved_flow_name,
+                &launch_artifact,
+            )
+            .map_err(|error| error.to_string());
         let message = match &result {
             Ok(run_id) => format!(
                 "Launched flow run request {request_id} as run {run_id} using {approved_flow_name}."

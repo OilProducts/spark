@@ -12,14 +12,10 @@ mod history_index_contracts;
 mod inbox_contracts;
 #[path = "../../test-fixtures/isolated_spark_env.rs"]
 mod isolated_spark_env;
-#[path = "contracts/mission_contracts.rs"]
-mod mission_contracts;
 #[path = "contracts/project_registry_contracts.rs"]
 mod project_registry_contracts;
 #[path = "contracts/review_artifact_contracts.rs"]
 mod review_artifact_contracts;
-#[path = "contracts/role_contracts.rs"]
-mod role_contracts;
 #[path = "contracts/run_orchestration_contracts.rs"]
 mod run_orchestration_contracts;
 #[path = "contracts/trigger_source_activation_contracts.rs"]
@@ -100,22 +96,6 @@ fn conversations_with_factory_and_backend(
     spark_workspace::WorkspaceConversationService::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
         settings, store, factory, backend,
     )
-}
-
-#[allow(dead_code)]
-fn missions(
-    settings: spark_common::settings::SparkSettings,
-) -> spark_workspace::missions::WorkspaceMissionService {
-    let store = shared_store(&settings.data_dir);
-    spark_workspace::missions::WorkspaceMissionService::new(settings, store)
-}
-
-#[allow(dead_code)]
-fn roles(
-    settings: spark_common::settings::SparkSettings,
-) -> spark_workspace::roles::WorkspaceRoleService {
-    let store = shared_store(&settings.data_dir);
-    spark_workspace::roles::WorkspaceRoleService::new(settings, store)
 }
 
 #[allow(dead_code)]

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Spark Workspace services: projects, conversations, runs, triggers, missions
+//! Spark Workspace services: projects, conversations, runs, triggers
 //! and settings, behind the HTTP routes.
 
 pub mod attachments;
@@ -21,8 +21,7 @@ pub use conversations::{
     ConversationDeleteResponse, ConversationRequestUserInputAnswerRequest,
     ConversationSettingsUpdate, ConversationSummary, ConversationTurnRequest,
     FlowRunRequestCreateByHandleRequest, FlowRunRequestReviewRequest, PreparedConversationTurn,
-    RunContinueRequest, RunLaunchRequest, RunRetryRequest, StandingRoleSummary,
-    WorkspaceConversationService,
+    RunContinueRequest, RunLaunchRequest, RunRetryRequest, WorkspaceConversationService,
 };
 pub use errors::{WorkspaceError, WorkspaceResult};
 pub use flows::{
@@ -47,6 +46,3 @@ pub use workflow_log::{
     WORKFLOW_LOG_TAIL_LIMIT,
 };
 pub mod inbox;
-pub mod missions;
-pub mod playbooks;
-pub mod roles;

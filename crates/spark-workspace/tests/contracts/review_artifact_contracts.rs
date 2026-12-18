@@ -732,22 +732,6 @@ fn pending_attention_aggregates_gates_and_requests() {
         .expect("request item");
     assert_eq!(request["conversation_id"], "conversation-attention");
     assert_eq!(request["title"], "Requested before launches were direct.");
-
-    // A second, unreadable project must not produce a successful partial list.
-    let other = temp.path().join("other");
-    fs::create_dir_all(&other).unwrap();
-    let project = ProjectRegistry::new(settings.data_dir.clone())
-        .register_project(other.to_str().unwrap())
-        .unwrap();
-    spark_storage::workspace_records::RecordRepository::missions(
-        &settings.data_dir,
-        &project.project_id,
-    )
-    .write("invalid", &json!({}))
-    .unwrap();
-    let error = service.pending_attention().unwrap_err();
-    assert_eq!(error.status_code(), 503);
-    assert!(error.to_string().contains(other.to_str().unwrap()));
 }
 
 #[test]
@@ -870,6 +854,10 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
+    let guides = settings.bundled_dir().join("guides");
+    fs::create_dir_all(&guides).unwrap();
+    let assistant = include_str!("../../../spark-assets/assets/guides/assistant.md");
+    fs::write(guides.join("assistant.md"), assistant).unwrap();
     let service = crate::conversations(settings.clone());
     let (prepared, _) = service
         .start_turn(
@@ -904,12 +892,10 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
         request.metadata[spark_agent_adapter::PROJECT_WORK_DIR_METADATA_KEY],
         json!(storage.join("work").to_string_lossy().to_string())
     );
-    assert!(!request
-        .metadata
-        .contains_key(spark_agent_adapter::MISSION_ID_METADATA_KEY));
     let frame = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
         .as_str()
         .expect("pinned frame");
+    assert!(frame.starts_with(assistant.trim()));
     let runs = format!("{}/<run-id>/", storage.join("runs").display());
     let work = format!("private work area is {}", storage.join("work").display());
     let handle_line = format!("Conversation handle: {}", prepared.conversation_handle);
@@ -923,10 +909,11 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
         "Never poll or sleep waiting",
         "Never guess an answer",
         "spark run answer",
-        "dedicated long-lived agent conversation",
-        "spark playbook list",
-        "spark mission create --title <title> --description <issue> --playbook <name> --start",
-        "spark mission create --title <title> --description <objective> --start",
+        "provider's native sub-agent tools",
+        "Respect restrictions on the underlying action",
+        "stdin heredoc",
+        "$SPARK_HOME/bundled/skills/<name>/SKILL.md",
+        "spark request create --to user --message -",
         "SPARK_HOME",
         "SPARK_API_BASE_URL",
         "SPARK_CONVERSATION_HANDLE",
@@ -935,10 +922,7 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
         "CLI domains:",
         "`flow` (list/get/validate)",
         "`run` (start/list/get/cancel/retry/continue/events/journal/context/artifacts/questions/answer/steer/transcript/result/checkpoint)",
-        "`mission` (list/get/create/update/start/cancel/wait/close)",
-        "`playbook` (list/get)",
-        "`role` (list/start/stop/get/memory)",
-        "`conversation` (list/read/create/interrupt/retry/delete/settings/answer)",
+        "`conversation` (list/read/create/interrupt/retry/delete/settings/instructions/answer)",
         "`send`",
         "`inbox`",
         "`trigger` (list/get/issues/create/update/delete)",
@@ -948,7 +932,7 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
         "`project` (list/register/delete/metadata/state)",
         "`settings` (get/validate/set)",
         "`environment` (show/pair-code/tokens/link)",
-        "Use `--environment` for linked conversations, runs and missions.",
+        "Use `--environment` for linked conversations and runs.",
         "`spark --help` or `spark <domain> --help`",
         "$SPARK_HOME/bundled/guides/spark-operations.md",
         "`spark run start` is the only way to start workflow runs",
@@ -973,11 +957,12 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
     }
     for omitted in [
         "approve",
-        "spark mission create --json -",
+        "spark mission",
+        "spark playbook",
+        "spark role",
         "Use the owning run id",
         "SPARK_MISSION_ID",
         "software-development/focused-change",
-        "bug-report",
     ] {
         assert!(
             !frame.contains(omitted),
@@ -999,80 +984,6 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
 }
 
 #[test]
-fn mission_conversation_turns_attach_ambient_session_metadata_including_mission_id() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project dir");
-    let project_text = project_path.to_string_lossy().into_owned();
-    let missions = crate::missions(settings.clone());
-    let mission = missions
-        .create(
-            &project_text,
-            serde_json::from_value(json!({
-                "fields": {"title": "Track ambient env", "description": "Check mission id"}
-            }))
-            .unwrap(),
-        )
-        .expect("create mission");
-    let service = crate::conversations(settings.clone());
-    let (prepared, _) = service
-        .start_turn(
-            &mission.id,
-            ConversationTurnRequest {
-                project_path: project_text.clone(),
-                message: "Proceed.".to_string(),
-                chat_mode: Some("chat".to_string()),
-                ..ConversationTurnRequest::default()
-            },
-        )
-        .expect("start mission turn");
-    let request = service
-        .prepare_agent_turn_request(&prepared)
-        .expect("prepare mission turn");
-    let expected_work =
-        spark_common::project::project_work_dir(&settings.data_dir, &prepared.project_path)
-            .expect("work dir");
-
-    assert_eq!(
-        request.metadata[spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY],
-        json!(prepared.conversation_handle)
-    );
-    assert_eq!(
-        request.metadata[spark_agent_adapter::PROJECT_PATH_METADATA_KEY],
-        json!(prepared.project_path)
-    );
-    assert_eq!(
-        request.metadata[spark_agent_adapter::PROJECT_WORK_DIR_METADATA_KEY],
-        json!(expected_work.to_string_lossy().to_string())
-    );
-    assert_eq!(
-        request.metadata[spark_agent_adapter::MISSION_ID_METADATA_KEY],
-        json!(mission.id)
-    );
-    let frame = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
-        .as_str()
-        .expect("pinned mission frame");
-    for expected in [
-        "SPARK_MISSION_ID",
-        "SPARK_CONVERSATION_HANDLE",
-        "SPARK_PROJECT_PATH",
-        "SPARK_PROJECT_WORK_DIR",
-        "CLI domains:",
-        "spark flow list --text",
-        "spark run retry",
-        "spark run continue",
-        "`spark --help` or `spark <domain> --help`",
-        "$SPARK_HOME/bundled/guides/spark-operations.md",
-    ] {
-        assert!(
-            frame.contains(expected),
-            "mission frame lacks {expected}: {frame}"
-        );
-    }
-}
-
-#[test]
 fn resumed_thread_turns_keep_the_pinned_frame_out_of_the_prompt() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
@@ -1081,6 +992,13 @@ fn resumed_thread_turns_keep_the_pinned_frame_out_of_the_prompt() {
     let project = ProjectRegistry::new(&settings.data_dir)
         .ensure_project_paths(&project_path.to_string_lossy())
         .expect("project paths");
+    let guides = spark_common::project::definitions_dir(&project_path).join("guides");
+    fs::create_dir_all(&guides).unwrap();
+    fs::write(
+        guides.join("assistant.md"),
+        "You are this project's assistant.",
+    )
+    .unwrap();
     // A resumed codex thread still gets the frame as pinned instructions.
     crate::write_conversation_snapshot(
         &settings.data_dir,
@@ -1134,9 +1052,10 @@ fn resumed_thread_turns_keep_the_pinned_frame_out_of_the_prompt() {
         .prepare_agent_turn_request(&prepared)
         .expect("agent turn request");
     assert_eq!(request.prompt, "Follow-up question.");
-    assert!(request
-        .metadata
-        .contains_key(spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY));
+    let frame = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
+        .as_str()
+        .unwrap();
+    assert!(frame.starts_with("You are this project's assistant."));
 }
 
 #[test]

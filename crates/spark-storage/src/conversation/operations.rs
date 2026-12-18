@@ -2608,6 +2608,32 @@ impl ConversationRepository {
         project_path: &str,
         paused: bool,
     ) -> Result<()> {
+        self.update_chat_metadata(conversation_id, project_path, |meta| {
+            meta.inbox_paused = paused
+        })
+    }
+
+    pub fn set_conversation_instructions(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        instructions: &str,
+    ) -> Result<()> {
+        let instructions = instructions.trim();
+        if instructions.len() > 32 * 1024 {
+            return Err(invalid("Conversation instructions cannot exceed 32 KiB."));
+        }
+        self.update_chat_metadata(conversation_id, project_path, |meta| {
+            meta.instructions = (!instructions.is_empty()).then(|| instructions.to_owned());
+        })
+    }
+
+    fn update_chat_metadata(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        update: impl FnOnce(&mut ConversationMeta),
+    ) -> Result<()> {
         self.operate(
             conversation_id,
             Some(project_path),
@@ -2619,7 +2645,7 @@ impl ConversationRepository {
                         "The chat has not started yet.",
                     ));
                 }
-                op.meta.inbox_paused = paused;
+                update(&mut op.meta);
                 Ok(())
             },
         )?;

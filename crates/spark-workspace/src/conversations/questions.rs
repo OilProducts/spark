@@ -136,7 +136,6 @@ impl WorkspaceConversationService {
         self.attach_conversation_session_metadata(
             &mut answer_metadata,
             &project_path,
-            conversation_id,
             snapshot["conversation_handle"].as_str().unwrap_or_default(),
         );
         let answer_request = AgentRequestUserInputAnswerRequest {

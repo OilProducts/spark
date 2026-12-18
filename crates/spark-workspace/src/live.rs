@@ -5,7 +5,6 @@ use serde_json::{json, Value};
 use spark_common::project::normalize_project_path;
 use spark_common::settings::SparkSettings;
 use spark_storage::{ConversationStore, StateDatabase};
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use spark_storage::conversation::{
@@ -36,8 +35,6 @@ pub struct RawLiveQuery {
     pub include_settings: Option<String>,
     pub include_projects: Option<String>,
     pub include_peers: Option<String>,
-    pub include_missions: Option<String>,
-    pub missions_project_path: Option<String>,
     pub include_conversations: Option<String>,
     pub conversations_project_path: Option<String>,
     pub conversations_generation: Option<String>,
@@ -63,8 +60,6 @@ pub struct LiveQuery {
     pub include_settings: bool,
     pub include_projects: bool,
     pub include_peers: bool,
-    pub include_missions: bool,
-    pub missions_project_path: Option<String>,
     /// Thread-list summaries, of one project or of every project.
     pub include_conversations: bool,
     pub conversations_project_path: Option<String>,
@@ -174,8 +169,6 @@ pub fn validate_live_query(raw: RawLiveQuery) -> WorkspaceResult<LiveQuery> {
         include_settings: parse_bool(raw.include_settings.as_deref()),
         include_projects: parse_bool(raw.include_projects.as_deref()),
         include_peers: parse_bool(raw.include_peers.as_deref()),
-        include_missions: parse_bool(raw.include_missions.as_deref()),
-        missions_project_path: normalize_project_path_opt(raw.missions_project_path.as_deref())?,
         include_conversations: parse_bool(raw.include_conversations.as_deref()),
         conversations_project_path: normalize_project_path_opt(
             raw.conversations_project_path.as_deref(),
@@ -320,13 +313,6 @@ pub fn envelope_matches_query(envelope: &LiveEnvelope, query: &LiveQuery) -> boo
                 Some(expected) => envelope.project_path.as_deref() == Some(expected),
                 None => true,
             }
-        }
-        "mission" => {
-            query.include_missions
-                && query
-                    .missions_project_path
-                    .as_deref()
-                    .is_none_or(|expected| envelope.project_path.as_deref() == Some(expected))
         }
         // The workflow log is a global, all-project feed by design.
         "workflow_log" => query.include_workflow_log,
@@ -637,29 +623,7 @@ pub fn lagged_resync_envelopes(query: &LiveQuery) -> Vec<LiveEnvelope> {
             REASON,
         ));
     }
-    if query.include_missions {
-        envelopes.push(resync_required(
-            "mission",
-            None,
-            query.missions_project_path.clone(),
-            REASON,
-        ));
-    }
     envelopes
-}
-
-pub fn mission_upsert_envelope(mission: &crate::missions::MissionRecord) -> LiveEnvelope {
-    LiveEnvelope {
-        event_type: "mission.upsert".to_string(),
-        project_path: Some(mission.project_path.clone()),
-        resource: LiveResource {
-            kind: "mission".to_string(),
-            id: Some(mission.id.clone()),
-        },
-        cursor: None,
-        payload: json!({ "mission": mission }),
-        reason: None,
-    }
 }
 
 fn resync_required(
@@ -1248,25 +1212,18 @@ pub fn conversation_changes_envelope(
 }
 
 /// A summary scope's complete membership at one watermark: every live,
-/// listed conversation of the project (or of every project), decorated with
-/// standing roles. Mission conversations and draft-only conversations are
-/// not listed.
+/// listed conversation of the project (or of every project).
 pub fn conversations_snapshot_envelope(
     service: &WorkspaceConversationService,
     project_path: Option<&str>,
 ) -> WorkspaceResult<(LiveEnvelope, i64)> {
     let project_path = normalize_project_path_opt(project_path)?;
     let database = service.store().database();
-    let (watermark, rows, mission_ids) = database.read(|read| {
+    let (watermark, rows) = database.read(|read| {
         let rows = read.summaries(project_path.as_deref())?;
-        let mission_ids = if has_listed_candidates(&rows) {
-            read.mission_ids()?
-        } else {
-            HashSet::new()
-        };
-        Ok((read.watermark(), rows, mission_ids))
+        Ok((read.watermark(), rows))
     })?;
-    let rows = listed_summary_rows(service, rows, &mission_ids);
+    let rows = listed_summary_rows(rows);
     let generation = database.generation();
     let payload = json!({
         "generation": generation,
@@ -1289,17 +1246,13 @@ pub fn conversations_changes_envelope(
     since: i64,
 ) -> WorkspaceResult<(LiveEnvelope, Option<i64>)> {
     let database = service.store().database();
-    let (watermark, catch_up, mission_ids) = database.read(|read| {
+    let (watermark, catch_up) = database.read(|read| {
         let catch_up = read.changes(ChangeScope::Summaries { project_path }, generation, since)?;
-        let mission_ids = match &catch_up {
-            CatchUp::Batch(batch) if has_listed_candidates(&batch.rows) => read.mission_ids()?,
-            _ => HashSet::new(),
-        };
-        Ok((read.watermark(), catch_up, mission_ids))
+        Ok((read.watermark(), catch_up))
     })?;
     Ok(match catch_up {
         CatchUp::Batch(mut batch) => {
-            batch.rows = listed_summary_rows(service, batch.rows, &mission_ids);
+            batch.rows = listed_summary_rows(batch.rows);
             (
                 conversations_envelope(
                     "conversations.changes",
@@ -1320,25 +1273,11 @@ pub fn conversations_changes_envelope(
     })
 }
 
-fn has_listed_candidates(rows: &[EntityRow]) -> bool {
-    rows.iter().any(|row| {
-        row.payload
-            .as_ref()
-            .is_some_and(|payload| payload["metadata"]["revision"].as_i64().unwrap_or(0) != 0)
-    })
-}
-
-/// Summary rows as thread lists show them: tombstones pass through, mission
-/// and draft-only conversations are left out, standing roles are marked and
-/// titled after the role.
-fn listed_summary_rows(
-    service: &WorkspaceConversationService,
-    rows: Vec<EntityRow>,
-    mission_ids: &HashSet<String>,
-) -> Vec<EntityRow> {
+/// Pass tombstones through and exclude draft-only conversations.
+fn listed_summary_rows(rows: Vec<EntityRow>) -> Vec<EntityRow> {
     rows.into_iter()
-        .filter_map(|mut row| {
-            let Some(payload) = row.payload.as_mut() else {
+        .filter_map(|row| {
+            let Some(payload) = row.payload.as_ref() else {
                 return Some(row);
             };
             // A conversation with only draft uploads has never been committed.
@@ -1346,10 +1285,6 @@ fn listed_summary_rows(
                 return None;
             }
             payload["project_path"].as_str()?;
-            if mission_ids.contains(&row.id) {
-                return None;
-            }
-            service.decorate_standing_role(&mut row);
             Some(row)
         })
         .collect()

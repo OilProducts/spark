@@ -26,10 +26,7 @@ impl WorkspaceConversationService {
             request.project_path.as_deref(),
         )?;
         let owner = found.as_ref().map(|c| c.conversation_id.as_str());
-        let response =
-            crate::inbox::admit_launch(&self.settings, &self.store, owner, None, || {
-                self.start_workspace_run(request, found.as_ref(), project)
-            })?;
+        let response = self.start_workspace_run(request, found.as_ref(), project)?;
         if let Some(conversation_id) = owner {
             let _ =
                 crate::inbox::process_conversation(&self.settings, &self.store, conversation_id);

@@ -9,7 +9,6 @@ use spark_storage::conversation::{
     Accepted, Admission, ChangeBatch, ConversationCommit, ConversationMetadataPatch, Delivery,
     InboxAdmission, MessageInput,
 };
-use spark_storage::workspace_records::RecordRepository;
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
 
@@ -25,8 +24,6 @@ use super::types::{
 use super::WorkspaceConversationService;
 
 const ACTIVE_ASSISTANT_TURN_MESSAGE: &str = "An assistant turn is still in progress for this conversation. Wait for it to finish before sending another message.";
-
-const ROLE_STOPPED_MESSAGE: &str = "This role is stopped. Start it to run a turn.";
 
 impl WorkspaceConversationService {
     /// Starts a turn now. A running or queued turn is a conflict.
@@ -65,23 +62,6 @@ impl WorkspaceConversationService {
             .ok_or_else(|| {
                 WorkspaceError::NotFound(format!("Unknown conversation: {conversation_id}"))
             })?;
-        let home = self.store.home_dir();
-        let project_id = repository.project_paths(&project)?.project_id;
-        if (conversation_id.starts_with("mission-")
-            && RecordRepository::missions(home, &project_id)
-                .read(conversation_id)?
-                .is_some())
-            || (conversation_id.starts_with("role-")
-                && crate::roles::WorkspaceRoleService::load_for_conversation(
-                    &RecordRepository::roles(home, &project_id),
-                    conversation_id,
-                )?
-                .is_some())
-        {
-            return Err(WorkspaceError::Conflict(
-                "Only ordinary chats support pausing inbox delivery.".into(),
-            ));
-        }
         {
             let lock = conversation_turn_lock(conversation_id);
             let _lock = lock.lock().unwrap();
@@ -120,9 +100,7 @@ impl WorkspaceConversationService {
     }
 
     /// Starts the oldest queued message once no turn runs. A queued message
-    /// that cannot start is marked failed, never left behind. A stopped
-    /// role keeps its queued messages without a turn; a closed mission's
-    /// fail, since it never takes another turn.
+    /// that cannot start is marked failed, never left behind.
     pub(crate) fn start_queued_turn(
         &self,
         conversation_id: &str,
@@ -135,23 +113,12 @@ impl WorkspaceConversationService {
             let Some(head) = repository.read_head(conversation_id, Some(project_path))? else {
                 return Ok(None);
             };
-            if active_assistant_turn_id(&head).is_some()
-                || self.role_stopped(project_path, conversation_id)
-            {
+            if active_assistant_turn_id(&head).is_some() {
                 return Ok(None);
             }
             let Some(queued) = first_queued_turn(&head).cloned() else {
                 return Ok(None);
             };
-            if self.mission_closed(project_path, conversation_id) {
-                repository.fail_queued_message(
-                    conversation_id,
-                    project_path,
-                    queued["id"].as_str().unwrap_or_default(),
-                    "Not sent: the mission closed.",
-                )?;
-                continue;
-            }
             let request = ConversationTurnRequest {
                 project_path: project_path.to_string(),
                 ..Default::default()
@@ -308,12 +275,15 @@ impl WorkspaceConversationService {
             snapshot["model_settings"] = json!(group);
         }
         let group = snapshot_model_group(&snapshot)?;
-        let (effective, source) = self
-            .resolve_model_settings(&snapshot, &project_path, group.as_ref())
-            .map_err(|(_, error)| error)?
-            .ok_or_else(|| {
-                WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
-            })?;
+        let (effective, source) = crate::settings::resolve_conversation_model(
+            &self.settings,
+            &project_path,
+            group.as_ref(),
+        )
+        .map_err(|(_, error)| error)?
+        .ok_or_else(|| {
+            WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
+        })?;
         let mut execution_settings = capture_execution_settings(&self.settings, &effective)?;
         let effective_provider = effective.provider.clone().ok_or_else(|| {
             WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
@@ -334,8 +304,6 @@ impl WorkspaceConversationService {
         if snapshot["reasoning_effort"] != json!(effective_reasoning_effort) {
             settings_patch.reasoning_effort = Some(effective_reasoning_effort.clone());
         }
-        // A stopped standing role holds messages until it is started again.
-        let held = self.role_stopped(&project_path, conversation_id);
         let attachments =
             self.resolve_turn_attachments(conversation_id, &project_path, &attachment_ids)?;
         validate_provider_attachments(&effective_provider, &attachments)?;
@@ -369,7 +337,7 @@ impl WorkspaceConversationService {
                 .then(|| request_sha256.clone()),
             expected_settings_revision: settings_revision(&snapshot),
             settings: settings_patch,
-            held,
+            held: false,
             assistant_turn_id: assistant_turn_id.clone(),
             execution_settings: execution_settings.clone(),
         };
@@ -413,11 +381,9 @@ impl WorkspaceConversationService {
             })
         };
         match accepted {
-            Accepted::Busy { held } => Err(WorkspaceError::Conflict(if held {
-                ROLE_STOPPED_MESSAGE.to_string()
-            } else {
-                ACTIVE_ASSISTANT_TURN_MESSAGE.to_string()
-            })),
+            Accepted::Busy { .. } => Err(WorkspaceError::Conflict(
+                ACTIVE_ASSISTANT_TURN_MESSAGE.into(),
+            )),
             // The execution settings came from older settings: read them again.
             Accepted::SettingsChanged => self.begin_turn(conversation_id, request, mode),
             Accepted::NotQueued => Err(WorkspaceError::Conflict(
@@ -557,7 +523,7 @@ impl WorkspaceConversationService {
     }
 
     /// Starts a new turn that resends the user input of a failed assistant
-    /// turn: its text, including a mission's delivered prompt, and attachments.
+    /// turn: its text and attachments.
     pub fn retry_turn(
         &self,
         conversation_id: &str,
@@ -565,12 +531,6 @@ impl WorkspaceConversationService {
         turn_id: &str,
     ) -> WorkspaceResult<(PreparedConversationTurn, TurnAcceptance)> {
         let project_path = self.bound_chat_project_path(conversation_id, project_path)?;
-        // A closed mission's agent stays stopped.
-        if self.mission_closed(&project_path, conversation_id) {
-            return Err(WorkspaceError::Conflict(
-                "The mission is closed, so its agent can't be restarted.".to_string(),
-            ));
-        }
         let repository = self.repository();
         let failed = repository
             .read_turn(conversation_id, turn_id)?
@@ -597,29 +557,6 @@ impl WorkspaceConversationService {
                 ..Default::default()
             },
         )
-    }
-
-    /// Whether the conversation has an assistant turn pending or streaming.
-    pub(crate) fn turn_in_flight(&self, conversation_id: &str, project_path: &str) -> bool {
-        matches!(
-            self.repository().read_head(conversation_id, Some(project_path)),
-            Ok(Some(head)) if active_assistant_turn_id(&head).is_some()
-        )
-    }
-
-    /// Whether this is a stopped standing role's conversation.
-    pub(super) fn role_stopped(&self, project_path: &str, conversation_id: &str) -> bool {
-        crate::roles::WorkspaceRoleService::new(self.settings.clone(), self.store.clone())
-            .conversation_role(project_path, conversation_id)
-            .is_some_and(|role| role.stopped_at.is_some())
-    }
-
-    /// Whether this is a closed mission's conversation. Reads the record
-    /// without its lock, so it is safe under the turn lock.
-    fn mission_closed(&self, project_path: &str, conversation_id: &str) -> bool {
-        crate::missions::WorkspaceMissionService::new(self.settings.clone(), self.store.clone())
-            .conversation_mission(project_path, conversation_id)
-            .is_some_and(|mission| mission.closed.is_some())
     }
 }
 

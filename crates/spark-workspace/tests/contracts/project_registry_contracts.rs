@@ -320,7 +320,6 @@ fn project_service_lists_conversation_summaries_for_python_created_state() {
         )
         .expect("conversations");
 
-    // Registration starts no role, so only real conversations are listed.
     assert_eq!(
         summaries
             .iter()
@@ -661,14 +660,10 @@ fn project_removal_keeps_a_usable_worktree_memory_and_a_writable_run() {
         " M tracked.txt\n"
     );
     git(&worktree, &["commit", "-qam", "kept work"]);
-    let api = spark_workspace::definitions::WorkspaceDefinitionService::new(
-        settings.clone(),
-        store.clone(),
+    assert_eq!(
+        fs::read_to_string(memory.join("index.md")).unwrap(),
+        "# Known\n"
     );
-    let note = api
-        .memory(&project, "coordinator", Some("index.md"))
-        .unwrap();
-    assert_eq!(note["content"], "# Known\n");
     // The pipeline keeps writing its run after removal.
     runs.append_event(
         &run,

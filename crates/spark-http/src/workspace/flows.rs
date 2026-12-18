@@ -1,4 +1,4 @@
-//! Project flow, model profile and playbook routes.
+//! Project flow and model profile routes.
 
 use std::sync::Arc;
 
@@ -18,10 +18,9 @@ use crate::{HttpAppState, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
+        .route("/definitions", get(list_definitions))
         .route("/model-profiles", get(list_model_profiles))
         .route("/model-profiles/{name}", get(get_model_profile))
-        .route("/playbooks", get(list_playbooks))
-        .route("/playbooks/{name}", get(get_playbook))
         .route("/flows", get(list_workspace_flows))
         .route("/flows/{*flow_path}", get(get_workspace_flow_dispatch))
 }
@@ -29,6 +28,25 @@ pub(super) fn router() -> Router<HttpAppState> {
 #[derive(Debug, Default, Deserialize)]
 struct FlowSurfaceQuery {
     project_path: Option<String>,
+}
+
+async fn list_definitions(
+    State(settings): State<Arc<SparkSettings>>,
+    payload: Result<Query<FlowSurfaceQuery>, QueryRejection>,
+) -> ApiResult<serde_json::Value> {
+    let query = optional_query_payload(payload)?;
+    blocking_json(move || {
+        let project = query.project_path.as_deref().unwrap_or_default().trim();
+        if project.is_empty() {
+            return Err(WorkspaceError::Validation(
+                "Project path is required".into(),
+            ));
+        }
+        let roots = attractor_api::flow_roots(&settings, Some(project));
+        let items = spark_workspace::definitions::list_definitions(&roots)?;
+        Ok(serde_json::json!({"items": items}))
+    })
+    .await
 }
 
 async fn list_workspace_flows(
@@ -95,28 +113,6 @@ async fn get_model_profile(
             return Err(WorkspaceError::Validation(error));
         }
         Ok(profile)
-    })
-    .await
-}
-
-async fn list_playbooks(
-    State(settings): State<Arc<SparkSettings>>,
-    payload: Result<Query<FlowSurfaceQuery>, QueryRejection>,
-) -> ApiResult<Vec<spark_workspace::playbooks::Playbook>> {
-    let query = optional_query_payload(payload)?;
-    blocking_json(move || {
-        spark_workspace::playbooks::list(&settings, query.project_path.as_deref())
-    })
-    .await
-}
-async fn get_playbook(
-    State(settings): State<Arc<SparkSettings>>,
-    AxumPath(name): AxumPath<String>,
-    payload: Result<Query<FlowSurfaceQuery>, QueryRejection>,
-) -> ApiResult<spark_workspace::playbooks::Playbook> {
-    let query = optional_query_payload(payload)?;
-    blocking_json(move || {
-        spark_workspace::playbooks::get(&settings, query.project_path.as_deref(), &name)
     })
     .await
 }

@@ -154,20 +154,6 @@ pub fn post_request(
             {
                 return Err(invalid("Choose another conversation for this request."));
             }
-            let missions =
-                crate::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
-            // Requests to the owner check closure at append under the mission lock.
-            if recipient.is_some()
-                && sender.iter().chain(&recipient).any(|peer| {
-                    missions
-                        .conversation_mission(&peer.project_path, &peer.conversation_id)
-                        .is_some_and(|mission| mission.closed.is_some())
-                })
-            {
-                return Err(WorkspaceError::Conflict(
-                    "Closed missions cannot take new requests.".into(),
-                ));
-            }
             (
                 recipient,
                 RequestStamp {
@@ -213,7 +199,6 @@ pub fn post_request(
                 return user_request(
                     settings,
                     store,
-                    &current.requester_project_path,
                     &current.requester,
                     stamp,
                     message,
@@ -237,7 +222,6 @@ pub fn post_request(
         None => user_request(
             settings,
             store,
-            &sender.project_path,
             &sender.conversation_id,
             stamp,
             message,
@@ -249,7 +233,6 @@ pub fn post_request(
 fn user_request(
     settings: &SparkSettings,
     store: &Arc<ConversationStore>,
-    project: &str,
     conversation: &str,
     stamp: RequestStamp,
     message: &str,
@@ -268,35 +251,17 @@ fn user_request(
         payload: json!({"message":message,"request":stamp,"question":question}),
     };
     let repo = ConversationRepository::new(store.clone());
-    let append = || {
-        let saved = repo
-            .append_peer_request(conversation, event, stamp.version - 1)?
-            .ok_or_else(|| {
-                WorkspaceError::Conflict("The request or its participant changed.".into())
-            })?;
-        Ok(json!(saved))
-    };
-    if stamp.status != "withdrawn" && conversation.starts_with("mission-") {
-        let scope = repo.project_paths(project)?;
-        let missions = spark_storage::workspace_records::RecordRepository::missions(
-            &settings.data_dir,
-            &scope.project_id,
-        );
-        // Creation exposes the conversation handle before saving the mission record.
-        if missions
-            .locked(|records| records.read(conversation))?
-            .is_some()
-        {
-            return crate::missions::WorkspaceMissionService::new(settings.clone(), store.clone())
-                .post_user_request(project, conversation, answer, append);
-        }
-    }
-    let saved = append()?;
+    let saved = repo
+        .append_peer_request(conversation, event, stamp.version - 1)?
+        .ok_or_else(|| {
+            WorkspaceError::Conflict("The request or its participant changed.".into())
+        })?;
+
     if answer {
         // The durable reply is accepted even if its conversation is temporarily busy.
         if let Err(error) = super::process_conversation(settings, store, conversation) {
             eprintln!("Could not deliver stored answer to {conversation}: {error}");
         }
     }
-    Ok(saved)
+    Ok(json!(saved))
 }

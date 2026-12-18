@@ -2569,6 +2569,40 @@ fn inbox_rosters_keep_final_statuses_and_the_newest_finished_runs() {
 }
 
 #[test]
+fn pinned_instructions_survive_reopen_and_unrelated_metadata_updates() {
+    let project = "/projects/instructions";
+    let (temp, repo) = setup(project);
+    repo.touch_conversation("chat", project).unwrap();
+    repo.set_conversation_instructions("chat", project, "  First\nSecond ")
+        .unwrap();
+    let pinned = snapshot(&repo, "chat");
+    assert_eq!(pinned["instructions"], "First\nSecond");
+    repo.set_conversation_instructions("chat", project, "First\nSecond")
+        .unwrap();
+    assert_eq!(snapshot(&repo, "chat"), pinned);
+    repo.set_inbox_paused("chat", project, true).unwrap();
+    drop(repo);
+    let repo = ConversationRepository::new(
+        ConversationStore::open(temp.path().join("spark-home")).unwrap(),
+    );
+    let head = repo.read_head("chat", None).unwrap().unwrap();
+    assert_eq!(head["instructions"], pinned["instructions"]);
+    let turn_instructions = || {
+        repo.read_turn_request_context("chat", Some(project), None)
+            .unwrap()
+            .unwrap()
+            .instructions
+    };
+    assert_eq!(turn_instructions().as_deref(), Some("First\nSecond"));
+    repo.set_conversation_instructions("chat", project, "")
+        .unwrap();
+    assert_eq!(turn_instructions(), None);
+    let cleared = snapshot(&repo, "chat");
+    assert!(cleared.get("instructions").is_none());
+    assert_eq!(cleared["inbox_paused"], true);
+}
+
+#[test]
 fn inbox_pause_blocks_a_previously_read_batch_and_survives_reopen() {
     let project = "/projects/paused";
     let (temp, repo) = setup(project);

@@ -422,12 +422,10 @@ async fn run_actions_reject_non_object_bodies_without_touching_runs() {
 async fn raw_json_routes_need_one_json_media_type() {
     let temp = tempfile::tempdir().expect("tempdir");
     let app = crate::store_app_default(settings(temp.path()));
-    let mission_close = "/workspace/api/missions/mission-1/close?project_path=/missing";
     let routes = [
         ("POST", "/workspace/api/runs/launch"),
         ("POST", "/workspace/api/runs/run-1/retry"),
         ("POST", "/workspace/api/runs/run-1/continue"),
-        ("POST", mission_close),
         ("POST", "/attractor/pipelines"),
         ("POST", "/attractor/preview"),
         ("POST", "/attractor/api/flows"),
@@ -476,23 +474,18 @@ async fn raw_json_routes_need_one_json_media_type() {
     // A JSON media type with a malformed body keeps the route's validation.
     let malformed = request_raw(app.clone(), "POST", "/workspace/api/runs/launch", "{").await;
     assert_eq!(malformed.0, StatusCode::BAD_REQUEST);
-    for (method, uri) in [
-        ("POST", "/attractor/pipelines/run-1/cancel"),
-        ("POST", mission_close),
-    ] {
-        let request = Request::builder()
-            .method(method)
-            .uri(uri)
-            .body(Body::empty())
-            .expect("request");
-        let status = app
-            .clone()
-            .oneshot(crate::local(request))
-            .await
-            .expect("response")
-            .status();
-        assert_ne!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{method} {uri}");
-    }
+    let request = Request::builder()
+        .method("POST")
+        .uri("/attractor/pipelines/run-1/cancel")
+        .body(Body::empty())
+        .expect("request");
+    let status = app
+        .clone()
+        .oneshot(crate::local(request))
+        .await
+        .expect("response")
+        .status();
+    assert_ne!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
 /// Routes with a typed JSON body answer 415 without a JSON media type and
@@ -1048,23 +1041,19 @@ async fn agent_continue_adds_an_owned_root_and_retry_reuses_its_slot() {
             ])),
     );
     let store = crate::shared_store(&settings.data_dir);
-    let missions =
-        spark_workspace::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
-    let mission = missions
-        .create(
-            project,
-            serde_json::from_value(
-                json!({"fields":{"title":"Recovery","budget":{"total_runs":3}}}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    missions.start(project, &mission.id).unwrap();
+    let chat = "recovery";
+    let repo = ConversationRepository::new(store.clone());
+    let (status, turn) = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations/recovery/turns",
+        Some(json!({"project_path":project,"message":"Recover these runs."})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
     let token = store
         .agent_tokens
-        .token(spark_agent_adapter::AgentSession::Conversation(
-            mission.id.clone(),
-        ))
+        .token(spark_agent_adapter::AgentSession::Conversation(chat.into()))
         .unwrap();
     let runs = RunStore::for_settings(&settings);
     for (id, status) in [
@@ -1082,7 +1071,7 @@ async fn agent_continue_adds_an_owned_root_and_retry_reuses_its_slot() {
             record.launch_context = Some(
                 [(
                     "context.spark_owner".into(),
-                    json!({"conversation_id":mission.id}),
+                    json!({"conversation_id":chat}),
                 )]
                 .into(),
             );
@@ -1095,14 +1084,12 @@ async fn agent_continue_adds_an_owned_root_and_retry_reuses_its_slot() {
         })
         .unwrap();
     }
-    let repo = ConversationRepository::new(store);
-    repo.register_inbox_run(&mission.id, "failed", "ops/source", "first")
+    repo.register_inbox_run(chat, "failed", "ops/source", "first")
         .unwrap();
-    repo.set_inbox_run_status(&mission.id, "failed", "failed")
-        .unwrap();
+    repo.set_inbox_run_status(chat, "failed", "failed").unwrap();
     let path = "/workspace/api/runs/child/continue";
-    let body = json!({"start_node":"task","flow_source_mode":"snapshot","conversation_handle":repo.find_conversation_handle(&mission.id).unwrap()});
-    let continued = agent_request(&app, &token, "POST", path, body.clone(), StatusCode::OK).await;
+    let body = |id| json!({"start_node":"task","flow_source_mode":"snapshot","conversation_handle":repo.find_conversation_handle(id).unwrap()});
+    let continued = agent_request(&app, &token, "POST", path, body(chat), StatusCode::OK).await;
     let id = continued["run_id"].as_str().unwrap();
     assert_ne!(id, "child");
     assert_eq!(
@@ -1110,15 +1097,30 @@ async fn agent_continue_adds_an_owned_root_and_retry_reuses_its_slot() {
             .unwrap()
             .unwrap()
             .owner_conversation_id
-            .as_ref(),
-        Some(&mission.id)
+            .as_deref(),
+        Some(chat)
     );
     assert!(repo
-        .inbox_runs(&mission.id)
+        .inbox_runs(chat)
         .unwrap()
         .iter()
         .any(|row| row.run_id == id));
-    agent_request(&app, &token, "POST", path, body, StatusCode::CONFLICT).await;
+    repo.touch_conversation("other", project).unwrap();
+    let other = store
+        .agent_tokens
+        .token(spark_agent_adapter::AgentSession::Conversation(
+            "other".into(),
+        ))
+        .unwrap();
+    agent_request(
+        &app,
+        &other,
+        "POST",
+        path,
+        body("other"),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
     let retried = agent_request(
         &app,
         &token,
@@ -1129,5 +1131,5 @@ async fn agent_continue_adds_an_owned_root_and_retry_reuses_its_slot() {
     )
     .await;
     assert_eq!(retried["run_id"], "failed");
-    assert_eq!(repo.inbox_runs(&mission.id).unwrap().len(), 2);
+    assert_eq!(repo.inbox_runs(chat).unwrap().len(), 2);
 }

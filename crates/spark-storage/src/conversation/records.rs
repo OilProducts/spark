@@ -22,6 +22,8 @@ pub struct ConversationMeta {
     #[serde(default)]
     pub inbox_paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by_conversation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by_run_id: Option<String>,
@@ -64,6 +66,7 @@ impl ConversationMeta {
             conversation_id: conversation_id.to_string(),
             conversation_handle: String::new(),
             inbox_paused: false,
+            instructions: None,
             created_by_conversation_id: None,
             created_by_run_id: None,
             created_by_environment_id: None,
