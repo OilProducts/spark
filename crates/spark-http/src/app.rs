@@ -217,11 +217,17 @@ fn build_app_on_store(
         Ok(issues) => log_trigger_issues(&issues, &[]),
         Err(error) => eprintln!("Unable to reconcile triggers: {error}"),
     }
-    let _ = spark_workspace::WorkspaceConversationService::new(
+    spark_workspace::WorkspaceConversationService::new(
         (*settings).clone(),
         conversation_store.clone(),
     )
-    .settle_orphaned_turns();
+    .settle_orphaned_turns()
+    .map_err(
+        |error| spark_storage::StorageError::InvalidConversationState {
+            path: settings.data_dir.clone(),
+            reason: format!("Unable to recover interrupted conversations: {error}"),
+        },
+    )?;
 
     {
         let inbox_hub = live_hub.clone();

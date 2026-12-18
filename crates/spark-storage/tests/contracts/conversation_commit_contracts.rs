@@ -2222,9 +2222,12 @@ fn historical_approvals_and_reports_stay_readable_without_waking_chats() {
         )
     });
     assert!(repo.attention_summaries().unwrap().is_empty());
-    for kind in ["run.question", "mission.updated"] {
+    for kind in ["run.question", "mission.updated", "trigger.fired"] {
         let mut event = inbox_event(kind);
         event.kind = kind.into();
+        if kind == "trigger.fired" {
+            event.payload = json!({"source_type":"flow_event"});
+        }
         repo.append_inbox_event("chat", event).unwrap();
     }
     assert!(repo.pending_inbox_conversations().unwrap().is_empty());
@@ -2232,16 +2235,16 @@ fn historical_approvals_and_reports_stay_readable_without_waking_chats() {
     assert_eq!(repo.inbox_sequence("chat").unwrap(), (0, 0));
     repo.append_inbox_event("chat", inbox_event("new")).unwrap();
     assert_eq!(pending_ids(&repo, "chat"), ["new"]);
-    let batch = inbox_batch(&repo, "chat", path, "turn", 3)
+    let batch = inbox_batch(&repo, "chat", path, "turn", 4)
         .unwrap()
         .unwrap();
     assert!(batch.message.contains("[Inbox: 1 event "));
     let history = repo.inbox_events("chat").unwrap();
-    assert_eq!(history.len(), 3);
-    assert!(history[..2]
+    assert_eq!(history.len(), 4);
+    assert!(history[..3]
         .iter()
         .all(|event| event.delivered_at.is_none()));
-    assert!(history[2].delivered_at.is_some());
+    assert!(history[3].delivered_at.is_some());
     assert_eq!(snapshot(&repo, "chat")["flow_run_requests"][0]["id"], "old");
     let summary = repo
         .store()
@@ -2253,6 +2256,45 @@ fn historical_approvals_and_reports_stay_readable_without_waking_chats() {
         .unwrap();
     assert_eq!(summary["needs_attention"], false);
     assert_eq!(summary["launched_run_ids"], json!(["old"]));
+}
+
+#[test]
+fn paused_queues_resume_only_current_events_after_upgrade() {
+    let path = "/projects/legacy";
+    let (_temp, repo) = setup(path);
+    for (chat, mixed) in [("mixed", true), ("only-old", false)] {
+        repo.touch_conversation(chat, path).unwrap();
+        repo.accept_message(chat, path, message("user", "assistant", "Hello"))
+            .unwrap();
+        repo.append_inbox_event(chat, inbox_event("old")).unwrap();
+        if mixed {
+            let mut peer = inbox_event("new");
+            peer.kind = "thread.message".into();
+            peer.payload = json!({"message":"current message", "sender":{"handle":"sender"}});
+            repo.append_inbox_event(chat, peer).unwrap();
+        }
+        inbox_batch(&repo, chat, path, "batch", 2).unwrap().unwrap();
+        repo.record_message_delivery(chat, path, "batch", false)
+            .unwrap();
+        repo.set_inbox_paused(chat, path, true).unwrap();
+        // A batch declined by the provider before upgrade already has a queued turn.
+        write_rows(repo.store(), |tx, _| {
+            tx.execute("UPDATE turns SET payload=json_set(payload,'$.inbox_events[0].kind','run.question','$.content','obsolete command') WHERE conversation_id=?1 AND turn_id='batch'", [chat])
+        });
+        repo.recover_interrupted(chat, path, true).unwrap();
+        let turn = repo.read_turn(chat, "batch").unwrap().unwrap();
+        if mixed {
+            assert_eq!(turn["status"], "queued");
+            assert!(turn["content"]
+                .as_str()
+                .unwrap()
+                .contains("current message"));
+            assert_eq!(turn["inbox_events"].as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(turn["status"], "failed");
+            assert_eq!(turn["content"], "obsolete command");
+        }
+    }
 }
 
 #[test]

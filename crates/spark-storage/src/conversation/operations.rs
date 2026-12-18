@@ -1951,6 +1951,33 @@ impl Op<'_> {
         if fail_queued {
             for mut turn in self.turns_with_status(&["queued"])? {
                 if self.meta.inbox_paused && turn.get("inbox_events").is_some() {
+                    // A declined live batch was already admitted on the previous build.
+                    // Rebuild only mixed batches. Its original events stay in inbox history.
+                    let batch = &turn["inbox_events"];
+                    let mut events: Vec<InboxEvent> = serde_json::from_value(batch.clone())
+                        .map_err(|e| invalid(format!("Invalid queued inbox batch: {e}")))?;
+                    let count = events.len();
+                    events.retain(|event| {
+                        !event.kind.starts_with("run.")
+                            && !event.kind.starts_with("mission.")
+                            && !(event.kind == "trigger.fired"
+                                && event.payload["source_type"] == "flow_event")
+                    });
+                    if count == events.len() {
+                        continue;
+                    }
+                    if events.is_empty() {
+                        set(&mut turn, "status", "failed");
+                        set(
+                            &mut turn,
+                            "error",
+                            "Not sent: this batch contains only retired events.",
+                        );
+                    } else {
+                        set(&mut turn, "content", inbox_message(&events));
+                        set(&mut turn, "inbox_events", json!(events));
+                    }
+                    self.put_turn(turn)?;
                     continue;
                 }
                 set(&mut turn, "status", "failed");
@@ -2037,7 +2064,8 @@ fn normalize_answers(
 // Retired reports stay in history and never start or join a turn.
 macro_rules! active_inbox_kind {
     () => {
-        " AND kind NOT GLOB 'run.*' AND kind NOT GLOB 'mission.*'"
+        " AND kind NOT GLOB 'run.*' AND kind NOT GLOB 'mission.*' \
+         AND (kind <> 'trigger.fired' OR json_extract(payload, '$.source_type') IS NOT 'flow_event')"
     };
 }
 

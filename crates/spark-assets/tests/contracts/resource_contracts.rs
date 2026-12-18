@@ -256,6 +256,12 @@ fn skills_are_packaged_portable_and_workflow_free() {
         assert!(!body.trim().is_empty(), "{path}: empty skill body");
 
         let lower = normalized.to_ascii_lowercase();
+        for word in lower.split(|c: char| !c.is_ascii_alphabetic()) {
+            assert!(
+                !matches!(word, "mission" | "missions" | "playbook" | "playbooks"),
+                "{path}: obsolete concept {word}"
+            );
+        }
         for retired in [
             "spark flow",
             "spark run",
@@ -263,8 +269,6 @@ fn skills_are_packaged_portable_and_workflow_free() {
             "model-profile",
             "model_profile",
             "flow-definition-authoring",
-            "mission",
-            "playbook",
         ] {
             assert!(
                 !lower.contains(retired),
