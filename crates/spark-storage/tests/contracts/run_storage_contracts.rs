@@ -35,14 +35,19 @@ fn run_row(run_id: &str, project_path: &str, status: &str, sort_key: &str) -> St
 }
 
 #[test]
-fn schema_v12_drops_workflow_projection_sets_busy_timeout_and_fails_closed_on_v11() {
+fn fresh_schema_omits_workflow_projection_sets_busy_timeout_and_fails_closed_on_v11() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let db = StateDatabase::open_shared(&home).expect("open_shared");
-    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 16);
     assert_eq!(db.pragma("busy_timeout").unwrap(), "5000");
 
     let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
+    let version: i64 = raw
+        .query_row("SELECT schema_version FROM store_meta", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(version, STATE_DATABASE_SCHEMA_VERSION);
     let tables: BTreeSet<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .unwrap()
@@ -57,12 +62,14 @@ fn schema_v12_drops_workflow_projection_sets_busy_timeout_and_fails_closed_on_v1
         "run_events",
         "workflow_milestones",
         "remote_owners",
+        "archived_standing_roles",
+        "archived_missions",
     ] {
         assert!(tables.contains(expected), "missing table {expected}");
     }
     assert!(
         !tables.contains("workflow_projection"),
-        "workflow_projection must be absent in schema v12"
+        "workflow_projection must be absent in a new database"
     );
 
     let indexes: BTreeSet<String> = raw
