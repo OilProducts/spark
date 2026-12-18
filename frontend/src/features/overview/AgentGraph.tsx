@@ -212,7 +212,7 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
     const [view, setView] = useState<'graph' | 'list'>()
     const list = view ? view === 'list' : narrow
     const requestList = requestsOnly && list && members.size > 0
-    const chats = local && focus && agents.get(focus)?.inboxPaused !== undefined
+    const chats = local
         ? [...members].map(id => agents.get(id)!).filter(agent => agent.inboxPaused !== undefined) : []
     const name = (id: string) => agents.get(id)?.handle || agents.get(id)?.title
     return (

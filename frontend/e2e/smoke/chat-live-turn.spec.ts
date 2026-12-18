@@ -243,3 +243,47 @@ test('an opened standing role keeps its row, and its state chip follows stop and
     await expect(row.getByTestId('standing-role-state')).toHaveText('idle')
     await expect(row).toContainText('Coordinator')
 })
+
+test('an Inbox answer reaches the asking chat once, after the owner resumes delivery', async ({ page }) => {
+    const project_path = path.join(tmpRoot, 'projects', 'museum')
+    mkdirSync(project_path, { recursive: true })
+    const post = async (route: string, data: unknown) => {
+        const response = await page.request.post('/workspace/api/' + route, { data })
+        expect(response.ok(), await response.text()).toBe(true)
+        return response.json()
+    }
+    await post('projects/register', { project_path })
+    try {
+        const { conversation_id, conversation_handle } = await post('conversations', { project_path })
+        const inbox = `/workspace/api/conversations/${conversation_id}/inbox`
+        expect((await page.request.put(inbox, { data: { paused: true } })).ok()).toBe(true)
+        await page.goto('/')
+        await page.getByTestId('activity-overview').click()
+        const question = 'Which date should appear on the invitation?'
+        const request = await post('conversation-requests', { conversation_handle, to: 'user', message: question })
+        const item = page.getByTestId('overview-needs-you-item').filter({ hasText: question })
+        await item.click()
+        const reply = page.getByTestId('user-request-reply-input')
+        await expect(reply).toBeFocused()
+        await reply.fill('August 11')
+        await page.getByTestId('user-request-reply-submit').click()
+        await expect(item).toHaveCount(0)
+        const transcript = async () => (await page.request.get(`/workspace/api/conversations/by-handle/${conversation_handle}`)).text()
+        expect(await transcript()).not.toContain('August 11')
+
+        openGate('continue')
+        openGate('finish')
+        await page.keyboard.press('Escape')
+        await page.getByRole('button', { name: 'Agent graph', exact: true }).click()
+        await page.getByLabel('Focus conversation').selectOption(conversation_id)
+        await page.getByRole('button', { name: 'Chat controls' }).click()
+        const controls = page.getByRole('dialog', { name: 'Chat controls' })
+        await controls.getByRole('checkbox', { name: new RegExp(conversation_handle) }).check()
+        await controls.getByRole('button', { name: 'Resume (1)' }).click()
+        await expect(controls.getByRole('status')).toContainText('Resumed delivery for 1 of 1')
+        await expect.poll(transcript).toContain('August 11')
+        expect((await transcript()).split(`User reply to ${request.id}`)).toHaveLength(2)
+    } finally {
+        await page.request.delete(`/workspace/api/projects?project_path=${encodeURIComponent(project_path)}`)
+    }
+})

@@ -54,10 +54,12 @@ it('changes only explicitly chosen chats, reports partial failure and supports r
     expect(put).toHaveBeenLastCalledWith('guide', false)
     expect(menu.queryByRole('alert')).toBeNull()
     await user.keyboard('{Escape}')
-    await user.selectOptions(screen.getByLabelText('Focus conversation'), 'role')
-    expect(screen.queryByRole('button', { name: 'Chat controls' })).toBeNull()
+    // Focusing the mission still lets its operator control ordinary chats in the group.
     await user.selectOptions(screen.getByLabelText('Focus conversation'), 'mission')
-    expect(screen.queryByRole('button', { name: 'Chat controls' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Chat controls' }))
+    const members = within(screen.getByRole('dialog', { name: 'Chat controls' }))
+    expect(members.getAllByRole('checkbox')).toHaveLength(3)
+    expect(members.queryByRole('checkbox', { name: /role|mission/i })).toBeNull()
 })
 
 it('confirms interruption of selected working chats and reports a declined stop', async () => {
