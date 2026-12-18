@@ -1,16 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use spark_agent_adapter::{
     AgentRequestUserInputAnswerRequest, AgentTurnBackend, AgentTurnRequest, AssistantTurn,
-    CodergenBackend, CodergenBackendRequest, CodergenChildInterventionRequest, CodergenRuntimeMode,
-    CodergenSessionInterventionBroker, HistoryTurn, RustLlmAgentTurnBackend,
-    RustLlmCodergenBackend, UserTurn,
+    HistoryTurn, RustLlmAgentTurnBackend, UserTurn,
 };
 
 use super::test_support::ENV_LOCK;
@@ -40,57 +37,6 @@ impl Drop for EnvVarGuard {
 
 fn fake_codex_app_server_bin() -> &'static str {
     env!("CARGO_BIN_EXE_spark-agent-fake-codex-app-server")
-}
-
-fn codex_codergen_request(
-    project_path: &Path,
-    capture_path: &Path,
-    prompt: &str,
-) -> CodergenBackendRequest {
-    CodergenBackendRequest {
-        node_id: "task".to_string(),
-        prompt: prompt.to_string(),
-        context: BTreeMap::new(),
-        response_contract: String::new(),
-        contract_repair_attempts: 0,
-        timeout_seconds: None,
-        write_contract: Default::default(),
-        provider: "codex".to_string(),
-        model: Some("gpt-codex-test".to_string()),
-        reasoning_effort: Some("HIGH".to_string()),
-        repair_attempt: None,
-        runtime_mode: Default::default(),
-        project_path: Some(project_path.to_path_buf()),
-        metadata: BTreeMap::from([(
-            "spark.runtime.initial_context_path".to_string(),
-            json!(capture_path.to_string_lossy().to_string()),
-        )]),
-        ..CodergenBackendRequest::default()
-    }
-}
-
-fn wait_for_logged_method(log_path: &Path, method: &str) {
-    let started = Instant::now();
-    loop {
-        if started.elapsed() > Duration::from_secs(5) {
-            panic!("timed out waiting for logged method {method}");
-        }
-        if fs::read_to_string(log_path)
-            .ok()
-            .into_iter()
-            .flat_map(|content| {
-                content
-                    .lines()
-                    .map(|line| line.to_string())
-                    .collect::<Vec<_>>()
-            })
-            .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
-            .any(|message| message["method"] == json!(method))
-        {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 #[test]
@@ -198,20 +144,6 @@ fn backends_and_utility_calls_reject_direct_api_providers() {
         "litellm",
         "openai_compatible",
     ] {
-        let codergen_err = RustLlmCodergenBackend::new()
-            .run(CodergenBackendRequest {
-                node_id: "task".to_string(),
-                prompt: "hello".to_string(),
-                provider: provider.to_string(),
-                model: Some("model".to_string()),
-                ..CodergenBackendRequest::default()
-            })
-            .expect_err("direct API codergen must fail");
-        assert!(
-            codergen_err.to_string().contains(provider),
-            "{provider}: {codergen_err}"
-        );
-
         let turn_err = RustLlmAgentTurnBackend::new()
             .run_turn(AgentTurnRequest {
                 conversation_id: "conv".to_string(),
@@ -234,294 +166,6 @@ fn backends_and_utility_calls_reject_direct_api_providers() {
             .expect_err("direct API utility call must fail");
         assert!(utility_err.contains(provider), "{provider}: {utility_err}");
     }
-}
-
-#[test]
-fn codergen_backend_routes_codex_selector_through_app_server() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("rpc-log.jsonl");
-    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
-    let runtime_root = temp.path().join("codex-runtime");
-    let _runtime_guard = EnvVarGuard::set("ATTRACTOR_CODEX_RUNTIME_ROOT", runtime_root.as_os_str());
-    let mut backend = RustLlmCodergenBackend::new();
-    let capture_path = temp.path().join("initial-context.txt");
-
-    let output = backend
-        .run(CodergenBackendRequest {
-            node_id: "task".to_string(),
-            prompt: "Write the runtime note".to_string(),
-            context: BTreeMap::new(),
-            response_contract: String::new(),
-            contract_repair_attempts: 0,
-            timeout_seconds: None,
-            write_contract: Default::default(),
-            provider: "codex".to_string(),
-            model: Some("gpt-codex-test".to_string()),
-            reasoning_effort: Some("HIGH".to_string()),
-            repair_attempt: None,
-            runtime_mode: Default::default(),
-            project_path: Some(temp.path().to_path_buf()),
-            metadata: BTreeMap::from([
-                (
-                    "spark.execution.reasoning".into(),
-                    json!({"reasoning_summary":"concise", "service_tier":"flex"}),
-                ),
-                (
-                    "spark.runtime.initial_context_path".to_string(),
-                    json!(capture_path.to_string_lossy().to_string()),
-                ),
-            ]),
-            ..CodergenBackendRequest::default()
-        })
-        .expect("codergen output");
-
-    assert_eq!(output.response_text(), "Ack");
-    assert_eq!(output.usage.expect("usage").total_tokens, 3);
-    assert!(output.events.iter().any(|event| matches!(
-        event,
-        spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn)
-            if turn.source.backend.as_deref() == Some("codex_app_server")
-                && turn.source.app_thread_id.as_deref() == Some("thread-test")
-                && turn.source.app_turn_id.as_deref() == Some("turn-test")
-    )));
-    let messages = fs::read_to_string(&log_path)
-        .expect("rpc log")
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("json"))
-        .collect::<Vec<_>>();
-    let methods = messages
-        .iter()
-        .filter_map(|message| message["method"].as_str().map(str::to_string))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        methods,
-        ["initialize", "initialized", "thread/start", "turn/start"]
-    );
-    let turn_start = messages
-        .iter()
-        .find(|message| message["method"] == json!("turn/start"))
-        .expect("turn/start payload");
-    let thread_start = messages
-        .iter()
-        .find(|message| message["method"] == json!("thread/start"))
-        .expect("thread/start payload");
-    assert_eq!(thread_start["params"]["ephemeral"], json!(true));
-    // The mode's settings carry the effort; Codex ignores a top-level one beside them.
-    assert!(turn_start["params"].get("effort").is_none());
-    assert_eq!(turn_start["params"]["summary"], json!("concise"));
-    assert_eq!(turn_start["params"]["serviceTier"], json!("flex"));
-    assert_eq!(thread_start["params"]["serviceTier"], json!("flex"));
-    assert!(turn_start["params"].get("reasoningEffort").is_none());
-    assert_eq!(turn_start["params"]["model"], json!("gpt-codex-test"));
-    assert_eq!(
-        fs::read_to_string(&capture_path).expect("initial context"),
-        turn_start["params"]["input"][0]["text"]
-            .as_str()
-            .expect("turn input text")
-    );
-    assert_eq!(
-        fs::read_to_string(capture_path.with_extension("kind")).expect("initial context kind"),
-        "codex_turn_input"
-    );
-    assert!(output.events.iter().all(|event| !matches!(
-        event,
-        spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn)
-            if turn.kind.as_str() == "initial_context_captured"
-    )));
-    assert_eq!(
-        turn_start["params"]["collaborationMode"],
-        json!({
-            "mode": "default",
-            "settings": {"model": "gpt-codex-test", "reasoning_effort": "high"}
-        })
-    );
-}
-
-#[test]
-fn codex_pre_turn_failures_do_not_create_initial_context() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _runtime_guard = EnvVarGuard::set(
-        "ATTRACTOR_CODEX_RUNTIME_ROOT",
-        temp.path().join("codex-runtime"),
-    );
-
-    for mode in ["initialize-error", "thread-start-error"] {
-        std::env::set_var("SPARK_FAKE_CODEX_APP_SERVER_MODE", mode);
-        let capture_path = temp.path().join(format!("{mode}-context.txt"));
-        let mut backend = RustLlmCodergenBackend::new();
-        assert!(backend
-            .run(codex_codergen_request(
-                temp.path(),
-                &capture_path,
-                "must not be captured",
-            ))
-            .is_err());
-        assert!(!capture_path.exists(), "{mode} created an artifact");
-        assert!(
-            !capture_path.with_extension("kind").exists(),
-            "{mode} created a kind artifact"
-        );
-    }
-
-    std::env::set_var("SPARK_FAKE_CODEX_APP_SERVER_MODE", "thread-resume-error");
-    let capture_path = temp.path().join("resume-context.txt");
-    let mut request = codex_codergen_request(temp.path(), &capture_path, "must not be captured");
-    request.metadata.insert(
-        "spark.runtime.codex_app_server.thread_id".to_string(),
-        json!("thread-existing"),
-    );
-    let mut backend = RustLlmCodergenBackend::new();
-    let output = backend.run(request).expect("resume failure is an outcome");
-    assert!(matches!(
-        output.response,
-        spark_agent_adapter::CodergenBackendResponse::Outcome(_)
-    ));
-    assert!(!capture_path.exists());
-    assert!(!capture_path.with_extension("kind").exists());
-}
-
-#[test]
-fn codex_capture_precedes_turn_transport_and_survives_provider_failure() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("rpc-log.jsonl");
-    let capture_path = temp.path().join("initial-context.txt");
-    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "turn-start-error");
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
-    let _runtime_guard = EnvVarGuard::set(
-        "ATTRACTOR_CODEX_RUNTIME_ROOT",
-        temp.path().join("codex-runtime"),
-    );
-    let captured_events = Arc::new(Mutex::new(Vec::new()));
-    let event_sink = {
-        let captured_events = Arc::clone(&captured_events);
-        Arc::new(move |event: spark_agent_adapter::CodergenStreamEvent| {
-            captured_events.lock().expect("events").push(event)
-        }) as spark_agent_adapter::CodergenEventSink
-    };
-    let mut backend = RustLlmCodergenBackend::new();
-
-    assert!(backend
-        .run_with_event_sink(
-            codex_codergen_request(temp.path(), &capture_path, "exact turn input"),
-            Some(event_sink),
-        )
-        .is_err());
-
-    assert_eq!(
-        fs::read(&capture_path).expect("capture"),
-        b"exact turn input"
-    );
-    assert_eq!(
-        fs::read_to_string(capture_path.with_extension("kind")).expect("capture kind"),
-        "codex_turn_input"
-    );
-    assert!(captured_events
-        .lock()
-        .expect("events")
-        .iter()
-        .all(|event| !matches!(
-            event,
-            spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn)
-                if turn.kind.as_str() == "initial_context_captured"
-        )));
-    assert!(fs::read_to_string(log_path)
-        .expect("rpc log")
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|message| message["method"] == json!("turn/start")));
-}
-
-#[test]
-fn codex_capture_failure_returns_artifact_error_without_turn_transport() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("rpc-log.jsonl");
-    let capture_path = temp.path().join("initial-context.txt");
-    fs::create_dir(&capture_path).expect("blocking capture directory");
-    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
-    let _runtime_guard = EnvVarGuard::set(
-        "ATTRACTOR_CODEX_RUNTIME_ROOT",
-        temp.path().join("codex-runtime"),
-    );
-    let mut backend = RustLlmCodergenBackend::new();
-
-    let error = backend
-        .run(codex_codergen_request(
-            temp.path(),
-            &capture_path,
-            "must not be transported",
-        ))
-        .expect_err("capture failure");
-
-    assert!(matches!(
-        error,
-        spark_agent_adapter::CodergenError::Artifact(_)
-    ));
-    let methods = fs::read_to_string(log_path)
-        .expect("rpc log")
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|message| message["method"].as_str().map(str::to_string))
-        .collect::<Vec<_>>();
-    assert_eq!(methods, ["initialize", "initialized", "thread/start"]);
-}
-
-#[test]
-fn codex_retry_contract_repair_and_resume_preserve_first_capture() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let capture_path = temp.path().join("initial-context.txt");
-    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
-    let _runtime_guard = EnvVarGuard::set(
-        "ATTRACTOR_CODEX_RUNTIME_ROOT",
-        temp.path().join("codex-runtime"),
-    );
-    let mut backend = RustLlmCodergenBackend::new();
-
-    backend
-        .run(codex_codergen_request(
-            temp.path(),
-            &capture_path,
-            "first request bytes",
-        ))
-        .expect("first request");
-    let mut repair = codex_codergen_request(temp.path(), &capture_path, "replacement repair");
-    repair.contract_repair_attempts = 1;
-    repair.repair_attempt = Some(1);
-    repair.metadata.insert(
-        "spark.runtime.codex_app_server.thread_id".to_string(),
-        json!("thread-test"),
-    );
-    backend.run(repair).expect("resumed repair request");
-
-    assert_eq!(
-        fs::read(&capture_path).expect("capture"),
-        b"first request bytes"
-    );
-    assert_eq!(
-        fs::read_to_string(capture_path.with_extension("kind")).expect("capture kind"),
-        "codex_turn_input"
-    );
 }
 
 #[test]
@@ -565,103 +209,6 @@ fn agent_turn_backend_starts_codex_workspace_chat_threads_as_durable() {
         .find(|message| message["method"] == json!("thread/start"))
         .expect("thread/start payload");
     assert_eq!(thread_start["params"]["ephemeral"], json!(false));
-}
-
-#[test]
-fn codergen_backend_delivers_child_intervention_to_codex_app_server_turn() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("rpc-log.jsonl");
-    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "steerable");
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
-    let runtime_root = temp.path().join("codex-runtime");
-    let _runtime_guard = EnvVarGuard::set("ATTRACTOR_CODEX_RUNTIME_ROOT", runtime_root.as_os_str());
-    let broker = CodergenSessionInterventionBroker::default();
-    let mut backend = RustLlmCodergenBackend::with_intervention_broker(broker.clone());
-    let project_path = temp.path().to_path_buf();
-
-    let run_handle = thread::spawn(move || {
-        backend.run(CodergenBackendRequest {
-            node_id: "task".to_string(),
-            prompt: "Wait for intervention".to_string(),
-            context: BTreeMap::new(),
-            response_contract: String::new(),
-            contract_repair_attempts: 0,
-            timeout_seconds: None,
-            write_contract: Default::default(),
-            provider: "codex".to_string(),
-            model: Some("gpt-codex-test".to_string()),
-            reasoning_effort: None,
-            repair_attempt: None,
-            runtime_mode: CodergenRuntimeMode::agent(),
-            project_path: Some(project_path),
-            metadata: BTreeMap::from([
-                ("spark.runtime.run_id".to_string(), json!("child-1")),
-                ("spark.runtime.root_run_id".to_string(), json!("root-1")),
-            ]),
-            ..CodergenBackendRequest::default()
-        })
-    });
-
-    wait_for_logged_method(&log_path, "turn/start");
-    let intervention = broker.request_child_intervention(CodergenChildInterventionRequest {
-        child_run_id: "child-1".to_string(),
-        message: "Use the intervention".to_string(),
-        parent_run_id: "parent-1".to_string(),
-        parent_node_id: "manager".to_string(),
-        root_run_id: "root-1".to_string(),
-        reason: "operator".to_string(),
-        source: "test".to_string(),
-        cycle: None,
-        target_node_id: Some("task".to_string()),
-        provider: None,
-        model: None,
-        reasoning_effort: None,
-    });
-
-    assert_eq!(intervention.status, "delivered");
-    assert_eq!(intervention.delivery_mode, "live_turn");
-    let output = run_handle
-        .join()
-        .expect("codex codergen thread")
-        .expect("codex codergen output");
-    assert_eq!(output.response_text(), "Steered");
-    let messages = fs::read_to_string(&log_path)
-        .expect("rpc log")
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("json"))
-        .collect::<Vec<_>>();
-    let turn_steer = messages
-        .iter()
-        .find(|message| message["method"] == json!("turn/steer"))
-        .expect("turn/steer");
-    assert_eq!(turn_steer["params"]["threadId"], json!("thread-steer"));
-    assert_eq!(turn_steer["params"]["expectedTurnId"], json!("turn-steer"));
-    assert_eq!(
-        turn_steer["params"]["input"][0]["text"],
-        json!("Use the intervention")
-    );
-}
-
-trait ResponseText {
-    fn response_text(&self) -> String;
-}
-
-impl ResponseText for spark_agent_adapter::CodergenBackendOutput {
-    fn response_text(&self) -> String {
-        match &self.response {
-            spark_agent_adapter::codergen::CodergenBackendResponse::Text(text) => text.clone(),
-            spark_agent_adapter::codergen::CodergenBackendResponse::Boolean(value) => {
-                value.to_string()
-            }
-            spark_agent_adapter::codergen::CodergenBackendResponse::Outcome(outcome) => {
-                outcome.notes.clone()
-            }
-        }
-    }
 }
 
 fn utility_call(provider: &str, metadata: Value) -> spark_agent_adapter::UtilityCall {
@@ -771,6 +318,16 @@ fn utility_cli_commands_are_one_shot_without_tools_sessions_or_project() {
     .expect("codex command");
     assert_eq!(codex.get_program(), "/opt/codex");
     assert_eq!(codex.get_current_dir(), Some(work_dir.as_path()));
+    for command in [&claude, &codex] {
+        for key in ["SPARK_RUN_ID", "SPARK_MISSION_ID"] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == key && value == Some(std::ffi::OsStr::new(""))),
+                "{key}"
+            );
+        }
+    }
     let codex_args = args(&codex);
     for expected in [
         &[
@@ -910,110 +467,4 @@ fn utility_cli_timeout_stops_the_agent_a_shim_started() {
         "the agent outlived the timeout"
     );
     assert!(!Path::new(work_dir).exists(), "{work_dir} is removed");
-}
-
-fn logged_codex_requests(log_path: &Path, method: &str) -> Vec<Value> {
-    fs::read_to_string(log_path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|message| message["method"] == json!(method))
-        .collect()
-}
-
-#[test]
-fn codex_session_nodes_keep_a_resumable_thread_and_restart_one_that_fails_to_resume() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("rpc-log.jsonl");
-    let capture_path = temp.path().join("initial-context.txt");
-    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
-    let _runtime_guard = EnvVarGuard::set(
-        "ATTRACTOR_CODEX_RUNTIME_ROOT",
-        temp.path().join("codex-runtime"),
-    );
-    let thread_key = "spark.runtime.codex_app_server.thread_id";
-    let session_request = |resume: &BTreeMap<String, Value>| {
-        let mut request = codex_codergen_request(temp.path(), &capture_path, "work");
-        request.metadata.insert(
-            spark_agent_adapter::SESSION_NAME_METADATA_KEY.to_string(),
-            json!("worker"),
-        );
-        request.metadata.extend(resume.clone());
-        request
-    };
-
-    // A plain node's thread is throwaway.
-    std::env::set_var("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
-    let plain = RustLlmCodergenBackend::new()
-        .run(codex_codergen_request(temp.path(), &capture_path, "work"))
-        .expect("plain node");
-    assert!(plain.resume_metadata.is_empty());
-    assert_eq!(
-        logged_codex_requests(&log_path, "thread/start")[0]["params"]["ephemeral"],
-        json!(true)
-    );
-
-    // A session node keeps its thread, and the next node resumes it in a
-    // new app-server process.
-    fs::remove_file(&log_path).unwrap();
-    let first = RustLlmCodergenBackend::new()
-        .run(session_request(&BTreeMap::new()))
-        .expect("first session node");
-    assert_eq!(
-        logged_codex_requests(&log_path, "thread/start")[0]["params"]["ephemeral"],
-        json!(false)
-    );
-    assert_eq!(first.resume_metadata[thread_key], json!("thread-test"));
-    fs::remove_file(&log_path).unwrap();
-    RustLlmCodergenBackend::new()
-        .run(session_request(&first.resume_metadata))
-        .expect("resumed session node");
-    assert_eq!(
-        logged_codex_requests(&log_path, "thread/resume")[0]["params"]["threadId"],
-        json!("thread-test")
-    );
-    assert!(logged_codex_requests(&log_path, "thread/start").is_empty());
-
-    // A thread that cannot be resumed is replaced by a fresh persistent one.
-    fs::remove_file(&log_path).unwrap();
-    std::env::set_var("SPARK_FAKE_CODEX_APP_SERVER_MODE", "thread-resume-error");
-    let reset_streamed = Arc::new(Mutex::new(Vec::new()));
-    let reset_sink = {
-        let reset_streamed = Arc::clone(&reset_streamed);
-        Arc::new(move |event: spark_agent_adapter::CodergenStreamEvent| {
-            reset_streamed.lock().expect("events").push(event);
-        }) as spark_agent_adapter::CodergenEventSink
-    };
-    let reset = RustLlmCodergenBackend::new()
-        .run_with_event_sink(session_request(&first.resume_metadata), Some(reset_sink))
-        .expect("restarted session node");
-    std::env::remove_var("SPARK_FAKE_CODEX_APP_SERVER_MODE");
-    assert!(matches!(
-        reset.response,
-        spark_agent_adapter::CodergenBackendResponse::Text(_)
-    ));
-    assert!(reset.events.iter().any(|event| matches!(
-        event,
-        spark_agent_adapter::CodergenStreamEvent::ContinuityReset {
-            session: Some(session),
-            ..
-        } if session == "worker"
-    )));
-    // Live prefix contract still holds across the continuity-reset retry: the
-    // suppressed first-attempt thread_resume_failure error does not leak into
-    // the sink or shift the prefix ahead of ContinuityReset and RequestCompleted.
-    let reset_streamed = reset_streamed.lock().expect("events");
-    assert_eq!(reset_streamed.len(), reset.events.len() - 2);
-    for (streamed_event, batch_event) in reset_streamed.iter().zip(reset.events.iter()) {
-        assert_eq!(streamed_event, batch_event);
-    }
-    assert_eq!(
-        logged_codex_requests(&log_path, "thread/start")[0]["params"]["ephemeral"],
-        json!(false)
-    );
-    assert_eq!(reset.resume_metadata[thread_key], json!("thread-test"));
 }

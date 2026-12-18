@@ -70,17 +70,13 @@ pub const AGENT_INSTRUCTIONS_METADATA_KEY: &str = "spark.agent.instructions";
 /// shell a turn starts sees it as `SPARK_PROJECT_PATH`.
 pub const PROJECT_PATH_METADATA_KEY: &str = "spark.runtime.project_path";
 
-/// Metadata key for the run's project work area; every agent process and
+/// Metadata key for the project work area; every agent process and
 /// shell a turn starts sees it as `SPARK_PROJECT_WORK_DIR`.
 pub const PROJECT_WORK_DIR_METADATA_KEY: &str = "spark.runtime.project_work_dir";
 
 /// Metadata key for the active conversation's handle; every agent process and
 /// shell a turn starts sees it as `SPARK_CONVERSATION_HANDLE`.
 pub const CONVERSATION_HANDLE_METADATA_KEY: &str = "spark.runtime.conversation_handle";
-
-/// Metadata key for the active flow run's ID; every agent process and
-/// shell a turn starts sees it as `SPARK_RUN_ID`.
-pub const RUN_ID_METADATA_KEY: &str = "spark.runtime.run_id";
 
 /// The environment a turn binds for its agent processes: this Spark's home
 /// and API, so `spark` reaches it from every backend, and the metadata's
@@ -94,10 +90,8 @@ pub(crate) fn agent_turn_env(request: Option<&AgentTurnRequest>) -> BTreeMap<Str
             .map(str::trim)
             .filter(|value| !value.is_empty())
     };
-    let identity = request.map(|turn| match binding(RUN_ID_METADATA_KEY) {
-        Some(id) => crate::AgentSession::Run(id.into()),
-        None => crate::AgentSession::Conversation(turn.conversation_id.clone()),
-    });
+    let identity =
+        request.map(|turn| crate::AgentSession::Conversation(turn.conversation_id.clone()));
     let session = [
         (
             PROJECT_PATH_METADATA_KEY,
@@ -111,7 +105,6 @@ pub(crate) fn agent_turn_env(request: Option<&AgentTurnRequest>) -> BTreeMap<Str
             CONVERSATION_HANDLE_METADATA_KEY,
             spark_common::project::CONVERSATION_HANDLE_ENV,
         ),
-        (RUN_ID_METADATA_KEY, spark_common::project::RUN_ID_ENV),
     ];
     crate::process_env::session_environment(None, identity)
         .into_iter()
@@ -123,11 +116,6 @@ pub(crate) fn agent_turn_env(request: Option<&AgentTurnRequest>) -> BTreeMap<Str
                 OsString::from(binding(meta_key).unwrap_or_default()),
             )
         }))
-        // Always clear any inherited retired SPARK_MISSION_ID.
-        .chain(std::iter::once((
-            spark_common::project::MISSION_ID_ENV.to_string(),
-            OsString::new(),
-        )))
         .collect()
 }
 

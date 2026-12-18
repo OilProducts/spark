@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub const AUTH_REQUIRED_MESSAGE: &str =
-    "Your Codex connection needs sign-in. Reconnect Codex, then retry your message or run.";
+    "Your Codex connection needs sign-in. Reconnect Codex, then retry your message.";
 
 pub fn requires_login(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
@@ -214,7 +214,7 @@ impl CodexConnection {
             }
         }
         self.pending = None;
-        // No trace sink: login URLs and account details never enter run logs.
+        // No trace sink: login URLs and account details never enter logs.
         let mut client = CodexAppServerClient::connect_with_settings(
             working_dir.to_path_buf(),
             None,

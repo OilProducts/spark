@@ -14,15 +14,6 @@ use spark_server::{
     build_serve_configuration_from_args, resolve_server_settings_with_executable_path,
 };
 
-/// Every packaged flow file (`<flow>/<file>.md`); seeding counts files.
-fn starter_flow_files() -> Vec<String> {
-    spark_assets::flows::starter_flow_assets()
-        .expect("packaged starter flow assets")
-        .into_iter()
-        .map(|asset| asset.name)
-        .collect()
-}
-
 const TOP_LEVEL_HELP: &str = concat!(
     "usage: spark-server [-h] [-V] {serve,init} ...\n",
     "\n",
@@ -31,8 +22,7 @@ const TOP_LEVEL_HELP: &str = concat!(
     "positional arguments:\n",
     "  {serve,init}\n",
     "    serve               Start the Spark API server\n",
-    "    init                Initialize Spark runtime directories and seed packaged\n",
-    "                        flows\n",
+    "    init                Initialize Spark runtime directories and bundled assets\n",
     "\n",
     "options:\n",
     "  -h, --help            show this help message and exit\n",
@@ -120,7 +110,6 @@ fn cargo_installed_server_process_init_uses_default_home_without_source_checkout
         .expect("run installed spark-server");
 
     let data_dir = home.join(".spark");
-    let flow_count = starter_flow_files().len();
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8(output.stderr).expect("stderr utf8"), "");
     assert_eq!(
@@ -132,10 +121,10 @@ fn cargo_installed_server_process_init_uses_default_home_without_source_checkout
         )
     );
     assert!(!data_dir.join("config/flow-catalog.toml").exists());
-    assert_eq!(
-        list_flow_files(&data_dir.join("bundled/flows")).len(),
-        flow_count
-    );
+    assert!(!data_dir.join("bundled/flows").exists());
+    assert!(!data_dir.join("bundled/model-profiles").exists());
+    assert!(data_dir.join("bundled/guides/assistant.md").is_file());
+    assert!(data_dir.join("bundled/skills/delegate/SKILL.md").is_file());
 }
 
 #[test]
@@ -187,28 +176,17 @@ fn init_creates_runtime_layout_and_bundled_library() {
     for relative in ["logs", "workspace", "attractor"] {
         assert!(!data_dir.join(relative).exists(), "obsolete {relative}");
     }
-    assert_eq!(
-        list_flow_files(&bundled.join("flows")),
-        starter_flow_files()
-    );
-    assert!(bundled.join("guides/assistant.md").is_file());
-    for name in ["authoring", "review"] {
-        let text = fs::read_to_string(bundled.join(format!("model-profiles/{name}.md"))).unwrap();
-        let profile = attractor_dsl::parse_model_profile(name, &text).unwrap();
-        assert_eq!(profile.settings, Default::default());
+    for obsolete in ["flows", "model-profiles", "roles", "playbooks"] {
+        assert!(!bundled.join(obsolete).exists(), "obsolete {obsolete}");
     }
-    assert!(!bundled.join("playbooks").exists());
-    // Guides are published for agents writing flows at runtime.
-    assert!(
-        fs::read_to_string(bundled.join("guides/flow-definition-authoring.md"))
-            .expect("bundled guide")
-            .contains("## Writing Principles")
-    );
+    assert!(bundled.join("guides/assistant.md").is_file());
     assert!(bundled.join("guides/spark-operations.md").is_file());
+    assert!(!bundled.join("guides/flow-definition-authoring.md").exists());
     for name in [
         "audit-remediation",
         "bug-report",
         "catch-up",
+        "coordinator",
         "council",
         "delegate",
         "research-and-evaluation",
@@ -227,32 +205,6 @@ fn init_creates_runtime_layout_and_bundled_library() {
     assert!(!data_dir.join("playbooks").exists());
     assert!(!data_dir.join("flows").exists());
     assert!(!data_dir.join("config/flow-catalog.toml").exists());
-    // Execution locks travel in the bundled flows' frontmatter.
-    let lock = |name: &str| {
-        attractor_dsl::read_flow_dir(&bundled.join("flows").join(name))
-            .expect("bundled flow loads")
-            .execution_lock
-            .map(|lock| (lock.scope, lock.key, lock.conflict_policy))
-    };
-    for name in [
-        "math-research/explore-conjecture",
-        "math-research/formalize-result",
-        "math-research/prove-refute",
-    ] {
-        assert_eq!(
-            lock(name),
-            Some(("project".into(), "math-research".into(), "queue".into()))
-        );
-    }
-    assert_eq!(
-        lock("software-development/merge-change"),
-        Some((
-            "project".into(),
-            "software-development-integration".into(),
-            "queue".into()
-        ))
-    );
-    assert_eq!(lock("software-development/implement-change"), None);
 }
 
 #[test]
@@ -265,24 +217,32 @@ fn bundled_library_is_rewritten_on_every_start_including_serve() {
     let init = run_with_args_and_env(["spark-server", "init", "--data-dir", data_dir_text], &env);
     assert_eq!(init.exit_code, 0, "{}", init.stderr);
 
-    // Local edits, deletions and stray files in the bundled library do not
-    // survive a start.
-    let edited = bundled.join("flows/examples/simple-linear/plan.md");
-    let packaged = fs::read_to_string(&edited).expect("bundled node");
-    fs::write(&edited, "edited\n").expect("edit");
-    fs::remove_dir_all(bundled.join("flows/examples/parallel-review")).expect("delete flow");
-    fs::write(bundled.join("flows/examples/simple-linear/extra.md"), "x").expect("stray");
-    let assistant = bundled.join("guides/assistant.md");
-    fs::write(&assistant, "edited instructions\n").expect("edit role");
+    // Obsolete bundled directories are cleared, local edits and stray files in
+    // bundled skills/guides do not survive a start, and user files stay intact.
+    fs::create_dir_all(bundled.join("flows/examples/simple-linear")).expect("legacy flows dir");
+    fs::write(
+        bundled.join("flows/examples/simple-linear/flow.md"),
+        "legacy\n",
+    )
+    .expect("legacy flow");
+    fs::create_dir_all(bundled.join("model-profiles")).expect("legacy model-profiles dir");
+    fs::write(bundled.join("model-profiles/authoring.md"), "legacy\n").expect("legacy profile");
     fs::create_dir_all(bundled.join("roles")).unwrap();
     fs::write(bundled.join("roles/stray.md"), "x").expect("stray role");
     fs::create_dir_all(bundled.join("playbooks")).expect("legacy playbooks dir");
     fs::write(bundled.join("playbooks/bug-report.md"), "legacy\n").expect("legacy playbook");
+
+    let user_file = data_dir.join("definitions/skills/custom/SKILL.md");
+    fs::create_dir_all(user_file.parent().expect("user skill dir")).expect("user dir");
+    fs::write(&user_file, "user-authored skill\n").expect("user skill");
+
+    let assistant = bundled.join("guides/assistant.md");
+    fs::write(&assistant, "edited instructions\n").expect("edit guide");
     let skill = bundled.join("skills/bug-report/SKILL.md");
     let packaged_skill = fs::read_to_string(&skill).expect("bundled skill");
     fs::write(&skill, "edited skill\n").expect("edit skill");
     fs::write(bundled.join("skills/stray.md"), "x").expect("stray skill");
-    let guide = bundled.join("guides/flow-definition-authoring.md");
+    let guide = bundled.join("guides/spark-operations.md");
     let packaged_guide = fs::read_to_string(&guide).expect("bundled guide");
     fs::write(&guide, "edited guide\n").expect("edit guide");
     fs::write(bundled.join("guides/stray.md"), "x").expect("stray guide");
@@ -301,21 +261,21 @@ fn bundled_library_is_rewritten_on_every_start_including_serve() {
         &env,
     );
     assert_eq!(serve.exit_code, 0, "{}", serve.stderr);
-    assert_eq!(fs::read_to_string(&edited).expect("rewritten"), packaged);
-    assert_eq!(
-        list_flow_files(&bundled.join("flows")),
-        starter_flow_files()
-    );
+    for obsolete in ["flows", "model-profiles", "roles", "playbooks"] {
+        assert!(!bundled.join(obsolete).exists(), "obsolete {obsolete}");
+    }
     assert_ne!(
-        fs::read_to_string(&assistant).expect("role"),
+        fs::read_to_string(&assistant).expect("assistant guide"),
         "edited instructions\n"
     );
-    assert!(!bundled.join("roles/stray.md").exists());
-    assert!(!bundled.join("playbooks").exists());
     assert_eq!(fs::read_to_string(&skill).unwrap(), packaged_skill);
     assert!(!bundled.join("skills/stray.md").exists());
     assert_eq!(fs::read_to_string(&guide).unwrap(), packaged_guide);
     assert!(!bundled.join("guides/stray.md").exists());
+    assert_eq!(
+        fs::read_to_string(&user_file).expect("user file preserved"),
+        "user-authored skill\n"
+    );
     assert!(!data_dir.join("playbooks").exists());
 }
 
@@ -459,8 +419,7 @@ fn installed_server_settings_serve_embedded_ui_beside_package_root() {
     let settings = resolve_server_settings_with_executable_path(
         &SettingsOverrides {
             data_dir: Some(data_dir),
-            runs_dir: None,
-            ui_dir: None,
+            ..Default::default()
         },
         &env,
         Some(&executable_path),
@@ -474,33 +433,6 @@ fn installed_server_settings_serve_embedded_ui_beside_package_root() {
     assert_eq!(index.filesystem_path(), None);
 }
 
-fn list_flow_files(root: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    collect_flow_files(root, root, &mut files);
-    files.sort();
-    files
-}
-
-fn collect_flow_files(root: &Path, current: &Path, files: &mut Vec<String>) {
-    let entries = fs::read_dir(current).expect("read flow dir");
-    for entry in entries {
-        let path = entry.expect("entry").path();
-        if path.is_dir() {
-            collect_flow_files(root, &path, files);
-        } else if matches!(
-            path.extension().and_then(|value| value.to_str()),
-            Some("md")
-        ) {
-            files.push(
-                path.strip_prefix(root)
-                    .expect("relative flow")
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
-        }
-    }
-}
-
 #[test]
 fn core_runtime_paths_are_loaded_again_on_restart_and_keep_override_precedence() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -508,8 +440,8 @@ fn core_runtime_paths_are_loaded_again_on_restart_and_keep_override_precedence()
     let home = root.join("home");
     fs::create_dir_all(home.join("config")).unwrap();
     let path = home.join("config/spark.toml");
-    let first = root.join("first-runs");
-    let second = root.join("second-runs");
+    let first = root.join("first-ui");
+    let second = root.join("second-ui");
     let overrides = SettingsOverrides {
         data_dir: Some(home.clone()),
         ..Default::default()
@@ -517,34 +449,44 @@ fn core_runtime_paths_are_loaded_again_on_restart_and_keep_override_precedence()
     let env = BTreeMap::new();
     fs::write(
         &path,
-        format!("[runtime]\nruns_dir = '{}'\n", first.display()),
+        format!("[runtime]\nui_dir = '{}'\n", first.display()),
     )
     .unwrap();
     let captured = resolve_server_settings_with_executable_path(&overrides, &env, None).unwrap();
-    assert_eq!(captured.runs_dir, Some(first.clone()));
+    assert_eq!(captured.ui_dir, Some(first.clone()));
     fs::write(
         &path,
         format!(
-            "schema_version = 1\n[runtime]\nruns_dir = '{}'\n",
+            "schema_version = 1\n[runtime]\nui_dir = '{}'\n",
             second.display()
         ),
     )
     .unwrap();
     let restarted = resolve_server_settings_with_executable_path(&overrides, &env, None).unwrap();
-    assert_eq!(restarted.runs_dir, Some(second));
-    assert_eq!(captured.runs_dir, Some(first.clone()));
+    assert_eq!(restarted.ui_dir, Some(second));
+    assert_eq!(captured.ui_dir, Some(first.clone()));
     assert_eq!(restarted.data_dir, home);
     let overrides = SettingsOverrides {
-        runs_dir: Some(first.clone()),
+        ui_dir: Some(first.clone()),
         ..overrides
     };
     assert_eq!(
         resolve_server_settings_with_executable_path(&overrides, &env, None)
             .unwrap()
-            .runs_dir,
+            .ui_dir,
         Some(first)
     );
-    fs::write(&path, "[runtime]\nruns_dir = 123\n").unwrap();
+    // Legacy runtime.runs_dir stays readable for existing homes.
+    fs::write(
+        &path,
+        format!(
+            "[runtime]\nruns_dir = '{}'\n",
+            root.join("legacy-runs").display()
+        ),
+    )
+    .unwrap();
+    assert!(resolve_server_settings_with_executable_path(&overrides, &env, None).is_ok());
+    fs::write(&path, "[runtime]\nui_dir = 123\n").unwrap();
     assert!(resolve_server_settings_with_executable_path(&overrides, &env, None).is_err());
     // The retired flows_dir setting is rejected, not silently ignored.
     fs::write(&path, "[runtime]\nflows_dir = '/flows'\n").unwrap();
@@ -644,10 +586,9 @@ fn persisted_connections_apply_on_restart_with_cli_and_environment_precedence() 
     );
 }
 
-/// Runs one `provider` agent node through a real worker with a temporary
 /// An executable script at `dir/name` (`name.cmd` on Windows) that runs
 /// `sh` under `/bin/sh`, or `cmd` under cmd.exe.
-pub(crate) fn fake_agent(dir: &Path, name: &str, sh: &str, cmd: &str) -> PathBuf {
+fn fake_agent(dir: &Path, name: &str, sh: &str, cmd: &str) -> PathBuf {
     #[cfg(windows)]
     let (path, script) = (
         dir.join(format!("{name}.cmd")),

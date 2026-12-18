@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 #[test]
 fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
@@ -70,7 +70,7 @@ fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
     assert_eq!(foreign_host.status, 401);
     assert!(foreign_host.header("location").is_none());
 
-    // The mount roots are not pages and do not redirect.
+    // Mount roots and retired /attractor paths are not pages and do not redirect.
     for path in ["/workspace", "/workspace/", "/attractor", "/attractor/"] {
         let response = http_get(&server, path);
         assert_eq!(response.status, 404, "{path}");
@@ -436,94 +436,6 @@ fn a_second_serve_process_on_one_home_exits_before_serving() {
 }
 
 #[test]
-fn serve_binary_recovers_a_recursive_run_tree_after_process_kill() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let ui_dir = temp.path().join("ui");
-    let project_dir = temp.path().join("project");
-    // Serve rewrites the bundled library, so the flows live in the project's org.
-    let flows_dir = spark_common::project::definitions_dir(&project_dir).join("flows");
-    fs::create_dir_all(&ui_dir).expect("ui dir");
-    fs::create_dir_all(&project_dir).expect("project dir");
-    fs::write(ui_dir.join("index.html"), "<!doctype html>\n").expect("ui index");
-    write_flow(&flows_dir, "root", nested_flow("root", "branch", "child"));
-    write_flow(&flows_dir, "child", nested_flow("child", "branch", "leaf"));
-    write_flow(&flows_dir, "leaf", gate_flow());
-
-    let mut server = RunningServer::start(temp.path(), &ui_dir);
-    let launch = http_json(
-        &server,
-        "POST",
-        "/attractor/pipelines",
-        &json!({
-            "run_id": "process-tree-root",
-            "flow_name": "root",
-            "llm_provider": "codex",
-            "model": "test-model",
-            "working_directory": project_dir,
-            "project_path": project_dir,
-        }),
-    );
-    assert_eq!(launch.status, 200, "{}", launch.body_text());
-
-    let data_dir = temp.path().join("spark-home");
-    let before = wait_for_tree(&data_dir, |records| {
-        records.len() == 3 && records.iter().any(|record| record["status"] == "waiting")
-    });
-    let before_ids = lineage_ids(&before);
-    assert_eq!(before_ids.len(), 3, "expected root, child, and grandchild");
-
-    server.stop();
-    server = RunningServer::start(temp.path(), &ui_dir);
-
-    let recovered = wait_for_tree(&data_dir, |records| {
-        records.len() == 3 && records.iter().any(|record| record["status"] == "waiting")
-    });
-    assert_eq!(
-        lineage_ids(&recovered),
-        before_ids,
-        "recovery must be in place"
-    );
-    let leaf_id = recovered
-        .iter()
-        .find(|record| {
-            record["parent_run_id"].as_str().is_some_and(|parent| {
-                recovered.iter().any(|candidate| {
-                    candidate["run_id"] == parent && candidate["parent_run_id"].is_string()
-                })
-            })
-        })
-        .and_then(|record| record["run_id"].as_str())
-        .expect("grandchild run id");
-    let questions = http_get(
-        &server,
-        &format!("/attractor/pipelines/{leaf_id}/questions"),
-    );
-    let questions: Value = serde_json::from_slice(&questions.body).expect("questions json");
-    let question_id = questions["questions"][0]["question_id"]
-        .as_str()
-        .expect("pending question");
-    let answer = http_json(
-        &server,
-        "POST",
-        &format!("/attractor/pipelines/{leaf_id}/questions/{question_id}/answer"),
-        &json!({"selected_value": "finish"}),
-    );
-    assert_eq!(answer.status, 200, "{}", answer.body_text());
-
-    let completed = wait_for_tree(&data_dir, |records| {
-        records.len() == 3 && records.iter().all(|record| record["status"] == "completed")
-    });
-    assert_eq!(lineage_ids(&completed), before_ids);
-    assert!(
-        completed
-            .iter()
-            .all(|record| record["outcome"] == "success"
-                && record["outcome_reason_code"] == "completed"),
-        "{completed:?}"
-    );
-}
-
-#[test]
 fn serve_gives_codex_and_claude_code_agents_homes_under_its_data_directory() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = spark_common::paths::canonicalize_clean(temp.path()).expect("canonical tempdir");
@@ -625,101 +537,6 @@ fn serve_gives_codex_and_claude_code_agents_homes_under_its_data_directory() {
     );
 }
 
-fn write_flow(flows_dir: &Path, name: &str, flow: Value) {
-    attractor_dsl::write_flow_dir(
-        &flows_dir.join(name),
-        &attractor_dsl::validated_flow(serde_json::from_value(flow).expect("flow JSON"))
-            .expect("valid flow"),
-    )
-    .expect("write flow");
-}
-
-fn nested_flow(id: &str, node: &str, child: &str) -> Value {
-    json!({
-        "schema_version": "2",
-        "id": id,
-        "nodes": {
-            "start": {
-                "kind": "start",
-                "config": {"kind": "start"},
-                "routes": {"next": {"to": node, "description": "Enter the first workflow step."}}
-            },
-            node: {
-                "kind": "subflow",
-                "config": {"kind": "subflow", "flow_ref": child, "results": {"completed": "child_completed"}},
-                "manager": {"poll_interval": "10ms", "max_cycles": 10000},
-                "routes": {"child_completed": {"to": "done", "description": "The child flow completed."}}
-            },
-            "done": {
-                "kind": "exit",
-                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
-            }
-        }
-    })
-}
-
-fn gate_flow() -> Value {
-    json!({
-        "schema_version": "2",
-        "id": "leaf",
-        "nodes": {
-            "start": {
-                "kind": "start",
-                "config": {"kind": "start"},
-                "routes": {"next": {"to": "hold", "description": "Enter the first workflow step."}}
-            },
-            "hold": {
-                "kind": "human_gate",
-                "config": {"kind": "human_gate", "prompt": "Continue?"},
-                "routes": {"finish": {"to": "done", "label": "Finish", "description": "The operator chose to finish."}}
-            },
-            "done": {
-                "kind": "exit",
-                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
-            }
-        }
-    })
-}
-
-fn wait_for_tree(data_dir: &Path, ready: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-    for _ in 0..3600 {
-        let records = run_records(data_dir);
-        if ready(&records) {
-            return records;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    panic!(
-        "run tree did not reach expected state: {:?}",
-        run_records(data_dir)
-    );
-}
-
-fn run_records(data_dir: &Path) -> Vec<Value> {
-    let db_path = data_dir.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME);
-    if !db_path.is_file() {
-        return Vec::new();
-    }
-    attractor_runtime::RunStore::for_home(data_dir)
-        .list_run_records()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|record| serde_json::to_value(record).ok())
-        .collect()
-}
-
-fn lineage_ids(records: &[Value]) -> BTreeMap<String, Option<String>> {
-    records
-        .iter()
-        .map(|record| {
-            (
-                record["run_id"].as_str().expect("run id").to_string(),
-                record["parent_run_id"].as_str().map(str::to_string),
-            )
-        })
-        .collect()
-}
-
 struct RunningServer {
     child: Child,
     port: u16,
@@ -791,11 +608,6 @@ impl RunningServer {
             }
         }
     }
-
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 impl Drop for RunningServer {
@@ -832,17 +644,6 @@ fn http_get(server: &RunningServer, path: &str) -> HttpResponse {
         &server.address().to_string(),
         &server.auth,
         None,
-    )
-}
-
-fn http_json(server: &RunningServer, method: &str, path: &str, body: &Value) -> HttpResponse {
-    http_with_host(
-        server.address(),
-        method,
-        path,
-        &server.address().to_string(),
-        &server.auth,
-        Some(&body.to_string()),
     )
 }
 

@@ -10,7 +10,6 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::Usage;
 use serde_json::{json, Value};
 use spark_common::agent_settings::NativeAgentSettings;
 use spark_common::events::{
@@ -46,8 +45,6 @@ const TOOL_RESULT_PREVIEW_LIMIT: usize = 4000;
 /// The resumed session's cumulative `modelUsage` at the start of a turn, as
 /// recorded in the previous turn's usage payload under `model_usage`.
 pub const MODEL_USAGE_SNAPSHOT_METADATA_KEY: &str = "spark.runtime.claude_code.model_usage";
-/// Result subtype of a `--json-schema` turn whose answer never validated.
-pub const STRUCTURED_OUTPUT_RETRIES_EXHAUSTED_SUBTYPE: &str = "error_max_structured_output_retries";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeCodeError {
@@ -150,32 +147,8 @@ impl ClaudeCodeBackend {
     /// restarts on a fresh session.
     pub fn run_agent_turn_with_event_sink_and_history_loader(
         &self,
-        request: AgentTurnRequest,
-        event_sink: Option<AgentTurnEventSink>,
-        history_loader: Option<LazyHistoryLoader>,
-    ) -> Result<AgentTurnOutput, ClaudeCodeError> {
-        let questions = if event_sink.is_some() {
-            control::Questions::Chat
-        } else {
-            control::Questions::Deny
-        };
-        self.run(request, event_sink, questions, history_loader)
-    }
-
-    /// A turn nobody can answer questions in; `AskUserQuestion` is denied.
-    pub fn run_agent_turn_without_questions(
-        &self,
-        request: AgentTurnRequest,
-        event_sink: Option<AgentTurnEventSink>,
-    ) -> Result<AgentTurnOutput, ClaudeCodeError> {
-        self.run(request, event_sink, control::Questions::Deny, None)
-    }
-
-    fn run(
-        &self,
         mut request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
-        questions: control::Questions,
         history_loader: Option<LazyHistoryLoader>,
     ) -> Result<AgentTurnOutput, ClaudeCodeError> {
         let resumed_session_id =
@@ -187,7 +160,6 @@ impl ClaudeCodeBackend {
             &request,
             &event_sink,
             resumed_session_id.as_deref(),
-            &questions,
             &mut turn,
         );
         // A turn that dies mid-thought never closes its block.
@@ -214,7 +186,7 @@ impl ClaudeCodeBackend {
                 }
             }
             turn = Turn::new(&request, false);
-            self.run_with_respawn(&request, &event_sink, None, &questions, &mut turn)?;
+            self.run_with_respawn(&request, &event_sink, None, &mut turn)?;
             thread_resume_failure = Some(AgentThreadResumeFailure {
                 message: format!(
                     "claude code could not resume session {discarded_session_id}; started a fresh session"
@@ -231,9 +203,7 @@ impl ClaudeCodeBackend {
             raw_log_lines,
             ..
         } = turn;
-        if state.is_error
-            && state.result_subtype.as_deref() != Some(STRUCTURED_OUTPUT_RETRIES_EXHAUSTED_SUBTYPE)
-        {
+        if state.is_error {
             let text = state.error_text();
             let result = state.result_payload.clone().unwrap_or_default();
             let api_status = result["api_error_status"].as_u64();
@@ -281,17 +251,10 @@ impl ClaudeCodeBackend {
         request: &AgentTurnRequest,
         event_sink: &Option<AgentTurnEventSink>,
         resume_session_id: Option<&str>,
-        questions: &control::Questions,
         turn: &mut Turn,
     ) -> Result<(), ClaudeCodeError> {
-        let Err(error) = self.run_process(
-            request,
-            event_sink,
-            resume_session_id,
-            None,
-            questions,
-            turn,
-        ) else {
+        let Err(error) = self.run_process(request, event_sink, resume_session_id, None, turn)
+        else {
             return Ok(());
         };
         let Some(session_id) = turn.state.session_id.clone().filter(|_| !turn.stopping) else {
@@ -307,7 +270,6 @@ impl ClaudeCodeBackend {
             event_sink,
             Some(&session_id),
             Some(CONTINUATION_PROMPT),
-            questions,
             turn,
         )
         .map_err(|_| error)
@@ -321,7 +283,6 @@ impl ClaudeCodeBackend {
         event_sink: &Option<AgentTurnEventSink>,
         resume_session_id: Option<&str>,
         continuation: Option<&str>,
-        questions: &control::Questions,
         turn: &mut Turn,
     ) -> Result<(), ClaudeCodeError> {
         let working_dir = PathBuf::from(&request.project_path);
@@ -389,12 +350,6 @@ impl ClaudeCodeBackend {
                 command.env(MCP_CONNECTION_NONBLOCKING_ENV, "0");
             }
         }
-        if let Some(schema) = request
-            .metadata
-            .get(crate::codergen::DECISION_ENVELOPE_SCHEMA_METADATA_KEY)
-        {
-            command.arg("--json-schema").arg(schema.to_string());
-        }
         // Pinned instructions ride every spawn, resumed or not; the file lives
         // until this turn's process has exited.
         let instructions = metadata_string(
@@ -431,27 +386,12 @@ impl ClaudeCodeBackend {
         // Attachments are read before spawning so a missing file fails cleanly.
         let content = match continuation {
             Some(text) => json!(text),
-            None => {
-                let (prompt_text, content) =
-                    user_message_content(request, resume_session_id.is_none())?;
-                crate::initial_context::capture_if_configured(
-                    &request.metadata,
-                    &prompt_text,
-                    "claude_code_turn_input",
-                )
-                .map_err(|error| {
-                    ClaudeCodeError::configuration(format!(
-                        "initial context capture failed: {error}"
-                    ))
-                })?;
-                content
-            }
+            None => user_message_content(request, resume_session_id.is_none())?,
         };
         let (connection, _live, messages) = control::start(
             command,
             request,
             resume_session_id.filter(|_| continuation.is_none()),
-            questions.clone(),
             content,
             turn,
             event_sink.is_some(),
@@ -760,14 +700,14 @@ fn log_model_discovery_error(error: ClaudeCodeError) -> ClaudeCodeError {
     error
 }
 
-/// The turn's text and its stream-json `content`: the plain prompt string
+/// The turn's stream-json `content`: the plain prompt string
 /// for text-only turns, else text plus base64 image blocks. Files that are
 /// not native images travel as local references in the text, as do earlier
 /// attachments when the session starts fresh.
 fn user_message_content(
     request: &AgentTurnRequest,
     fresh_session: bool,
-) -> Result<(String, Value), ClaudeCodeError> {
+) -> Result<Value, ClaudeCodeError> {
     use base64::Engine as _;
 
     let attachments = crate::attachments::request_attachments(&request.metadata);
@@ -786,7 +726,7 @@ fn user_message_content(
         .filter(|attachment| attachment.is_native_image())
         .collect::<Vec<_>>();
     if images.is_empty() {
-        return Ok((text.clone(), Value::String(text)));
+        return Ok(Value::String(text));
     }
     let mut blocks = Vec::new();
     if !text.is_empty() {
@@ -810,7 +750,7 @@ fn user_message_content(
             },
         }));
     }
-    Ok((text, Value::Array(blocks)))
+    Ok(Value::Array(blocks))
 }
 
 /// The native image format `bytes` start with, if any.
@@ -1933,21 +1873,6 @@ fn rate_limit_message(info: &Value) -> Option<String> {
         text.push_str(&format!(", resets {at}"));
     }
     Some(text)
-}
-
-pub fn usage_from_claude_code_usage_payload(payload: &Value) -> Option<Usage> {
-    let object = payload.as_object()?;
-    let read = |key: &str| object.get(key).and_then(Value::as_u64);
-    let usage = Usage {
-        input_tokens: read("input_tokens").unwrap_or(0),
-        output_tokens: read("output_tokens").unwrap_or(0),
-        total_tokens: 0,
-        reasoning_tokens: None,
-        cache_read_tokens: read("cached_input_tokens"),
-        cache_write_tokens: read("cache_creation_input_tokens"),
-        raw: Some(payload.clone()),
-    };
-    Some(usage.normalized())
 }
 
 pub(crate) fn claude_code_executable() -> PathBuf {

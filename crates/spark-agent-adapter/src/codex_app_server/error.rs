@@ -7,7 +7,6 @@ pub struct CodexAppServerError {
     pub message: String,
     pub retryable: bool,
     pub details: Option<Value>,
-    pub artifact: bool,
 }
 
 impl CodexAppServerError {
@@ -16,7 +15,6 @@ impl CodexAppServerError {
             message: message.into(),
             retryable: false,
             details: None,
-            artifact: false,
         }
     }
 
@@ -26,16 +24,6 @@ impl CodexAppServerError {
             message: auth::normalize_auth_error(message),
             retryable: false,
             details: None,
-            artifact: false,
-        }
-    }
-
-    pub(super) fn artifact(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            retryable: false,
-            details: None,
-            artifact: true,
         }
     }
 

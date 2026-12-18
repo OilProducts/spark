@@ -1,7 +1,5 @@
 #[path = "../../test-fixtures/isolated_spark_env.rs"]
 mod isolated_spark_env;
-#[path = "process_contracts/remote_work_contracts.rs"]
-mod remote_work_contracts;
 #[path = "process_contracts/server_product_shell_process.rs"]
 mod server_product_shell_process;
 #[path = "process_contracts/server_shell_contracts.rs"]

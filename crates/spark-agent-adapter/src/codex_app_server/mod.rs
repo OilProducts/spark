@@ -28,9 +28,6 @@ pub use models::{
     list_available_codex_models_with_settings, CodexModelMetadata,
 };
 
-// attractor-runtime binds flow tool commands through this path.
-pub use crate::process_env::spark_agent_environment;
-
 pub const CODEX_APP_SERVER_BACKEND: &str = "codex_app_server";
 
 /// Codex's wire and config.toml name for a Spark service tier: Spark's

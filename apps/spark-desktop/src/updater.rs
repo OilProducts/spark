@@ -8,13 +8,12 @@ pub const UNCONFIGURED_UPDATER_MESSAGE: &str =
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveWorkSummary {
-    pub active_runs: usize,
     pub active_sessions: usize,
 }
 
 impl ActiveWorkSummary {
     pub fn has_active_work(&self) -> bool {
-        self.active_runs > 0 || self.active_sessions > 0
+        self.active_sessions > 0
     }
 }
 
@@ -184,15 +183,13 @@ pub fn release_url_from_endpoints(endpoints: &[String], version: &str) -> Option
     None
 }
 
-/// Inspects `$SPARK_HOME/state.sqlite3` in a single read snapshot for active
-/// root runs (queued, running, waiting, cancel_requested) and unsettled
+/// Inspects `$SPARK_HOME/state.sqlite3` in a single read snapshot for unsettled
 /// conversations.
 pub fn read_active_work(data_dir: &Path) -> Result<ActiveWorkSummary, String> {
     let db = spark_storage::StateDatabase::open_shared(data_dir)
         .map_err(|e| format!("Unable to inspect active Spark work before updating: {e}"))?;
     db.read(|tx| {
         Ok(ActiveWorkSummary {
-            active_runs: tx.active_root_run_ids()?.len(),
             active_sessions: tx.unsettled_conversations()?.len(),
         })
     })

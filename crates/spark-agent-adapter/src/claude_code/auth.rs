@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub const AUTH_REQUIRED_MESSAGE: &str =
-    "Claude Code needs sign-in. Sign in to Claude, then retry your message or run.";
+    "Claude Code needs sign-in. Sign in to Claude, then retry your message.";
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long `claude auth status` may take before Spark reports it as stuck.

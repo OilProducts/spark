@@ -7,10 +7,9 @@ use spark_agent_adapter::claude_code::auth::{
 };
 use spark_agent_adapter::{
     list_available_claude_code_models, AgentAttachment, AgentTurnBackend, AgentTurnEventSink,
-    AgentTurnRequest, ClaudeCodeBackend, ClaudeCodeModelMetadata, CodergenBackend,
-    CodergenBackendRequest, CodergenBackendResponse, CodergenError, CodergenRuntimeMode,
-    HistoryTurn, RustLlmAgentTurnBackend, RustLlmCodergenBackend, UserTurn,
-    AGENT_ATTACHMENTS_METADATA_KEY, AGENT_INSTRUCTIONS_METADATA_KEY,
+    AgentTurnRequest, ClaudeCodeBackend, ClaudeCodeModelMetadata, HistoryTurn,
+    RustLlmAgentTurnBackend, UserTurn, AGENT_ATTACHMENTS_METADATA_KEY,
+    AGENT_INSTRUCTIONS_METADATA_KEY,
 };
 use spark_common::events::{TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind};
 
@@ -166,7 +165,7 @@ fn claude_code_pins_instructions_on_every_spawn_as_a_system_prompt_file() {
     );
     request.metadata.insert(
         AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
-        json!("Mission frame: pinned."),
+        json!("Keep a daily log."),
     );
 
     RustLlmAgentTurnBackend::new()
@@ -178,7 +177,7 @@ fn claude_code_pins_instructions_on_every_spawn_as_a_system_prompt_file() {
     assert_eq!(log.matches("-- invocation --").count(), 2);
     assert_eq!(log.matches("--append-system-prompt-file").count(), 2);
     assert_eq!(
-        log.matches("APPEND_SYSTEM_PROMPT=Mission frame: pinned.")
+        log.matches("APPEND_SYSTEM_PROMPT=Keep a daily log.")
             .count(),
         2
     );
@@ -249,7 +248,7 @@ fn fake_claude_code_bin() -> &'static str {
 
 fn agent_request(project_path: &std::path::Path) -> AgentTurnRequest {
     AgentTurnRequest {
-        conversation_id: "run-1:implement".to_string(),
+        conversation_id: "conversation-1".to_string(),
         project_path: project_path.to_string_lossy().to_string(),
         prompt: "Prepare the change.".to_string(),
         history: Vec::new(),
@@ -435,8 +434,8 @@ fn claude_code_backend_maps_the_service_tier_to_fast_mode() {
     let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
     let mut request = agent_request(temp.path());
     request.metadata.insert(
-        "spark.execution.reasoning".to_string(),
-        json!({"service_tier": "fast"}),
+        "spark.execution.settings".to_string(),
+        json!({"model_settings":{"service_tier":"fast"}}),
     );
 
     ClaudeCodeBackend::new()
@@ -451,8 +450,8 @@ fn claude_code_backend_maps_the_service_tier_to_fast_mode() {
     // Claude Code has no other tier; the turn refuses rather than run at another.
     std::fs::remove_file(&log_path).expect("clear log");
     request.metadata.insert(
-        "spark.execution.reasoning".to_string(),
-        json!({"service_tier": "ultrafast"}),
+        "spark.execution.settings".to_string(),
+        json!({"model_settings":{"service_tier":"ultrafast"}}),
     );
     let error = ClaudeCodeBackend::new()
         .run_agent_turn(request)
@@ -754,117 +753,6 @@ fn claude_code_usage_is_the_per_model_delta_of_cumulative_model_usage() {
 }
 
 #[test]
-fn claude_code_codergen_streams_prefix_and_reports_completed_event_with_usage() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "default");
-
-    let mut backend = RustLlmCodergenBackend::new();
-    let streamed = Arc::new(Mutex::new(Vec::new()));
-    let sink_events = Arc::clone(&streamed);
-    let capture_path = temp.path().join("initial-context.txt");
-    let request = CodergenBackendRequest {
-        node_id: "implement".to_string(),
-        prompt: "Prepare the change.".to_string(),
-        provider: "claude-code".to_string(),
-        model: Some("claude-opus-4-8".to_string()),
-        runtime_mode: CodergenRuntimeMode::agent(),
-        project_path: Some(temp.path().to_path_buf()),
-        metadata: BTreeMap::from([(
-            "spark.runtime.initial_context_path".to_string(),
-            json!(capture_path.to_string_lossy().to_string()),
-        )]),
-        ..CodergenBackendRequest::default()
-    };
-    let output = backend
-        .run_with_event_sink(
-            request,
-            Some(Arc::new(move |event| {
-                sink_events.lock().expect("sink lock").push(event);
-            })),
-        )
-        .expect("codergen output");
-
-    assert_eq!(
-        output.response,
-        CodergenBackendResponse::Text("All set.".to_string())
-    );
-    let usage = output.usage.expect("usage mapped");
-    assert_eq!(usage.input_tokens, 12);
-    assert_eq!(usage.output_tokens, 34);
-    assert_eq!(usage.cache_read_tokens, Some(5));
-
-    assert!(output.events.iter().all(|event| matches!(
-        event,
-        spark_agent_adapter::CodergenStreamEvent::TurnEvent(_)
-            | spark_agent_adapter::CodergenStreamEvent::RequestCompleted { .. }
-    )));
-    match output.events.last().expect("terminal event") {
-        spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
-            provider,
-            token_usage,
-            ..
-        } => {
-            assert_eq!(provider, "claude-code");
-            assert_eq!(
-                token_usage.as_ref().expect("token_usage")["output_tokens"],
-                json!(34)
-            );
-        }
-        other => panic!("expected RequestCompleted, got {other:?}"),
-    }
-    assert_eq!(
-        std::fs::read_to_string(&capture_path).expect("initial context"),
-        "Prepare the change."
-    );
-    assert_eq!(
-        std::fs::read_to_string(capture_path.with_extension("kind")).expect("initial context kind"),
-        "claude_code_turn_input"
-    );
-
-    // Live prefix contract: the sink saw exactly the leading events of the
-    // returned batch, in order.
-    let streamed = streamed.lock().expect("streamed lock");
-    assert!(!streamed.is_empty());
-    assert_eq!(streamed.len(), output.events.len() - 1);
-    for (streamed_event, batch_event) in streamed.iter().zip(output.events.iter()) {
-        assert_eq!(streamed_event, batch_event);
-    }
-}
-
-#[test]
-fn codergen_rejects_an_unrepresentable_timeout_before_starting_the_agent() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("claude-args.log");
-    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
-    for seconds in [1e100, f64::INFINITY, f64::NAN, -1.0, 0.0] {
-        let error = RustLlmCodergenBackend::new()
-            .run(CodergenBackendRequest {
-                node_id: "implement".to_string(),
-                prompt: "Prepare the change.".to_string(),
-                provider: "claude-code".to_string(),
-                runtime_mode: CodergenRuntimeMode::agent(),
-                project_path: Some(temp.path().to_path_buf()),
-                timeout_seconds: Some(seconds),
-                ..CodergenBackendRequest::default()
-            })
-            .expect_err("invalid timeout");
-        assert!(
-            error.to_string().contains("invalid node timeout"),
-            "{error}"
-        );
-    }
-    assert!(!log_path.exists(), "the agent must not start");
-}
-
-#[test]
 fn claude_code_model_discovery_queries_catalog_over_stdio_and_maps_default_to_blank() {
     let _lock = ENV_LOCK
         .lock()
@@ -1008,25 +896,14 @@ fn claude_code_error_result_surfaces_as_backend_error() {
     let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "error");
 
-    let mut backend = RustLlmCodergenBackend::new();
-    let request = CodergenBackendRequest {
-        node_id: "implement".to_string(),
-        prompt: "Prepare the change.".to_string(),
-        provider: "claude-code".to_string(),
-        runtime_mode: CodergenRuntimeMode::agent(),
-        project_path: Some(temp.path().to_path_buf()),
-        ..CodergenBackendRequest::default()
-    };
-    let error = backend.run(request).expect_err("backend error");
-    match error {
-        CodergenError::Backend(message) => {
-            assert!(
-                message.contains("error_during_execution") && message.contains("simulated failure"),
-                "unexpected error message: {message}"
-            );
-        }
-        other => panic!("expected backend error, got: {other:?}"),
-    }
+    let error = RustLlmAgentTurnBackend::new()
+        .run_turn(agent_request(temp.path()))
+        .expect_err("backend error");
+    let message = error.message;
+    assert!(
+        message.contains("error_during_execution") && message.contains("simulated failure"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -1260,11 +1137,7 @@ fn claude_code_question_without_a_handler_is_denied() {
     let temp = tempfile::tempdir().unwrap();
     let _bin = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
     let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "question-denied");
-    // The flow path, and the sink-less entry points the boundary CLI uses.
     let outputs = [
-        ClaudeCodeBackend::new()
-            .run_agent_turn_without_questions(agent_request(temp.path()), Some(Arc::new(|_| {})))
-            .unwrap(),
         ClaudeCodeBackend::new()
             .run_agent_turn(agent_request(temp.path()))
             .unwrap(),
@@ -2323,60 +2196,6 @@ fn claude_code_sends_images_as_base64_blocks_and_files_as_references() {
     assert_eq!(contents[1], json!("Prepare the change."));
 }
 
-fn envelope_node_request(
-    project_path: &std::path::Path,
-    response_contract: Option<&str>,
-) -> spark_agent_adapter::CodergenRequest {
-    use attractor_core::{DotAttribute, DotValue, DotValueType};
-    let source = json!({"schema_version":"2", "id":"flow",
-        "nodes":{"start":{"kind":"start", "routes":{"next":{"to":"review", "description":"Begin."}}},
-            "review":{"kind":"agent_task", "config":{"kind":"agent_task", "prompt":"Review the change."},
-                "contracts":{"response":"decision_envelope"},
-                "routes":{"approve":{"to":"end", "description":"The change is ready."},
-                    "rework":{"to":"fix", "description":"The change needs fixes."}}},
-            "fix":{"kind":"agent_task", "config":{"kind":"agent_task", "prompt":"fix"},
-                "contracts":{"response":"decision_envelope"},
-                "routes":{"fixed":{"to":"end", "description":"Fixed."}}},
-            "end":{"kind":"exit", "config":{"kind":"exit", "result":{"name":"completed", "outcome":"success"}}}}
-    });
-    let mut graph = attractor_dsl::validated_flow(serde_json::from_value(source).unwrap())
-        .unwrap()
-        .to_runtime_dot_graph();
-    let node = graph.nodes.get_mut("review").unwrap();
-    node.attrs.remove("codergen.response_contract");
-    let mut attrs = vec![("spark.writes_context", r#"["context.review.notes"]"#)];
-    attrs.extend(response_contract.map(|value| ("codergen.response_contract", value)));
-    for (key, value) in attrs {
-        node.attrs.insert(
-            key.to_string(),
-            DotAttribute {
-                key: key.to_string(),
-                value: DotValue::String(value.to_string()),
-                value_type: DotValueType::String,
-                line: 0,
-            },
-        );
-    }
-    spark_agent_adapter::CodergenRequest {
-        node_id: "review".to_string(),
-        node: node.clone(),
-        graph,
-        context: Default::default(),
-        logs_root: None,
-        settings: attractor_core::AgentSettings {
-            provider: "claude-code".to_string(),
-            ..Default::default()
-        },
-        project_path: Some(project_path.to_path_buf()),
-        metadata: BTreeMap::new(),
-        session: None,
-        owner_clarifications: Vec::new(),
-        conversation_store: None,
-        storage_project_path: None,
-    }
-}
-
-/// Each logged invocation's argument list.
 fn logged_invocations(log_path: &std::path::Path) -> Vec<Vec<String>> {
     std::fs::read_to_string(log_path)
         .expect("args log")
@@ -2390,207 +2209,6 @@ fn arg_after(args: &[String], flag: &str) -> Option<String> {
     args.windows(2)
         .find(|pair| pair[0] == flag)
         .map(|pair| pair[1].clone())
-}
-
-#[test]
-fn claude_code_decision_envelope_node_passes_its_schema_and_decides_from_the_structured_result() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("claude-args.log");
-    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "structured");
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
-    let request = envelope_node_request(temp.path(), Some("decision_envelope"));
-    let expected_schema = spark_agent_adapter::decision_envelope_json_schema(
-        &request.graph,
-        "review",
-        &attractor_core::resolve_context_write_contract(&request.node.attrs),
-    );
-
-    let execution =
-        spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
-            .execute(request)
-            .expect("execution");
-
-    assert_eq!(
-        execution.outcome.status,
-        attractor_core::OutcomeStatus::Completed
-    );
-    assert_eq!(execution.outcome.decision, "approve");
-    assert_eq!(execution.repair_attempts, 0);
-    let invocations = logged_invocations(&log_path);
-    assert_eq!(invocations.len(), 1);
-    let schema = arg_after(&invocations[0], "--json-schema").expect("--json-schema");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&schema).unwrap(),
-        expected_schema
-    );
-    assert_eq!(
-        expected_schema["properties"]["decision"]["enum"],
-        json!(["approve", "rework"])
-    );
-
-    // A node without the envelope contract passes no schema.
-    std::fs::remove_file(&log_path).unwrap();
-    spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
-        .execute(envelope_node_request(temp.path(), None))
-        .expect("execution");
-    let invocations = logged_invocations(&log_path);
-    assert_eq!(invocations.len(), 1);
-    assert!(!invocations[0].iter().any(|arg| arg == "--json-schema"));
-}
-
-#[test]
-fn claude_code_envelope_repairs_resume_the_first_attempts_session() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("claude-args.log");
-    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
-    for (mode, reason) in [
-        ("structured-violation", "context.undeclared"),
-        ("structured-retries", "empty response"),
-        // Exhaustion wins over any envelope-looking text the turn left behind.
-        ("structured-retries-result-text", "empty response"),
-        ("structured-retries-assistant-text", "empty response"),
-    ] {
-        let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
-        let _ = std::fs::remove_file(&log_path);
-
-        let execution =
-            spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
-                .execute(envelope_node_request(
-                    temp.path(),
-                    Some("decision_envelope"),
-                ))
-                .expect("execution");
-
-        assert_eq!(
-            execution.outcome.status,
-            attractor_core::OutcomeStatus::Completed,
-            "{mode}"
-        );
-        assert_eq!(execution.outcome.decision, "approve", "{mode}");
-        assert_eq!(execution.repair_attempts, 1, "{mode}");
-        assert!(
-            execution.contract_violations[0].reason.contains(reason),
-            "{mode}: {:?}",
-            execution.contract_violations
-        );
-        let invocations = logged_invocations(&log_path);
-        assert_eq!(invocations.len(), 2, "{mode}");
-        assert_eq!(arg_after(&invocations[0], "--resume"), None, "{mode}");
-        assert_eq!(
-            arg_after(&invocations[1], "--resume").as_deref(),
-            Some("sess-fake-claude-1"),
-            "{mode}"
-        );
-        // The repair keeps the schema, and its message is the short in-session one.
-        assert!(invocations[1].iter().any(|arg| arg == "--json-schema"));
-        let log = std::fs::read_to_string(&log_path).unwrap();
-        let repair_message = log
-            .lines()
-            .filter(|line| line.starts_with("USER_CONTENT="))
-            .nth(1)
-            .expect("repair message");
-        assert!(
-            repair_message.contains("Validation error"),
-            "{repair_message}"
-        );
-        assert!(
-            !repair_message.contains("Review the change."),
-            "{repair_message}"
-        );
-
-        // Run usage counts both attempts; the resumed one only its delta.
-        let completed = execution
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
-                    token_usage, ..
-                } => Some(token_usage.as_ref().expect("token_usage")["output_tokens"].clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(completed, vec![json!(10), json!(5)], "{mode}");
-    }
-}
-
-#[test]
-fn claude_code_envelope_repairs_stop_at_the_limit_when_retries_stay_exhausted() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("claude-args.log");
-    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
-    let _mode_guard = EnvVarGuard::set(
-        "SPARK_FAKE_CLAUDE_CODE_MODE",
-        "structured-retries-result-text-always",
-    );
-
-    let execution =
-        spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
-            .execute(envelope_node_request(
-                temp.path(),
-                Some("decision_envelope"),
-            ))
-            .expect("execution");
-
-    assert_eq!(
-        execution.outcome.status,
-        attractor_core::OutcomeStatus::Error
-    );
-    assert_eq!(
-        execution.outcome.failure_kind,
-        Some(attractor_core::FailureKind::Contract)
-    );
-    assert!(execution.outcome.decision.is_empty());
-    assert_eq!(
-        execution.repair_attempts,
-        spark_agent_adapter::codergen::DEFAULT_CONTRACT_REPAIR_ATTEMPTS
-    );
-    assert_eq!(execution.contract_violations.len(), 2);
-    let invocations = logged_invocations(&log_path);
-    assert_eq!(invocations.len(), 2);
-    assert_eq!(
-        arg_after(&invocations[1], "--resume").as_deref(),
-        Some("sess-fake-claude-1")
-    );
-}
-
-/// Opt-in smoke: one decision-envelope node against the real CLI's
-/// `--json-schema`. Run with the same command as the other real tests.
-#[test]
-#[ignore = "requires an installed, logged-in claude CLI; consumes real usage"]
-fn real_claude_code_decision_envelope_node_returns_a_schema_valid_decision() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let _mode_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_PERMISSION_MODE", "default");
-    let mut request = envelope_node_request(temp.path(), Some("decision_envelope"));
-    request.node.attrs.get_mut("prompt").expect("prompt").value = attractor_core::DotValue::String(
-        "Do not use any tools. Finish with the decision rework.".to_string(),
-    );
-
-    let execution =
-        spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
-            .execute(request)
-            .expect("execution");
-
-    assert_eq!(
-        execution.outcome.status,
-        attractor_core::OutcomeStatus::Completed
-    );
-    assert_eq!(execution.outcome.decision, "rework");
-    assert!(execution.contract_violations.is_empty());
 }
 
 #[test]
@@ -2773,83 +2391,6 @@ fn claude_code_subagent_frames_nest_under_the_spawning_call() {
 }
 
 #[test]
-fn claude_code_session_nodes_resume_the_stored_session_with_its_usage() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("claude-args.log");
-    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
-    let mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "structured");
-    let run = |contract: Option<&str>, handle: Option<spark_agent_adapter::SessionHandle>| {
-        let _ = std::fs::remove_file(&log_path);
-        let mut request = envelope_node_request(temp.path(), contract);
-        request.session = Some(spark_agent_adapter::CodergenSession {
-            name: "reviewer".to_string(),
-            handle,
-            history_path: None,
-        });
-        let execution =
-            spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
-                .execute(request)
-                .expect("execution");
-        (execution, logged_invocations(&log_path))
-    };
-
-    let (first, invocations) = run(Some("decision_envelope"), None);
-    assert_eq!(arg_after(&invocations[0], "--resume"), None);
-    let handle = first.session.expect("session handle");
-    assert_eq!(handle.provider, "claude-code");
-    assert_eq!(
-        handle.resume["spark.runtime.claude_code.session_id"],
-        "sess-fake-claude-1"
-    );
-    assert!(handle
-        .resume
-        .contains_key(spark_agent_adapter::MODEL_USAGE_SNAPSHOT_METADATA_KEY));
-
-    // The next node resumes it, and counts only its own usage.
-    let (second, invocations) = run(Some("decision_envelope"), Some(handle.clone()));
-    assert_eq!(invocations.len(), 1);
-    assert_eq!(
-        arg_after(&invocations[0], "--resume").as_deref(),
-        Some("sess-fake-claude-1")
-    );
-    let output_tokens = second.events.iter().find_map(|event| match event {
-        spark_agent_adapter::CodergenStreamEvent::RequestCompleted { token_usage, .. } => {
-            token_usage.as_ref().map(|u| u["output_tokens"].clone())
-        }
-        _ => None,
-    });
-    assert_eq!(output_tokens, Some(json!(5)));
-    assert!(!second.events.iter().any(|event| matches!(
-        event,
-        spark_agent_adapter::CodergenStreamEvent::ContinuityReset { .. }
-    )));
-
-    // A session that cannot be resumed starts over, and the node says so.
-    drop(mode_guard);
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "resume-failure");
-    let (reset, _) = run(None, Some(handle));
-    let reset_session = reset
-        .events
-        .iter()
-        .find_map(|event| match event {
-            spark_agent_adapter::CodergenStreamEvent::ContinuityReset { session, .. } => {
-                session.as_deref()
-            }
-            _ => None,
-        })
-        .expect("continuity_reset event");
-    assert_eq!(reset_session, "reviewer");
-    assert_eq!(
-        reset.session.expect("fresh handle").resume["spark.runtime.claude_code.session_id"],
-        "sess-fake-claude-fresh"
-    );
-}
-
-#[test]
 fn claude_code_resumed_prompt_waits_past_results_of_commands_queued_ahead_of_it() {
     let _lock = ENV_LOCK
         .lock()
@@ -2875,17 +2416,7 @@ fn claude_code_resumed_prompt_waits_past_results_of_commands_queued_ahead_of_it(
         ),
     ]);
     let mut agent_turn = agent_request(temp.path());
-    agent_turn.metadata = metadata.clone();
-    let codergen = CodergenBackendRequest {
-        node_id: "implement".to_string(),
-        prompt: "Prepare the change.".to_string(),
-        provider: "claude-code".to_string(),
-        model: Some("claude-opus-4-8".to_string()),
-        runtime_mode: CodergenRuntimeMode::agent(),
-        project_path: Some(temp.path().to_path_buf()),
-        metadata,
-        ..CodergenBackendRequest::default()
-    };
+    agent_turn.metadata = metadata;
 
     // An empty and a nonempty unrelated result, a nonempty one where only the
     // prompt's result marks it processed, and a control without one.
@@ -2899,138 +2430,105 @@ fn claude_code_resumed_prompt_waits_past_results_of_commands_queued_ahead_of_it(
         "resumed-current",
     ] {
         let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
-        for operation in ["agent-turn", "codergen"] {
-            let case = format!("{mode} {operation}");
-            let _ = std::fs::remove_file(&log_path);
-            let response = if operation == "agent-turn" {
-                let output = RustLlmAgentTurnBackend::new()
-                    .run_turn(agent_turn.clone())
-                    .unwrap_or_else(|error| panic!("{case}: {error:?}"));
-                serde_json::to_value(output).unwrap()
-            } else {
-                let output = RustLlmCodergenBackend::new()
-                    .run(codergen.clone())
-                    .unwrap_or_else(|error| panic!("{case}: {error:?}"));
-                serde_json::to_value(output).unwrap()
-            };
-            let output = &response;
+        let case = mode;
+        let _ = std::fs::remove_file(&log_path);
+        let output = RustLlmAgentTurnBackend::new()
+            .run_turn(agent_turn.clone())
+            .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        let output = serde_json::to_value(output).unwrap();
+        let events = output["events"].as_array().unwrap();
+        assert_eq!(
+            output["final_assistant_text"], "CURRENT ANSWER",
+            "{case}: {output}"
+        );
+        let final_usage = &output["token_usage"];
+        assert_eq!(final_usage["output_tokens"], json!(40), "{case}");
 
-            let (answer, final_usage, events) = if operation == "agent-turn" {
-                (
-                    output["final_assistant_text"].clone(),
-                    output["token_usage"].clone(),
-                    output["events"].as_array().cloned().unwrap_or_default(),
-                )
-            } else {
-                (
-                    output["response"]["value"].clone(),
-                    output["usage"].clone(),
-                    output["events"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|event| event["kind"] == "turn_event")
-                        .map(|event| event["payload"].clone())
-                        .collect(),
-                )
-            };
-            assert_eq!(answer, json!("CURRENT ANSWER"), "{case}: {response}");
-            if operation == "codergen" {
-                assert_eq!(output["response"]["kind"], "text", "{case}");
-            }
-            assert_eq!(final_usage["output_tokens"], json!(40), "{case}");
-
-            let log = std::fs::read_to_string(&log_path).unwrap();
-            let invocations = logged_invocations(&log_path);
-            assert_eq!(invocations.len(), 1, "{case}");
-            assert_eq!(
-                arg_after(&invocations[0], "--resume").as_deref(),
-                Some("sess-stored"),
-                "{case}"
-            );
-            // The frames name the uuid the prompt actually went out with.
-            let prompt = log
-                .lines()
-                .find_map(|line| line.strip_prefix("PROMPT_UUID="))
-                .expect("prompt uuid");
-            assert!(uuid::Uuid::parse_str(prompt).is_ok(), "{case}: {prompt}");
-            if operation == "agent-turn" {
-                let sent = output["raw_log_lines"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|line| line["direction"] == "stdin")
-                    .map(|line| {
-                        serde_json::from_str::<serde_json::Value>(line["line"].as_str().unwrap())
-                            .unwrap()
-                    })
-                    .find(|line| line["type"] == "user")
-                    .expect("prompt on stdin");
-                assert_eq!(sent["uuid"], json!(prompt), "{case}");
-            }
-            let position = |kind: &str, state: &str| {
-                events.iter().position(|event| {
-                    event["kind"] == kind
-                        && event["details"]["command_uuid"] == prompt
-                        && event["details"]["state"] == state
-                })
-            };
-            let queued = position("command_lifecycle", "queued").expect("prompt queued");
-            let started = position("command_lifecycle", "started");
-            assert_eq!(started.is_some(), mode != "resumed-unstarted", "{case}");
-            // The model works on the prompt from here on.
-            let requesting = events
-                .iter()
-                .position(|event| {
-                    event["kind"] == "system_status"
-                        && event["details"]["user_message_uuids"] == json!([prompt])
-                })
-                .expect("prompt requesting");
-            assert!(
-                queued < started.unwrap_or(requesting) && started.unwrap_or(queued) < requesting
-            );
-            // Another command's start, before the prompt's, admits nothing.
-            if mode != "resumed-current" {
-                assert!(events.iter().take(requesting).any(|event| {
-                    event["kind"] == "command_lifecycle"
-                        && event["details"]["command_uuid"] == "foreign-command"
-                        && event["details"]["state"] == "started"
-                }));
-            }
-
-            // Only the current result completes the turn, with its own text and usage.
-            let of_kind = |kind: &str| {
-                events
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, event)| event["kind"] == kind)
-                    .collect::<Vec<_>>()
-            };
-            let completed = of_kind("turn_completed");
-            assert_eq!(completed.len(), 1, "{case}: {events:?}");
-            assert!(completed[0].0 > requesting, "{case}");
-            assert_eq!(completed[0].1["status"], "success", "{case}");
-            assert!(completed[0].1.get("error").is_none(), "{case}");
-            let usages = of_kind("token_usage_updated");
-            assert_eq!(usages.len(), 1, "{case}");
-            assert_eq!(usages[0].1["token_usage"]["output_tokens"], json!(40));
-            let texts = events
-                .iter()
-                .filter_map(|event| event["content_delta"].as_str())
-                .collect::<Vec<_>>();
-            assert!(!texts.is_empty(), "{case}");
-            assert!(
-                texts.iter().all(|text| *text == "CURRENT ANSWER"),
-                "{case}: {texts:?}"
-            );
-            // The context usage request follows the current result.
-            assert_eq!(log.matches("GET_CONTEXT_USAGE").count(), 1, "{case}: {log}");
-            assert!(
-                log.find("CURRENT_RESULT").expect("current result")
-                    < log.find("GET_CONTEXT_USAGE").unwrap(),
-                "{case}: {log}"
-            );
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        let invocations = logged_invocations(&log_path);
+        assert_eq!(invocations.len(), 1, "{case}");
+        assert_eq!(
+            arg_after(&invocations[0], "--resume").as_deref(),
+            Some("sess-stored"),
+            "{case}"
+        );
+        // The frames name the uuid the prompt actually went out with.
+        let prompt = log
+            .lines()
+            .find_map(|line| line.strip_prefix("PROMPT_UUID="))
+            .expect("prompt uuid");
+        assert!(uuid::Uuid::parse_str(prompt).is_ok(), "{case}: {prompt}");
+        let sent = output["raw_log_lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| line["direction"] == "stdin")
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line["line"].as_str().unwrap()).unwrap()
+            })
+            .find(|line| line["type"] == "user")
+            .expect("prompt on stdin");
+        assert_eq!(sent["uuid"], json!(prompt), "{case}");
+        let position = |kind: &str, state: &str| {
+            events.iter().position(|event| {
+                event["kind"] == kind
+                    && event["details"]["command_uuid"] == prompt
+                    && event["details"]["state"] == state
+            })
+        };
+        let queued = position("command_lifecycle", "queued").expect("prompt queued");
+        let started = position("command_lifecycle", "started");
+        assert_eq!(started.is_some(), mode != "resumed-unstarted", "{case}");
+        // The model works on the prompt from here on.
+        let requesting = events
+            .iter()
+            .position(|event| {
+                event["kind"] == "system_status"
+                    && event["details"]["user_message_uuids"] == json!([prompt])
+            })
+            .expect("prompt requesting");
+        assert!(queued < started.unwrap_or(requesting) && started.unwrap_or(queued) < requesting);
+        // Another command's start, before the prompt's, admits nothing.
+        if mode != "resumed-current" {
+            assert!(events.iter().take(requesting).any(|event| {
+                event["kind"] == "command_lifecycle"
+                    && event["details"]["command_uuid"] == "foreign-command"
+                    && event["details"]["state"] == "started"
+            }));
         }
+
+        // Only the current result completes the turn, with its own text and usage.
+        let of_kind = |kind: &str| {
+            events
+                .iter()
+                .enumerate()
+                .filter(|(_, event)| event["kind"] == kind)
+                .collect::<Vec<_>>()
+        };
+        let completed = of_kind("turn_completed");
+        assert_eq!(completed.len(), 1, "{case}: {events:?}");
+        assert!(completed[0].0 > requesting, "{case}");
+        assert_eq!(completed[0].1["status"], "success", "{case}");
+        assert!(completed[0].1.get("error").is_none(), "{case}");
+        let usages = of_kind("token_usage_updated");
+        assert_eq!(usages.len(), 1, "{case}");
+        assert_eq!(usages[0].1["token_usage"]["output_tokens"], json!(40));
+        let texts = events
+            .iter()
+            .filter_map(|event| event["content_delta"].as_str())
+            .collect::<Vec<_>>();
+        assert!(!texts.is_empty(), "{case}");
+        assert!(
+            texts.iter().all(|text| *text == "CURRENT ANSWER"),
+            "{case}: {texts:?}"
+        );
+        // The context usage request follows the current result.
+        assert_eq!(log.matches("GET_CONTEXT_USAGE").count(), 1, "{case}: {log}");
+        assert!(
+            log.find("CURRENT_RESULT").expect("current result")
+                < log.find("GET_CONTEXT_USAGE").unwrap(),
+            "{case}: {log}"
+        );
     }
 }
 

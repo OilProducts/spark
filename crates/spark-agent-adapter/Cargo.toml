@@ -10,7 +10,6 @@ path = "src/lib.rs"
 
 [dependencies]
 agent-client-protocol = { version = "=5.3.0", features = ["unstable_end_turn_token_usage"] }
-attractor-core = { path = "../attractor-core" }
 spark-common = { path = "../spark-common" }
 spark-storage = { path = "../spark-storage" }
 base64 = "0.22"
@@ -20,7 +19,6 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 similar = "3"
 tempfile = "3.10"
-thiserror = "1.0"
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "serde-well-known"] }
 tokio = { version = "1", features = ["rt", "net", "process", "io-util", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", features = ["codec"] }
@@ -43,6 +41,4 @@ windows-sys = { version = "0.61", features = [
 windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [dev-dependencies]
-attractor-dsl = { path = "../attractor-dsl" }
-filetime = "0.2"
 jsonschema = { version = "0.46", default-features = false }
