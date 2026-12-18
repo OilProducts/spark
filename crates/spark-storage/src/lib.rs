@@ -60,4 +60,3 @@ pub use workspace_triggers::{
     TriggerReconciliation, TriggerRepositories, TriggerRuntimeStateRepository, TriggerState,
     TriggerStateHistoryEntry, DEFINITION_CHANGED,
 };
-pub mod workspace_records;

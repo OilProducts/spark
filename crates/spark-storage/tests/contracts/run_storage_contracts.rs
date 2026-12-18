@@ -1010,7 +1010,6 @@ fn wal_reader_pool_allows_concurrent_reads_during_in_flight_writes_and_uses_inbo
 #[test]
 fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() {
     use spark_storage::environment::{EnvironmentLink, EnvironmentRepository, PeerTokenStatus};
-    use spark_storage::workspace_records::RecordRepository;
     use spark_storage::{ProjectRegistry, TriggerRepositories};
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1031,16 +1030,6 @@ fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() 
     assert!(!store.database().checkpoint_pending());
 
     // Writes on each side repository go through the shared writer and mark checkpoint_pending.
-    let missions = RecordRepository::missions(&home, &project.project_id);
-    missions
-        .write("m-1", &json!({"id": "m-1", "title": "Shared mission"}))
-        .expect("write mission");
-    assert!(store.database().checkpoint_pending());
-    store
-        .database()
-        .checkpoint_if_written()
-        .expect("checkpoint");
-
     let env_repo = EnvironmentRepository::new(&home);
     let (code, _) = env_repo.create_pairing_code("peer").unwrap();
     let (_, peer_secret) = env_repo.pair(&code, "").unwrap().unwrap();
@@ -1084,7 +1073,6 @@ fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() 
             .read_project_record(&project_path)
             .unwrap()
             .is_some());
-        assert!(missions.read("m-1").unwrap().is_some());
         assert!(matches!(
             env_repo.peer_token_status(&peer_secret).unwrap(),
             PeerTokenStatus::Active(_)
@@ -1122,10 +1110,6 @@ fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() 
             .project_id,
         project.project_id
     );
-    assert_eq!(
-        missions.read("m-1").unwrap().unwrap()["title"],
-        json!("Shared mission")
-    );
     assert!(matches!(
         env_repo.peer_token_status(&peer_secret).unwrap(),
         PeerTokenStatus::Active(_)
@@ -1148,10 +1132,5 @@ fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() 
         weak_db.upgrade().is_none(),
         "side repositories must not leak strong StateDatabase references"
     );
-    let reopened = ConversationStore::open(&home).expect("reopen without leaked server.lock");
-    assert!(reopened
-        .database()
-        .read(|r| r.mission_ids())
-        .unwrap()
-        .contains("m-1"));
+    ConversationStore::open(&home).expect("reopen without leaked server.lock");
 }

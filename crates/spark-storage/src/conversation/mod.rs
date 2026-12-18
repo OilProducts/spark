@@ -28,7 +28,6 @@ pub(crate) use commit::{
 };
 pub(crate) use store::remove_dir_if_exists;
 pub(crate) use store::{open_executions, EVENT_LOG_COLLECTION};
-pub(crate) use tool_output::is_safe_segment_file_id;
 
 pub use attachments::{turn_attachment_ids, ConversationAttachment, ATTACHMENTS_DIR_NAME};
 pub use commit::{title_from_first_message, ConversationCommit};

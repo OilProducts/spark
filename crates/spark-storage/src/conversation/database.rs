@@ -3,7 +3,7 @@
 //!
 //! One database per Spark home holds every conversation entity as a current
 //! row plus tombstones, beside the installation's private records (project
-//! registry, standing roles, missions, trigger activations, environments and
+//! registry, archived records, trigger activations, environments and
 //! the workflow milestone log), all sharing one [`StateDatabase`] per Spark
 //! home with a serialized writer and a bounded pool of read-only WAL
 //! connections. Each successful write transaction allocates exactly one
@@ -11,7 +11,7 @@
 //! selects the replacement rows a client at cursor `R` needs to reach watermark
 //! `H`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak};
@@ -29,7 +29,10 @@ use super::store::{CommitListener, CommitNotice};
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 const BASELINE: i64 = 15;
 // Append one step per version. The caller owns the transaction and store_meta.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/015_to_016.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/015_to_016.sql"),
+    include_str!("migrations/016_to_017.sql"),
+];
 /// Schema version written to `store_meta` on both creation and upgrade.
 pub const STATE_DATABASE_SCHEMA_VERSION: i64 = BASELINE + MIGRATIONS.len() as i64;
 /// Maximum rows returned by one catch-up before a resync is required.
@@ -211,13 +214,13 @@ CREATE TABLE projects (
     is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
     active_conversation_id TEXT
 ) WITHOUT ROWID;
-CREATE TABLE standing_roles (
+CREATE TABLE archived_standing_roles (
     project_id TEXT NOT NULL,
     name TEXT NOT NULL CHECK (length(name) > 0),
     payload TEXT NOT NULL CHECK (json_type(payload) = 'object'),
     PRIMARY KEY (project_id, name)
 ) WITHOUT ROWID;
-CREATE TABLE missions (
+CREATE TABLE archived_missions (
     project_id TEXT NOT NULL,
     mission_id TEXT NOT NULL CHECK (length(mission_id) > 0),
     payload TEXT NOT NULL CHECK (json_type(payload) = 'object'),
@@ -1953,7 +1956,11 @@ impl WriteTransaction<'_> {
             "DELETE FROM projects WHERE project_id = ?1",
             [&marker.project_id],
         )? > 0;
-        for table in ["standing_roles", "missions", "trigger_activations"] {
+        for table in [
+            "archived_standing_roles",
+            "archived_missions",
+            "trigger_activations",
+        ] {
             self.tx.execute(
                 &format!("DELETE FROM {table} WHERE project_id = ?1"),
                 [&marker.project_id],
@@ -2468,13 +2475,6 @@ impl ReadTransaction<'_> {
             entries.push(parse(&text)?);
         }
         Ok((last_seq, entries))
-    }
-
-    /// Every stored mission id across all projects.
-    pub fn mission_ids(&self) -> Result<HashSet<String>> {
-        let mut statement = self.tx.prepare_cached("SELECT mission_id FROM missions")?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn json_rows<T>(

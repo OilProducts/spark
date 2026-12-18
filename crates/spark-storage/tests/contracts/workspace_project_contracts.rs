@@ -126,34 +126,6 @@ fn project_registry_updates_optional_state_and_deletes_project_handles() {
     assert_eq!(registry.read_project_record(project_path).unwrap(), None);
 }
 
-/// A loaded record saves only over the payload it read: a change another
-/// writer made meanwhile is a conflict, and the refused save writes nothing.
-#[test]
-fn a_loaded_record_saves_only_over_what_it_read() {
-    use spark_storage::workspace_records::RecordRepository;
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().join("home");
-    let paths = ProjectRegistry::new(&home)
-        .ensure_project_paths("/projects/records")
-        .unwrap();
-    let roles = RecordRepository::roles(&home, &paths.project_id);
-    let mut record = roles.load("lead").unwrap();
-    assert_eq!(record.stored(), None);
-    record.save(&json!({"name": "lead", "n": 1})).unwrap();
-    record.save(&json!({"name": "lead", "n": 2})).unwrap();
-    roles
-        .write("lead", &json!({"name": "lead", "n": 3}))
-        .unwrap();
-    assert!(matches!(
-        record.save(&json!({"name": "lead", "n": 4})),
-        Err(StorageError::RecordChanged { .. })
-    ));
-    assert_eq!(
-        roles.read("lead").unwrap(),
-        Some(json!({"name": "lead", "n": 3}))
-    );
-}
-
 /// Sets every optional field of a project's row, as an older session would
 /// have left it.
 fn seed_historical_metadata(registry: &ProjectRegistry, path: &str) -> spark_storage::ProjectPaths {
@@ -426,15 +398,19 @@ fn seeded_project(
     (store, deleted)
 }
 
-/// A role, a mission, an armed trigger and a global milestone for the project.
+/// Archived records, an armed trigger and a global milestone for the project.
 fn seed_private_rows(home: &std::path::Path, path: &str, project_id: &str) {
-    use spark_storage::workspace_records::RecordRepository;
-    RecordRepository::roles(home, project_id)
-        .write("coordinator", &json!({"name": "coordinator"}))
+    let db = rusqlite::Connection::open(
+        home.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+    )
+    .unwrap();
+    for table in ["archived_standing_roles", "archived_missions"] {
+        db.execute(
+            &format!("INSERT INTO {table} VALUES (?1, 'saved', '{{}}')"),
+            [project_id],
+        )
         .unwrap();
-    RecordRepository::missions(home, project_id)
-        .write("mission-1", &json!({"id": "mission-1"}))
-        .unwrap();
+    }
     spark_storage::TriggerRepositories::new(home.join("config"), home)
         .runtime_state(path)
         .unwrap()
@@ -460,21 +436,27 @@ fn seed_private_rows(home: &std::path::Path, path: &str, project_id: &str) {
 /// and a late trigger outcome recreates nothing.
 #[cfg(unix)]
 fn assert_private_rows_removed(home: &std::path::Path, path: &str, project_id: &str) {
-    use spark_storage::workspace_records::RecordRepository;
     assert_eq!(
         ProjectRegistry::new(home)
             .read_project_record(path)
             .unwrap(),
         None
     );
-    assert!(RecordRepository::roles(home, project_id)
-        .list()
-        .unwrap()
-        .is_empty());
-    assert!(RecordRepository::missions(home, project_id)
-        .list()
-        .unwrap()
-        .is_empty());
+    let db = rusqlite::Connection::open(
+        home.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+    )
+    .unwrap();
+    for table in ["archived_standing_roles", "archived_missions"] {
+        assert_eq!(
+            db.query_row(
+                &format!("SELECT count(*) FROM {table} WHERE project_id=?1"),
+                [project_id],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
     let triggers = spark_storage::TriggerRepositories::new(home.join("config"), home);
     let states = triggers.runtime_state(path).unwrap();
     assert_eq!(states.get("trigger-a").unwrap(), None);
@@ -486,20 +468,12 @@ fn assert_private_rows_removed(home: &std::path::Path, path: &str, project_id: &
         None
     );
     assert_eq!(states.get("trigger-a").unwrap(), None);
-    // A late activation or record write fails and recreates nothing.
+    // A late activation fails and recreates nothing.
     assert!(matches!(
         states.update("trigger-a", |state| state.enabled = true),
         Err(StorageError::ProjectNotRegistered { .. })
     ));
     assert_eq!(states.get("trigger-a").unwrap(), None);
-    assert!(matches!(
-        RecordRepository::missions(home, project_id).write("late", &json!({"id": "late"})),
-        Err(StorageError::ProjectNotRegistered { .. })
-    ));
-    assert!(RecordRepository::missions(home, project_id)
-        .list()
-        .unwrap()
-        .is_empty());
     assert!(spark_storage::StateDatabase::open_shared(home)
         .unwrap()
         .workflow_milestones_tail(100)
@@ -859,9 +833,6 @@ fn failed_directory_removal_keeps_the_marker_and_is_retried() {
     assert!(!conversations.join("chat-a").exists());
     retained.assert_intact();
     assert_eq!(store.pending_project_deletion(path).unwrap(), None);
-    let records =
-        spark_storage::workspace_records::RecordRepository::roles(&home, &deleted.project_id);
-    assert!(records.list().unwrap().is_empty());
     assert_eq!(
         spark_storage::TriggerRepositories::new(home.join("config"), &home)
             .runtime_state(path)
