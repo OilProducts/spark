@@ -104,6 +104,9 @@ jobs:
           if [[ -z "${notes// }" ]]; then
             notes="Spark ${tag}"
           fi
+          if [[ -s "docs/releases/${tag}.md" ]]; then
+            notes="$(cat "docs/releases/${tag}.md")"$'\n\n'"${notes}"
+          fi
 
           existing_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
             | jq -s --arg tag "${tag}" '[.[][] | select(.tag_name == $tag)] | .[0] // empty')"
