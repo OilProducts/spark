@@ -44,7 +44,7 @@ Spark is a Cargo-built workspace workbench for AI-assisted software delivery. It
     </td>
     <td width="33%" valign="top">
       <h3>📚 Bundled library</h3>
-      Ready-made flows, roles and playbooks ship with Spark. A project replaces any of them from <code>.spark/definitions</code>.
+      Ready-made flows, model profiles, guides, and portable skills ship with Spark. A project overrides flows and profiles from <code>.spark/definitions</code>.
     </td>
   </tr>
   <tr>
@@ -58,7 +58,7 @@ Spark is a Cargo-built workspace workbench for AI-assisted software delivery. It
     </td>
     <td width="33%" valign="top">
       <h3>🛰️ Beyond a single run</h3>
-      Use standing roles and triggers, and start conversations, runs and missions on linked environments.
+      Coordinate normal conversations with custom instructions, portable skills and triggers, and start conversations or deterministic flows on linked environments.
     </td>
   </tr>
 </table>
@@ -71,13 +71,13 @@ Spark is a Cargo-built workspace workbench for AI-assisted software delivery. It
 | Family | Flows |
 | --- | --- |
 | `software-development` · questions and decisions | `investigate-question` · `feasibility-study` · `verify-claims` · `evaluate` · `plan-implementation` · `critique-design` |
-| `software-development` · changes and reviews | `design-change` · `focused-change` · `implement-change` · `review-change` · `merge-change` · `investigate-bug` · `audit-codebase` · `spec-implementation/implement-spec` · `hill-climb` · `run-retrospective` · `mission-retrospective` |
+| `software-development` · changes and reviews | `design-change` · `focused-change` · `implement-change` · `review-change` · `merge-change` · `investigate-bug` · `audit-codebase` · `spec-implementation/implement-spec` · `hill-climb` · `run-retrospective` |
 | `math-research` | `research-program` · `explore-conjecture` · `prove-refute` · `formalize-result` |
 | `examples` | `simple-linear` · `implement-review-loop` · `human-review-loop` · `parallel-review` · `supervision` |
 
 </details>
 
-For work spanning several runs, choose a playbook under **Missions → New**. Use **Software delivery** for an agreed approach, **Software design and delivery** for an open design decision followed by implementation, or **Research and evaluation** to stop at a recommendation. **Bug resolution** follows a defect through repair. **Audit remediation** tracks a batch of findings through verification.
+Use the workflow engine when you want deterministic multi-step execution, enforced human gates, and crash/retry/continue recovery. For open-ended or multi-run work, coordinate directly in normal conversations with optional custom instructions (`spark conversation instructions <handle> --message <text>`) and portable Markdown skills (`$SPARK_HOME/bundled/skills/<name>/SKILL.md`): **software-delivery**, **software-change**, **research-and-evaluation**, **bug-report**, and **audit-remediation** guide multi-run delivery; **delegate**, **catch-up**, **council**, **verify**, **triage**, and **takeover** guide multi-chat collaboration; and **coordinator** and **chief-of-staff** cover operating patterns.
 
 ## How it fits together
 
@@ -176,8 +176,9 @@ Runtime package data is Rust-owned:
 | Asset | Location |
 | --- | --- |
 | Packaged flows | [crates/spark-assets/assets/flows](crates/spark-assets/assets/flows) |
+| Packaged skills | [crates/spark-assets/assets/skills](crates/spark-assets/assets/skills) |
 | Packaged guides | [crates/spark-assets/assets/guides](crates/spark-assets/assets/guides) |
 | Shared Rust test fixtures | [crates/test-fixtures](crates/test-fixtures) |
 | Frontend source | [frontend](frontend) |
 
-The asset crate embeds authored flows, guides, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.
+The asset crate embeds authored flows, skills, guides, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.

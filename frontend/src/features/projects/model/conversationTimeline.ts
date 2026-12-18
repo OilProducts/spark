@@ -320,7 +320,7 @@ export function buildConversationTimelineEntriesForTurn(
     if (turn.kind === 'mode_change') {
         return [buildModeChangeTimelineEntry(turn)]
     }
-    if (turn.kind === 'mission_notice' || turn.kind === 'remote_launch') {
+    if (turn.kind === 'notice' || turn.kind === 'remote_launch') {
         return [{
             id: turn.id,
             kind: 'final_separator',

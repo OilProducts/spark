@@ -70,7 +70,7 @@ export interface ConversationTurnResponse {
     timestamp: string
     /** `queued`: a message sent during a turn, waiting to start after it. */
     status: 'pending' | 'streaming' | 'complete' | 'failed' | 'queued'
-    kind: 'message' | 'mode_change' | 'mission_notice' | 'remote_launch' | 'flow_run_request' | 'flow_launch'
+    kind: 'message' | 'mode_change' | 'notice' | 'remote_launch' | 'flow_run_request' | 'flow_launch'
     remote_work?: RemoteWork
     artifact_id?: string | null
     parent_turn_id?: string | null
@@ -444,10 +444,10 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
     if (role !== 'user' && role !== 'assistant' && role !== 'system') {
         return null
     }
-    const kind = record.kind === 'flow_run_request'
+    const kind = record.kind === 'mission_notice' ? 'notice' : record.kind === 'flow_run_request'
         || record.kind === 'flow_launch'
         || record.kind === 'mode_change'
-        || record.kind === 'mission_notice'
+        || record.kind === 'notice'
         || record.kind === 'remote_launch'
         || record.kind === 'message'
         ? record.kind

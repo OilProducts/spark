@@ -45,7 +45,7 @@ Agents and flow tool nodes launched by Spark Desktop automatically find this bun
 
 ### Runtime prerequisites
 
-Spark Desktop and `spark-server` embed the React UI and bundled flows/roles/playbooks/guides, so you do **not** need Rust, Node.js, or a source checkout to run Spark. External runtime tools used by flows and agents still come from your environment:
+Spark Desktop and `spark-server` embed the React UI and bundled flows/model-profiles/skills/guides, so you do **not** need Rust, Node.js, or a source checkout to run Spark. External runtime tools used by flows and agents still come from your environment:
 
 - **`git`** on `PATH` (Git for Windows on Windows) — required for worktree and branch management in bundled flows.
 - **`jq`** on `PATH` — required by bundled flow tool nodes that read/write JSON.
@@ -83,7 +83,9 @@ Each headless archive embeds the production frontend and bundled assets directly
 
 Desktop and `spark-server` upgrade `$SPARK_HOME/state.sqlite3` automatically at startup. Schema 15 is the oldest supported version. You can skip releases. Spark makes one private SQLite backup for the whole upgrade, applies each step in order and checks integrity before committing. Fresh databases and ordinary restarts need no backup.
 
-Schema 16 keeps your conversations, runs, projects, missions and paired remotes. It archives the old delegation records in `archived_delegations_in` and `archived_delegations_out`. Finish outstanding delegations before upgrading. Spark no longer submits or tracks them. Upgrade peers to compatible versions to use the new remote commands.
+Schema 16 keeps your conversations, runs, projects, and paired remotes. It archives old delegation records in `archived_delegations_in` and `archived_delegations_out`. Finish outstanding delegations before upgrading. Spark no longer submits or tracks them. Upgrade peers to compatible versions to use the new remote commands.
+
+Schema 17 retires standing roles, missions, and playbooks in favor of normal conversations, custom instructions, and portable skills (while retaining the workflow engine for deterministic execution, gates, and recovery). Former roles and missions keep their conversation IDs and histories. Their inboxes start paused. An upgrade notice in each chat shows the old objective or memory location. Review the model and pin any instructions you want to keep before resuming delivery. Other chats retain their previous inbox settings. Old standing-role and mission records (including objectives, playbook snapshots, closure reasons, and control history) are archived in `archived_standing_roles` and `archived_missions`. Triggers that previously targeted missions or standing roles need to be rebound to a local conversation or flow. Previous memory folders (`$SPARK_HOME/projects/<project-id>/memory/`) and all user and work files remain untouched on disk, and legacy project or user `roles/assistant.md` customizations continue to be read alongside `guides/assistant.md`.
 
 Backups live in `state-backups/state-v<schema>-<uuid>.sqlite3` beside the database. Keep them private. They contain conversation history and credentials, including pairing tokens. Allow space for a full copy. Spark keeps each backup until you remove it. Settings, attachments, run files and other data outside SQLite need separate backups.
 

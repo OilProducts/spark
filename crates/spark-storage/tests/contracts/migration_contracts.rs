@@ -195,6 +195,17 @@ fn v16_upgrade_preserves_records_and_pauses_only_bound_conversations() {
         .unwrap();
     let store = StateDatabase::open(home.path()).unwrap();
     assert_ne!(store.generation(), "old");
+    let notices: i64 = db
+        .query_row(
+            "SELECT count(*) FROM turns WHERE role = 'system' AND kind = 'notice'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(notices, 3);
+    let note: String = db.query_row("SELECT json_extract(payload, '$.content') FROM turns WHERE conversation_id='mission-one'", [], |r| r.get(0)).unwrap();
+    assert!(note.contains("Book room"));
+    assert!(note.contains("Inbox paused"));
     for (id, title) in [
         ("mission-one", "Exhibit"),
         ("replacement", "lead"),
