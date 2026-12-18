@@ -2594,6 +2594,53 @@ fn inbox_pause_blocks_a_previously_read_batch_and_survives_reopen() {
 }
 
 #[test]
+fn inbox_openings_title_the_chat_from_the_subject() {
+    let project = "/projects/catalogue";
+    let (_temp, repo) = setup(project);
+    for (kind, payload, subject) in [
+        (
+            "user.response",
+            json!({"question":"Which date?", "message":"Friday"}),
+            "Which date?",
+        ),
+        (
+            "thread.message",
+            json!({"message":"Confirm loan dates"}),
+            "Confirm loan dates",
+        ),
+        (
+            "trigger.fired",
+            json!({"trigger_name":"Follow up", "message":"Check arrivals"}),
+            "Check arrivals",
+        ),
+        (
+            "trigger.fired",
+            json!({"trigger_name":"New catalogue entries"}),
+            "New catalogue entries",
+        ),
+    ] {
+        repo.touch_conversation(subject, project).unwrap();
+        repo.append_inbox_event(
+            subject,
+            spark_storage::conversation::NewInboxEvent {
+                id: subject.into(),
+                kind: kind.into(),
+                source: "source".into(),
+                payload,
+            },
+        )
+        .unwrap();
+        inbox_batch(&repo, subject, project, "first", 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            repo.read_head(subject, None).unwrap().unwrap()["title"],
+            subject
+        );
+    }
+}
+
+#[test]
 fn inbox_batches_admit_exactly_the_pending_events_they_take() {
     let project_path = "/projects/inbox-batch";
     let (temp, repo) = setup(project_path);

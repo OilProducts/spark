@@ -157,13 +157,16 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
     const [expanded, setExpanded] = useState(false)
     const [allPeers, setAllPeers] = useState(false)
     const { lead, working, attention, peers, openRequests } = group
+    const title = lead.title === 'New thread'
+        ? peers.find(peer => peer.title !== 'New thread')?.title || openRequests[0]?.message || lead.handle || lead.title
+        : lead.title
     return (
         <li>
             <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
                 className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                 <ChevronRight aria-hidden className={cn('size-4 shrink-0', expanded && 'rotate-90')} />
                 <span className="min-w-0 flex-1">
-                    <strong className="block truncate text-sm font-medium">{lead.title}</strong>
+                    <strong className="block truncate text-sm font-medium">{title}</strong>
                     <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
                         <span>{peers.length} conversations</span>
                         {working > 0 && <span className="text-info">{working} working</span>}

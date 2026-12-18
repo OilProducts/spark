@@ -151,7 +151,7 @@ it('shares the collaboration feeds with an expanded member’s focused graph', a
         useStore.setState({ projectRegistry, homeConversationCache })
     })
     chats = ['curator', 'archivist'].map(id => ({
-        conversation_id: id, project_path: '/gallery', title: id, created_at: '', updated_at: '', revision: '1',
+        conversation_id: id, project_path: '/gallery', title: id === 'archivist' ? 'New thread' : id, created_at: '', updated_at: '', revision: '1',
     }))
     pending = [{ kind: 'user_request', id: 'q', conversation_id: 'curator', title: 'Prints', question: 'Approve the prints?', project_path: '/gallery', updated_at: '' }]
     const links = vi.spyOn(api, 'fetchPeerLinks').mockResolvedValue([{ source: 'curator', target: 'archivist', count: 1, last_at: '' }])
@@ -159,7 +159,7 @@ it('shares the collaboration feeds with an expanded member’s focused graph', a
     useStore.getState().hydrateProjectRegistry([{ directoryPath: '/gallery', displayName: 'Gallery', isDefault: false, isFavorite: false, lastAccessedAt: null }])
     const { unmount } = render(<OverviewPanel />)
     const groups = within(await screen.findByTestId('overview-collaborations'))
-    fireEvent.click(await groups.findByRole('button', { name: /1 needs you/ }))
+    fireEvent.click(await groups.findByRole('button', { name: /curator.*1 needs you/ }))
     const reply = vi.fn()
     onTestFinished(registerInboxRequestOpener(reply))
     fireEvent.click(screen.getByTestId('overview-needs-you-item'))
@@ -169,7 +169,7 @@ it('shares the collaboration feeds with an expanded member’s focused graph', a
     fireEvent.click(groups.getByText(/Approve the prints/))
     expect(reply).toHaveBeenCalledTimes(2)
     act(() => unsnoozeAttentionItem(pending[0]))
-    fireEvent.click(groups.getByRole('button', { name: 'Agent graph for archivist' }))
+    fireEvent.click(groups.getByRole('button', { name: 'Agent graph for New thread' }))
     expect(await screen.findByLabelText('Focus conversation')).toHaveValue('archivist')
     expect(chatListRequests).toEqual([null])
     expect(links).toHaveBeenCalledTimes(1)
