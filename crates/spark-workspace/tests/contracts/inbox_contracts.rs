@@ -498,6 +498,12 @@ fn chats_missions_and_roles_message_each_other_and_themselves_across_projects() 
             let text = format!("From {from_id} to {to_id}");
             let accepted = h.send(from, to, &text).unwrap();
             assert_eq!(accepted["conversation_id"], json!(to_id));
+            // The self-message is this chat's opening. Later recipients see its title.
+            let detail = if from_id == "chat-a" && to_id != from_id {
+                r#""From chat-a to chat-a", codex/test-model"#
+            } else {
+                detail.as_str()
+            };
             h.wait_prompt(
                 to_id,
                 &format!(
@@ -525,7 +531,7 @@ fn chats_missions_and_roles_message_each_other_and_themselves_across_projects() 
     h.wait_prompt(
         "chat-remote",
         &format!(
-            "Peer message from {chat} (codex/test-model), project {}:\nAnd back\n[Normal replies stay in this thread for the user; to reply to {chat}, run `spark send --to {chat} --message -`.]",
+            "Peer message from {chat} (\"From chat-a to chat-a\", codex/test-model), project {}:\nAnd back\n[Normal replies stay in this thread for the user; to reply to {chat}, run `spark send --to {chat} --message -`.]",
             h.project
         ),
     );
