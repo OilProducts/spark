@@ -984,86 +984,47 @@ fn gui_path_probes_interactive_login_shell_and_bounds_hangs_and_background_stdou
     use spark_desktop::gui_path::probe_login_shell;
     use std::os::unix::fs::PermissionsExt;
 
-    let temp = tempfile::tempdir().expect("tempdir");
+    // Use checked-in executables so parallel spawns can't inherit a writable
+    // descriptor for a freshly created script and cause ETXTBSY on Linux.
+    let probe = |name: &str, timeout| {
+        let shell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        // A failed spawn also returns None, which could pass the timeout cases.
+        let meta = fs::metadata(&shell).expect(name);
+        assert!(
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+            "{name} must be executable"
+        );
+        probe_login_shell(&shell, timeout)
+    };
 
-    // 1. Fake shell verifying `-ilc` flags, rc noise, and interactive-only PATH export.
-    let interactive_shell = temp.path().join("fake-interactive-shell");
-    fs::write(
-        &interactive_shell,
-        "#!/bin/sh\n\
-         if [ \"$1\" != \"-ilc\" ]; then\n\
-           echo \"expected -ilc, got $1\" >&2\n\
-           exit 1\n\
-         fi\n\
-         printf 'interactive rc noise\\n'\n\
-         PATH=\"/interactive/rc/bin:/usr/bin\"\n\
-         export PATH\n\
-         exec /bin/sh -c \"$2\"\n",
-    )
-    .expect("write interactive shell");
-    fs::set_permissions(&interactive_shell, fs::Permissions::from_mode(0o755)).unwrap();
-    let probed = probe_login_shell(&interactive_shell, Duration::from_secs(2));
+    // Verify the interactive login flags and ignore shell startup noise.
     assert_eq!(
-        probed,
+        probe("fake-interactive-shell", Duration::from_secs(2)),
         Some(std::ffi::OsString::from("/interactive/rc/bin:/usr/bin"))
     );
 
-    // 2. Hanging shell exceeding timeout is killed and returns None promptly.
-    let hanging_shell = temp.path().join("fake-hanging-shell");
-    fs::write(&hanging_shell, "#!/bin/sh\nsleep 10\n").expect("write hanging shell");
-    fs::set_permissions(&hanging_shell, fs::Permissions::from_mode(0o755)).unwrap();
-    let started = Instant::now();
-    assert_eq!(
-        probe_login_shell(&hanging_shell, Duration::from_millis(200)),
-        None
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "hanging shell probe took {:?}",
-        started.elapsed()
-    );
+    // Either the shell or a background child can hold stdout open indefinitely.
+    for name in ["fake-hanging-shell", "fake-bg-hang-shell"] {
+        let started = Instant::now();
+        assert_eq!(probe(name, Duration::from_millis(200)), None, "{name}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{name} probe took {:?}",
+            started.elapsed()
+        );
+    }
 
-    // 3. Backgrounded rc child holding stdout open after the sentinel still returns promptly with the path.
-    let bg_with_sentinel = temp.path().join("fake-bg-sentinel-shell");
-    fs::write(
-        &bg_with_sentinel,
-        "#!/bin/sh\n\
-         (sleep 10) &\n\
-         PATH=\"/bg/holder/bin:/usr/bin\"\n\
-         export PATH\n\
-         /bin/sh -c \"$2\"\n",
-    )
-    .expect("write bg sentinel shell");
-    fs::set_permissions(&bg_with_sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+    // A sentinel lets the probe finish even while a child holds stdout open.
     let started = Instant::now();
     assert_eq!(
-        probe_login_shell(&bg_with_sentinel, Duration::from_millis(500)),
+        probe("fake-bg-sentinel-shell", Duration::from_millis(500)),
         Some(std::ffi::OsString::from("/bg/holder/bin:/usr/bin"))
     );
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "bg stdout sentinel probe took {:?}",
-        started.elapsed()
-    );
-
-    // 4. Backgrounded child holding stdout open without emitting the sentinel still returns None within deadline.
-    let bg_without_sentinel = temp.path().join("fake-bg-hang-shell");
-    fs::write(
-        &bg_without_sentinel,
-        "#!/bin/sh\n\
-         (sleep 10) &\n\
-         exit 0\n",
-    )
-    .expect("write bg hang shell");
-    fs::set_permissions(&bg_without_sentinel, fs::Permissions::from_mode(0o755)).unwrap();
-    let started = Instant::now();
-    assert_eq!(
-        probe_login_shell(&bg_without_sentinel, Duration::from_millis(200)),
-        None
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "bg stdout hang probe took {:?}",
         started.elapsed()
     );
 }
