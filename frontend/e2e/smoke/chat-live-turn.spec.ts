@@ -23,7 +23,8 @@ const smokeFlow = {
             config: { kind: 'start' },
             routes: { next: { to: 'done', description: 'Enter the first workflow step.' } },
         },
-        done: { kind: 'exit', label: 'Done', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' } } },
+        // A result writer would wait on the same finish gate as the chat.
+        done: { kind: 'exit', label: 'Done', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' }, result_summary: false } },
     },
 }
 
@@ -72,7 +73,8 @@ test('a long chat turn keeps rendering live updates after it launches a flow par
     await expect(history).toContainText('Half done.')
 
     openGate('continue')
-    await expect(history).toContainText('Half done. Still going.')
+    await expect(history).toContainText('Still going.')
+    await expect(history).toContainText('Sent into the running turn')
     await expect(history).toContainText('Planning the work.')
     await expect(history).toContainText('live-turn-smoke')
     expect(snapshotFetches).toBe(0)
@@ -82,7 +84,6 @@ test('a long chat turn keeps rendering live updates after it launches a flow par
     await otherGroup.hover()
     await otherGroup.getByTestId('chats-project-new-chat').click()
     await expect(page.getByTestId('chat-project')).toContainText('live-turn-other')
-    await page.waitForTimeout(3_000)
     await expect(page.getByTestId('activity-chats-dot')).toHaveAttribute('data-dot', 'running')
     await page.getByTestId('activity-runs').click()
     await expect(page.getByTestId('activity-chats-dot')).toHaveAttribute('data-dot', 'running')
@@ -93,7 +94,7 @@ test('a long chat turn keeps rendering live updates after it launches a flow par
     const liveGroup = page.locator(`[data-testid="chats-project-group"][data-project-path="${projectPath}"]`)
     await liveGroup.locator('[data-testid="chats-chat-row"]').first().click()
     // The finished run's report was sent into the running turn, so it sits before the output that followed it.
-    await expect(history).toContainText(/Half done\. Still going\.[\s\S]*Launch the live turn smoke flow\. ended · Completed[^\n]*Sent into the running turn[\s\S]*All done\./)
+    await expect(history).toContainText(/Half done\.[\s\S]*Launch the live turn smoke flow\. ended · Completed[\s\S]*Sent into the running turn[\s\S]*All done\./)
     await expect(page.getByTestId('project-chat-stop')).toHaveCount(0)
     await expect(page.getByTestId('activity-chats-dot')).toHaveCount(0)
 })
@@ -256,4 +257,39 @@ test('an Inbox answer reaches the asking chat once, after the owner resumes deli
     } finally {
         await page.request.delete(`/workspace/api/projects?project_path=${encodeURIComponent(project_path)}`)
     }
+})
+
+test('a saved mission link opens its chat and owner instructions survive reopening', async ({ page }) => {
+    const project_path = path.join(tmpRoot, 'projects', 'exhibition')
+    mkdirSync(project_path, { recursive: true })
+    const register = await page.request.post('/workspace/api/projects/register', { data: { project_path } })
+    expect(register.ok()).toBe(true)
+    const created = await page.request.post('/workspace/api/conversations', { data: { project_path } })
+    expect(created.ok()).toBe(true)
+    const { conversation_id } = await created.json()
+    const link = '/#/missions/' + encodeURIComponent(conversation_id) + '?project=' + encodeURIComponent(project_path)
+    const open = async () => {
+        await page.goto(link)
+        await page.getByTestId('chat-instructions-toggle').click()
+    }
+    const instructions = page.getByTestId('chat-instructions-input')
+    const save = async () => {
+        const response = page.waitForResponse(response =>
+            response.url().endsWith('/conversations/' + conversation_id + '/instructions')
+            && response.request().method() === 'PUT')
+        await page.getByTestId('chat-instructions-save').click()
+        expect((await response).ok()).toBe(true)
+    }
+    await open()
+    const guidance = 'Check dates against the museum catalogue.'
+    await instructions.fill(guidance)
+    await save()
+    await page.goto('about:blank')
+    await open()
+    await expect(instructions).toHaveValue(guidance)
+    await page.getByTestId('chat-instructions-clear').click()
+    await save()
+    await page.goto('about:blank')
+    await open()
+    await expect(instructions).toHaveValue('')
 })
