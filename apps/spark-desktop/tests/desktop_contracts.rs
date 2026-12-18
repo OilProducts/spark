@@ -485,14 +485,19 @@ fn desktop_runtime_and_model_settings_survive_restarts_on_different_ports() {
     })).send().unwrap();
     assert!(preference_response.status().is_success());
     // One server per Spark home: the first releases it before the restart.
-    // Holding its old port makes the replacement necessarily get another.
+    // Reserve the old port unless another listener already took it.
     let first_port: SocketAddr = first_url
         .trim_start_matches("http://")
         .trim_end_matches('/')
         .parse()
         .unwrap();
+    drop((model_response, preference_response, client));
     first.shutdown();
-    let _held_port = std::net::TcpListener::bind(first_port).unwrap();
+    let _held_port = match std::net::TcpListener::bind(first_port) {
+        Ok(listener) => Some(listener),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => None,
+        Err(error) => panic!("Failed to reserve {first_port}: {error}"),
+    };
     let restarted =
         bootstrap_desktop_runtime(&load_desktop_settings(&paths).unwrap(), &spark_home(&paths))
             .unwrap();
