@@ -524,7 +524,7 @@ fn serve_binary_recovers_a_recursive_run_tree_after_process_kill() {
 }
 
 #[test]
-fn serve_gives_codex_and_claude_code_agents_homes_under_its_data_directory() {
+fn serve_isolates_agent_config_under_its_data_directory_and_preserves_home() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = spark_common::paths::canonicalize_clean(temp.path()).expect("canonical tempdir");
     let ui_dir = root.join("ui");
@@ -565,6 +565,7 @@ fn serve_gives_codex_and_claude_code_agents_homes_under_its_data_directory() {
     let server = RunningServer::start_with(&root, &ui_dir, |command| {
         command
             .env("HOME", &home)
+            .env("CODEX_HOME", home.join(".codex"))
             .env_remove("SPARK_HOME")
             .env_remove("SPARK_CLAUDE_CODE_CONFIG_DIR")
             .env_remove("ATTRACTOR_CODEX_RUNTIME_ROOT")
@@ -609,14 +610,13 @@ fn serve_gives_codex_and_claude_code_agents_homes_under_its_data_directory() {
     let codex_env = agent_env("codex");
     let data_dir_text = data_dir.to_string_lossy().into_owned();
     assert_eq!(codex_env.get("SPARK_HOME"), Some(&data_dir_text));
-    // Windows tools find the home through USERPROFILE.
-    for home in ["HOME", "USERPROFILE"] {
-        assert_eq!(
-            codex_env.get(home).map(PathBuf::from),
-            Some(data_dir.join("runtime/codex")),
-            "{home}"
-        );
-    }
+    assert_eq!(codex_env.get("HOME").map(PathBuf::from), Some(home));
+    assert_eq!(
+        codex_env.get("CODEX_HOME").map(PathBuf::from),
+        Some(data_dir.join("runtime/codex/.codex"))
+    );
+    assert!(!codex_env.contains_key("XDG_CONFIG_HOME"));
+    assert!(!codex_env.contains_key("XDG_DATA_HOME"));
     let claude_env = agent_env("claude");
     assert_eq!(claude_env.get("SPARK_HOME"), Some(&data_dir_text));
     assert_eq!(

@@ -135,7 +135,7 @@ spark-server serve --host 127.0.0.1 --port 8000
 ```
 
 > [!NOTE]
-> Every Spark process (the desktop app, `spark-server` and the `spark` CLI) uses one data directory: `$SPARK_HOME` when it is set, else `~/.spark`. Agents receive it as `SPARK_HOME` and keep their own homes under `$SPARK_HOME/runtime/<agent>`. See [persisted settings](docs/configuration.md) for the supported configuration scopes, revision-checked saves, and migration boundaries.
+> The desktop app, `spark-server` and the `spark` CLI share a data directory set by `$SPARK_HOME`, which defaults to `~/.spark`. Agents receive this path as `SPARK_HOME`. By default, Spark keeps Codex and Claude Code state under `$SPARK_HOME/runtime/<agent>` and preserves the user's home directory for their tools. See [persisted settings](docs/configuration.md) for the supported configuration scopes, revision-checked saves, and migration boundaries.
 
 > [!TIP]
 > New to flows? The [first flow tutorial](docs/first-flow-tutorial.md) walks through editing, validating and launching one.

@@ -240,25 +240,28 @@ fn desktop_server_codex_smoke_persists_codex_app_server_backend_marker() {
     let log_path = temp.path().join("fake-codex-rpc.jsonl");
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
     let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", &log_path);
-    let _runtime_guard = EnvVarGuard::set(
-        "ATTRACTOR_CODEX_RUNTIME_ROOT",
-        temp.path().join("codex-runtime"),
+    let runtime = temp.path().join("codex-runtime");
+    let mut env = spark_home(&paths);
+    env.insert("SPARK_CODEX_APP_SERVER_BIN".into(), codex_bin);
+    env.insert(
+        "ATTRACTOR_CODEX_RUNTIME_ROOT".into(),
+        runtime.to_string_lossy().into_owned(),
     );
     let bootstrap =
-        bootstrap_desktop_runtime(&DesktopServerSettings::default(), &spark_home(&paths))
-            .expect("bootstrap");
-    let settings = bootstrap.settings.clone();
+        bootstrap_desktop_runtime(&DesktopServerSettings::default(), &env).expect("bootstrap");
     let mut server =
         start_desktop_server(bootstrap.settings, &bootstrap.bind_host).expect("desktop server");
 
     let conversation_id = "desktop-codex-smoke";
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    let response = http_client(&paths)
-        .post(format!(
-            "{}workspace/api/conversations/{conversation_id}/turns",
-            server.url()
-        ))
+    let client = http_client(&paths);
+    let url = format!(
+        "{}workspace/api/conversations/{conversation_id}",
+        server.url()
+    );
+    let response = client
+        .post(format!("{url}/turns"))
         .json(&serde_json::json!({
             "project_path": project_path,
             "message": "Run the desktop Codex smoke.",
@@ -274,29 +277,38 @@ fn desktop_server_codex_smoke_persists_codex_app_server_backend_marker() {
     let body = response
         .json::<serde_json::Value>()
         .expect("conversation turn body");
-    assert_eq!(body["conversation_id"], conversation_id);
-    assert!(body["turns"].as_array().is_some_and(|turns| {
-        turns.iter().any(|turn| {
-            turn["role"] == "assistant" && turn["status"] == "complete" && turn["content"] == "Ack"
-        })
-    }));
-
-    let snapshot: serde_json::Value = http_client(&paths)
-        .get(format!(
-            "{}workspace/api/conversations/{conversation_id}?project_path={}",
-            server.url(),
-            project_path.to_string_lossy()
-        ))
-        .send()
-        .expect("conversation response")
-        .json()
-        .expect("conversation body");
-    assert!(snapshot["segments"].as_array().is_some_and(|segments| {
-        segments
-            .iter()
-            .any(|segment| segment["source"]["backend"] == "codex_app_server")
-    }));
-    let _ = settings;
+    assert_eq!(body["status"], "accepted");
+    let id = body["assistant_turn_id"].as_str().expect("assistant turn");
+    // The POST acknowledges the turn before Codex starts.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let page: serde_json::Value = client
+            .get(&url)
+            .query(&[("project_path", &project_path)])
+            .send()
+            .expect("conversation response")
+            .json()
+            .expect("conversation body");
+        assert_eq!(page["conversation_id"], conversation_id);
+        let rows = page["rows"].as_array().expect("conversation rows");
+        let turn = &rows.iter().find(|row| row["id"] == id).expect("turn row")["payload"];
+        if turn["status"] == "complete" {
+            assert_eq!(turn["role"], "assistant");
+            assert_eq!(turn["content"], "Ack");
+            assert!(rows.iter().any(|row| {
+                row["turn_id"] == id && row["payload"]["source"]["backend"] == "codex_app_server"
+            }));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline && turn["status"] != "failed",
+            "{turn}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(runtime.join(".codex/config.toml").is_file());
+    assert!(!runtime.join(".config").exists());
+    assert!(!runtime.join(".local/share").exists());
 
     server.shutdown();
 }

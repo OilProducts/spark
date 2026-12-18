@@ -183,11 +183,15 @@ Use a device code when Spark runs in Docker or on another computer. Existing
 installations with copied or expired credentials should reconnect here; signing
 in preserves conversations and replaces credentials through Codex's login API.
 Authentication failures also offer a reconnect dialog directly in the transcript.
-OAuth credentials are never copied from the host or seed directory and are not
-part of Spark's settings documents. Spark's Codex home is its own: your
-`~/.codex` (or `CODEX_HOME`) config and plugins are not copied. Only an explicit
-seed directory (`codex_seed_dir`) seeds it, with configuration and plugin caches
-only.
+Spark never copies OAuth credentials from the host or seed directory or stores
+them in its settings documents.
+
+Spark sets `CODEX_HOME` to `<codex_runtime_root>/.codex` for native Codex
+processes. This keeps sign-in, configuration and sessions in Spark's runtime.
+Only an explicit seed directory (`codex_seed_dir`) supplies configuration and
+plugin caches. Spark leaves `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME` and
+`XDG_DATA_HOME` unchanged so tools launched by Codex can find the user's
+settings and desktop services.
 
 Spark's Claude Code uses its own config directory,
 `<SPARK_HOME>/runtime/claude` by default, and needs its own one-time sign-in.

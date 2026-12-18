@@ -33,13 +33,14 @@ docker run -d --name spark-mathlab \
   spark-server serve --host 0.0.0.0 --port 4242
 ```
 
-Sign in once inside the container's Codex runtime (or through Spark's Settings
-screen once the server is running). Credentials live under the mounted
-`SPARK_HOME` rather than in image layers, and never copy a host `auth.json`:
+Sign in once through Spark's Settings screen or run these commands on the host
+after the container starts. Codex stores credentials under the mounted `SPARK_HOME`.
+Keep the host's `auth.json` separate.
 
 ```sh
+docker exec spark-mathlab mkdir -p /spark-home/runtime/codex/.codex
 docker exec -it spark-mathlab \
-  env HOME=/spark-home/runtime/codex codex login --device-auth
+  env CODEX_HOME=/spark-home/runtime/codex/.codex codex login --device-auth
 ```
 
 ## Use

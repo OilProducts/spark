@@ -45,23 +45,10 @@ pub(crate) fn build_codex_runtime_environment_with_settings(
     env_map.extend(spark_agent_environment(
         path.as_deref().and_then(OsStr::to_str),
     ));
-    let runtime_root = runtime_root(&env_map);
-    ensure_dir(&runtime_root)?;
-    let codex_home = runtime_root.join(".codex");
-    let xdg_config_home = env_map
-        .get("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| runtime_root.join(".config"));
-    let xdg_data_home = env_map
-        .get("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| runtime_root.join(".local/share"));
-    for directory in [&runtime_root, &codex_home, &xdg_config_home, &xdg_data_home] {
-        ensure_dir(directory)?;
-    }
+    let codex_home = runtime_root(&env_map).join(".codex");
+    ensure_dir(&codex_home)?;
 
-    // Only an explicit seed dir seeds Spark's Codex home; the user's own
-    // CODEX_HOME or ~/.codex never reaches it.
+    // Only an explicit seed directory supplies configuration and plugins.
     let seed = env_map
         .get(CODEX_SEED_DIR_ENV)
         .map(PathBuf::from)
@@ -81,18 +68,10 @@ pub(crate) fn build_codex_runtime_environment_with_settings(
         ))
     })?;
 
-    // On Windows these replace an inherited spelling such as `UserProfile`,
-    // which would otherwise reach the child after them and win.
+    // Keep Codex state separate. Native tools use the inherited home and XDG paths.
     crate::process_env::merge_env(
         &mut env_map,
-        [
-            ("HOME", runtime_root.clone()),
-            ("USERPROFILE", runtime_root),
-            ("CODEX_HOME", codex_home),
-            ("XDG_CONFIG_HOME", xdg_config_home),
-            ("XDG_DATA_HOME", xdg_data_home),
-        ]
-        .map(|(key, path)| (key.to_string(), path.into_os_string())),
+        [("CODEX_HOME".to_string(), codex_home.into_os_string())],
         cfg!(windows),
     );
     Ok(env_map)
@@ -239,21 +218,15 @@ mod tests {
             exact(&runtime.join("claude"))
         );
 
-        // Codex's launch environment, and the dirs prepared for it.
-        let codex = runtime.join("codex");
+        // Codex's launch environment and runtime configuration.
+        let codex_home = runtime.join("codex/.codex");
         match build_codex_runtime_environment() {
             Ok(env) => {
-                for (key, path) in [
-                    ("SPARK_HOME", spark_home.clone()),
-                    ("HOME", codex.clone()),
-                    ("USERPROFILE", codex.clone()),
-                    ("CODEX_HOME", codex.join(".codex")),
-                    ("XDG_CONFIG_HOME", codex.join(".config")),
-                    ("XDG_DATA_HOME", codex.join(".local/share")),
-                ] {
-                    assert_eq!(env.get(key).cloned(), exact(&path), "{key}");
-                }
-                assert!(codex.join(".codex/config.toml").is_file());
+                assert_eq!(env.get("SPARK_HOME").cloned(), exact(&spark_home));
+                assert_eq!(env.get("HOME").cloned(), exact(&home));
+                assert_eq!(env.get("CODEX_HOME").cloned(), exact(&codex_home));
+                assert!(!env.contains_key("USERPROFILE"));
+                assert!(codex_home.join("config.toml").is_file());
             }
             // APFS stores only UTF-8 names, so no such home can exist there.
             Err(error) if cfg!(target_os = "macos") => {

@@ -2273,10 +2273,8 @@ fn windows_default_codex_launch_runs_the_first_shim_on_path() {
     CodexAppServerClient::connect(temp.path().to_path_buf()).expect("the earlier codex.bat");
 }
 
-/// Windows names variables in any case: Codex reads the redirected
-/// `USERPROFILE` even when Spark inherited it spelled `UserProfile`.
 #[test]
-fn runtime_environment_reaches_the_codex_child_over_an_inherited_userprofile_spelling() {
+fn runtime_environment_preserves_the_user_profile_in_the_codex_child() {
     let _lock = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2288,15 +2286,21 @@ fn runtime_environment_reaches_the_codex_child_over_an_inherited_userprofile_spe
     let _seed_guard =
         EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", temp.path().join("missing-seed"));
     let _profile_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_PROFILE_FILE", &profile);
-    let _userprofile_guard = EnvVarGuard::remove("USERPROFILE");
-    let _inherited_guard = EnvVarGuard::set("UserProfile", temp.path().join("host-profile"));
+    let host_profile = temp.path().join("host-profile");
+    // Windows environment names are case-insensitive.
+    let key = if cfg!(windows) {
+        "UserProfile"
+    } else {
+        "USERPROFILE"
+    };
+    let _inherited_guard = EnvVarGuard::set(key, &host_profile);
 
     // Connecting waits for the app-server, which records the profile first.
     CodexAppServerClient::connect(temp.path().to_path_buf()).expect("connect");
 
     assert_eq!(
         fs::read_to_string(&profile).map(PathBuf::from).ok(),
-        Some(runtime_root)
+        Some(host_profile)
     );
 }
 
@@ -2348,7 +2352,8 @@ fn runtime_environment_seeds_only_from_the_explicit_seed_dir_never_the_host_home
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let runtime_root = temp.path().join("runtime-codex");
-    let host_codex_home = temp.path().join("host-codex-home");
+    let home = temp.path().join("home");
+    let host_codex_home = home.join(".codex");
     let seed_dir = temp.path().join("seed");
     for (dir, model) in [(&host_codex_home, "host-model"), (&seed_dir, "seed-model")] {
         fs::create_dir_all(dir.join("plugins/cache/plugin")).expect("plugin cache");
@@ -2362,6 +2367,9 @@ fn runtime_environment_seeds_only_from_the_explicit_seed_dir_never_the_host_home
     }
     let _runtime_guard = EnvVarGuard::set("ATTRACTOR_CODEX_RUNTIME_ROOT", &runtime_root);
     let _seed_guard = EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", &seed_dir);
+    let _home_guard = EnvVarGuard::set("HOME", &home);
+    let _xdg_config = EnvVarGuard::set("XDG_CONFIG_HOME", home.join("config"));
+    let _xdg_data = EnvVarGuard::set("XDG_DATA_HOME", home.join("data"));
     let _codex_home_guard = EnvVarGuard::set("CODEX_HOME", &host_codex_home);
 
     let env = build_codex_runtime_environment().expect("runtime env");
@@ -2371,14 +2379,11 @@ fn runtime_environment_seeds_only_from_the_explicit_seed_dir_never_the_host_home
         env.get("CODEX_HOME").map(PathBuf::from),
         Some(isolated_codex_home.clone())
     );
-    // Windows tools find the home through USERPROFILE.
-    for home in ["HOME", "USERPROFILE"] {
-        assert_eq!(
-            env.get(home).map(PathBuf::from),
-            Some(runtime_root.clone()),
-            "{home}"
-        );
+    for key in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+        assert_eq!(env.get(key).cloned(), std::env::var_os(key), "{key}");
     }
+    assert!(!home.join("config").exists());
+    assert!(!home.join("data").exists());
     assert!(!isolated_codex_home.join("auth.json").exists());
     assert_eq!(
         fs::read_to_string(isolated_codex_home.join("config.toml")).expect("seeded config"),
