@@ -1,67 +1,66 @@
 import { AgentGraph, OpenRequests, openAgent } from './AgentGraph'
 import { cn } from '@/lib/utils'
 import { useNow } from '@/lib/useNow'
-import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
-import { Check, ChevronRight, FolderPlus, MessageSquare } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Activity, ArrowRight, Check, ChevronRight, FolderPlus, History, Inbox, MessageSquare, Plus, UsersRound } from 'lucide-react'
 
 import { SectionHeading } from '@/components/app/section-heading'
 import { StatusDot } from '@/components/app/status'
 import { Well } from '@/components/app/well'
 import { Button } from '@/components/ui/button'
 import { useStore } from '@/store'
-import { ATTENTION_KIND_LABELS, attentionTimes, attentionTitle, openAttentionItem, openChat, openTrigger, partitionAttentionItems, refreshAttention, triggerKey, useAttentionFailed, useAttentionItems, useSnoozedAttention } from '@/app/useAttention'
+import { ATTENTION_KIND_LABELS, attentionTimes, attentionTitle, openAttentionItem, openChat, openTrigger, partitionAttentionItems, refreshAttention, triggerKey, useCanAnswerUserRequest, useAttentionFailed, useAttentionItems, useSnoozedAttention } from '@/app/useAttention'
 import { triggerProblem } from '@/features/triggers/model/triggerForm'
 import { ProjectPicker } from '@/features/projects/components/ProjectPicker'
 import { projectLabel } from '@/features/projects/model/projectChoices'
 import { useAgentData, type AgentData } from './hooks/useAgentGraph'
 import type { Collaboration } from './model/agentGraph'
 import { formatDate } from '@/lib/format'
-import { lastChat, markAttentionSeen, timeOf } from './model/overviewModel'
+import { lastChat, markAttentionSeen, timeOf, type Chat } from './model/overviewModel'
 
 const when = (at: number, now: number) => (at ? formatDate(new Date(at).toISOString(), now) : '')
 
-function MetaLine({ lead, project }: { lead: string; project: string | null }) {
+function Section({ heading, icon, count, testId, children }: {
+    heading: string; icon: ReactNode; count?: number; testId: string; children: ReactNode
+}) {
     return (
-        <span className="flex min-w-0 items-baseline text-xs text-muted-foreground">
-            <span className="min-w-0 shrink-[100] truncate whitespace-pre">{lead}</span>
-            {/* The lead gives way first; the project truncates only past the row's whole width. */}
-            {project ? <span data-testid="overview-row-project" className="max-w-full shrink-0 truncate whitespace-pre">{lead ? ' · ' : ''}{project}</span> : null}
-        </span>
-    )
-}
-
-function Section({ heading, count, testId, children }: { heading: ReactNode; count?: ReactNode; testId: string; children: ReactNode }) {
-    return (
-        <section data-testid={testId} className="flex flex-col gap-2.5">
-            <SectionHeading className="text-base" count={count}>{heading}</SectionHeading>
+        <section data-testid={testId} className="flex min-w-0 flex-col gap-3">
+            <SectionHeading className="flex items-center gap-2 text-base [&_svg]:size-4.5">
+                {icon}{heading}{' '}
+                {!!count && <span className="rounded-md bg-muted px-1.5 text-sm font-medium text-muted-foreground">{count}</span>}
+            </SectionHeading>
             {children}
         </section>
     )
 }
 
-/** A one-line empty state: a well, with a check when nothing left to do is good news. */
-function EmptyWell({ children, check = true, ...props }: ComponentProps<'div'> & { check?: boolean }) {
-    return (
-        <Well className={cn('flex items-center gap-2.5 py-3.5 text-sm', !check && 'text-muted-foreground')} {...props}>
-            {check ? <Check aria-hidden="true" className="size-4 shrink-0 text-success" /> : null}
-            {children}
-        </Well>
-    )
-}
-
 const listPanelClass = 'divide-y divide-border overflow-hidden rounded-xl border border-border'
-// Rows Needs you shows before "Show more"; the Inbox lists every one.
+const rowClass = 'flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4'
 const NEEDS_YOU_LIMIT = 6
 
-/**
- * A row title that opens its chat: navigation in the foreground colour, underlined on
- * hover. Its hit area covers the whole `relative` row; anything else clickable in the row sits above it.
- */
-function TitleLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+function ChatRow({ chat, now, first = false }: { chat: Chat; now: number; first?: boolean }) {
+    const project = useStore(state => projectLabel(state.projectRegistry, chat.project_path))
     return (
-        <Button type="button" variant="link" onClick={onClick} className="h-auto min-w-0 max-w-full shrink justify-start p-0 text-left text-sm font-medium text-foreground after:absolute after:inset-0">
-            <span className="min-w-0 truncate">{children}</span>
-        </Button>
+        <li data-testid={chat.running ? 'overview-running-item' : undefined}>
+            <button type="button" className={rowClass} data-testid={first ? 'overview-continue' : undefined}
+                onClick={() => openChat(chat.project_path, chat.conversation_id)}>
+                {chat.running ? <StatusDot tone="info" /> : <MessageSquare aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="flex items-baseline gap-2">
+                        <span data-testid={first ? 'overview-last-chat-title' : undefined} data-conversation-id={chat.conversation_id}
+                            className="min-w-0 flex-1 truncate text-sm font-medium">{chat.title}</span>
+                        <span className="shrink-0 text-xs text-muted-foreground">{formatDate(chat.updated_at, now)}</span>
+                    </span>
+                    {chat.last_message_preview && <span className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">
+                        {chat.last_message_role === 'user' && 'You · '}{chat.last_message_preview}
+                    </span>}
+                    <span className="flex items-center gap-2 text-xs">
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">{project}{chat.inbox_paused && ' · Inbox paused'}</span>
+                        {first && <span className="flex shrink-0 items-center gap-1 font-medium text-primary">Continue <ArrowRight aria-hidden className="size-3.5" /></span>}
+                    </span>
+                </span>
+            </button>
+        </li>
     )
 }
 
@@ -69,35 +68,42 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
     const [expanded, setExpanded] = useState(false)
     const [allPeers, setAllPeers] = useState(false)
     const { lead, working, attention, peers, openRequests } = group
+    const registry = useStore(state => state.projectRegistry)
+    const projects = new Set(peers.map(peer => peer.project))
     const title = lead.title === 'New thread'
         ? peers.find(peer => peer.title !== 'New thread')?.title || openRequests[0]?.message || lead.handle || lead.title
         : lead.title
     return (
         <li>
             <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
-                className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                className={rowClass}>
                 <ChevronRight aria-hidden className={cn('size-4 shrink-0', expanded && 'rotate-90')} />
                 <span className="min-w-0 flex-1">
-                    <strong className="block truncate text-sm font-medium">{title}</strong>
+                    <span className="flex items-baseline gap-2">
+                        <strong className="min-w-0 flex-1 truncate text-sm font-medium">{title}</strong>
+                        <span className="shrink-0 text-xs text-muted-foreground">{when(group.updated, now)}</span>
+                    </span>
+                    <span className="my-1 block truncate text-xs text-muted-foreground">
+                        {projects.size > 1 ? `${projects.size} projects` : projectLabel(registry, lead.project)} · {peers.length} conversations
+                    </span>
                     <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                        <span>{peers.length} conversations</span>
+                        {!working && !attention && !openRequests.length && <span>Idle</span>}
                         {working > 0 && <span className="text-info">{working} working</span>}
                         {openRequests.length > 0 && <span>{openRequests.length} open {openRequests.length === 1 ? 'request' : 'requests'}</span>}
                         {attention > 0 && <span className="text-warning">{attention} {attention === 1 ? 'needs' : 'need'} you</span>}
                     </span>
                 </span>
-                <span className="shrink-0 text-xs text-muted-foreground">{when(group.updated, now)}</span>
             </button>
             {expanded && <div className="max-h-[45dvh] overflow-y-auto border-t bg-muted/20 px-4 text-sm">
-                <ul className="divide-y">
+                <ul className="divide-y [&:not(:last-child)]:mb-3">
                     {(allPeers ? peers : peers.slice(0, 8)).map(peer => (
                         <li key={peer.id} className="flex items-center gap-2">
                             <div className="min-w-0 flex-1 py-2">
-                                <button type="button" className="block w-full text-left hover:text-primary" onClick={() => openAgent(peer)}>
+                                <button type="button" className="block min-h-11 w-full cursor-pointer rounded text-left hover:text-primary focus-visible:outline-ring" onClick={() => openAgent(peer)}>
                                     <span className="block truncate font-medium">{peer.title}</span>
-                                    <span className="block truncate text-xs text-muted-foreground">{peer.handle || peer.project} · {peer.state}{peer.inboxPaused && ' · Inbox paused'}</span>
+                                    <span className="block truncate text-xs text-muted-foreground">{peer.handle || peer.project} · {peer.userRequest && peer.state === 'Idle' ? 'Needs you' : peer.state}{peer.inboxPaused && ' · Inbox paused'}</span>
                                 </button>
-                                {peer.userRequest && <button type="button" className="line-clamp-2 wrap-anywhere text-left text-xs text-warning hover:underline"
+                                {peer.userRequest && <button type="button" className="line-clamp-2 min-h-9 cursor-pointer text-left text-sm wrap-anywhere text-warning hover:underline"
                                     onClick={() => openAttentionItem(peer.userRequest!)}>
                                     Needs you · {peer.userRequest.question || peer.userRequest.title}
                                 </button>}
@@ -121,7 +127,7 @@ function Collaborations({ data, now }: { data: AgentData; now: number }) {
     const incomplete = data.error || data.requestsFailed || data.failed
     if (!groups.length && (!incomplete || agents.size < 2)) return null
     return (
-        <Section heading="Collaborations" testId="overview-collaborations" count={groups.length || undefined}>
+        <Section icon={<UsersRound aria-hidden className="text-muted-foreground" />} heading="Collaborations" testId="overview-collaborations" count={groups.length || undefined}>
             {incomplete && <p role="alert" className="text-xs text-destructive">Some connections or open requests may be missing.</p>}
             {groups.length > 0 && <ul className={listPanelClass}>
                 {(all ? groups : groups.slice(0, 4)).map(group => (
@@ -138,6 +144,8 @@ function Collaborations({ data, now }: { data: AgentData; now: number }) {
 export function OverviewPanel() {
     const loadedAttention = useAttentionItems()
     const attentionFailed = useAttentionFailed()
+    const canAnswer = useCanAnswerUserRequest()
+    const selectedId = useStore(state => state.activeProjectPath && state.projectSessionsByPath[state.activeProjectPath]?.conversationId)
     const snoozed = useSnoozedAttention()
     const attention = useMemo(() => partitionAttentionItems(loadedAttention ?? [], snoozed).active, [loadedAttention, snoozed])
     const registry = useStore((state) => state.projectRegistry)
@@ -156,171 +164,153 @@ export function OverviewPanel() {
         return problem ? [{ trigger, problem }] : []
     })
 
-    const last = lastChat(chats)
+    const fresh = loaded && !chatsFailed && !chats.length && loadedAttention?.length === 0 && !attentionFailed && !failingTriggers.length
+    const total = attention.length + failingTriggers.length
+    const busy = !!(data.network.groups.length || running.length)
+    const recent = useMemo(() => {
+        const waiting = new Set(attention.map(item => item.conversation_id))
+        const available = chats.filter(chat => !chat.running && !waiting.has(chat.conversation_id))
+        const first = available.find(chat => chat.conversation_id === selectedId) ?? lastChat(available)
+        if (!first) return []
+        if (busy) return [first]
+        const others = available.filter(chat => chat !== first).sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
+        return [first, ...others.slice(0, 2)]
+    }, [attention, busy, chats, selectedId])
 
+    const newChat = (
+        <ProjectPicker heading="New chat in" testId="overview-new-chat-picker" onPick={(projectPath) => {
+            useStore.getState().setViewMode('home')
+            window.dispatchEvent(new CustomEvent('spark:new-chat', { detail: projectPath }))
+        }}>
+            <Button type="button" data-testid="overview-new-chat" className="max-sm:h-11"><Plus aria-hidden />New chat</Button>
+        </ProjectPicker>
+    )
     return (
         <div data-testid="overview-view" className="h-full overflow-y-auto">
-            <div className="mx-auto flex w-full max-w-4xl flex-col gap-9 px-6 pb-12 pt-8 lg:px-8">
-                <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+            <div className={cn('mx-auto flex w-full flex-col gap-6 px-4 pt-5 pb-12 sm:gap-8 sm:px-8 sm:pt-8', busy ? 'max-w-6xl' : 'max-w-3xl')}>
+                <header className="flex flex-wrap items-center justify-between gap-3 border-b pb-4 sm:pb-6">
                     <div>
-                        <h1 className="text-xl font-semibold tracking-tight">Pick up where you left off</h1>
-                        <p className="mt-1 text-sm text-muted-foreground">Across all projects</p>
+                        <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
+                        <p className="mt-0.5 text-sm text-muted-foreground">Across all projects</p>
                     </div>
-                    <div data-testid="overview-start" className="flex flex-wrap gap-2">
+                    {!fresh && <div data-testid="overview-start" className="flex flex-wrap gap-2">
                         <AgentGraph data={data} />
-                        <ProjectPicker
-                            heading="New chat in"
-                            testId="overview-new-chat-picker"
-                            onPick={(projectPath) => {
-                                useStore.getState().setViewMode('home')
-                                window.dispatchEvent(new CustomEvent('spark:new-chat', { detail: projectPath }))
-                            }}
-                        >
-                            <Button type="button" data-testid="overview-new-chat">New chat</Button>
-                        </ProjectPicker>
-                    </div>
+                        {newChat}
+                    </div>}
                 </header>
-
-                {/* A fresh install has nothing to pick up: point at the first step. */}
-                {loaded && !chatsFailed && chats.length === 0 ? (
-                    <Well data-testid="overview-get-started" className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-sm">
-                        <p className="min-w-0 flex-1 basis-64">
-                            <span className="font-medium">New to Spark?</span>{' '}
-                            <span className="text-muted-foreground">Add the folder of a project for agents to work in, then start a chat from the buttons above.</span>
-                        </p>
-                        <Button
-                            type="button"
-                            size="sm"
-                            data-testid="overview-add-project"
-                            onClick={() => {
-                                useStore.getState().setViewMode('home')
-                                window.dispatchEvent(new Event('spark:add-project'))
-                            }}
-                        >
-                            <FolderPlus aria-hidden="true" />
-                            Add a project
+                {fresh && <section data-testid="overview-get-started" className="flex flex-col items-center gap-4 py-8 text-center sm:py-16">
+                    <img src="/assets/spark-app-icon.png" alt="" className="size-14 rounded-2xl" />
+                    <h2 className="text-xl font-semibold">New to Spark?</h2>
+                    <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+                        Choose Home in New chat to start right away. You can also add a project to work in a specific folder.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2">
+                        {newChat}
+                        <Button type="button" variant="outline" className="max-sm:h-11" data-testid="overview-add-project" onClick={() => {
+                            useStore.getState().setViewMode('home')
+                            window.dispatchEvent(new Event('spark:add-project'))
+                        }}>
+                            <FolderPlus aria-hidden />Add a project
                         </Button>
-                    </Well>
-                ) : null}
-
-                <Section testId="overview-needs-you" heading="Needs you" count={loadedAttention ? attention.length + failingTriggers.length : undefined}>
-                    {/* A failed check is not an all-clear: say so, and keep what was last known. */}
-                    {attentionFailed ? (
-                        <Well data-testid="overview-needs-you-error" role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-destructive">
-                            {loadedAttention ? 'Couldn’t refresh what is waiting on you; this may be out of date.' : 'Couldn’t check what is waiting on you.'}
-                            <Button type="button" size="sm" variant="outline" onClick={refreshAttention}>Try again</Button>
-                        </Well>
-                    ) : null}
-                    {!loadedAttention ? (
-                        attentionFailed ? null : <Well className="py-3.5 text-sm text-muted-foreground">Checking what is waiting on you…</Well>
-                    ) : attention.length === 0 && failingTriggers.length === 0 ? (
-                        attentionFailed ? null : <EmptyWell data-testid="overview-needs-you-empty">Nothing is waiting on you.</EmptyWell>
-                    ) : (
-                        <ul className={listPanelClass}>
-                            {(showAllNeedsYou ? attention : attention.slice(0, NEEDS_YOU_LIMIT)).map((item) => (
-                                <li key={`${item.kind}:${item.id}`}>
-                                    <button
-                                        type="button"
-                                        data-testid="overview-needs-you-item"
-                                        onClick={() => openAttentionItem(item)}
-                                        className="flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                                    >
-                                        <StatusDot tone="warning" />
-                                        <span className="flex min-w-0 flex-1 flex-col gap-px">
-                                            <span className="truncate text-sm font-medium">{attentionTitle(item)}</span>
-                                            <span className="flex min-w-0 text-xs text-muted-foreground max-sm:flex-col">
-                                                <span className="min-w-0 truncate max-sm:line-clamp-2 max-sm:whitespace-normal">{item.question || ATTENTION_KIND_LABELS[item.kind]}</span>
-                                                <span className="flex min-w-0 shrink-0 max-sm:shrink">
-                                                    <span className="whitespace-pre max-sm:hidden"> · </span>
-                                                    <MetaLine lead="" project={projectLabel(registry, item.project_path)} />
+                    </div>
+                </section>}
+                <div className={cn('grid items-start gap-6 sm:gap-8', busy && 'lg:grid-cols-[1.16fr_1fr]')}>
+                    {!fresh && <Section testId="overview-needs-you" heading="Needs you" icon={<Inbox aria-hidden className={total ? 'text-warning' : 'text-muted-foreground'} />} count={loadedAttention ? total : undefined}>
+                        {/* A failed check is not an all-clear: say so, and keep what was last known. */}
+                        {attentionFailed ? (
+                            <Well data-testid="overview-needs-you-error" role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-destructive">
+                                {loadedAttention ? 'Couldn’t refresh what is waiting on you; this may be out of date.' : 'Couldn’t check what is waiting on you.'}
+                                <Button type="button" size="sm" variant="outline" onClick={refreshAttention}>Try again</Button>
+                            </Well>
+                        ) : null}
+                        {!loadedAttention ? (
+                            attentionFailed ? null : <Well className="py-3.5 text-sm text-muted-foreground">Checking what is waiting on you…</Well>
+                        ) : attention.length === 0 && failingTriggers.length === 0 ? (
+                            attentionFailed ? null : <Well className="flex items-center gap-2 py-3 text-sm" data-testid="overview-needs-you-empty"><Check aria-hidden className="size-4 text-success" />Nothing is waiting on you.</Well>
+                        ) : (
+                            <ul className={listPanelClass}>
+                                {(showAllNeedsYou ? attention : attention.slice(0, NEEDS_YOU_LIMIT)).map((item) => (
+                                    <li key={`${item.kind}:${item.id}`}>
+                                        <button
+                                            type="button"
+                                            data-testid="overview-needs-you-item"
+                                            onClick={() => openAttentionItem(item)}
+                                            className={cn(rowClass, 'bg-warning/[0.035]')}
+                                        >
+                                            <span className="flex min-w-0 flex-1 flex-col gap-1">
+                                                <span className="flex items-baseline gap-2">
+                                                    <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{attentionTitle(item)}</span>{' '}
+                                                    <span data-testid="overview-needs-you-time" className="shrink-0 text-xs text-muted-foreground">{attentionTime(item)}</span>{' '}
+                                                </span>
+                                                <span className="line-clamp-3 text-sm font-medium wrap-anywhere">{item.question || ATTENTION_KIND_LABELS[item.kind]}</span>{' '}
+                                                <span className="flex items-center gap-2 text-xs">
+                                                    <span className="min-w-0 flex-1 truncate text-muted-foreground">{projectLabel(registry, item.project_path)}</span>{' '}
+                                                    <span className="flex shrink-0 items-center gap-1 font-medium text-primary">
+                                                        {item.kind === 'user_request' ? canAnswer ? 'Reply in Inbox' : 'View in Inbox' : 'Open chat'}<ArrowRight aria-hidden className="size-3.5" />
+                                                    </span>
                                                 </span>
                                             </span>
-                                        </span>
-                                        <span data-testid="overview-needs-you-time" className="min-w-12 shrink-0 text-right text-xs text-muted-foreground">{attentionTime(item)}</span>
-                                    </button>
-                                </li>
-                            ))}
-                            {failingTriggers.map(({ trigger, problem }) => (
-                                <li key={`trigger:${triggerKey(trigger)}`}>
-                                    <button
-                                        type="button"
-                                        data-testid="overview-needs-you-trigger"
-                                        onClick={() => openTrigger(trigger.project_path, trigger.id)}
-                                        className="flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                                    >
-                                        <StatusDot tone="destructive" />
-                                        <span className="flex min-w-0 flex-1 flex-col gap-px">
-                                            <span className="truncate text-sm font-medium">{trigger.name}</span>
-                                            <span className="flex min-w-0 text-xs text-muted-foreground max-sm:flex-col">
-                                                <span className="min-w-0 truncate max-sm:line-clamp-2 max-sm:whitespace-normal" title={problem.detail}>
-                                                    <span className="text-destructive">Trigger · {problem.label}</span>: {problem.detail}
-                                                </span>
-                                                <span className="flex min-w-0 shrink-0 max-sm:shrink">
-                                                    <span className="whitespace-pre max-sm:hidden"> · </span>
-                                                    <MetaLine lead="" project={projectLabel(registry, trigger.project_path)} />
+                                        </button>
+                                    </li>
+                                ))}
+                                {failingTriggers.map(({ trigger, problem }) => (
+                                    <li key={`trigger:${triggerKey(trigger)}`}>
+                                        <button
+                                            type="button"
+                                            data-testid="overview-needs-you-trigger"
+                                            onClick={() => openTrigger(trigger.project_path, trigger.id)}
+                                            className={rowClass}
+                                        >
+                                            <StatusDot tone="destructive" />
+                                            <span className="flex min-w-0 flex-1 flex-col gap-px">
+                                                <span className="truncate text-sm font-medium">{trigger.name}</span>
+                                                <span className="flex min-w-0 text-xs text-muted-foreground max-sm:flex-col">
+                                                    <span className="min-w-0 truncate max-sm:line-clamp-2 max-sm:whitespace-normal" title={problem.detail}>
+                                                        <span className="text-destructive">Trigger · {problem.label}</span>: {problem.detail}
+                                                    </span>
+                                                    <span className="flex min-w-0 shrink-0 max-sm:shrink">
+                                                        <span className="whitespace-pre max-sm:hidden"> · </span>
+                                                        <span className="truncate">{projectLabel(registry, trigger.project_path)}</span>
+                                                    </span>
                                                 </span>
                                             </span>
-                                        </span>
-                                        <span className="min-w-12 shrink-0 text-right text-xs text-muted-foreground">{trigger.state.last_fired_at ? formatDate(trigger.state.last_fired_at, now) : ''}</span>
-                                    </button>
-                                </li>
-                            ))}
-                        </ul>
+                                            <span className="min-w-12 shrink-0 text-right text-xs text-muted-foreground">{trigger.state.last_fired_at ? formatDate(trigger.state.last_fired_at, now) : ''}</span>
+                                        </button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        {attention.length > NEEDS_YOU_LIMIT ? (
+                            <Button type="button" variant="ghost" size="sm" data-testid="overview-needs-you-show-all" aria-expanded={showAllNeedsYou} onClick={() => setShowAllNeedsYou((value) => !value)} className="self-start">
+                                {showAllNeedsYou ? 'Show fewer' : `Show ${attention.length - NEEDS_YOU_LIMIT} more`}
+                            </Button>
+                        ) : null}
+                    </Section>}
+
+                    {(recent.length > 0 || chatsFailed || !loaded) && <Section testId="overview-last-chat" heading="Recent chats" icon={<History aria-hidden className="text-muted-foreground" />}>
+                        {chatsFailed ? (
+                            <Well data-testid="overview-chats-error" role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-destructive">
+                                Couldn’t load your chats.
+                                <Button type="button" size="sm" variant="outline" onClick={retryChats}>Try again</Button>
+                            </Well>
+                        ) : !loaded && !recent.length ? (
+                            <Well className="py-3.5 text-sm text-muted-foreground">Loading chats…</Well>
+                        ) : null}
+                        {recent.length > 0 && <ul className={listPanelClass}>
+                            {recent.map((chat, index) => <ChatRow key={chat.conversation_id} chat={chat} now={now} first={index === 0} />)}
+                        </ul>}
+                    </Section>}
+
+                    <Collaborations data={data} now={now} />
+
+                    {running.length > 0 && (
+                        <Section testId="overview-running" heading="Running now" count={running.length} icon={<Activity aria-hidden className="text-info" />}>
+                            <ul className={listPanelClass}>
+                                {running.map(chat => <ChatRow key={chat.conversation_id} chat={chat} now={now} />)}
+                            </ul>
+                        </Section>
                     )}
-                    {attention.length > NEEDS_YOU_LIMIT ? (
-                        <Button type="button" variant="ghost" size="sm" data-testid="overview-needs-you-show-all" aria-expanded={showAllNeedsYou} onClick={() => setShowAllNeedsYou((value) => !value)} className="self-start">
-                            {showAllNeedsYou ? 'Show fewer' : `Show ${attention.length - NEEDS_YOU_LIMIT} more`}
-                        </Button>
-                    ) : null}
-                </Section>
-
-                <Collaborations data={data} now={now} />
-
-
-                {running.length > 0 && (
-                    <Section testId="overview-running" heading="Running now" count={running.length}>
-                        <ul className={listPanelClass}>
-                            {running.map((chat) => (
-                                <li key={chat.conversation_id} data-testid="overview-running-item" className="relative flex items-center gap-3 px-4 py-3 hover:bg-muted/60">
-                                    <StatusDot tone="info" />
-                                    <div className="flex min-w-0 flex-1 flex-col items-start">
-                                        <TitleLink onClick={() => openChat(chat.project_path, chat.conversation_id)}>{chat.title}</TitleLink>
-                                        <MetaLine lead="Chat" project={projectLabel(registry, chat.project_path)} />
-                                    </div>
-                                    <span className="shrink-0 text-xs text-muted-foreground">{formatDate(chat.updated_at, now)}</span>
-                                </li>
-                            ))}
-                        </ul>
-                    </Section>
-                )}
-
-                <Section testId="overview-last-chat" heading="You were last in">
-                    {last ? (
-                        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border px-4 py-4">
-                            <div className="flex min-w-0 flex-1 basis-80 items-start gap-3">
-                                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"><MessageSquare aria-hidden="true" className="size-4" /></span>
-                                <div className="flex min-w-0 flex-col gap-0.5">
-                                    <p data-testid="overview-last-chat-title" data-conversation-id={last.conversation_id} className="truncate text-base font-medium">{last.title}</p>
-                                    <p className="truncate text-xs text-muted-foreground">
-                                        Chat · {projectLabel(registry, last.project_path)} · {formatDate(last.updated_at, now)}
-                                    </p>
-                                </div>
-                            </div>
-                            <div className="flex shrink-0 gap-2">
-                                <Button type="button" size="sm" variant="outline" data-testid="overview-continue" onClick={() => openChat(last.project_path, last.conversation_id)}>Continue</Button>
-                            </div>
-                        </div>
-                    ) : chatsFailed ? (
-                        <Well data-testid="overview-chats-error" role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-destructive">
-                            Couldn’t load your chats.
-                            <Button type="button" size="sm" variant="outline" onClick={retryChats}>Try again</Button>
-                        </Well>
-                    ) : loaded ? (
-                        <EmptyWell check={false}>No chats yet.</EmptyWell>
-                    ) : (
-                        <Well className="py-3.5 text-sm text-muted-foreground">Loading chats…</Well>
-                    )}
-                </Section>
+                </div>
             </div>
         </div>
     )

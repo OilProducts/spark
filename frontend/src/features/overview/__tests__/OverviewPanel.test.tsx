@@ -71,8 +71,8 @@ describe('Overview needs you', () => {
         render(<OverviewPanel />)
         await waitFor(() => expect(rows()).toEqual(['chat-a', 'chat-b']))
         const [asked, plain] = screen.getAllByTestId('overview-needs-you-item')
-        expect(asked).toHaveTextContent('Ship v1.2.0? · app')
-        expect(plain).toHaveTextContent('Chat waiting for your answer · app')
+        expect(asked).toHaveAccessibleName(/Ship v1.2.0\? app Open chat/)
+        expect(plain).toHaveAccessibleName(/Chat waiting for your answer app Open chat/)
         expect(screen.getAllByTestId('overview-needs-you-time')[0]).toHaveTextContent(/^Oct 2/)
     })
 })
@@ -108,6 +108,10 @@ describe('Overview needs you, for triggers', () => {
 
 describe('Overview needs you, when the check fails', () => {
     it('says it could not check instead of saying nothing is waiting, and recovers on Try again', async () => {
+        const { projectRegistry, homeConversationCache } = useStore.getState()
+        onTestFinished(() => { chats = []; useStore.setState({ projectRegistry, homeConversationCache }) })
+        useStore.getState().hydrateProjectRegistry([{ directoryPath: '/work/app', displayName: 'app', isDefault: false, isFavorite: false, lastAccessedAt: null }])
+        chats = [{ conversation_id: 'chat-a', project_path: '/work/app', title: 'chat-a', created_at: '', updated_at: '', revision: '1' }]
         pending = [question('chat-a', 'question-1')]
         render(<OverviewPanel />)
         await waitFor(() => expect(rows()).toEqual(['chat-a']))
@@ -146,7 +150,7 @@ it('shares the collaboration feeds with an expanded member’s focused graph', a
     const { unmount } = render(<OverviewPanel />)
     const groups = within(await screen.findByTestId('overview-collaborations'))
     const working = within(screen.getByTestId('overview-running'))
-    expect(working.getByRole('button', { name: 'New thread' })).toBeVisible()
+    expect(working.getByRole('button', { name: /New thread.*Gallery/ })).toBeVisible()
     expect(working.queryByText('curator')).toBeNull()
     fireEvent.click(await groups.findByRole('button', { name: /curator.*1 needs you/ }))
     const reply = vi.fn()
@@ -245,7 +249,7 @@ const reset = () => {
 }
 
 describe('Overview on a fresh install', () => {
-    it('points at adding a project before the first chat, and opens the folder chooser from Chats', async () => {
+    it('offers Home immediately and keeps the optional project chooser available', async () => {
         reset()
         // Earlier tests leave chats in the shared thread-list cache.
         act(() => { useStore.setState({ homeConversationCache: useStore.getInitialState().homeConversationCache }) })
@@ -256,7 +260,9 @@ describe('Overview on a fresh install', () => {
         onTestFinished(() => window.removeEventListener('spark:add-project', onAddProject))
         render(<OverviewPanel />)
 
-        expect(await screen.findByTestId('overview-get-started')).toHaveTextContent('New to Spark?')
+        expect(await screen.findByTestId('overview-get-started')).toHaveTextContent('Choose Home')
+        expect(screen.getByTestId('overview-new-chat')).toBeVisible()
+        expect(screen.queryByTestId('overview-needs-you-empty')).toBeNull()
         fireEvent.click(screen.getByRole('button', { name: 'Add a project' }))
         expect(useStore.getState().viewMode).toBe('home')
         expect(onAddProject).toHaveBeenCalledTimes(1)

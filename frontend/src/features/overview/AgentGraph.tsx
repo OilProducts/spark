@@ -294,7 +294,7 @@ export function AgentGraph({ conversationId, data }: { conversationId?: string; 
     return (
         <Dialog open={shown} onOpenChange={setShown}>
             <DialogTrigger asChild>
-                <Button type="button" size={conversationId ? 'icon-xs' : 'default'} variant={conversationId ? 'ghost' : 'outline'} aria-label={label} title={label}>
+                <Button type="button" className={data ? 'max-sm:min-h-11 max-sm:min-w-11' : undefined} size={conversationId ? data ? 'icon' : 'icon-xs' : 'default'} variant={conversationId ? 'ghost' : 'outline'} aria-label={label} title={label}>
                     <Network aria-hidden />{!conversationId && 'Agent graph'}
                 </Button>
             </DialogTrigger>
