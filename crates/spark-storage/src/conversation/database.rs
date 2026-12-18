@@ -3,18 +3,17 @@
 //!
 //! One database per Spark home holds every conversation entity as a current
 //! row plus tombstones, beside the installation's private records (project
-//! registry, standing roles, missions, trigger activations, environments and
-//! the workflow milestone log), all sharing one [`StateDatabase`] per Spark
-//! home with a serialized writer and a bounded pool of read-only WAL
+//! registry, archived records, trigger activations and environments). Each
+//! home shares one [`StateDatabase`] with a serialized writer and a pool of read-only WAL
 //! connections. Each successful write transaction allocates exactly one
 //! home-global revision and stamps every row it changes, so `R < revision <= H`
 //! selects the replacement rows a client at cursor `R` needs to reach watermark
 //! `H`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -29,7 +28,10 @@ use super::store::{CommitListener, CommitNotice};
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 const BASELINE: i64 = 15;
 // Append one step per version. The caller owns the transaction and store_meta.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/015_to_016.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/015_to_016.sql"),
+    include_str!("migrations/016_to_017.sql"),
+];
 /// Schema version written to `store_meta` on both creation and upgrade.
 pub const STATE_DATABASE_SCHEMA_VERSION: i64 = BASELINE + MIGRATIONS.len() as i64;
 /// Maximum rows returned by one catch-up before a resync is required.
@@ -211,13 +213,13 @@ CREATE TABLE projects (
     is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
     active_conversation_id TEXT
 ) WITHOUT ROWID;
-CREATE TABLE standing_roles (
+CREATE TABLE archived_standing_roles (
     project_id TEXT NOT NULL,
     name TEXT NOT NULL CHECK (length(name) > 0),
     payload TEXT NOT NULL CHECK (json_type(payload) = 'object'),
     PRIMARY KEY (project_id, name)
 ) WITHOUT ROWID;
-CREATE TABLE missions (
+CREATE TABLE archived_missions (
     project_id TEXT NOT NULL,
     mission_id TEXT NOT NULL CHECK (length(mission_id) > 0),
     payload TEXT NOT NULL CHECK (json_type(payload) = 'object'),
@@ -339,11 +341,20 @@ CREATE TABLE remote_owners (
 CREATE INDEX remote_roster ON remote_owners(owner_conversation_id, kind);
 "#;
 
+// Schema 17 also flagged pending workflow approvals. Only chat questions still count.
+macro_rules! pending_question {
+    () => {
+        "EXISTS(SELECT 1 FROM segments INDEXED BY segments_status \
+         WHERE status = 'pending' AND conversation_id = conversations.id \
+         AND kind = 'request_user_input' AND deleted = 0)"
+    };
+}
+
 /// Conversation rows carry metadata and summary, never transcript arrays.
 /// `preview_role` is whose message the preview is, the latest with text:
 /// a reply's preview reads as its Markdown renders, a user's as typed.
 macro_rules! conversation_row_select {
-    ($filter:literal) => {
+    ($filter:expr) => {
         concat!(
             "SELECT 'conversation', id, id, NULL, NULL, NULL, NULL, revision, deleted, \
              CASE WHEN deleted THEN NULL ELSE json_object(\
@@ -355,7 +366,7 @@ macro_rules! conversation_row_select {
              AND trim(coalesce(json_extract(payload, '$.content'), ''), char(32, 9, 10, 11, 12, 13)) != '' \
              ORDER BY position DESC, turn_id DESC LIMIT 1), \
              'running', json(iif(running, 'true', 'false')), \
-             'needs_attention', json(iif(needs_attention, 'true', 'false')), \
+             'needs_attention', json(iif(needs_attention AND ", pending_question!(), ", 'true', 'false')), \
              'launched_run_ids', json(launched_run_ids), 'metadata', json(metadata)) END \
              FROM conversations ",
             $filter
@@ -371,9 +382,11 @@ const SUMMARIES_FOR_PROJECT_SQL: &str = conversation_row_select!(
 const SUMMARIES_ALL_SQL: &str = conversation_row_select!(
     "WHERE deleted = 0 AND scope = 'workspace' ORDER BY updated_at DESC, id DESC"
 );
-const ATTENTION_SUMMARIES_SQL: &str = conversation_row_select!(
-    "WHERE needs_attention = 1 AND deleted = 0 AND scope = 'workspace' ORDER BY updated_at DESC, id DESC"
-);
+const ATTENTION_SUMMARIES_SQL: &str = conversation_row_select!(concat!(
+    "WHERE needs_attention = 1 AND deleted = 0 AND scope = 'workspace' AND ",
+    pending_question!(),
+    " ORDER BY updated_at DESC, id DESC"
+));
 const LIVE_CONVERSATION_SQL: &str = conversation_row_select!("WHERE id = ?1 AND deleted = 0");
 const SUMMARY_CHANGES_SQL: &str = conversation_row_select!(
     "WHERE revision > ?2 AND revision <= ?3 AND scope = 'workspace' AND (?1 IS NULL OR project_path = ?1) LIMIT ?4"
@@ -442,7 +455,7 @@ const READ_STATEMENTS: &[(&str, &str)] = &[
 /// Executions, turns and deliveries a previous process may have left
 /// unsettled.
 const UNSETTLED_CONVERSATIONS_SQL: &str = "SELECT c.id, c.project_path FROM conversations c \
-     WHERE c.deleted = 0 AND (EXISTS(SELECT 1 FROM turns t INDEXED BY turns_unsettled \
+     WHERE c.deleted = 0 AND c.scope = 'workspace' AND (EXISTS(SELECT 1 FROM turns t INDEXED BY turns_unsettled \
      WHERE t.conversation_id = c.id AND t.deleted = 0 AND t.settled = 0 \
      AND t.role = 'assistant') OR EXISTS(SELECT 1 FROM turns t INDEXED BY turns_status \
      WHERE t.status IN ('pending', 'streaming', 'queued') AND t.conversation_id = c.id \
@@ -451,8 +464,7 @@ const UNSETTLED_CONVERSATIONS_SQL: &str = "SELECT c.id, c.project_path FROM conv
      ORDER BY c.id";
 
 /// Process-local registry of live [`StateDatabase`] handles keyed by normalized
-/// database path so conversations and runs share one connection, commit
-/// listener, and wakeup condvar per Spark home.
+/// database path so conversations share one writer and commit listener per home.
 static SHARED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<StateDatabase>>>> = OnceLock::new();
 
 /// The app-owned SQLite state database for one Spark home.
@@ -472,12 +484,6 @@ pub struct StateDatabase {
     /// Installed by the owning store; called after commits while the database
     /// connection mutex is held so notices arrive in commit order.
     commit_listener: RwLock<Option<CommitListener>>,
-    /// Monotonic generation incremented after every committed run write so
-    /// blocked human-gate waiters wake immediately.
-    // ponytail: single global condvar is plenty for local concurrency where at
-    // most a handful of human gates block simultaneously and each wakeup is one
-    // indexed PK lookup; switch to per-run condvars if concurrent gate counts grow.
-    run_wakeup: (Mutex<u64>, Condvar),
 }
 
 /// A cleanup checkpoint result to inject in place of the real one.
@@ -560,7 +566,6 @@ pub(crate) struct ConversationRow {
     pub preview: String,
     pub running: bool,
     pub needs_attention: bool,
-    pub launched_run_ids: Vec<String>,
     pub metadata: Value,
 }
 
@@ -790,7 +795,6 @@ impl StateDatabase {
             injected_checkpoints: Mutex::new(VecDeque::new()),
             written_since_checkpoint: AtomicBool::new(false),
             commit_listener: RwLock::new(None),
-            run_wakeup: (Mutex::new(0), Condvar::new()),
         })
     }
 
@@ -818,54 +822,8 @@ impl StateDatabase {
         }
     }
 
-    /// Snapshot the monotonic run-wakeup generation before reading run state.
-    pub fn run_wakeup_generation(&self) -> u64 {
-        *self
-            .run_wakeup
-            .0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    /// Block until a run commit advances past `seen_generation` or `timeout`
-    /// elapses, returning the observed generation.
-    pub fn wait_for_run_change(&self, seen_generation: u64, timeout: Duration) -> u64 {
-        let (lock, condvar) = &self.run_wakeup;
-        let guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
-        if *guard != seen_generation {
-            return *guard;
-        }
-        let (guard, _) = condvar
-            .wait_timeout_while(guard, timeout, |current| *current == seen_generation)
-            .unwrap_or_else(|poison| poison.into_inner());
-        *guard
-    }
-
-    pub(crate) fn signal_run_wakeup(&self) {
-        let (lock, condvar) = &self.run_wakeup;
-        let mut generation = lock.lock().unwrap_or_else(|poison| poison.into_inner());
-        *generation = generation.wrapping_add(1);
-        condvar.notify_all();
-    }
-
     pub(crate) fn mark_written_since_checkpoint(&self) {
         self.written_since_checkpoint.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn lock_connection(&self) -> MutexGuard<'_, Connection> {
-        self.lock()
-    }
-
-    /// Read the newest `limit` workflow milestones (oldest first) and the
-    /// current highest `seq` (`-1` when empty) in one snapshot.
-    pub fn workflow_milestones_tail(&self, limit: usize) -> Result<(i64, Vec<Value>)> {
-        self.read(|read| read.workflow_milestones_tail(limit))
-    }
-
-    /// Read workflow milestones with `seq > after_seq` in ascending order,
-    /// returning `(last_seq, entries)`.
-    pub fn workflow_milestones_after(&self, after_seq: i64) -> Result<(i64, Vec<Value>)> {
-        self.read(|read| read.workflow_milestones_after(after_seq))
     }
 
     /// The destructive-cleanup barrier. Holding the writer connection, so no
@@ -1646,13 +1604,13 @@ impl WriteTransaction<'_> {
         self.tx.execute(
             "INSERT INTO conversations (id, project_path, scope, handle, created_at, updated_at, \
              revision, title, preview, running, needs_attention, launched_run_ids, metadata) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, '[]', ?12) \
              ON CONFLICT (id) DO UPDATE SET project_path = excluded.project_path, \
              handle = excluded.handle, updated_at = excluded.updated_at, \
              revision = excluded.revision, deleted = 0, title = excluded.title, \
              preview = excluded.preview, running = excluded.running, \
              needs_attention = excluded.needs_attention, \
-             launched_run_ids = excluded.launched_run_ids, metadata = excluded.metadata",
+             metadata = excluded.metadata",
             params![
                 row.id,
                 row.project_path,
@@ -1665,7 +1623,6 @@ impl WriteTransaction<'_> {
                 row.preview,
                 row.running,
                 row.needs_attention,
-                serde_json::to_string(&row.launched_run_ids).expect("string array serializes"),
                 row.metadata.to_string(),
             ],
         )?;
@@ -1953,7 +1910,11 @@ impl WriteTransaction<'_> {
             "DELETE FROM projects WHERE project_id = ?1",
             [&marker.project_id],
         )? > 0;
-        for table in ["standing_roles", "missions", "trigger_activations"] {
+        for table in [
+            "archived_standing_roles",
+            "archived_missions",
+            "trigger_activations",
+        ] {
             self.tx.execute(
                 &format!("DELETE FROM {table} WHERE project_id = ?1"),
                 [&marker.project_id],
@@ -2426,55 +2387,6 @@ impl ReadTransaction<'_> {
                 })
             })
             .collect()
-    }
-
-    /// Newest `limit` workflow milestones (oldest first) and the snapshot's
-    /// highest `seq` (`-1` when the table is empty).
-    pub fn workflow_milestones_tail(&self, limit: usize) -> Result<(i64, Vec<Value>)> {
-        let last_seq: i64 = self.tx.query_row(
-            "SELECT coalesce(max(seq), -1) FROM workflow_milestones",
-            [],
-            |row| row.get(0),
-        )?;
-        let mut statement = self.tx.prepare_cached(
-            "SELECT entry FROM (SELECT seq, entry FROM workflow_milestones \
-             ORDER BY seq DESC LIMIT ?1) ORDER BY seq ASC",
-        )?;
-        let entries = statement
-            .query_map([limit as i64], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let parsed = entries
-            .iter()
-            .map(|text| parse(text))
-            .collect::<Result<Vec<_>>>()?;
-        Ok((last_seq, parsed))
-    }
-
-    /// Workflow milestones with `seq > after_seq`, oldest first, together with
-    /// the highest returned `seq` (or `after_seq` when none matched).
-    pub fn workflow_milestones_after(&self, after_seq: i64) -> Result<(i64, Vec<Value>)> {
-        let mut statement = self.tx.prepare_cached(
-            "SELECT seq, entry FROM workflow_milestones WHERE seq > ?1 ORDER BY seq ASC",
-        )?;
-        let rows = statement
-            .query_map([after_seq], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut last_seq = after_seq;
-        let mut entries = Vec::with_capacity(rows.len());
-        for (seq, text) in rows {
-            last_seq = seq;
-            entries.push(parse(&text)?);
-        }
-        Ok((last_seq, entries))
-    }
-
-    /// Every stored mission id across all projects.
-    pub fn mission_ids(&self) -> Result<HashSet<String>> {
-        let mut statement = self.tx.prepare_cached("SELECT mission_id FROM missions")?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn json_rows<T>(

@@ -144,17 +144,17 @@ async fn api_and_legacy_root_paths_do_not_fall_back_to_html() {
     let temp = tempfile::tempdir().expect("tempdir");
     let app = build_app(settings_with_project_root(temp.path(), repo_root())).expect("app");
 
-    for path in ["/workspace/api/missing", "/status", "/docs"] {
+    for path in [
+        "/workspace/api/missing",
+        "/attractor/status",
+        "/status",
+        "/docs",
+    ] {
         let response = request_json(app.clone(), path).await;
         assert_eq!(response.0, StatusCode::NOT_FOUND, "{path}");
         assert_eq!(response.1, "application/json", "{path}");
         assert_eq!(response.2, json!({"detail": "Not Found"}), "{path}");
     }
-
-    let attractor = request_json(app, "/attractor/status").await;
-    assert_eq!(attractor.0, StatusCode::OK);
-    assert_eq!(attractor.1, "application/json");
-    assert_eq!(attractor.2["status"], "idle");
 }
 
 async fn request_bytes(app: axum::Router, uri: &str) -> (StatusCode, String, Vec<u8>) {

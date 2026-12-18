@@ -22,11 +22,6 @@ use super::database::{ProjectDeletionMarker, StateDatabase};
 pub const SERVER_LOCK_FILE_NAME: &str = "server.lock";
 /// Workflow events, stored as artifacts with no owner.
 pub(crate) const EVENT_LOG_COLLECTION: &str = "event_log";
-pub(crate) const ALL_COLLECTIONS: [super::ArtifactCollection; 3] = [
-    super::ArtifactCollection::FlowRunRequests,
-    super::ArtifactCollection::FlowLaunches,
-    super::ArtifactCollection::RunRecoveries,
-];
 /// How often a passive checkpoint runs when writes occurred.
 const PASSIVE_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -34,7 +29,7 @@ const PASSIVE_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::fr
 /// subscribers, who read the changed rows themselves. It must not block.
 pub type CommitListener = Arc<dyn Fn(&CommitNotice) + Send + Sync>;
 
-/// One committed write: the conversations and runs it changed and its revision,
+/// One committed write: the conversations it changed and its revision,
 /// and the open content it ended, whose live display copies are now obsolete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitNotice {
@@ -47,18 +42,9 @@ pub struct CommitNotice {
     pub settled_executions: Vec<(String, String)>,
     /// Whether this commit changed the project registry.
     pub projects_changed: bool,
-    /// Touched runs (including bumped ancestors): (run_id, project_path, working_directory).
-    pub runs: Vec<(String, String, String)>,
-    /// True when any `runs` row updated or bumped revision for overview catch-up.
-    pub runs_overview_changed: bool,
-    /// True when a new row was inserted into `workflow_milestones`.
-    pub workflow_log_changed: bool,
-    /// Runs transitioning to terminal status or finishing `write_result`.
-    pub terminal_run_ids: Vec<String>,
-    /// Root run IDs (with `owner_conversation_id IS NOT NULL`) needing inbox
-    /// reconciliation: terminal, paused/resumed, result-ready, pending question
-    /// (root or child), answered gate / wait-exit resume, or recovery wait.
-    pub inbox_run_ids: Vec<String>,
+    /// Inbox changes can precede any transcript revision.
+    pub peer_messages_changed: bool,
+    pub user_requests_changed: bool,
 }
 
 impl CommitNotice {
@@ -68,11 +54,8 @@ impl CommitNotice {
             || !self.closed_segments.is_empty()
             || !self.settled_executions.is_empty()
             || self.projects_changed
-            || !self.runs.is_empty()
-            || self.runs_overview_changed
-            || self.workflow_log_changed
-            || !self.terminal_run_ids.is_empty()
-            || !self.inbox_run_ids.is_empty()
+            || self.peer_messages_changed
+            || self.user_requests_changed
     }
 }
 
@@ -271,6 +254,8 @@ impl ConversationStore {
                         closed_segments: Vec::new(),
                         settled_executions: open.clone(),
                         projects_changed: *project_deleted,
+                        peer_messages_changed: !tombstoned.is_empty(),
+                        user_requests_changed: !tombstoned.is_empty(),
                         ..CommitNotice::default()
                     })
                 },

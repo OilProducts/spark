@@ -1,11 +1,8 @@
-use attractor_core::JournalEntry;
-use attractor_runtime::RunStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::project::normalize_project_path;
 use spark_common::settings::SparkSettings;
-use spark_storage::{ConversationStore, StateDatabase};
-use std::collections::HashSet;
+use spark_storage::ConversationStore;
 use std::sync::Arc;
 
 use spark_storage::conversation::{
@@ -24,19 +21,11 @@ pub struct RawLiveQuery {
     pub conversation_project_path: Option<String>,
     pub conversation_revision: Option<String>,
     pub conversation_generation: Option<String>,
-    pub run_id: Option<String>,
-    pub run_sequence: Option<String>,
-    pub include_runs_overview: Option<String>,
-    pub runs_project_path: Option<String>,
-    pub runs_overview_generation: Option<String>,
-    pub runs_overview_revision: Option<String>,
     pub include_triggers: Option<String>,
     pub triggers_project_path: Option<String>,
-    pub include_workflow_log: Option<String>,
     pub include_settings: Option<String>,
     pub include_projects: Option<String>,
-    pub include_missions: Option<String>,
-    pub missions_project_path: Option<String>,
+    pub include_peers: Option<String>,
     pub include_conversations: Option<String>,
     pub conversations_project_path: Option<String>,
     pub conversations_generation: Option<String>,
@@ -50,19 +39,11 @@ pub struct LiveQuery {
     pub conversation_project_path: Option<String>,
     /// Catch-up cursor (generation, revision R) for the conversation scope.
     pub conversation_cursor: Option<(String, i64)>,
-    pub run_id: Option<String>,
-    pub run_sequence: Option<u64>,
-    pub include_runs_overview: bool,
-    pub runs_project_path: Option<String>,
-    /// Catch-up cursor (generation, revision R) for the runs overview scope.
-    pub runs_overview_cursor: Option<(String, i64)>,
     pub include_triggers: bool,
     pub triggers_project_path: Option<String>,
-    pub include_workflow_log: bool,
     pub include_settings: bool,
     pub include_projects: bool,
-    pub include_missions: bool,
-    pub missions_project_path: Option<String>,
+    pub include_peers: bool,
     /// Thread-list summaries, of one project or of every project.
     pub include_conversations: bool,
     pub conversations_project_path: Option<String>,
@@ -109,19 +90,8 @@ pub fn validate_live_query(raw: RawLiveQuery) -> WorkspaceResult<LiveQuery> {
         raw.conversations_revision.as_deref(),
         "conversations",
     )?;
-    let run_id = trimmed(raw.run_id.as_deref());
-    let run_sequence = parse_non_negative_i64(raw.run_sequence.as_deref(), "run_sequence")?
-        .map(|value| value as u64);
-    let include_runs_overview = parse_bool(raw.include_runs_overview.as_deref());
-    let runs_project_path = normalize_project_path_opt(raw.runs_project_path.as_deref())?;
-    let runs_overview_cursor = live_cursor(
-        raw.runs_overview_generation.as_deref(),
-        raw.runs_overview_revision.as_deref(),
-        "runs_overview",
-    )?;
     let include_triggers = parse_bool(raw.include_triggers.as_deref());
     let triggers_project_path = normalize_project_path_opt(raw.triggers_project_path.as_deref())?;
-    let include_workflow_log = parse_bool(raw.include_workflow_log.as_deref());
 
     let conversation_project_path = if conversation_id.is_some() {
         match conversation_project_path.or_else(|| project_path.clone()) {
@@ -137,15 +107,6 @@ pub fn validate_live_query(raw: RawLiveQuery) -> WorkspaceResult<LiveQuery> {
         conversation_project_path
     };
 
-    let runs_project_path = if include_runs_overview && runs_project_path.is_none() {
-        if conversation_id.is_none() {
-            project_path.clone()
-        } else {
-            None
-        }
-    } else {
-        runs_project_path
-    };
     let triggers_project_path = if include_triggers && triggers_project_path.is_none() {
         if conversation_id.is_none() {
             project_path.clone()
@@ -161,18 +122,11 @@ pub fn validate_live_query(raw: RawLiveQuery) -> WorkspaceResult<LiveQuery> {
         conversation_id,
         conversation_project_path,
         conversation_cursor,
-        run_id,
-        run_sequence,
-        include_runs_overview,
-        runs_project_path,
-        runs_overview_cursor,
         include_triggers,
         triggers_project_path,
-        include_workflow_log,
         include_settings: parse_bool(raw.include_settings.as_deref()),
         include_projects: parse_bool(raw.include_projects.as_deref()),
-        include_missions: parse_bool(raw.include_missions.as_deref()),
-        missions_project_path: normalize_project_path_opt(raw.missions_project_path.as_deref())?,
+        include_peers: parse_bool(raw.include_peers.as_deref()),
         include_conversations: parse_bool(raw.include_conversations.as_deref()),
         conversations_project_path: normalize_project_path_opt(
             raw.conversations_project_path.as_deref(),
@@ -202,10 +156,14 @@ pub fn initial_live_envelopes(
     store: &Arc<ConversationStore>,
     query: &LiveQuery,
 ) -> WorkspaceResult<Vec<LiveEnvelope>> {
-    // SQLite-backed scopes (conversation, summaries, run, runs_overview,
-    // workflow_log) initialize atomically with their cursors in the stream
-    // after subscribing; only non-SQLite snapshots live here.
+    // SQLite-backed scopes (conversation, summaries) initialize atomically
+    // with their cursors in the stream after subscribing; only non-SQLite
+    // snapshots live here.
     let mut envelopes = Vec::new();
+    // Peer changes have no cursor. Invalidate after subscribing on every connection.
+    if query.include_peers {
+        envelopes.push(peers_changed_envelope(true));
+    }
     if query.include_triggers {
         envelopes.push(trigger_snapshot_envelope(
             settings,
@@ -214,6 +172,20 @@ pub fn initial_live_envelopes(
         )?);
     }
     Ok(envelopes)
+}
+
+pub fn peers_changed_envelope(attention_changed: bool) -> LiveEnvelope {
+    LiveEnvelope {
+        event_type: "peers.changed".into(),
+        project_path: None,
+        resource: LiveResource {
+            kind: "peers".into(),
+            id: None,
+        },
+        cursor: None,
+        payload: json!({"attention_changed": attention_changed}),
+        reason: None,
+    }
 }
 
 pub fn trigger_upsert_envelope(trigger: &Value) -> LiveEnvelope {
@@ -265,6 +237,7 @@ pub fn envelope_matches_query(envelope: &LiveEnvelope, query: &LiveQuery) -> boo
     match envelope.resource.kind.as_str() {
         "settings" => query.include_settings,
         "projects" => query.include_projects,
+        "peers" => query.include_peers,
         "conversation" => {
             let Some(expected_id) = query.conversation_id.as_deref() else {
                 return false;
@@ -273,19 +246,6 @@ pub fn envelope_matches_query(envelope: &LiveEnvelope, query: &LiveQuery) -> boo
                 return false;
             }
             match query.conversation_project_path.as_deref() {
-                Some(expected) => envelope.project_path.as_deref() == Some(expected),
-                None => true,
-            }
-        }
-        "run" => query
-            .run_id
-            .as_deref()
-            .is_some_and(|expected| envelope.resource.id.as_deref() == Some(expected)),
-        "runs_overview" => {
-            if !query.include_runs_overview {
-                return false;
-            }
-            match query.runs_project_path.as_deref() {
                 Some(expected) => envelope.project_path.as_deref() == Some(expected),
                 None => true,
             }
@@ -299,15 +259,6 @@ pub fn envelope_matches_query(envelope: &LiveEnvelope, query: &LiveQuery) -> boo
                 None => true,
             }
         }
-        "mission" => {
-            query.include_missions
-                && query
-                    .missions_project_path
-                    .as_deref()
-                    .is_none_or(|expected| envelope.project_path.as_deref() == Some(expected))
-        }
-        // The workflow log is a global, all-project feed by design.
-        "workflow_log" => query.include_workflow_log,
         _ => false,
     }
 }
@@ -335,234 +286,6 @@ pub fn conversation_event_envelope(
             value: stream_sequence,
         }),
         payload: event,
-        reason: None,
-    }
-}
-
-/// Initial journal replay for a `run` scope, checking `runs` existence first
-/// (`NotFound("Unknown pipeline")` when absent) and returning the next
-/// sequence cursor (`None` when a gap emitted `resync_required`).
-pub fn run_initial_envelopes(
-    settings: &SparkSettings,
-    run_id: &str,
-    run_sequence: Option<u64>,
-) -> WorkspaceResult<(Vec<LiveEnvelope>, Option<u64>)> {
-    let store = RunStore::for_settings(settings);
-    let after = run_sequence.unwrap_or(0);
-    let Some(entries) = store
-        .read_journal_after(run_id, after)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Err(WorkspaceError::NotFound("Unknown pipeline".to_string()));
-    };
-    Ok(journal_replay(run_id, entries, after))
-}
-
-/// Cursor-based catch-up for a `run` scope strictly after `after_sequence`.
-pub fn run_catch_up_envelopes(
-    settings: &SparkSettings,
-    run_id: &str,
-    after_sequence: u64,
-) -> WorkspaceResult<(Vec<LiveEnvelope>, Option<u64>)> {
-    let store = RunStore::for_settings(settings);
-    let Some(entries) = store
-        .read_journal_after(run_id, after_sequence)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok((Vec::new(), Some(after_sequence)));
-    };
-    Ok(journal_replay(run_id, entries, after_sequence))
-}
-
-/// Journal envelopes strictly after the cursor, from entries sorted by
-/// sequence. A gap ends the replay with a resync envelope and returns `None`
-/// as the next cursor so the stream stops advancing until reconnect.
-fn journal_replay(
-    run_id: &str,
-    entries: Vec<JournalEntry>,
-    after_sequence: u64,
-) -> (Vec<LiveEnvelope>, Option<u64>) {
-    let mut expected_sequence = after_sequence.saturating_add(1);
-    let mut last_sequence = after_sequence;
-    let mut envelopes = Vec::new();
-    for entry in entries
-        .into_iter()
-        .filter(|entry| entry.sequence > after_sequence)
-    {
-        if entry.sequence != expected_sequence {
-            envelopes.push(resync_required(
-                "run",
-                Some(run_id.to_string()),
-                None,
-                "run journal no longer contains a contiguous replay from the requested cursor",
-            ));
-            return (envelopes, None);
-        }
-        last_sequence = entry.sequence;
-        envelopes.push(run_journal_envelope(run_id, entry));
-        expected_sequence = expected_sequence.saturating_add(1);
-    }
-    (envelopes, Some(last_sequence))
-}
-
-fn run_journal_envelope(run_id: &str, entry: JournalEntry) -> LiveEnvelope {
-    let event_type = match entry.raw_type.as_str() {
-        "human_gate" | "HumanInterventionRequested" | "ChildInterventionRequested" => {
-            "run.question_pending"
-        }
-        "InterviewCompleted" => "run.question_answered",
-        _ => "run.journal_entry",
-    };
-    LiveEnvelope {
-        event_type: event_type.to_string(),
-        project_path: None,
-        resource: LiveResource {
-            kind: "run".to_string(),
-            id: Some(run_id.to_string()),
-        },
-        cursor: Some(LiveCursor {
-            kind: "run_sequence".to_string(),
-            value: entry.sequence as i64,
-        }),
-        payload: serde_json::to_value(entry).unwrap_or_else(|_| json!({})),
-        reason: None,
-    }
-}
-
-/// Atomic initial snapshot + database watermark for `runs_overview`.
-pub fn runs_overview_initial_envelopes(
-    settings: &SparkSettings,
-    project_path: Option<&str>,
-) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
-    let store = RunStore::for_settings(settings);
-    let generation = store
-        .database()
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-        .generation()
-        .to_string();
-    let normalized_filter = normalize_project_path_opt(project_path)?;
-    let (watermark, records) = store
-        .list_run_records_with_usage_and_watermark(normalized_filter.as_deref())
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
-    let envelopes = records
-        .into_iter()
-        .map(|record| {
-            let envelope_project_path = normalized_filter.clone().or_else(|| {
-                normalized_record_path(&record.project_path)
-                    .or_else(|| normalized_record_path(&record.working_directory))
-            });
-            run_upsert_envelope_from_record(record, envelope_project_path, &generation, watermark)
-        })
-        .collect();
-    Ok((envelopes, watermark))
-}
-
-/// Resume `runs_overview` from a client `(generation, revision)` cursor: emits
-/// only runs changed strictly after `since_revision` when the store generation
-/// matches and `since_revision <= watermark`, falling back to a full snapshot
-/// on generation mismatch or ahead-of-watermark cursor.
-pub fn runs_overview_resume_envelopes(
-    settings: &SparkSettings,
-    project_path: Option<&str>,
-    generation: &str,
-    since_revision: i64,
-) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
-    let store = RunStore::for_settings(settings);
-    let current_generation = store
-        .database()
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-        .generation()
-        .to_string();
-    if current_generation != generation {
-        return runs_overview_initial_envelopes(settings, project_path);
-    }
-    let (envelopes, watermark) =
-        runs_overview_catch_up_envelopes(settings, project_path, since_revision)?;
-    if watermark < since_revision {
-        return runs_overview_initial_envelopes(settings, project_path);
-    }
-    Ok((envelopes, watermark))
-}
-
-/// Cursor-based catch-up for `runs_overview` (`INDEXED BY runs_revision`),
-/// overlaying persisted or live rolled-up usage and advancing to `watermark`.
-pub fn runs_overview_catch_up_envelopes(
-    settings: &SparkSettings,
-    project_path: Option<&str>,
-    since_revision: i64,
-) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
-    let store = RunStore::for_settings(settings);
-    let generation = store
-        .database()
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-        .generation()
-        .to_string();
-    let normalized_filter = normalize_project_path_opt(project_path)?;
-    let (watermark, records) = store
-        .list_changed_run_records_with_usage(since_revision, normalized_filter.as_deref())
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
-    let envelopes = records
-        .into_iter()
-        .map(|record| {
-            let envelope_project_path = normalized_filter.clone().or_else(|| {
-                normalized_record_path(&record.project_path)
-                    .or_else(|| normalized_record_path(&record.working_directory))
-            });
-            run_upsert_envelope_from_record(record, envelope_project_path, &generation, watermark)
-        })
-        .collect();
-    Ok((envelopes, watermark))
-}
-
-/// Atomic initial tail + cursor for `workflow_log`.
-pub fn workflow_log_initial_envelopes(
-    database: &StateDatabase,
-    limit: usize,
-) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
-    let (last_seq, entries) =
-        crate::workflow_log::read_workflow_log_tail_with_cursor(database, limit)?;
-    let envelopes = entries
-        .iter()
-        .map(crate::workflow_log::workflow_log_envelope)
-        .collect();
-    Ok((envelopes, last_seq))
-}
-
-/// Cursor-based catch-up for `workflow_log` strictly after `after_seq`.
-pub fn workflow_log_catch_up_envelopes(
-    database: &StateDatabase,
-    after_seq: i64,
-) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
-    let (last_seq, entries) = crate::workflow_log::read_workflow_log_after(database, after_seq)?;
-    let envelopes = entries
-        .iter()
-        .map(crate::workflow_log::workflow_log_envelope)
-        .collect();
-    Ok((envelopes, last_seq))
-}
-
-fn run_upsert_envelope_from_record(
-    record: attractor_core::RunRecord,
-    project_path: Option<String>,
-    generation: &str,
-    watermark: i64,
-) -> LiveEnvelope {
-    LiveEnvelope {
-        event_type: "run.upsert".to_string(),
-        project_path,
-        resource: LiveResource {
-            kind: "runs_overview".to_string(),
-            id: None,
-        },
-        cursor: Some(LiveCursor {
-            kind: "runs_overview_revision".to_string(),
-            value: watermark,
-        }),
-        payload: json!({
-            "run": public_run_record(record),
-            "generation": generation,
-            "watermark": watermark.to_string(),
-        }),
         reason: None,
     }
 }
@@ -604,6 +327,9 @@ pub fn lagged_resync_envelopes(query: &LiveQuery) -> Vec<LiveEnvelope> {
     if query.include_projects {
         envelopes.push(resync_required("projects", None, None, REASON));
     }
+    if query.include_peers {
+        envelopes.push(resync_required("peers", None, None, REASON));
+    }
     if query.include_triggers {
         envelopes.push(resync_required(
             "trigger",
@@ -612,29 +338,7 @@ pub fn lagged_resync_envelopes(query: &LiveQuery) -> Vec<LiveEnvelope> {
             REASON,
         ));
     }
-    if query.include_missions {
-        envelopes.push(resync_required(
-            "mission",
-            None,
-            query.missions_project_path.clone(),
-            REASON,
-        ));
-    }
     envelopes
-}
-
-pub fn mission_upsert_envelope(mission: &crate::missions::MissionRecord) -> LiveEnvelope {
-    LiveEnvelope {
-        event_type: "mission.upsert".to_string(),
-        project_path: Some(mission.project_path.clone()),
-        resource: LiveResource {
-            kind: "mission".to_string(),
-            id: Some(mission.id.clone()),
-        },
-        cursor: None,
-        payload: json!({ "mission": mission }),
-        reason: None,
-    }
 }
 
 fn resync_required(
@@ -656,58 +360,11 @@ fn resync_required(
     }
 }
 
-fn public_run_record(record: attractor_core::RunRecord) -> Value {
-    let mut value = json!({
-        "run_id": record.run_id,
-        "title": record.title,
-        "flow_name": record.flow_name,
-        "flow_title": record.flow_title,
-        "status": record.status,
-        "outcome": record.outcome,
-        "outcome_reason_code": record.outcome_reason_code,
-        "outcome_reason_message": record.outcome_reason_message,
-        "working_directory": record.working_directory,
-        "model": record.model,
-        "provider": record.provider,
-        "llm_provider": record.llm_provider,
-        "reasoning_effort": record.reasoning_effort,
-        "started_at": record.started_at,
-        "ended_at": record.ended_at,
-        "idle_ms": record.idle_ms,
-        "project_path": record.project_path,
-        "git_branch": record.git_branch,
-        "git_commit": record.git_commit,
-        "spec_id": record.spec_id,
-        "plan_id": record.plan_id,
-        "continued_from_run_id": record.continued_from_run_id,
-        "continued_from_node": record.continued_from_node,
-        "continued_from_flow_mode": record.continued_from_flow_mode,
-        "continued_from_flow_name": record.continued_from_flow_name,
-        "parent_run_id": record.parent_run_id,
-        "parent_node_id": record.parent_node_id,
-        "root_run_id": record.root_run_id,
-        "child_invocation_index": record.child_invocation_index,
-        "last_error": record.last_error,
-        "token_usage": record.token_usage,
-        "token_usage_breakdown": record.token_usage_breakdown,
-        "estimated_model_cost": record.estimated_model_cost,
-        "first_launch_input": record.first_launch_input,
-    });
-    if !record.agent_settings.is_empty() {
-        value["agent_settings"] = json!(record.agent_settings);
-    }
-    value
-}
-
 fn trigger_project_path(trigger: &Value) -> Option<String> {
     trigger
         .get("project_path")
         .and_then(Value::as_str)
         .and_then(|value| normalize_project_path_opt(Some(value)).ok().flatten())
-}
-
-fn normalized_record_path(value: &str) -> Option<String> {
-    normalize_project_path_opt(Some(value)).ok().flatten()
 }
 
 fn normalize_project_path_opt(value: Option<&str>) -> WorkspaceResult<Option<String>> {
@@ -1223,25 +880,18 @@ pub fn conversation_changes_envelope(
 }
 
 /// A summary scope's complete membership at one watermark: every live,
-/// listed conversation of the project (or of every project), decorated with
-/// standing roles. Mission conversations and draft-only conversations are
-/// not listed.
+/// listed conversation of the project (or of every project).
 pub fn conversations_snapshot_envelope(
     service: &WorkspaceConversationService,
     project_path: Option<&str>,
 ) -> WorkspaceResult<(LiveEnvelope, i64)> {
     let project_path = normalize_project_path_opt(project_path)?;
     let database = service.store().database();
-    let (watermark, rows, mission_ids) = database.read(|read| {
+    let (watermark, rows) = database.read(|read| {
         let rows = read.summaries(project_path.as_deref())?;
-        let mission_ids = if has_listed_candidates(&rows) {
-            read.mission_ids()?
-        } else {
-            HashSet::new()
-        };
-        Ok((read.watermark(), rows, mission_ids))
+        Ok((read.watermark(), rows))
     })?;
-    let rows = listed_summary_rows(service, rows, &mission_ids);
+    let rows = listed_summary_rows(rows);
     let generation = database.generation();
     let payload = json!({
         "generation": generation,
@@ -1264,17 +914,13 @@ pub fn conversations_changes_envelope(
     since: i64,
 ) -> WorkspaceResult<(LiveEnvelope, Option<i64>)> {
     let database = service.store().database();
-    let (watermark, catch_up, mission_ids) = database.read(|read| {
+    let (watermark, catch_up) = database.read(|read| {
         let catch_up = read.changes(ChangeScope::Summaries { project_path }, generation, since)?;
-        let mission_ids = match &catch_up {
-            CatchUp::Batch(batch) if has_listed_candidates(&batch.rows) => read.mission_ids()?,
-            _ => HashSet::new(),
-        };
-        Ok((read.watermark(), catch_up, mission_ids))
+        Ok((read.watermark(), catch_up))
     })?;
     Ok(match catch_up {
         CatchUp::Batch(mut batch) => {
-            batch.rows = listed_summary_rows(service, batch.rows, &mission_ids);
+            batch.rows = listed_summary_rows(batch.rows);
             (
                 conversations_envelope(
                     "conversations.changes",
@@ -1295,25 +941,11 @@ pub fn conversations_changes_envelope(
     })
 }
 
-fn has_listed_candidates(rows: &[EntityRow]) -> bool {
-    rows.iter().any(|row| {
-        row.payload
-            .as_ref()
-            .is_some_and(|payload| payload["metadata"]["revision"].as_i64().unwrap_or(0) != 0)
-    })
-}
-
-/// Summary rows as thread lists show them: tombstones pass through, mission
-/// and draft-only conversations are left out, standing roles are marked and
-/// titled after the role.
-fn listed_summary_rows(
-    service: &WorkspaceConversationService,
-    rows: Vec<EntityRow>,
-    mission_ids: &HashSet<String>,
-) -> Vec<EntityRow> {
+/// Pass tombstones through and exclude draft-only conversations.
+fn listed_summary_rows(rows: Vec<EntityRow>) -> Vec<EntityRow> {
     rows.into_iter()
-        .filter_map(|mut row| {
-            let Some(payload) = row.payload.as_mut() else {
+        .filter_map(|row| {
+            let Some(payload) = row.payload.as_ref() else {
                 return Some(row);
             };
             // A conversation with only draft uploads has never been committed.
@@ -1321,10 +953,6 @@ fn listed_summary_rows(
                 return None;
             }
             payload["project_path"].as_str()?;
-            if mission_ids.contains(&row.id) {
-                return None;
-            }
-            service.decorate_standing_role(&mut row);
             Some(row)
         })
         .collect()

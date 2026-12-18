@@ -4,16 +4,6 @@ use serde_json::{Map, Value};
 pub const SOURCE_SCHEDULE: &str = "schedule";
 pub const SOURCE_POLL: &str = "poll";
 pub const SOURCE_WEBHOOK: &str = "webhook";
-pub const SOURCE_FLOW_EVENT: &str = "flow_event";
-
-pub const TERMINAL_PIPELINE_STATUSES: &[&str] = &[
-    "completed",
-    "failed",
-    "validation_error",
-    "canceled",
-    "cancelled",
-];
-
 pub use spark_storage::{TriggerAction, TriggerDefinition, TriggerState, TriggerStateHistoryEntry};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -78,21 +68,12 @@ pub struct TriggerActivationRequest {
     pub delivery_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TriggerActivationSinkOutcome {
-    pub run_id: Option<String>,
-    pub message: Option<String>,
-    pub no_op: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TriggerActivationOutcome {
     pub trigger_id: String,
     pub source_type: String,
     pub status: String,
     pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
     pub source_payload: Value,
     pub trigger: SerializedTrigger,
 }

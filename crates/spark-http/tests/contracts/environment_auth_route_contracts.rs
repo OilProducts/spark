@@ -65,13 +65,13 @@ const UNTRUSTED: &[(Option<&str>, &[(&str, &str)])] = &[
     ),
 ];
 
-/// One route of each protected kind: both API families, owner routes, the
-/// live stream, attachments and run artifacts.
+/// One route of each protected kind: workspace API, owner routes, the
+/// live stream, attachments, and non-exempt methods on public routes.
 const PROTECTED: &[(&str, &str, Option<&str>)] = &[
     ("GET", "/workspace/api/projects", None),
     ("GET", "/workspace/api/settings", None),
     // Refused before the body is read: a local caller gets a 400 for this.
-    ("POST", "/workspace/api/runs/launch", Some("{")),
+    ("POST", "/workspace/api/conversations", Some("{")),
     (
         "GET",
         "/workspace/api/live/events?include_settings=true",
@@ -93,15 +93,6 @@ const PROTECTED: &[(&str, &str, Option<&str>)] = &[
         Some("{}"),
     ),
     ("GET", "/workspace/api/environment/tokens", None),
-    ("GET", "/attractor/status", None),
-    ("GET", "/attractor/runs", None),
-    ("POST", "/attractor/pipelines", Some("{}")),
-    ("GET", "/attractor/pipelines/run-1/artifacts", None),
-    (
-        "GET",
-        "/attractor/pipelines/run-1/artifacts/notes.txt",
-        None,
-    ),
     ("GET", "/workspace", None),
     // Only the listed methods of the public routes are exempt.
     ("DELETE", "/environment", None),
@@ -473,22 +464,14 @@ async fn agent_principals_are_distinct_and_never_owner_or_peer() {
     let other_home = tempfile::tempdir().unwrap();
     let other = crate::store_app_default(self::settings(other_home.path()));
     let conversation = |id: &str| AgentSession::Conversation(id.into());
-    for session in [
-        conversation("one"),
-        conversation("two"),
-        AgentSession::Run("one".into()),
-    ] {
+    for session in [conversation("one"), conversation("two")] {
         let secret = store.agent_tokens.token(session.clone()).unwrap();
         assert_eq!(
             store.agent_tokens.token(session.clone()).as_ref(),
             Some(&secret)
         );
-        let expected = match session {
-            AgentSession::Conversation(conversation_id) => {
-                Principal::Conversation { conversation_id }
-            }
-            AgentSession::Run(run_id) => Principal::Run { run_id },
-        };
+        let AgentSession::Conversation(conversation_id) = session;
+        let expected = Principal::Conversation { conversation_id };
         assert_eq!(
             Principal::from_agent_token(&store.agent_tokens, &secret),
             Some(expected)
@@ -607,13 +590,6 @@ async fn direct_loopback_and_same_origin_requests_are_trusted() {
                     "/workspace/api/conversations/conversation-1/attachments/attachment-1",
                     StatusCode::NOT_FOUND,
                 ),
-                ("GET", "/attractor/status", StatusCode::OK),
-                ("GET", "/attractor/runs", StatusCode::OK),
-                (
-                    "GET",
-                    "/attractor/pipelines/run-1/artifacts",
-                    StatusCode::NOT_FOUND,
-                ),
             ] {
                 // The live stream stays open; only its status is read.
                 let status = send(&app, method, uri, Some(peer), headers, None)
@@ -626,23 +602,23 @@ async fn direct_loopback_and_same_origin_requests_are_trusted() {
         let absolute = send(
             &app,
             "GET",
-            "http://127.0.0.1:8000/attractor/status",
+            "http://127.0.0.1:8000/workspace/api/projects",
             Some(peer),
             &[],
             None,
         )
         .await;
         assert_eq!(absolute.status(), StatusCode::OK);
-        let launch = send(
+        let invalid_json = send(
             &app,
             "POST",
-            "/workspace/api/runs/launch",
+            "/workspace/api/conversations",
             Some(peer),
             &[],
             Some("{"),
         )
         .await;
-        assert_eq!(launch.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(invalid_json.status(), StatusCode::BAD_REQUEST);
         let upload = send(
             &app,
             "POST",
@@ -853,7 +829,7 @@ async fn a_non_loopback_listener_requires_a_bearer_even_from_its_own_ip() {
         &app,
         listener,
         "GET",
-        "/attractor/status",
+        "/workspace/api/projects",
         Some(REMOTE),
         &authorized,
         None,
@@ -1011,8 +987,14 @@ async fn public_routes_serve_untrusted_requests() {
         );
         let descriptor = json(descriptor).await;
         assert_eq!(descriptor["environment_id"], environment_id.as_str());
-        assert_eq!(descriptor["protocol_version"], 2);
-        assert_eq!(descriptor["ui_api_version"], 4);
+        assert_eq!(
+            descriptor["protocol_version"],
+            spark_storage::environment::PROTOCOL_VERSION
+        );
+        assert_eq!(
+            descriptor["ui_api_version"],
+            spark_storage::environment::UI_API_VERSION
+        );
         assert!(!descriptor["spark_version"]
             .as_str()
             .expect("spark version")
@@ -1115,7 +1097,7 @@ async fn paired_token_is_accepted_until_revoked() {
 
     for &(peer, headers) in UNTRUSTED {
         let headers = [headers, &[("authorization", bearer.as_str())][..]].concat();
-        for uri in ["/workspace/api/projects", "/attractor/status"] {
+        for uri in ["/workspace/api/projects", "/workspace/api/settings"] {
             let status = send(&app, "GET", uri, peer, &headers, None).await.status();
             assert_eq!(status, StatusCode::OK, "{uri} from {peer:?} {headers:?}");
         }
@@ -1343,7 +1325,7 @@ async fn a_token_lookup_failure_is_an_error_not_local_owner_trust() {
     let response = send(
         &app,
         "GET",
-        "/attractor/status",
+        "/workspace/api/projects",
         Some("127.0.0.1:40000"),
         &[("authorization", bearer.as_str())],
         None,
@@ -1501,9 +1483,9 @@ async fn pairing_is_rate_limited_per_peer_and_caps_its_body() {
     assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
 }
 
-/// A linked environment's discovery routes, as `env-b` answers them: each
-/// request is recorded with its bearer, and the flow named in a files
-/// request picks the answer.
+/// A linked environment's project discovery route, as `env-b` answers it: each
+/// request is recorded with its bearer, and sequential replies exercise error
+/// mapping.
 async fn discovery_peer(
     State(seen): State<Arc<Mutex<Vec<(String, Option<String>)>>>>,
     request: Request<Body>,
@@ -1513,34 +1495,26 @@ async fn discovery_peer(
         .get("authorization")
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    seen.lock()
-        .expect("seen")
-        .push((request.uri().to_string(), bearer));
+    let call_index = {
+        let mut seen = seen.lock().expect("seen");
+        let index = seen.len();
+        seen.push((request.uri().to_string(), bearer));
+        index
+    };
     let answer = |status: StatusCode, body: Value| (status, Json(body)).into_response();
     let detail = |status: StatusCode, detail: &str| answer(status, json!({"detail": detail}));
-    let mut response = match request.uri().path() {
-        "/workspace/api/projects" => answer(StatusCode::OK, json!([{"project_path": "/b/repo"}])),
-        "/workspace/api/flows" => answer(
-            StatusCode::OK,
-            json!([{"name": "software-development/implement-change", "title": "Implement"}]),
-        ),
-        "/workspace/api/flows/software-development%2Fimplement-change/files" => answer(
-            StatusCode::OK,
-            json!({"name": "software-development/implement-change",
-                   "files": [{"name": "flow.md", "content": "---\nid: implement-change\n---\n"}]}),
-        ),
-        "/workspace/api/flows/missing/files" => {
-            detail(StatusCode::NOT_FOUND, "Unknown flow: missing")
+    let mut response = match (request.uri().path(), call_index) {
+        ("/workspace/api/projects", 0) => {
+            answer(StatusCode::OK, json!([{"project_path": "/b/repo"}]))
         }
-        "/workspace/api/flows/unknown-token/files" => {
-            detail(StatusCode::UNAUTHORIZED, "Unknown token.")
-        }
-        "/workspace/api/flows/revoked/files" => detail(StatusCode::FORBIDDEN, "Revoked token."),
-        "/workspace/api/flows/starting/files" => {
+        ("/workspace/api/projects", 1) => detail(StatusCode::NOT_FOUND, "Not found."),
+        ("/workspace/api/projects", 2) => detail(StatusCode::UNAUTHORIZED, "Unknown token."),
+        ("/workspace/api/projects", 3) => detail(StatusCode::FORBIDDEN, "Revoked token."),
+        ("/workspace/api/projects", 4) => {
             detail(StatusCode::SERVICE_UNAVAILABLE, "Peer is starting.")
         }
-        "/workspace/api/flows/plain/files" => "all good".into_response(),
-        path => detail(StatusCode::IM_A_TEAPOT, path),
+        ("/workspace/api/projects", 5) => "all good".into_response(),
+        (path, _) => detail(StatusCode::IM_A_TEAPOT, path),
     };
     response
         .headers_mut()
@@ -1570,26 +1544,23 @@ async fn linked_discovery_routes_forward_to_a_populated_peer_and_map_its_errors(
     let projects = get(format!("{links}/env-b/projects")).await;
     assert_eq!(projects.status(), StatusCode::OK);
     assert_eq!(json(projects).await, json!([{"project_path": "/b/repo"}]));
-    let flows = get(format!("{links}/env-b/flows?project_path=%2Fb%2Frepo")).await;
-    assert_eq!(flows.status(), StatusCode::OK);
-    assert_eq!(
-        json(flows).await[0]["name"],
-        "software-development/implement-change"
-    );
-    let files = get(format!(
-        "{links}/env-b/flows/software-development/implement-change/files?project_path=%2Fb%2Frepo"
-    ))
-    .await;
-    assert_eq!(files.status(), StatusCode::OK);
-    assert_eq!(json(files).await["files"][0]["name"], "flow.md");
-    // A flow path without `/files` names no route, so the peer never sees it.
-    let no_suffix = get(format!("{links}/env-b/flows/ops/run")).await;
-    assert_eq!(no_suffix.status(), StatusCode::NOT_FOUND);
+
+    // Legacy flow discovery routes are retired and never reach the peer.
+    for retired in [
+        format!("{links}/env-b/flows?project_path=%2Fb%2Frepo"),
+        format!("{links}/env-b/flows/ops/run/files"),
+    ] {
+        assert_eq!(
+            get(retired.clone()).await.status(),
+            StatusCode::NOT_FOUND,
+            "{retired}"
+        );
+    }
 
     // The peer's refusals keep their meaning; its outage, or a success that
     // is not JSON, is Spark's 503 naming the peer.
-    for (flow, status, says) in [
-        ("missing", StatusCode::NOT_FOUND, "Unknown flow: missing"),
+    for (case, status, says) in [
+        ("missing", StatusCode::NOT_FOUND, "Not found."),
         ("unknown-token", StatusCode::FORBIDDEN, "Unknown token."),
         ("revoked", StatusCode::FORBIDDEN, "Revoked token."),
         (
@@ -1600,56 +1571,42 @@ async fn linked_discovery_routes_forward_to_a_populated_peer_and_map_its_errors(
         (
             "plain",
             StatusCode::SERVICE_UNAVAILABLE,
-            "/workspace/api/flows/plain/files answered 200 with a body that is not JSON",
+            "/workspace/api/projects answered 200 with a body that is not JSON",
         ),
     ] {
-        let response = get(format!("{links}/env-b/flows/{flow}/files")).await;
-        assert_eq!(response.status(), status, "{flow}");
+        let response = get(format!("{links}/env-b/projects")).await;
+        assert_eq!(response.status(), status, "{case}");
         let detail = json(response).await["detail"]
             .as_str()
             .expect("detail")
             .to_string();
-        assert!(detail.contains(says), "{flow}: {detail}");
+        assert!(detail.contains(says), "{case}: {detail}");
         if status == StatusCode::SERVICE_UNAVAILABLE {
-            assert!(detail.starts_with(&peer), "{flow}: {detail}");
+            assert!(detail.starts_with(&peer), "{case}: {detail}");
         }
-        if flow.ends_with("token") || flow == "revoked" {
-            assert!(detail.contains("link it again"), "{flow}: {detail}");
+        if case.ends_with("token") || case == "revoked" {
+            assert!(detail.contains("link it again"), "{case}: {detail}");
         }
     }
 
     let seen = seen.lock().expect("seen").clone();
-    let targets: Vec<_> = seen.iter().map(|(target, _)| target.as_str()).collect();
-    assert_eq!(
-        targets,
-        [
-            "/workspace/api/projects",
-            "/workspace/api/flows?project_path=%2Fb%2Frepo",
-            "/workspace/api/flows/software-development%2Fimplement-change/files?project_path=%2Fb%2Frepo",
-            "/workspace/api/flows/missing/files",
-            "/workspace/api/flows/unknown-token/files",
-            "/workspace/api/flows/revoked/files",
-            "/workspace/api/flows/starting/files",
-            "/workspace/api/flows/plain/files",
-        ]
-    );
+    assert_eq!(seen.len(), 6);
     assert!(seen
         .iter()
-        .all(|(_, bearer)| bearer.as_deref() == Some("Bearer stored-peer-token")));
+        .all(|(target, bearer)| target == "/workspace/api/projects"
+            && bearer.as_deref() == Some("Bearer stored-peer-token")));
 
     let missing_link = get(format!("{links}/env-missing/projects")).await;
     assert_eq!(missing_link.status(), StatusCode::NOT_FOUND);
     for uri in [
         "/workspace/api/environments/links/env-b/projects",
-        "/workspace/api/environments/links/env-b/flows",
-        "/workspace/api/environments/links/env-b/flows/ops/run/files",
         "/workspace/api/environments/links/env-b/proxy/environment",
         "/workspace/api/environments/links/env-b/proxy/workspace/api/projects",
     ] {
         let remote = send(&app, "GET", uri, Some(REMOTE), &[], None).await;
         assert_eq!(remote.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
-    assert_eq!(seen.len(), 8, "refused requests never reach the peer");
+    assert_eq!(seen.len(), 6, "refused requests never reach the peer");
 }
 
 const PROXY: &str = "/workspace/api/environments/links/env-b/proxy/";
@@ -1746,9 +1703,6 @@ async fn fake_peer_route(State(peer): State<FakePeer>, request: Request<Body>) -
     };
     let chunk = |text: String| Ok::<_, std::io::Error>(Bytes::from(text));
     let mut response = match path.as_str() {
-        "/attractor/pipelines/child" => {
-            Json(json!({"run_id":"child","root_run_id":"root"})).into_response()
-        }
         "/environment" | "/workspace/api/anonymous" => {
             return Json(json!({"environment_id": "env-b"})).into_response()
         }
@@ -1918,27 +1872,42 @@ async fn linked_environment_proxy_forwards_raw_targets_and_refuses_unsafe_paths(
     let app = crate::store_app_default(cfg.clone());
     let (peer, _) = fake_peer(&cfg).await;
 
-    // Refused before any upstream request: other surfaces, prefix
-    // look-alikes, traversal in any encoding, and bad escapes.
+    // Refused before any upstream request: other surfaces, legacy workflow/mission
+    // paths, prefix look-alikes, traversal in any encoding, and bad escapes.
     for bad in [
         "",
         "assets/app.js",
         "etc/passwd",
         "attractor",
         "attractor/",
+        "attractor/status",
+        "attractor/runs",
+        "attractor/pipelines/run-1/artifacts/notes.txt",
         "attractorx/status",
         "environmentx",
         "environment/pair",
         "workspace/apix",
         "workspace/apis/projects",
         "workspace",
+        "workspace/api/flows",
+        "workspace/api/definitions",
+        "workspace/api/flows/team%2Fops/files",
+        "workspace/api/fl%6fws",
+        "workspace/api/runs",
+        "workspace/api/runs/launch",
+        "workspace/api/model-profiles",
+        "workspace/api/missions",
+        "workspace/api/roles",
+        "workspace/api/playbooks",
+        "workspace/api/conversations/c1/flow-run-requests",
+        "workspace/api/conversations/by-handle/h/flow-run-requests",
         "workspace/api/../environment",
         "workspace/api/./projects",
         "workspace/api/%2e%2e/environment",
         "workspace/api/%2E%2E/environment",
         "workspace/api/%2e/projects",
         "workspace/api/..%2Fenvironment",
-        "workspace/api/runs/x%2F..%2F..%2Fenvironment",
+        "workspace/api/conversations/x%2F..%2F..%2Fenvironment",
         "attractor/pipelines/%2e%2e%2f%2e%2e%2fenvironment",
         "workspace/api/a%5Cb",
         "workspace/api/a%00b",
@@ -1986,16 +1955,17 @@ async fn linked_environment_proxy_forwards_raw_targets_and_refuses_unsafe_paths(
     // The peer gets exactly the raw target: encoded slashes, `#` and `?`
     // in names, and encoded query values, unchanged.
     let targets = [
-        "attractor/pipelines/run-1/artifacts/notes%23draft%3F.txt",
-        "workspace/api/flows/team%2Fops/files",
-        "workspace/api/flows/team%2fops/files?project_path=%2Fsrv%2Fmy%20repo&q=a%26b%3Dc%23d",
+        "workspace/api/conversations/flow-run-requests",
+        "workspace/api/conversations/by-handle/flow-run-requests",
+        "workspace/api/conversations/conv%2F1/attachments/notes%23draft%3F.txt",
+        "workspace/api/conversations/by-handle/team%2fops?project_path=%2Fsrv%2Fmy%20repo&q=a%26b%3Dc%23d",
         "workspace/api/projects?",
         "workspace/api",
         "environment",
     ];
     let caller = crate::shared_store(&cfg.data_dir)
         .agent_tokens
-        .token(AgentSession::Run("proxy-caller".into()))
+        .token(AgentSession::Conversation("proxy-caller".into()))
         .unwrap();
     for target in targets {
         let response = send(
@@ -2040,7 +2010,7 @@ async fn linked_environment_proxy_never_sends_a_literal_fragment_over_the_wire()
     // fragment never reaches the peer; encoded `%23` and `%3F` pass unchanged.
     for target in [
         "workspace/api/projects#../../environment",
-        "attractor/pipelines/run-1/artifacts/notes%23draft%3F.txt#x",
+        "workspace/api/conversations/c1/attachments/notes%23draft%3F.txt#x",
     ] {
         let mut socket = tokio::net::TcpStream::connect(address)
             .await
@@ -2069,7 +2039,7 @@ async fn linked_environment_proxy_never_sends_a_literal_fragment_over_the_wire()
             .collect::<Vec<_>>(),
         [
             "/workspace/api/projects",
-            "/attractor/pipelines/run-1/artifacts/notes%23draft%3F.txt"
+            "/workspace/api/conversations/c1/attachments/notes%23draft%3F.txt"
         ]
     );
 }
@@ -2327,7 +2297,7 @@ async fn linked_environment_proxy_requires_the_peer_to_answer_as_the_link() {
         .0
         .origin;
     link(&cfg, "env-c", &origin, "stored-peer-token");
-    for target in ["workspace/api/projects", "attractor/status"] {
+    for target in ["workspace/api/projects", "workspace/api/environment"] {
         let swapped = send(
             &app,
             "GET",
@@ -2523,11 +2493,14 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
     assert_eq!(identity.status(), StatusCode::OK);
     let identity = json(identity).await;
     assert_eq!(identity["environment_id"], b_id.as_str());
-    assert_eq!(identity["protocol_version"], 2);
-    // UI API v4 removes the separate delegation routes. Older browsers must
-    // fail the version check before they try to use those routes.
-    assert_eq!(spark_storage::environment::UI_API_VERSION, 4);
-    assert_eq!(identity["ui_api_version"], 4);
+    assert_eq!(
+        identity["protocol_version"],
+        spark_storage::environment::PROTOCOL_VERSION
+    );
+    assert_eq!(
+        identity["ui_api_version"],
+        spark_storage::environment::UI_API_VERSION
+    );
     for field in ["display_name", "spark_version"] {
         assert!(
             !identity[field].as_str().expect(field).is_empty(),
@@ -2594,25 +2567,25 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
     assert_eq!(removed.status(), StatusCode::OK);
 
     fs::create_dir_all(&b.project_root).unwrap();
-    let project = crate::encode_query(b.project_root.to_str().unwrap());
-    let missions = via(&format!("workspace/api/missions?project_path={project}"));
-    let mission = session_post(&app_a, &missions, json!({"fields":{"title":"Remote"}})).await;
-    let id = mission["id"].as_str().unwrap();
-    let uri = via(&format!(
-        "workspace/api/missions/{id}?project_path={project}"
-    ));
-    let edit = json!({"revision":mission["revision"],"fields":{"budget":{"total_runs":7}}});
+    let project_path = b.project_root.to_str().unwrap();
+    let registered = session_post(
+        &app_a,
+        &via("workspace/api/projects/register"),
+        json!({"project_path": project_path}),
+    )
+    .await;
+    assert_eq!(registered["is_favorite"], false);
     let changed = send(
         &app_a,
         "PATCH",
-        &uri,
+        &via("workspace/api/projects/state"),
         Some(LOCAL),
         &[],
-        Some(&edit.to_string()),
+        Some(&json!({"project_path": project_path, "is_favorite": true}).to_string()),
     )
     .await;
     assert_eq!(changed.status(), StatusCode::OK);
-    assert_eq!(json(changed).await["fields"]["budget"]["total_runs"], 7);
+    assert_eq!(json(changed).await["is_favorite"], true);
 
     // Another environment now at B's link cannot answer for B.
     link(&a, &b_id, &c_origin, &c_token);
@@ -2651,166 +2624,18 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
 }
 
 #[tokio::test]
-async fn artifact_downloads_are_exact_attachments_the_browser_does_not_sniff() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let cfg = settings(temp.path());
-    let app = crate::store_app_default(cfg.clone());
-    let paths = attractor_runtime::RunStore::for_settings(&cfg)
-        .create_run(attractor_runtime::CreateRunRequest {
-            record: attractor_core::RunRecord::new(
-                "run-download",
-                cfg.project_root.to_string_lossy(),
-            ),
-            ..Default::default()
-        })
-        .expect("run");
-    fs::create_dir_all(paths.artifacts_dir()).expect("artifacts");
-    let json_bytes = b"{\"ok\": true}\n".to_vec();
-    let binary = vec![0x89, b'P', b'N', b'G', 0x00, 0xff, 0xfe, b'\n'];
-    fs::write(paths.artifacts_dir().join("result.json"), &json_bytes).expect("json");
-    fs::write(paths.artifacts_dir().join("capture.bin"), &binary).expect("binary");
-    let uri = |name: &str| format!("/attractor/pipelines/run-download/artifacts/artifacts/{name}");
-
-    for (name, content_type, content) in [
-        ("result.json", "application/json", &json_bytes),
-        ("capture.bin", "application/octet-stream", &binary),
-    ] {
-        for query in ["?download=1", "?download=true"] {
-            let download = send(
-                &app,
-                "GET",
-                &format!("{}{query}", uri(name)),
-                Some(LOCAL),
-                &[],
-                None,
-            )
-            .await;
-            assert_eq!(download.status(), StatusCode::OK, "{name}{query}");
-            assert_eq!(header(&download, "content-type"), Some(content_type));
-            assert_eq!(
-                header(&download, "content-disposition"),
-                Some(format!("attachment; filename=\"{name}\"").as_str())
-            );
-            assert_eq!(header(&download, "x-content-type-options"), Some("nosniff"));
-            assert_eq!(&bytes(download).await, content, "{name}{query}");
-        }
-    }
-    // Named by the file storage resolved, however the request spelled it.
-    for spelled in ["result.json/", "./result.json/.", "result.json%20"] {
-        let download = send(
-            &app,
-            "GET",
-            &format!("{}?download=1", uri(spelled)),
-            Some(LOCAL),
-            &[],
-            None,
-        )
-        .await;
-        assert_eq!(download.status(), StatusCode::OK, "{spelled}");
-        assert_eq!(
-            header(&download, "content-disposition"),
-            Some("attachment; filename=\"result.json\""),
-            "{spelled}"
-        );
-        assert_eq!(&bytes(download).await, &json_bytes, "{spelled}");
-    }
-
-    // Previews are unchanged: text as before, binary refused.
-    let preview = send(&app, "GET", &uri("result.json"), Some(LOCAL), &[], None).await;
-    assert_eq!(preview.status(), StatusCode::OK);
-    assert_eq!(header(&preview, "content-disposition"), None);
-    assert_eq!(json(preview).await, json!("{\"ok\": true}\n"));
-    let binary_preview = send(&app, "GET", &uri("capture.bin"), Some(LOCAL), &[], None).await;
-    assert_eq!(binary_preview.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-}
-
-#[tokio::test]
-async fn active_document_artifacts_are_attachments_with_or_without_the_download_flag() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let cfg = settings(temp.path());
-    let app = crate::store_app_default(cfg.clone());
-    let paths = attractor_runtime::RunStore::for_settings(&cfg)
-        .create_run(attractor_runtime::CreateRunRequest {
-            record: attractor_core::RunRecord::new(
-                "run-active",
-                cfg.project_root.to_string_lossy(),
-            ),
-            ..Default::default()
-        })
-        .expect("run");
-    fs::create_dir_all(paths.artifacts_dir()).expect("artifacts");
-    let html = b"<!doctype html><p>report</p>\n".to_vec();
-    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>\n"
-        .to_vec();
-    let png = vec![
-        0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0x00, 0xff,
-    ];
-    fs::write(paths.artifacts_dir().join("report.html"), &html).expect("html");
-    fs::write(paths.artifacts_dir().join("graph.SVG"), &svg).expect("svg");
-    fs::write(paths.artifacts_dir().join("pixel.png"), &png).expect("png");
-    let uri = |name: &str| format!("/attractor/pipelines/run-active/artifacts/artifacts/{name}");
-
-    // Active documents are never rendered inline on Spark's origin.
-    for (name, content_type, content) in [
-        ("report.html", "text/html; charset=utf-8", &html),
-        ("graph.SVG", "image/svg+xml", &svg),
-    ] {
-        for query in ["", "?download=0", "?download=1", "?download=true"] {
-            let response = send(
-                &app,
-                "GET",
-                &format!("{}{query}", uri(name)),
-                Some(LOCAL),
-                &[],
-                None,
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK, "{name}{query}");
-            assert_eq!(header(&response, "content-type"), Some(content_type));
-            assert_eq!(
-                header(&response, "content-disposition"),
-                Some(format!("attachment; filename=\"{name}\"").as_str()),
-                "{name}{query}"
-            );
-            assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
-            assert_eq!(&bytes(response).await, content, "{name}{query}");
-        }
-    }
-
-    // A passive image is not forced to download: its preview is the ordinary
-    // one (text only, so a binary PNG answers 415; the run's owner chose not
-    // to add inline image serving, see `get_pipeline_artifact_file`), and an
-    // explicit download keeps its name.
-    let preview = send(&app, "GET", &uri("pixel.png"), Some(LOCAL), &[], None).await;
-    assert_eq!(preview.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    assert_eq!(header(&preview, "content-disposition"), None);
-    let download = send(
-        &app,
-        "GET",
-        &format!("{}?download=1", uri("pixel.png")),
-        Some(LOCAL),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(download.status(), StatusCode::OK);
-    assert_eq!(
-        header(&download, "content-disposition"),
-        Some("attachment; filename=\"pixel.png\"")
-    );
-    assert_eq!(header(&download, "x-content-type-options"), Some("nosniff"));
-    assert_eq!(bytes(download).await, png);
-}
-
-#[tokio::test]
 async fn remote_control_refuses_dot_segments_before_contacting_a_peer() {
     let temp = tempfile::tempdir().unwrap();
     let cfg = settings(temp.path());
     let app = crate::store_app_default(cfg);
-    for question in [".", "..", "%2e%2e", "a%2f..%2fb"] {
-        let path=format!("/workspace/api/environments/links/env-b/attractor/pipelines/run/questions/{question}/answer");
-        let response = send(&app, "POST", &path, Some(LOCAL), &[], Some("{}")).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{question}");
+    for segment in [".", "..", "%2e%2e", "a%2f..%2fb"] {
+        for path in [
+            format!("/workspace/api/environments/links/env-b/conversations/{segment}/request-user-input/q1/answer"),
+            format!("/workspace/api/environments/links/env-b/conversations/conv-1/request-user-input/{segment}/answer"),
+        ] {
+            let response = send(&app, "POST", &path, Some(LOCAL), &[], Some("{}")).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
     }
 }
 
@@ -3567,7 +3392,7 @@ mod tls_proxy_pinning_contracts {
             assert_eq!(forbidden_invite.status(), reqwest::StatusCode::FORBIDDEN);
         }
 
-        // 7. UI proxy requests and remote launches reach B from A over the live LAN TLS listener.
+        // 7. UI proxy requests and remote conversation actions reach B from A over the live LAN TLS listener.
         let proxy_projects = http_a
             .get(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
@@ -3583,8 +3408,8 @@ mod tls_proxy_pinning_contracts {
                 row["project_path"].as_str() == Some(project_b.to_string_lossy().as_ref())
             })));
 
-        // The destination rejects the missing flow during submission over LAN TLS.
-        let rejected = http_a
+        // Legacy remote run launch is retired; linked remote conversation creation succeeds over LAN TLS.
+        let retired = http_a
             .post(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/runs/launch"
             ))
@@ -3593,12 +3418,23 @@ mod tls_proxy_pinning_contracts {
             .send()
             .await
             .unwrap();
-        assert_eq!(rejected.status(), reqwest::StatusCode::NOT_FOUND);
-        assert!(rejected
-            .text()
+        assert_eq!(retired.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let created = http_a
+            .post(format!("{base_a}/workspace/api/conversations"))
+            .json(&json!({
+                "environment": env_b,
+                "project_path": project_b.to_string_lossy(),
+            }))
+            .send()
             .await
-            .unwrap()
-            .contains("Unknown flow: missing/lan-test-flow"));
+            .expect("remote conversation create over LAN TLS");
+        assert_eq!(created.status(), reqwest::StatusCode::OK);
+        let created_json: Value = created.json().await.expect("created json");
+        assert_eq!(
+            created_json["environment_id"].as_str(),
+            Some(env_b.as_str())
+        );
 
         // 8. Restart server B: reuses persisted sharing port and A reconnects without re-pairing.
         let _ = stop_b.send(());
@@ -4155,7 +3991,7 @@ async fn remote_sessions_bind_tokens_and_reject_spoofing_before_delivery() {
     let (_, unbound) = repo.pair(&other, "").unwrap().unwrap();
     let agent = crate::shared_store(&cfg.data_dir)
         .agent_tokens
-        .token(AgentSession::Run("remote".into()))
+        .token(AgentSession::Conversation("remote".into()))
         .unwrap();
     let create = "/workspace/api/conversations/remote";
     let message = "/workspace/api/conversations/by-handle/amber-fox/messages/remote";
@@ -4551,10 +4387,6 @@ async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_acc
             .token(AgentSession::Conversation(id.into()))
             .unwrap()
     });
-    let run = store
-        .agent_tokens
-        .token(AgentSession::Run("run-one".into()))
-        .unwrap();
     let create = "/workspace/api/conversations";
     let messages = "/workspace/api/conversations/by-handle/blue-bird/messages";
     let before = || ["alice", "bob"].map(|id| repo.read_snapshot(id, None).unwrap().unwrap());
@@ -4582,51 +4414,18 @@ async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_acc
             agent_request(&app, &alice, "POST", route, body, StatusCode::FORBIDDEN).await;
         }
     }
-    for token in [&alice, &run] {
-        for (route, body) in [
-            (create, json!({"detached":true,"message":"human"})),
-            (
-                "/workspace/api/conversations/bob/turns",
-                json!({"message":"human"}),
-            ),
-            (
-                "/workspace/api/conversations/bob/turns/t/retry",
-                json!({"project_path":cfg.project_root}),
-            ),
-            (
-                "/workspace/api/conversations/bob/flow-run-requests/r/review",
-                json!({"project_path":cfg.project_root,"disposition":"approve","message":""}),
-            ),
-            (
-                "/workspace/api/missions/m/events?project_path=/p",
-                json!({"kind":"human.message","payload":{"message":"human"}}),
-            ),
-            (
-                "/workspace/api/conversations/by-handle/blue-bird/flow-run-requests",
-                json!({"flow_name":"x","summary":"x"}),
-            ),
-            (
-                "/workspace/api/missions?conversation_handle=blue-bird",
-                json!({"fields":{"title":"spoof"}}),
-            ),
-            (
-                "/workspace/api/missions?conversation_handle=amber-fox",
-                json!({"conversation_handle":"blue-bird","fields":{"title":"spoof"}}),
-            ),
-        ] {
-            agent_request(&app, token, "POST", route, body, StatusCode::FORBIDDEN).await;
-        }
-    }
     for (route, body) in [
+        (create, json!({"detached":true,"message":"human"})),
         (
-            messages,
-            json!({"conversation_handle":"amber-fox","message":"forged"}),
+            "/workspace/api/conversations/bob/turns",
+            json!({"message":"human"}),
         ),
-        (create, json!({"message":"forged"})),
-        (create, json!({"from_conversation_handle":"amber-fox"})),
-        (create, json!({"detached":true})),
+        (
+            "/workspace/api/conversations/bob/turns/t/retry",
+            json!({"project_path":cfg.project_root}),
+        ),
     ] {
-        agent_request(&app, &run, "POST", route, body, StatusCode::FORBIDDEN).await;
+        agent_request(&app, &alice, "POST", route, body, StatusCode::FORBIDDEN).await;
     }
     assert_eq!(snapshots, before());
     for id in ["alice", "bob"] {
@@ -4683,21 +4482,6 @@ async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_acc
             "alice"
         );
     }
-    let child = agent_request(
-        &app,
-        &run,
-        "POST",
-        create,
-        json!({"project_path":other}),
-        StatusCode::OK,
-    )
-    .await;
-    let head = repo
-        .read_head(child["conversation_id"].as_str().unwrap(), None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(head["created_by_run_id"], "run-one");
-    assert!(head["created_by_conversation_id"].is_null());
     let [a, b] = before();
     for (snapshot, count) in [(a, 3), (b, 2)] {
         assert_eq!(
@@ -4712,176 +4496,45 @@ async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_acc
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_attribution_binds_run_owners_remote_launches_and_audit_records() {
+#[tokio::test]
+async fn retired_linked_environment_workflow_endpoints_return_not_found() {
     let home = tempfile::tempdir().unwrap();
     let cfg = settings(home.path());
-    let project = cfg.project_root.to_str().unwrap();
-    fs::create_dir_all(project).unwrap();
-    let roles = cfg.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).unwrap();
-    fs::write(
-        roles.join("coordinator.md"),
-        include_str!("../../../spark-assets/assets/roles/coordinator.md"),
-    )
-    .unwrap();
-    let app = crate::store_app(
-        cfg.clone(),
-        Arc::new(
-            super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend::new(
-                vec![
-                    spark_agent_adapter::AgentTurnOutput {
-                        final_assistant_text: Some("Done".into()),
-                        ..Default::default()
-                    };
-                    2
-                ],
-            ),
-        ),
-    );
-    let store = crate::shared_store(&cfg.data_dir);
-    let repo = spark_storage::ConversationRepository::new(store.clone());
-    for (id, handle) in [("caller", "amber-fox"), ("other", "blue-bird")] {
-        repo.conversation_handle(id, Some(handle)).unwrap();
-        repo.touch_conversation(id, project).unwrap();
-    }
-    let chat = store
-        .agent_tokens
-        .token(AgentSession::Conversation("caller".into()))
-        .unwrap();
-    let run = store
-        .agent_tokens
-        .token(AgentSession::Run("parent".into()))
-        .unwrap();
-    let mut record = attractor_core::RunRecord::new("parent", project);
-    record.status = "running".into();
-    record.launch_context = Some(
-        [(
-            "context.spark_owner".into(),
-            json!({"conversation_id":"caller"}),
-        )]
-        .into(),
-    );
-    let runs = attractor_runtime::RunStore::for_settings(&cfg);
-    runs.create_run(attractor_runtime::CreateRunRequest {
-        record,
-        ..Default::default()
-    })
-    .unwrap();
-
-    let launch = "/workspace/api/runs/launch";
-    let resume = "/workspace/api/runs/parent/continue";
-    let flow = json!({"flow_name":"test","summary":"test"});
-    for token in [&chat, &run] {
-        for (path, mut body) in [
-            (launch, flow.clone()),
-            ("/workspace/api/runs/parent/retry", json!({})),
-            (
-                resume,
-                json!({"start_node":"work","flow_source_mode":"snapshot"}),
-            ),
-        ] {
-            body["conversation_handle"] = json!("blue-bird");
-            agent_request(&app, token, "POST", path, body, StatusCode::FORBIDDEN).await;
-        }
-        for body in [
-            flow.clone(),
-            json!({"flow_name":"test","summary":"test","conversation_handle":"amber-fox","detached":true}),
-        ] {
-            agent_request(&app, token, "POST", launch, body, StatusCode::FORBIDDEN).await;
-        }
-    }
-    agent_request(
-        &app,
-        &chat,
-        "POST",
-        resume,
-        json!({"start_node":"work","flow_source_mode":"snapshot"}),
-        StatusCode::FORBIDDEN,
-    )
-    .await;
+    let app = crate::store_app_default(cfg.clone());
     link(&cfg, "remote", "http://127.0.0.1:1", "token");
-    let create = "/workspace/api/environments/links/remote/missions?project_path=/remote";
-    for (token, suffix) in [
-        (&chat, "&conversation_handle=blue-bird"),
-        (&run, "&conversation_handle=amber-fox"),
-        (&chat, "&detached=true"),
-        (&run, "&detached=true"),
-    ] {
-        agent_request(
-            &app,
-            token,
-            "POST",
-            &format!("{create}{suffix}"),
-            json!({"fields":{"title":"task"}}),
-            StatusCode::FORBIDDEN,
-        )
-        .await;
-    }
 
-    let mission = agent_request(
-        &app,
-        &chat,
-        "POST",
-        "/workspace/api/missions",
-        json!({"fields":{"title":"Audit"}}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(mission["source_conversation_id"], "caller");
-    let id = mission["id"].as_str().unwrap();
-    let at = |path: &str| {
-        format!(
-            "/workspace/api/{path}?project_path={}",
-            crate::encode_query(project)
-        )
-    };
-    let updated = agent_request(
-        &app,
-        &chat,
-        "PATCH",
-        &at(&format!("missions/{id}")),
-        json!({"actor":"user","revision":mission["revision"],"fields":{"title":"Updated"}}),
-        StatusCode::OK,
-    )
-    .await;
-    let closed = agent_request(
-        &app,
-        &run,
-        "POST",
-        &at(&format!("missions/{id}/close")),
-        json!({"actor":"human"}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(closed["closed"]["actor"], "assistant");
-    let started = agent_request(
-        &app,
-        &chat,
-        "POST",
-        &at("roles/coordinator/start"),
-        json!({"actor":"user"}),
-        StatusCode::OK,
-    )
-    .await;
-    let stopped = agent_request(
-        &app,
-        &run,
-        "POST",
-        &at("roles/coordinator/stop"),
-        json!({"actor":"other"}),
-        StatusCode::OK,
-    )
-    .await;
-    for (record, principal) in [
-        (updated, "conversation:caller"),
-        (closed, "run:parent"),
-        (started, "conversation:caller"),
-        (stopped, "run:parent"),
+    for (method, path) in [
+        ("GET", "/workspace/api/environments/links/remote/flows"),
+        (
+            "GET",
+            "/workspace/api/environments/links/remote/flows/ops/run/files",
+        ),
+        (
+            "POST",
+            "/workspace/api/environments/links/remote/runs/launch?project_path=/remote",
+        ),
+        (
+            "POST",
+            "/workspace/api/environments/links/remote/attractor/pipelines/run-1/cancel",
+        ),
+        (
+            "POST",
+            "/workspace/api/environments/links/remote/attractor/pipelines/run-1/questions/q1/answer",
+        ),
+        ("GET", "/workspace/api/runs/run-1/report"),
+        (
+            "POST",
+            "/workspace/api/environments/links/remote/missions?project_path=/remote",
+        ),
+        (
+            "POST",
+            "/workspace/api/environments/links/remote/missions/m/start?project_path=/remote",
+        ),
+        ("GET", "/workspace/api/missions/m/report"),
     ] {
-        let activity = record["activity"].as_array().unwrap().last().unwrap();
-        assert_eq!(activity["actor"], "assistant");
-        assert_eq!(activity["principal"], principal);
+        let body = (method == "POST").then_some("{}");
+        let response = send(&app, method, path, Some(LOCAL), &[], body).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
     }
 }
 
@@ -4896,77 +4549,57 @@ async fn agent_controls_and_proxy() {
         .unwrap();
     let (peer, _) = fake_peer(&cfg).await;
     let store = crate::shared_store(&cfg.data_dir);
+    spark_storage::ConversationRepository::new(store.clone())
+        .touch_conversation("caller", cfg.project_root.to_str().unwrap())
+        .unwrap();
     let chat = store
         .agent_tokens
         .token(AgentSession::Conversation("caller".into()))
         .unwrap();
-    let run = store
-        .agent_tokens
-        .token(AgentSession::Run("run".into()))
-        .unwrap();
     let target = format!("{PROXY}workspace/api/projects");
-    for token in [&chat, &run] {
-        agent_request(&app, token, "GET", &target, Value::Null, StatusCode::OK).await;
-        for method in ["POST", "PUT", "PATCH", "DELETE"] {
-            agent_request(
-                &app,
-                token,
-                method,
-                &target,
-                json!({}),
-                StatusCode::FORBIDDEN,
-            )
-            .await;
-        }
-        for path in [
-            "environment/tokens",
-            "environment/tokens?all=true",
-            "environment/tokens/x",
-            "environments/links/back/proxy/workspace/api/projects",
-        ] {
-            agent_request(
-                &app,
-                token,
-                "GET",
-                &format!("{PROXY}workspace/api/{path}"),
-                Value::Null,
-                StatusCode::FORBIDDEN,
-            )
-            .await;
-        }
-        for (method, path) in [
-            ("POST", "environments/links"),
-            ("DELETE", "environments/links/env-b"),
-            ("GET", "environment/tokens"),
-            ("POST", "environment/tokens/x/revoke"),
-            ("POST", "claude/login"),
-            ("POST", "claude/login/code"),
-            ("DELETE", "claude/login"),
-            ("POST", "codex/login"),
-            ("DELETE", "codex/login"),
-            ("PATCH", "missions/test?project_path=/project"),
-            ("PUT", "conversations/other/settings"),
-        ] {
-            agent_request(
-                &app,
-                token,
-                method,
-                &format!("/workspace/api/{path}"),
-                json!({"fields":{"budget":null}}),
-                StatusCode::FORBIDDEN,
-            )
-            .await;
-        }
+    agent_request(&app, &chat, "GET", &target, Value::Null, StatusCode::OK).await;
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        agent_request(
+            &app,
+            &chat,
+            method,
+            &target,
+            json!({}),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
     }
-    assert_eq!(peer.seen.lock().unwrap().len(), 2);
-    for (method, path) in [
-        ("POST", "triggers"),
-        ("PATCH", "triggers/x"),
-        ("DELETE", "triggers/x"),
+    for path in [
+        "environment/tokens",
+        "environment/tokens?all=true",
+        "environment/tokens/x",
+        "environments/links/back/proxy/workspace/api/projects",
     ] {
         agent_request(
             &app,
-            &run,
+            &chat,
+            "GET",
+            &format!("{PROXY}workspace/api/{path}"),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    for (method, path) in [
+        ("POST", "environments/links"),
+        ("DELETE", "environments/links/env-b"),
+        ("GET", "environment/tokens"),
+        ("POST", "environment/tokens/x/revoke"),
+        ("POST", "claude/login"),
+        ("POST", "claude/login/code"),
+        ("DELETE", "claude/login"),
+        ("POST", "codex/login"),
+        ("DELETE", "codex/login"),
+        ("PUT", "conversations/other/settings"),
+    ] {
+        agent_request(
+            &app,
+            &chat,
             method,
             &format!("/workspace/api/{path}"),
             json!({}),
@@ -4974,15 +4607,18 @@ async fn agent_controls_and_proxy() {
         )
         .await;
     }
-    let flow = crate::install_flow(&cfg, super::workspace_run_route_contracts::simple_flow());
+    assert_eq!(peer.seen.lock().unwrap().len(), 1);
     agent_request(
         &app,
         &chat,
         "POST",
         "/workspace/api/triggers",
         json!({
-            "project_path":cfg.project_root,"name":"Notify","source_type":"webhook",
-            "action":{"flow_name":flow},"source":{}
+            "project_path": cfg.project_root,
+            "name": "Notify",
+            "source_type": "webhook",
+            "action": {"mode": "conversation", "conversation_id": "caller", "message": "Ping"},
+            "source": {}
         }),
         StatusCode::OK,
     )
@@ -5067,7 +4703,7 @@ async fn agent_plan_mode_is_live_and_allows_messages_and_plan_children() {
 }
 
 #[tokio::test]
-async fn agent_run_controls_follow_root_ownership() {
+async fn remote_conversation_question_answers_require_owner_and_reject_agents() {
     let home = tempfile::tempdir().unwrap();
     let cfg = settings(home.path());
     fs::create_dir_all(&cfg.project_root).unwrap();
@@ -5083,311 +4719,42 @@ async fn agent_run_controls_follow_root_ownership() {
             .token(AgentSession::Conversation(id.into()))
             .unwrap()
     });
-    let run = store
-        .agent_tokens
-        .token(AgentSession::Run("child".into()))
-        .unwrap();
-    let runs = attractor_runtime::RunStore::for_settings(&cfg);
-    for id in ["root", "child"] {
-        let mut record = attractor_core::RunRecord::new(id, project);
-        record.status = "waiting".into();
-        if id == "root" {
-            record.launch_context = Some(
-                [(
-                    "context.spark_owner".into(),
-                    json!({"conversation_id":"owner"}),
-                )]
-                .into(),
-            );
-        } else {
-            record.parent_run_id = Some("root".into());
-            record.root_run_id = Some("root".into());
-        }
-        let paths = runs
-            .create_run(attractor_runtime::CreateRunRequest {
-                record,
-                ..Default::default()
-            })
-            .unwrap();
-        if id == "child" {
-            runs.append_event(
-                &paths,
-                attractor_runtime::human_gate_pending_event(
-                    id,
-                    "q",
-                    "gate",
-                    "work",
-                    "Proceed?",
-                    None,
-                    vec![json!({"value":"yes","label":"Yes"})],
-                ),
-            )
-            .unwrap();
-        }
-    }
-    let gate = "/attractor/pipelines/child/questions/q/answer";
-    let answer = json!({"selected_value":"yes"});
-    for token in [&other, &run] {
+    let (peer, _) = fake_peer(&cfg).await;
+
+    // Remote conversation question answers stay reachable for the owner and
+    // reject agent credentials.
+    let remote_conv_answer =
+        "/workspace/api/environments/links/env-b/conversations/chat-1/request-user-input/req-1/answer";
+    for token in [&other, &owner] {
         agent_request(
             &app,
             token,
-            "GET",
-            "/attractor/pipelines/root",
-            Value::Null,
-            StatusCode::OK,
-        )
-        .await;
-        for path in [
-            "/attractor/pipelines",
-            "/attractor/pipelines/root/retry",
-            "/attractor/pipelines/root/continue",
-            "/attractor/pipelines/child/steer",
-            "/attractor/pipelines/root/cancel",
-            gate,
-        ] {
-            agent_request(
-                &app,
-                token,
-                "POST",
-                path,
-                answer.clone(),
-                StatusCode::FORBIDDEN,
-            )
-            .await;
-        }
-    }
-    for action in ["retry", "continue"] {
-        let mut body = json!({"conversation_handle":"blue-bird"});
-        if action == "continue" {
-            body["start_node"] = json!("task");
-            body["flow_source_mode"] = json!("snapshot");
-        }
-        agent_request(
-            &app,
-            &other,
             "POST",
-            &format!("/workspace/api/runs/root/{action}"),
-            body,
+            remote_conv_answer,
+            json!({"answers":{"q1":"yes"}}),
             StatusCode::FORBIDDEN,
         )
         .await;
     }
-    let accepted = agent_request(&app, &owner, "POST", gate, answer, StatusCode::OK).await;
-    assert_eq!(accepted["status"], "accepted");
+    let owner_answer = send(
+        &app,
+        "POST",
+        remote_conv_answer,
+        Some(LOCAL),
+        &[],
+        Some(&json!({"answers":{"q1":"yes"}}).to_string()),
+    )
+    .await;
+    assert_eq!(owner_answer.status(), StatusCode::OK);
 
-    // The CLI answers the question on its child, even for a remote root.
-    let (peer, _) = fake_peer(&cfg).await;
-    EnvironmentRepository::new(&cfg.data_dir)
-        .record_remote_owner(&spark_storage::environment::RemoteOwner {
-            environment_id: "env-b".into(),
-            kind: "run".into(),
-            target_id: "root".into(),
-            project_path: "/remote".into(),
-            caller: "conversation:owner".into(),
-            owner_conversation_id: Some("owner".into()),
-        })
-        .unwrap();
-    let remote_gate = format!("/workspace/api/environments/links/env-b{gate}");
-    for (token, status) in [(&other, StatusCode::FORBIDDEN), (&owner, StatusCode::OK)] {
-        agent_request(
-            &app,
-            token,
-            "POST",
-            &remote_gate,
-            json!({"selected_value":"yes"}),
-            status,
-        )
-        .await;
-    }
     let writes: Vec<_> = peer
         .seen()
         .into_iter()
         .filter(|r| r.method == "POST")
         .map(|r| r.target)
         .collect();
-    assert_eq!(writes, [gate]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_launch_admission_includes_descendants_and_remote_work() {
-    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
-    for role in [false, true] {
-        let home = tempfile::tempdir().unwrap();
-        let cfg = settings(home.path());
-        let project = cfg.project_root.to_str().unwrap();
-        fs::create_dir_all(project).unwrap();
-        let other = home.path().join("other");
-        fs::create_dir_all(&other).unwrap();
-        let roles = cfg.bundled_dir().join("roles");
-        fs::create_dir_all(&roles).unwrap();
-        fs::write(roles.join("scout.md"),"---\ntype: Role\ntitle: Scout\nstanding: true\nbudget:\n  concurrent_runs: 1\n  total_runs: 3\n---\nScout.\n").unwrap();
-        let flow = crate::install_flow(&cfg, super::workspace_run_route_contracts::simple_flow());
-        let app = crate::store_app(
-            cfg.clone(),
-            Arc::new(ScriptedAgentTurnBackend::new(vec![
-                    spark_agent_adapter::AgentTurnOutput {
-                        final_assistant_text: Some("Ready".into()),
-                        ..Default::default()
-                    };
-                    4
-                ])),
-        );
-        let store = crate::shared_store(&cfg.data_dir);
-        let repo = spark_storage::ConversationRepository::new(store.clone());
-        let missions =
-            spark_workspace::missions::WorkspaceMissionService::new(cfg.clone(), store.clone());
-        let roles = spark_workspace::roles::WorkspaceRoleService::new(cfg.clone(), store.clone());
-        let root = if role {
-            roles.start(project, "scout").unwrap().conversation_id
-        } else {
-            let fields = json!({"title":"Limited","budget":{"concurrent_runs":1,"total_runs":3}});
-            let mission = missions
-                .create(
-                    project,
-                    serde_json::from_value(json!({"fields":fields})).unwrap(),
-                )
-                .unwrap();
-            missions.start(project, &mission.id).unwrap();
-            mission.id
-        };
-        let token = |id: &str| {
-            store
-                .agent_tokens
-                .token(AgentSession::Conversation(id.into()))
-                .unwrap()
-        };
-        let owner = token(&root);
-        let runs = attractor_runtime::RunStore::for_settings(&cfg);
-        let source = |run: &str, id: &str| {
-            let mut record = attractor_core::RunRecord::new(run, project);
-            record.status = "completed".into();
-            record.launch_context =
-                Some([("context.spark_owner".into(), json!({"conversation_id":id}))].into());
-            runs.create_run(attractor_runtime::CreateRunRequest {
-                record,
-                ..Default::default()
-            })
-            .unwrap();
-        };
-        source("source", &root);
-        let run = store
-            .agent_tokens
-            .token(AgentSession::Run("source".into()))
-            .unwrap();
-        let create = "/workspace/api/conversations";
-        let child = agent_request(
-            &app,
-            &run,
-            "POST",
-            create,
-            json!({"project_path":project}),
-            StatusCode::OK,
-        )
-        .await;
-        let child_id = child["conversation_id"].as_str().unwrap();
-        let child = token(child_id);
-        let grand = agent_request(
-            &app,
-            &child,
-            "POST",
-            create,
-            json!({"project_path":other}),
-            StatusCode::OK,
-        )
-        .await;
-        // Deleting an intermediate chat must not free its descendants.
-        repo.delete_conversation(child_id, project).unwrap();
-        let id = grand["conversation_id"].as_str().unwrap();
-        source("grand", id);
-        let grand = token(id);
-        let handle = repo.find_conversation_handle(&root).unwrap().unwrap();
-        let descendant = repo.find_conversation_handle(id).unwrap().unwrap();
-        link(&cfg, "remote", "http://127.0.0.1:1", "token");
-        let remote = "/workspace/api/environments/links/remote";
-        let accepted = spark_storage::environment::RemoteOwner {
-            environment_id: "remote".into(),
-            kind: "run".into(),
-            target_id: "r1".into(),
-            project_path: "/remote".into(),
-            caller: format!("conversation:{id}"),
-            owner_conversation_id: Some(id.into()),
-        };
-        EnvironmentRepository::new(&cfg.data_dir)
-            .record_remote_owner(&accepted)
-            .unwrap();
-        for action in ["cancel", "questions/q/answer"] {
-            for token in [&owner, &run] {
-                agent_request(
-                    &app,
-                    token,
-                    "POST",
-                    &format!("{remote}/attractor/pipelines/r1/{action}"),
-                    json!({}),
-                    StatusCode::FORBIDDEN,
-                )
-                .await;
-            }
-        }
-        for limit in [
-            "concurrent_runs",
-            "total_runs",
-            if role { "stopped" } else { "closed" },
-        ] {
-            for (token, h, source) in [(&owner, &handle, "source"), (&grand, &descendant, "grand")]
-            {
-                let context = json!({"flow_name":flow,"summary":"run"});
-                for (path, body) in [
-                    (format!("{create}/by-handle/{h}/flow-run-requests"), context),
-                    (
-                        "/workspace/api/runs/launch".into(),
-                        json!({"flow_name":flow,"summary":"run","conversation_handle":h}),
-                    ),
-                    (
-                        format!("/workspace/api/runs/{source}/continue"),
-                        json!({"start_node":"task","flow_source_mode":"snapshot","conversation_handle":h}),
-                    ),
-                    (
-                        format!("{remote}/missions?conversation_handle={h}&project_path=/remote"),
-                        json!({"fields":{"title":"task"}}),
-                    ),
-                ] {
-                    let error =
-                        agent_request(&app, token, "POST", &path, body, StatusCode::CONFLICT).await;
-                    assert!(
-                        error["detail"].as_str().unwrap().contains(limit),
-                        "{path} {error}"
-                    );
-                }
-            }
-            if limit == "concurrent_runs" {
-                let db =
-                    spark_storage::conversation::StateDatabase::open_shared(&cfg.data_dir).unwrap();
-                assert!(db
-                    .write_connection(|connection| accepted.update(
-                        connection,
-                        "completed",
-                        None,
-                        true
-                    ))
-                    .unwrap());
-            } else if limit == "total_runs" {
-                if role {
-                    roles.stop(project, "scout").unwrap();
-                } else {
-                    missions
-                        .close(project, &root, serde_json::from_value(json!({})).unwrap())
-                        .unwrap();
-                }
-            }
-        }
-        agent_request(
-            &app,
-            &grand,
-            "POST",
-            "/workspace/api/runs/grand/retry",
-            json!({}),
-            StatusCode::CONFLICT,
-        )
-        .await;
-    }
+    assert_eq!(
+        writes,
+        ["/workspace/api/conversations/chat-1/request-user-input/req-1/answer"]
+    );
 }

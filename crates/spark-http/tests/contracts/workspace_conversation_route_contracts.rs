@@ -8,6 +8,204 @@ use spark_storage::ProjectRegistry;
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn inbox_pause_and_pinned_instructions_require_an_existing_chat_and_owner() {
+    use super::environment_auth_route_contracts::agent_request;
+    use spark_agent_adapter::AgentSession;
+    use spark_storage::environment::EnvironmentRepository;
+    use spark_workspace::live::conversations_changes_envelope;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let app = crate::store_app_default(settings.clone());
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    repo.touch_conversation("chat", "/project").unwrap();
+    let path = "/workspace/api/conversations/chat/inbox";
+    let pause = json!({"paused": true});
+    let pin = json!({"instructions":"Keep a daily log."});
+    let env = EnvironmentRepository::new(&settings.data_dir);
+    let (code, _) = env.create_pairing_code("peer").unwrap();
+    let (_, peer) = env.pair(&code, "peer").unwrap().unwrap();
+    for token in [
+        peer,
+        store
+            .agent_tokens
+            .token(AgentSession::Conversation("chat".into()))
+            .unwrap(),
+    ] {
+        agent_request(
+            &app,
+            &token,
+            "PUT",
+            path,
+            pause.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        agent_request(
+            &app,
+            &token,
+            "PUT",
+            "/workspace/api/conversations/chat/instructions",
+            pin.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    for invalid in [
+        json!({}),
+        json!({"paused":"yes"}),
+        json!({"paused":true,"extra":0}),
+    ] {
+        assert_eq!(
+            request_json(app.clone(), "PUT", path, Some(invalid))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let service = crate::conversations(settings.clone());
+    let generation = store.database().generation();
+    for paused in [true, false] {
+        let before = service.watermark().unwrap();
+        let body = json!({"paused": paused});
+        let (status, result, _) = request_json(app.clone(), "PUT", path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result, body);
+        let (live, _) = conversations_changes_envelope(&service, None, generation, before).unwrap();
+        assert_eq!(
+            live.payload["rows"][0]["payload"]["metadata"]["inbox_paused"],
+            paused
+        );
+        for url in [
+            "/workspace/api/projects/conversations",
+            "/workspace/api/conversations/chat?project_path=/project",
+        ] {
+            let (status, page, _) = request_json(app.clone(), "GET", url, None).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert_eq!(
+                page["rows"][0]["payload"]["metadata"]["inbox_paused"],
+                paused
+            );
+        }
+    }
+    crate::seed_historical_run_node(&settings.data_dir, "node", "/project", None);
+    repo.delete_conversation("chat", "/project").unwrap();
+    for (id, expected) in [
+        ("chat", StatusCode::NOT_FOUND),
+        ("unknown", StatusCode::NOT_FOUND),
+        ("node", StatusCode::CONFLICT),
+    ] {
+        for (field, body) in [("inbox", &pause), ("instructions", &pin)] {
+            let url = format!("/workspace/api/conversations/{id}/{field}");
+            assert_eq!(
+                request_json(app.clone(), "PUT", &url, Some(body.clone()))
+                    .await
+                    .0,
+                expected
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn pinned_instructions_trim_limit_and_clear_in_conversation_detail() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let app = crate::store_app_default(settings.clone());
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    repo.touch_conversation("chat", "/project").unwrap();
+    let put = |body| {
+        request_json(
+            app.clone(),
+            "PUT",
+            "/workspace/api/conversations/chat/instructions",
+            Some(body),
+        )
+    };
+    let detail = || {
+        request_json(
+            app.clone(),
+            "GET",
+            "/workspace/api/conversations/chat?project_path=/project",
+            None,
+        )
+    };
+    let text = "é".repeat(16 * 1024);
+    let (status, result, _) = put(json!({"instructions":format!("  {text}\n")})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result, json!({"ok":true}));
+    for invalid in [
+        json!({}),
+        json!({"instructions":null}),
+        json!({"instructions":format!("{text}x")}),
+    ] {
+        assert_eq!(put(invalid).await.0, StatusCode::BAD_REQUEST);
+    }
+    let page = detail().await.1;
+    assert_eq!(page["rows"][0]["payload"]["metadata"]["instructions"], text);
+    assert_eq!(put(json!({"instructions":" \n "})).await.0, StatusCode::OK);
+    let cleared = detail().await.1;
+    assert!(cleared["rows"][0]["payload"]["metadata"]
+        .get("instructions")
+        .is_none());
+    assert_ne!(page["watermark"], cleared["watermark"]);
+}
+
+#[tokio::test]
+async fn pinned_instructions_reach_the_provider_and_clear_on_the_next_turn() {
+    use super::workspace_conversation_turn_route_contracts::{
+        wait_for_conversation_snapshot, ScriptedAgentTurnBackend,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    std::fs::create_dir_all(&settings.project_root).unwrap();
+    let project = settings.project_root.to_str().unwrap();
+    let backend = ScriptedAgentTurnBackend::new(vec![
+        spark_agent_adapter::AgentTurnOutput {
+            final_assistant_text: Some("Ready".into()),
+            ..Default::default()
+        };
+        2
+    ]);
+    let requests = backend.requests();
+    let app = crate::store_app(settings.clone(), std::sync::Arc::new(backend));
+    spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir))
+        .touch_conversation("chat", project)
+        .unwrap();
+    let pin = "Prefer silver apples.";
+    for (index, text) in [pin, ""].into_iter().enumerate() {
+        let (status, body, _) = request_json(
+            app.clone(),
+            "PUT",
+            "/workspace/api/conversations/chat/instructions",
+            Some(json!({"instructions":text})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status,body,_) = request_json(app.clone(),"POST","/workspace/api/conversations/chat/turns",
+            Some(json!({"project_path":project,"message":"Hello","provider":"codex","model":"gpt-route-agent"}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        wait_for_conversation_snapshot(&settings, "chat", project, |snapshot| {
+            snapshot["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|turn| turn["role"] == "assistant" && turn["status"] == "complete")
+                .count()
+                == index + 1
+        })
+        .await;
+        let captured = requests.lock().unwrap();
+        let instructions = captured[index].metadata
+            [spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
+            .as_str()
+            .unwrap();
+        assert_eq!(instructions.contains(pin), index == 0);
+    }
+}
+
+#[tokio::test]
 async fn conversation_routes_return_snapshot_tool_output_settings_and_delete_contracts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
@@ -290,7 +488,6 @@ async fn empty_thread_created_through_settings_persists_until_deleted() {
     )
     .await;
     assert_eq!(listed.0, StatusCode::OK);
-    // A SummarySnapshot of the project's own threads; no started roles, no role rows.
     assert_eq!(listed.1["project_path"], "/projects/http-empty");
     let listed = crate::summary_entries(&listed.1);
     assert_eq!(listed.len(), 1);
@@ -1223,6 +1420,66 @@ async fn create_conversation_route_supports_idle_and_peer_thread_message_creatio
 }
 
 #[tokio::test]
+async fn peer_links_does_not_shadow_a_conversation_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    seed_history(&settings, "/projects/one", "peer-links", vec![]);
+    let app = crate::store_app_default(settings);
+    let uri = "/workspace/api/conversations/peer-links?project_path=/projects/one";
+    let (status, page, _) = request_json(app.clone(), "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["conversation_id"], "peer-links");
+    let (status, deleted, _) = request_json(app, "DELETE", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deleted["status"], "deleted");
+    assert_eq!(deleted["conversation_id"], "peer-links");
+}
+
+#[tokio::test]
+async fn peer_links_group_local_messages_by_direction_across_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let store = crate::shared_store(&settings.data_dir);
+    seed_history(&settings, "/projects/one", "a", vec![]);
+    // A local ID can equal a remote sender's qualified handle.
+    seed_history(&settings, "/projects/two", "blue-bird@remote", vec![]);
+    let app = crate::store_app_default(settings);
+    crate::conversation_seed::write_rows(&store, |tx, _| {
+        tx.execute_batch(
+            r#"INSERT INTO inbox_events (conversation_id, seq, event_id, at, kind, source, payload, delivered_at)
+             VALUES
+             ('blue-bird@remote', 1, '1', '2026-01-01T01:00:00Z', 'thread.message', 'a', '{}', '2026-01-01T01:00:01Z'),
+             ('blue-bird@remote', 2, '2', '2026-01-01T02:00:00Z', 'thread.message', 'a', '{}', NULL),
+             ('a', 1, '3', '2026-01-01T03:00:00Z', 'thread.message', 'blue-bird@remote',
+              '{"sender":{"conversation_id":"blue-bird@remote","conversation_handle":"local-bird"},"message":"Local reply"}', NULL),
+             ('a', 2, '4', '2026-01-01T04:00:00Z', 'thread.message', 'a', '{}', NULL),
+             ('a', 3, '5', '2026-01-01T05:00:00Z', 'thread.message', 'blue-bird@remote',
+              '{"sender":{"conversation_id":"remote-chat","conversation_handle":"blue-bird@remote",
+                          "conversation_kind":"chat","project_path":"/remote","environment_id":"remote"},
+                "message":"Remote reply","can_reply":true}', NULL),
+             ('a', 4, '6', '2026-01-01T06:00:00Z', 'trigger.fired', 'blue-bird@remote', '{}', NULL);"#,
+        )
+    });
+    let uri = "/workspace/api/conversation-peer-links";
+    let (status, body, _) = request_json(app.clone(), "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"links": [
+            {"source":"a","target":"blue-bird@remote","last_at":"2026-01-01T02:00:00Z","count":2},
+            {"source":"blue-bird@remote","target":"a","last_at":"2026-01-01T03:00:00Z","count":1}
+        ]})
+    );
+
+    spark_storage::ConversationRepository::new(store)
+        .delete_conversation("a", "/projects/one")
+        .unwrap();
+    let (status, body, _) = request_json(app, "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"links": []}));
+}
+
+#[tokio::test]
 async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_and_changes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
@@ -1355,4 +1612,333 @@ async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_
         .find(|row| row["kind"] == "segment" && row["payload"]["kind"] == "peer_message")
         .expect("outgoing peer_message segment in sender changes");
     assert_eq!(change_segment["payload"], page_segment["payload"]);
+}
+
+#[tokio::test]
+async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_participant() {
+    use super::environment_auth_route_contracts::agent_request;
+    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
+    use spark_agent_adapter::{AgentSession, AgentTurnOutput};
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    std::fs::create_dir_all(&settings.project_root).unwrap();
+    let app = crate::store_app(
+        settings.clone(),
+        std::sync::Arc::new(ScriptedAgentTurnBackend::new(vec![
+            AgentTurnOutput::default(
+            );
+            12
+        ])),
+    );
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    let archive = temp.path().join("archive");
+    std::fs::create_dir(&archive).unwrap();
+    let [(editor, a), (archivist, b), (outsider, c)] = ["editor", "archivist", "other"].map(|id| {
+        let project = if id == "archivist" {
+            &archive
+        } else {
+            &settings.project_root
+        };
+        repo.touch_conversation(id, project.to_str().unwrap())
+            .unwrap();
+        (
+            repo.find_conversation_handle(id).unwrap().unwrap(),
+            store
+                .agent_tokens
+                .token(AgentSession::Conversation(id.into()))
+                .unwrap(),
+        )
+    });
+    let path = "/workspace/api/conversation-requests";
+    let open =
+        json!({"conversation_handle":editor, "to":archivist, "message":"Check the catalogue"});
+    for token in [&b, &c] {
+        agent_request(
+            &app,
+            token,
+            "POST",
+            path,
+            open.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    for body in [
+        json!({"conversation_handle":editor,"to":editor,"message":"self"}),
+        json!({"conversation_handle":editor,"to":format!("{archivist}@away"),"message":"remote"}),
+        json!({"conversation_handle":editor,"to":archivist,"message":" "}),
+        json!({"conversation_handle":editor,"to":archivist,"status":"completed","message":"skip"}),
+    ] {
+        agent_request(&app, &a, "POST", path, body, StatusCode::BAD_REQUEST).await;
+    }
+    assert!(repo.inbox_events("archivist").unwrap().is_empty());
+    let first = agent_request(&app, &a, "POST", path, open, StatusCode::OK).await;
+    assert_eq!(first["status"], "open");
+    assert_eq!(first["version"], 1);
+    assert_eq!(first["assignee"], "archivist");
+    assert_eq!(first["requester_handle"], editor);
+    let id = first["id"].as_str().unwrap();
+    let update = format!("{path}/{id}");
+    let change = |handle: &str, status: &str| json!({"conversation_handle":handle, "status":status,"message":format!("Report {status}")});
+    for (from, token, status, expected) in [
+        (&outsider, &c, "resolved", StatusCode::FORBIDDEN),
+        (&editor, &a, "resolved", StatusCode::FORBIDDEN),
+        (&archivist, &b, "withdrawn", StatusCode::FORBIDDEN),
+        (&archivist, &b, "progress", StatusCode::BAD_REQUEST),
+        (&archivist, &b, "completed", StatusCode::BAD_REQUEST),
+        (&archivist, &b, "open", StatusCode::BAD_REQUEST),
+    ] {
+        agent_request(&app, token, "POST", &update, change(from, status), expected).await;
+    }
+    let send = |to: &str| format!("/workspace/api/conversations/by-handle/{to}/messages");
+    let note = |from: &str, id: &str| json!({"conversation_handle":from, "request_id":id,"message":"Checking two editions"});
+    for (token, to, body, expected) in [
+        (
+            &a,
+            editor.clone(),
+            note(&archivist, id),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &c,
+            editor.clone(),
+            note(&outsider, id),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &b,
+            outsider.clone(),
+            note(&archivist, id),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &b,
+            format!("{editor}@away"),
+            note(&archivist, id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &b,
+            editor.clone(),
+            note(&archivist, "missing"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &b,
+            editor.clone(),
+            note(&archivist, id),
+            StatusCode::ACCEPTED,
+        ),
+    ] {
+        agent_request(&app, token, "POST", &send(&to), body, expected).await;
+    }
+    // A question in the other direction is an independent commitment.
+    let question = agent_request(
+        &app,
+        &b,
+        "POST",
+        path,
+        json!({"conversation_handle":archivist, "to":editor, "message":"Which edition?"}),
+        StatusCode::OK,
+    )
+    .await;
+    for (filter, expected) in [
+        (format!("from={editor}"), json!([first])),
+        (
+            format!(
+                "to={archivist}&from={editor}&project_path={}",
+                archive.display()
+            ),
+            json!([first]),
+        ),
+        (
+            format!(
+                "to={editor}&project_path={}",
+                settings.project_root.display()
+            ),
+            json!([question]),
+        ),
+        (format!("to={editor}&from={editor}"), json!([])),
+        (
+            format!("to={editor}&conversation_handle={outsider}"),
+            json!([]),
+        ),
+        (format!("project_path={}", temp.path().display()), json!([])),
+    ] {
+        let rows = agent_request(
+            &app,
+            &c,
+            "GET",
+            &format!("{path}?{filter}"),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(rows["requests"], expected, "{filter}");
+    }
+    let question_url = format!("{path}/{}", question["id"].as_str().unwrap());
+    agent_request(
+        &app,
+        &b,
+        "POST",
+        &question_url,
+        change(&archivist, "withdrawn"),
+        StatusCode::OK,
+    )
+    .await;
+    let list = format!("{path}?conversation_handle={editor}");
+    let waiting = agent_request(&app, &a, "GET", &list, Value::Null, StatusCode::OK).await;
+    assert_eq!(waiting, json!({"requests":[first]}));
+    let done = agent_request(
+        &app, &b, "POST", &update,
+        json!({"conversation_handle":archivist,"status":"resolved","message":"Archive unavailable."}),
+        StatusCode::OK,
+    ).await;
+    assert_eq!(done["status"], "resolved");
+    assert_eq!(done["version"], 2);
+    assert_eq!(done["update"], "Archive unavailable.");
+    agent_request(
+        &app,
+        &a,
+        "POST",
+        &update,
+        change(&editor, "withdrawn"),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    // Referencing a closed request never reopens or edits it.
+    agent_request(
+        &app,
+        &a,
+        "POST",
+        &send(&archivist),
+        note(&editor, id),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(
+        request_json(app.clone(), "GET", path, None).await.1,
+        json!({"requests":[]})
+    );
+    assert_eq!(
+        request_json(app, "GET", &format!("{list}&from={editor}&all=true"), None)
+            .await
+            .1,
+        json!({"requests":[done]})
+    );
+    let events = repo.inbox_events("editor").unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].payload["request_id"], id);
+    assert!(events[0].payload.get("request").is_none());
+    assert_eq!(
+        events[3].payload["request"],
+        json!({"id":id,"status":"resolved","version":2})
+    );
+    assert_eq!(repo.inbox_events("archivist").unwrap().len(), 2);
+    assert!(repo.inbox_events("other").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn user_requests_only_the_owner_can_answer_and_only_an_answer_wakes_the_requester() {
+    use super::environment_auth_route_contracts::agent_request;
+    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
+    use spark_agent_adapter::{AgentSession, AgentTurnOutput};
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    std::fs::create_dir_all(&settings.project_root).unwrap();
+    let app = crate::store_app(
+        settings.clone(),
+        std::sync::Arc::new(ScriptedAgentTurnBackend::new(vec![
+            AgentTurnOutput::default(),
+        ])),
+    );
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    let [(editor, token), (_, impostor)] = ["editor", "user"].map(|id| {
+        repo.touch_conversation(id, settings.project_root.to_str().unwrap())
+            .unwrap();
+        (
+            repo.find_conversation_handle(id).unwrap().unwrap(),
+            store
+                .agent_tokens
+                .token(AgentSession::Conversation(id.into()))
+                .unwrap(),
+        )
+    });
+    let path = "/workspace/api/conversation-requests";
+    let ask = json!({"conversation_handle":editor,"to":"user","message":"Include the preview?"});
+    let first = agent_request(&app, &token, "POST", path, ask.clone(), StatusCode::OK).await;
+    let id = first["id"].as_str().unwrap();
+    let url = format!("{path}/{id}");
+    assert!(first["assignee"].is_null());
+    assert_eq!(first["assignee_handle"], "user");
+    assert_eq!(repo.inbox_sequence("editor").unwrap(), (0, 0));
+    assert!(repo.pending_inbox_events("editor").unwrap().is_empty());
+    assert!(repo.peer_requests(Some("user"), false).unwrap().is_empty());
+    let answer =
+        json!({"conversation_handle":"user","status":"resolved","message":"Just public dates."});
+    for actor in [&token, &impostor] {
+        agent_request(
+            &app,
+            actor,
+            "POST",
+            &url,
+            answer.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let item = &request_json(app.clone(), "GET", "/workspace/api/attention", None)
+        .await
+        .1["items"][0];
+    assert_eq!(item["kind"], "user_request");
+    assert_eq!(item["question"], ask["message"]);
+    assert_eq!(item["conversation_id"], "editor");
+    assert_eq!(item["id"], id);
+    let filtered = agent_request(
+        &app,
+        &token,
+        "GET",
+        &format!("{path}?from={editor}&to=user"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(filtered["requests"], json!([first]));
+    let (status, result, _) = request_json(app.clone(), "POST", &url, Some(answer.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], "resolved");
+    assert_eq!(result["update"], answer["message"]);
+    assert_eq!(
+        request_json(app.clone(), "POST", &url, Some(answer))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let second = agent_request(&app, &token, "POST", path, ask, StatusCode::OK).await;
+    agent_request(
+        &app,
+        &token,
+        "POST",
+        &format!("{path}/{}", second["id"].as_str().unwrap()),
+        json!({"conversation_handle":editor,"status":"withdrawn","message":"I found the answer."}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        request_json(app, "GET", "/workspace/api/attention", None)
+            .await
+            .1["items"],
+        json!([])
+    );
+    let events = repo.inbox_events("editor").unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[1].kind, "user.response");
+    assert_eq!(events[1].payload["message"], "Just public dates.");
+    assert!(events[1].delivered_at.is_some());
+    assert_eq!(repo.inbox_sequence("editor").unwrap(), (2, 2));
+    assert!(repo.peer_links().unwrap().is_empty());
 }

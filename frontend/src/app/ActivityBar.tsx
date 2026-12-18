@@ -1,18 +1,39 @@
 import { type FocusEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react"
-import { Bell, Ellipsis, GitBranch, House, MessageSquare, Network, Play, Settings, Target, Zap, type LucideIcon } from "lucide-react"
+import { Bell, Ellipsis, House, MessageSquare, Settings, Zap, type LucideIcon } from "lucide-react"
 
 import { useStore, type ViewMode } from "@/store"
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
 import { revealList } from '@/components/app/view-layout'
 import type { AttentionItem } from "@/lib/api/attentionApi"
+import { getActiveEnvironmentId, useActiveEnvironment } from '@/lib/activeEnvironment'
 import { useOverviewUnread } from '@/features/overview/hooks/useOverviewUnread'
-import { ATTENTION_KIND_LABELS, attentionFlow, attentionTimes, attentionTitle, openAttentionItem, openTrigger, refreshAttention, useAttentionFailed, useAttentionItems } from './useAttention'
+import {
+    ATTENTION_KIND_LABELS,
+    attentionItemKey,
+    attentionTimes,
+    attentionTitle,
+    isAttentionSnoozed,
+    openAttentionSource,
+    openTrigger,
+    partitionAttentionItems,
+    refreshAttention,
+    registerInboxRequestOpener,
+    snoozeAttentionItem,
+    triggerKey,
+    unsnoozeAttentionItem,
+    useAttentionFailed,
+    useAttentionGeneration,
+    useAttentionItems,
+    useCanAnswerUserRequest,
+    useSnoozedAttention,
+} from './useAttention'
+import { UserRequestReply } from './UserRequestReply'
 import { projectLabel } from '@/features/projects/model/projectChoices'
 import { useChatRunning } from '@/features/projects/hooks/useChatRunning'
 import { cn } from '@/lib/utils'
 import { triggerProblem } from '@/features/triggers/model/triggerForm'
-import { formatRunDate } from '@/features/runs/model/runOverviewModel'
-import { triggerKey, type TriggerResponse } from '@/lib/api/triggersApi'
+import { formatDate } from '@/lib/format'
+import type { TriggerResponse } from '@/lib/api/triggersApi'
 import type { UsageHarness } from '@/lib/api/usageApi'
 import { useUsage, type HarnessUsage } from './useUsage'
 
@@ -21,18 +42,13 @@ type ActivityItem = { mode: ViewMode; label: string; icon: LucideIcon; testId: s
 export const ACTIVITY_ITEMS: ActivityItem[] = [
     { mode: 'overview', label: 'Overview', icon: House, testId: 'activity-overview' },
     { mode: 'home', label: 'Chats', icon: MessageSquare, testId: 'activity-chats' },
-    { mode: 'missions', label: 'Missions', icon: Target, testId: 'activity-missions' },
-    { mode: 'runs', label: 'Runs', icon: Play, testId: 'activity-runs' },
     { mode: 'triggers', label: 'Triggers', icon: Zap, testId: 'activity-triggers' },
-    { mode: 'editor', label: 'Flows', icon: GitBranch, testId: 'activity-flows' },
-    { mode: 'roles', label: 'Roles', icon: Network, testId: 'activity-roles' },
 ]
 const SETTINGS_ITEM: ActivityItem = { mode: 'settings', label: 'Settings', icon: Settings, testId: 'activity-settings' }
-// A phone's row has room for five views with their names; these open, named too, from More.
-const PHONE_MORE_MODES = new Set<ViewMode>(['triggers', 'editor', 'roles', 'settings'])
+// On phones, these views open from More.
+const PHONE_MORE_MODES = new Set<ViewMode>(['triggers', 'settings'])
 const PHONE_MORE_ITEMS = [...ACTIVITY_ITEMS, SETTINGS_ITEM].filter((item) => PHONE_MORE_MODES.has(item.mode))
 
-const RUNNING_RUN_STATUSES = new Set(['running', 'queued', 'pause_requested', 'abort_requested', 'cancel_requested'])
 
 type ActivityDot = 'waiting' | 'running' | 'unread' | 'problem' | null
 const DOT_LABELS = { waiting: 'waiting on you', running: 'running', unread: 'new since you last looked', problem: 'something is failing' }
@@ -78,19 +94,10 @@ function usePopover() {
 /** Which views have something waiting on you or running, for the dots on their icons. */
 export function activityDots(
     attention: AttentionItem[],
-    runStatuses: string[],
-    missionStatuses: string[],
     chatRunning = false,
 ): Partial<Record<ViewMode, ActivityDot>> {
-    const waiting = (kinds: AttentionItem['kind'][]) => attention.some((item) => kinds.includes(item.kind))
     return {
-        home: waiting(['chat_question', 'flow_run_request']) ? 'waiting' : chatRunning ? 'running' : null,
-        missions: waiting(['mission']) || missionStatuses.includes('needs_you')
-            ? 'waiting'
-            : missionStatuses.includes('running') ? 'running' : null,
-        runs: waiting(['run_gate']) || runStatuses.includes('waiting')
-            ? 'waiting'
-            : runStatuses.some((status) => RUNNING_RUN_STATUSES.has(status)) ? 'running' : null,
+        home: attention.length > 0 ? 'waiting' : chatRunning ? 'running' : null,
     }
 }
 
@@ -100,20 +107,220 @@ type FailingTrigger = { trigger: TriggerResponse; problem: { label: string; deta
  * `items` is null until the first check answers; `failed` when the latest check failed. Failing
  * triggers wait on you too, as Overview's Needs you lists them.
  */
-function AttentionBell({ items: loadedItems, failed, narrow, triggers }: { items: AttentionItem[] | null; failed: boolean; narrow: boolean; triggers: FailingTrigger[] }) {
+function AttentionBell({
+    items: loadedItems,
+    activeItems,
+    snoozedItems,
+    failed,
+    narrow,
+    triggers,
+}: {
+    items: AttentionItem[] | null
+    activeItems: AttentionItem[]
+    snoozedItems: AttentionItem[]
+    failed: boolean
+    narrow: boolean
+    triggers: FailingTrigger[]
+}) {
     const items = loadedItems ?? []
-    const count = items.length + triggers.length
+    const count = activeItems.length + triggers.length
+    const snoozedCount = snoozedItems.length
     const registry = useStore((state) => state.projectRegistry)
-    const runs = useStore((state) => state.runsListSession.runs)
+    const { activeEnvironmentId } = useActiveEnvironment()
+    const attentionGeneration = useAttentionGeneration()
+    const scopeKey = `${activeEnvironmentId ?? 'local'}:${attentionGeneration}`
+    const scopeKeyRef = useRef(scopeKey)
+    useEffect(() => {
+        scopeKeyRef.current = scopeKey
+    }, [scopeKey])
+    const canAnswer = useCanAnswerUserRequest()
     const { open, setOpen, containerRef, buttonRef, listId } = usePopover()
+    const [replying, setReplying] = useState<{ scope: string; id: string } | null>(null)
+    const [showSnoozedState, setShowSnoozedState] = useState<{ scope: string; open: boolean }>({ scope: scopeKey, open: false })
+    const [pendingFocus, setPendingFocus] = useState<{ scope: string; id: string } | null>(null)
+    const itemButtonRefs = useRef(new Map<string, HTMLButtonElement>())
 
-    const openItem = (item: AttentionItem) => {
+    const replyingId = replying?.scope === scopeKey ? replying.id : null
+    const showSnoozed = showSnoozedState.scope === scopeKey ? showSnoozedState.open : false
+    const focusRequestId = pendingFocus?.scope === scopeKey ? pendingFocus.id : null
+
+    useEffect(() => registerInboxRequestOpener((item) => {
+        const env = getActiveEnvironmentId()
+        const scope = scopeKeyRef.current
+        setOpen(true)
+        if (isAttentionSnoozed(item)) {
+            setShowSnoozedState({ scope, open: true })
+        }
+        if (env === null) {
+            setReplying({ scope, id: item.id })
+            setPendingFocus(null)
+        } else {
+            setReplying(null)
+            setPendingFocus({ scope, id: item.id })
+        }
+    }), [setOpen])
+
+    useEffect(() => {
+        if (!open || !focusRequestId) return
+        itemButtonRefs.current.get(focusRequestId)?.focus({ preventScroll: true })
+    }, [open, focusRequestId, activeItems.length, snoozedItems.length])
+
+    const openSource = (item: AttentionItem) => {
         setOpen(false)
-        openAttentionItem(item)
+        openAttentionSource(item)
     }
+
+    const toggleReply = (itemId: string) => {
+        setPendingFocus(null)
+        setReplying((previous) => (
+            previous?.scope === scopeKey && previous.id === itemId
+                ? null
+                : { scope: scopeKey, id: itemId }
+        ))
+    }
+
     // eslint-disable-next-line react-hooks/purity -- render-time clock for when each item asked; the list re-renders as it opens
     const now = Date.now()
-    const timeOf = attentionTimes(items, runs, now)
+    const timeOf = attentionTimes(items, now)
+
+    const ariaLabel = count > 0
+        ? `Inbox: ${count} ${count === 1 ? 'item' : 'items'} waiting on you${failed ? ' (couldn’t refresh)' : ''}`
+        : failed
+            ? 'Inbox: could not check what is waiting on you'
+            : snoozedCount > 0
+                ? `Inbox: ${snoozedCount} snoozed ${snoozedCount === 1 ? 'item' : 'items'} still waiting on you`
+                : loadedItems ? 'Inbox: nothing waiting on you' : 'Inbox'
+
+    const renderAttentionRow = (item: AttentionItem, isSnoozed: boolean) => {
+        const key = attentionItemKey(item)
+        const isUserRequest = item.kind === 'user_request'
+        const isReplying = isUserRequest && canAnswer && replyingId === item.id
+        const title = attentionTitle(item)
+        const project = projectLabel(registry, item.project_path)
+        const canOpenSource = Boolean(item.conversation_id)
+
+        const onPrimaryClick = () => {
+            if (isUserRequest && canAnswer) toggleReply(item.id)
+            else openSource(item)
+        }
+
+        const onToggleSnooze = () => {
+            if (isSnoozed) {
+                unsnoozeAttentionItem(item)
+            } else {
+                if (replyingId === item.id) setReplying(null)
+                snoozeAttentionItem(item)
+            }
+        }
+
+        return (
+            <div
+                key={key}
+                data-testid={isSnoozed ? 'attention-bell-snoozed-row' : 'attention-bell-row'}
+                className={cn('rounded-sm', isSnoozed && 'opacity-80')}
+            >
+                <div className="flex items-start gap-1">
+                    <button
+                        ref={(node) => {
+                            if (node) itemButtonRefs.current.set(item.id, node)
+                            else itemButtonRefs.current.delete(item.id)
+                        }}
+                        type="button"
+                        data-testid="attention-bell-item"
+                        onClick={onPrimaryClick}
+                        className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                        <span className="flex w-full items-baseline justify-between gap-2 text-xs">
+                            <span className={cn('font-semibold', isSnoozed ? 'text-muted-foreground' : 'text-warning')}>
+                                {ATTENTION_KIND_LABELS[item.kind]}
+                                {isSnoozed ? ' · Snoozed' : ''}
+                            </span>
+                            <span data-testid="attention-bell-item-time" className="shrink-0 text-muted-foreground">{timeOf(item)}</span>
+                        </span>
+                        <span className="w-full truncate text-sm">
+                            {title}
+                        </span>
+                        {isUserRequest ? (
+                            <>
+                                {item.question ? (
+                                    <span className={cn('w-full whitespace-pre-wrap break-words text-xs text-foreground/90', !isReplying && 'line-clamp-3')}>
+                                        {item.question}
+                                    </span>
+                                ) : null}
+                                {project ? (
+                                    <span className="w-full truncate text-xs text-muted-foreground">{project}</span>
+                                ) : null}
+                            </>
+                        ) : (
+                            <span className="w-full truncate text-xs text-muted-foreground">
+                                {[item.question, project].filter(Boolean).join(' · ')}
+                            </span>
+                        )}
+                    </button>
+                    {!isUserRequest ? (
+                        <button
+                            type="button"
+                            data-testid={isSnoozed ? 'attention-bell-unsnooze' : 'attention-bell-snooze'}
+                            aria-label={`${isSnoozed ? 'Unsnooze' : 'Snooze'} ${title}`}
+                            onClick={onToggleSnooze}
+                            className="mt-1 shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                            {isSnoozed ? 'Unsnooze' : 'Snooze'}
+                        </button>
+                    ) : null}
+                </div>
+                {isUserRequest ? (
+                    <div className="flex items-center gap-1 px-2 pb-1">
+                        {canAnswer ? (
+                            <button
+                                type="button"
+                                data-testid="attention-bell-reply"
+                                aria-expanded={isReplying}
+                                onClick={() => toggleReply(item.id)}
+                                className="rounded px-1.5 py-0.5 text-xs font-medium text-primary hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                                {isReplying ? 'Hide reply' : 'Reply'}
+                            </button>
+                        ) : (
+                            <span data-testid="attention-bell-remote-readonly" className="text-xs text-muted-foreground">
+                                Answer on that machine
+                            </span>
+                        )}
+                        {canOpenSource ? (
+                            <button
+                                type="button"
+                                data-testid="attention-bell-open"
+                                onClick={() => openSource(item)}
+                                className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                                Open
+                            </button>
+                        ) : null}
+                        <button
+                            type="button"
+                            data-testid={isSnoozed ? 'attention-bell-unsnooze' : 'attention-bell-snooze'}
+                            aria-label={`${isSnoozed ? 'Unsnooze' : 'Snooze'} ${title}`}
+                            onClick={onToggleSnooze}
+                            className="ml-auto rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                            {isSnoozed ? 'Unsnooze' : 'Snooze'}
+                        </button>
+                    </div>
+                ) : null}
+                {isReplying ? (
+                    <UserRequestReply
+                        item={item}
+                        autoFocus
+                        onCancel={() => {
+                            setReplying(null)
+                            itemButtonRefs.current.get(item.id)?.focus({ preventScroll: true })
+                        }}
+                        onAnswered={() => setReplying(null)}
+                    />
+                ) : null}
+            </div>
+        )
+    }
 
     return (
         // Narrow, the list hangs from the top row's right edge (the sticky nav), not from the bell, so it stays on screen.
@@ -125,9 +332,7 @@ function AttentionBell({ items: loadedItems, failed, narrow, triggers }: { items
                 data-bar-item
                 aria-expanded={open}
                 aria-controls={open ? listId : undefined}
-                aria-label={count > 0
-                    ? `Inbox: ${count} ${count === 1 ? 'item' : 'items'} waiting on you`
-                    : failed ? 'Inbox: could not check what is waiting on you' : loadedItems ? 'Inbox: nothing waiting on you' : 'Inbox'}
+                aria-label={ariaLabel}
                 title="Waiting on you"
                 onClick={() => setOpen((previous) => !previous)}
                 className={ITEM_CLASS}
@@ -141,11 +346,15 @@ function AttentionBell({ items: loadedItems, failed, narrow, triggers }: { items
                         >
                             {count}
                         </span>
-                    ) : failed ? (
+                    ) : null}
+                    {failed ? (
                         <span
                             data-testid="attention-bell-failed"
                             aria-hidden="true"
-                            className="absolute -right-2.5 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-xs font-medium text-destructive-foreground"
+                            className={cn(
+                                'absolute -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-xs font-medium text-destructive-foreground',
+                                count > 0 ? '-bottom-1.5' : '-top-2',
+                            )}
                         >
                             !
                         </span>
@@ -170,30 +379,17 @@ function AttentionBell({ items: loadedItems, failed, narrow, triggers }: { items
                         </div>
                     ) : null}
                     {count === 0 && !failed ? (
-                        <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                            {loadedItems ? 'Nothing is waiting on you.' : 'Checking…'}
-                        </div>
+                        snoozedCount > 0 ? (
+                            <div data-testid="attention-bell-all-snoozed" className="px-2 py-1.5 text-xs text-muted-foreground">
+                                {snoozedCount === 1 ? '1 waiting item is snoozed.' : `All ${snoozedCount} waiting items are snoozed.`}
+                            </div>
+                        ) : (
+                            <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                                {loadedItems ? 'Nothing is waiting on you.' : 'Checking…'}
+                            </div>
+                        )
                     ) : null}
-                    {items.map((item) => (
-                        <button
-                            key={`${item.kind}:${item.id}`}
-                            type="button"
-                            data-testid="attention-bell-item"
-                            onClick={() => openItem(item)}
-                            className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left hover:bg-muted"
-                        >
-                            <span className="flex w-full items-baseline justify-between gap-2 text-xs">
-                                <span className="font-semibold text-warning">{ATTENTION_KIND_LABELS[item.kind]}</span>
-                                <span data-testid="attention-bell-item-time" className="shrink-0 text-muted-foreground">{timeOf(item)}</span>
-                            </span>
-                            <span className="w-full truncate text-sm">
-                                {attentionTitle(item, runs)}
-                            </span>
-                            <span className="w-full truncate text-xs text-muted-foreground">
-                                {[item.question, attentionFlow(item, runs), projectLabel(registry, item.project_path)].filter(Boolean).join(' · ')}
-                            </span>
-                        </button>
-                    ))}
+                    {activeItems.map((item) => renderAttentionRow(item, false))}
                     {triggers.map(({ trigger, problem }) => (
                         <button
                             key={`trigger:${triggerKey(trigger)}`}
@@ -204,7 +400,7 @@ function AttentionBell({ items: loadedItems, failed, narrow, triggers }: { items
                         >
                             <span className="flex w-full items-baseline justify-between gap-2 text-xs">
                                 <span className="font-semibold text-destructive">Trigger · {problem.label}</span>
-                                <span className="shrink-0 text-muted-foreground">{trigger.state.last_fired_at ? formatRunDate(trigger.state.last_fired_at, now) : ''}</span>
+                                <span className="shrink-0 text-muted-foreground">{trigger.state.last_fired_at ? formatDate(trigger.state.last_fired_at, now) : ''}</span>
                             </span>
                             <span className="w-full truncate text-sm">{trigger.name}</span>
                             <span className="w-full truncate text-xs text-muted-foreground" title={problem.detail}>
@@ -212,6 +408,25 @@ function AttentionBell({ items: loadedItems, failed, narrow, triggers }: { items
                             </span>
                         </button>
                     ))}
+                    {snoozedCount > 0 ? (
+                        <div className="mt-1 border-t border-border/60 pt-1">
+                            <button
+                                type="button"
+                                data-testid="attention-bell-snoozed-toggle"
+                                aria-expanded={showSnoozed}
+                                onClick={() => setShowSnoozedState({ scope: scopeKey, open: !showSnoozed })}
+                                className="flex w-full items-center justify-between rounded-sm px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                                <span>{showSnoozed ? `Hide snoozed (${snoozedCount})` : `Show snoozed (${snoozedCount})`}</span>
+                                <span className="text-xs">Still waiting</span>
+                            </button>
+                            {showSnoozed ? (
+                                <div data-testid="attention-bell-snoozed-list" className="mt-0.5 flex flex-col gap-0.5">
+                                    {snoozedItems.map((item) => renderAttentionRow(item, true))}
+                                </div>
+                            ) : null}
+                        </div>
+                    ) : null}
                 </div>
             )}
         </div>
@@ -386,14 +601,14 @@ function PhoneMoreViews({ viewMode, dots, onOpen }: { viewMode: ViewMode; dots: 
 export function ActivityBar() {
     const viewMode = useStore((state) => state.viewMode)
     const setViewMode = useStore((state) => state.setViewMode)
-    const runs = useStore((state) => state.runsListSession.runs)
-    const missions = useStore((state) => state.missionBoard)
     const chatRunning = useChatRunning()
     const isNarrowViewport = useNarrowViewport()
     const loadedAttention = useAttentionItems()
     const attentionFailed = useAttentionFailed()
+    const snoozed = useSnoozedAttention()
     const attention = loadedAttention ?? []
-    const overviewUnread = useOverviewUnread(attention)
+    const { active: activeAttention, snoozed: snoozedAttention } = partitionAttentionItems(attention, snoozed)
+    const overviewUnread = useOverviewUnread(activeAttention)
     // A trigger that can't run, or whose firings fail, starts nothing until someone looks.
     const triggers = useStore((state) => state.triggersSession.triggers)
     const failingTriggers = triggers.flatMap((trigger) => {
@@ -403,9 +618,7 @@ export function ActivityBar() {
     const triggersFailing = failingTriggers.length > 0
     const dots = {
         ...activityDots(
-            attention,
-            runs.map((run) => run.status),
-            missions.map((mission) => mission.status ?? 'draft'),
+            activeAttention,
             chatRunning,
         ),
         overview: overviewUnread ? 'unread' as const : null,
@@ -470,7 +683,14 @@ export function ActivityBar() {
             {ACTIVITY_ITEMS.map(renderItem)}
             <span className="flex-1 max-sm:hidden" />
             <UsageMeter />
-            <AttentionBell items={loadedAttention} failed={attentionFailed} narrow={isNarrowViewport} triggers={failingTriggers} />
+            <AttentionBell
+                items={loadedAttention}
+                activeItems={activeAttention}
+                snoozedItems={snoozedAttention}
+                failed={attentionFailed}
+                narrow={isNarrowViewport}
+                triggers={failingTriggers}
+            />
             {renderItem(SETTINGS_ITEM)}
             <PhoneMoreViews viewMode={viewMode} dots={dots} onOpen={(mode) => {
                 setViewMode(mode)

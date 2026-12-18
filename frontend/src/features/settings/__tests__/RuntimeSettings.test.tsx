@@ -12,9 +12,9 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.resetAllMocks() })
 
 it('retains edits across late reads and failed saves', async () => {
     const view: RuntimeSettingsView = {
-        scope: 'workspace', revision: 'revision-1', restart_fields: ['runs_dir'],
-        stored: { runs_dir: '/saved', ui_dir: null, project_roots: [] },
-        effective: { runs_dir: '/effective', ui_dir: null, project_roots: [] },
+        scope: 'workspace', revision: 'revision-1', restart_fields: ['ui_dir'],
+        stored: { ui_dir: '/saved', project_roots: [] },
+        effective: { ui_dir: '/effective', project_roots: [] },
     }
     let first!: (value: RuntimeSettingsView) => void
     let late!: (value: RuntimeSettingsView) => void
@@ -24,7 +24,7 @@ it('retains edits across late reads and failed saves', async () => {
     act(() => window.dispatchEvent(new Event('spark:settings-live-event')))
     await act(async () => first(view))
     const user = userEvent.setup()
-    const input = screen.getByLabelText('Runs directory')
+    const input = await screen.findByLabelText('UI directory')
     await user.clear(input)
     await user.type(input, '/draft')
     await act(async () => late({ ...view, revision: 'late-revision' }))
@@ -33,13 +33,13 @@ it('retains edits across late reads and failed saves', async () => {
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     await screen.findByText('Concurrent update.')
     expect(input).toHaveValue('/draft')
-    expect(saveRuntimeSettings).toHaveBeenCalledWith('revision-1', { ...view.stored, runs_dir: '/draft' })
+    expect(saveRuntimeSettings).toHaveBeenCalledWith('revision-1', { ...view.stored, ui_dir: '/draft' })
 })
 
 it('blocks navigation while a runtime save is pending and allows it once saved', async () => {
-    const saved = { runs_dir: '/saved', ui_dir: null, project_roots: [] }
+    const saved = { ui_dir: '/saved', project_roots: [] }
     const view: RuntimeSettingsView = {
-        scope: 'workspace', revision: 'revision-1', restart_fields: ['runs_dir'], stored: saved, effective: saved,
+        scope: 'workspace', revision: 'revision-1', restart_fields: ['ui_dir'], stored: saved, effective: saved,
     }
     vi.mocked(fetchRuntimeSettings).mockResolvedValue(view)
     let finishSave!: (value: RuntimeSettingsView) => void
@@ -47,7 +47,7 @@ it('blocks navigation while a runtime save is pending and allows it once saved',
     render(<DialogProvider><RuntimeSettingsEditor /></DialogProvider>)
 
     const user = userEvent.setup()
-    const field = await screen.findByLabelText('Runs directory')
+    const field = await screen.findByLabelText('UI directory')
     await user.clear(field)
     await user.type(field, '/draft')
     const save = screen.getByRole('button', { name: /^Save/ })
@@ -59,26 +59,24 @@ it('blocks navigation while a runtime save is pending and allows it once saved',
     expect(proceed).not.toHaveBeenCalled()
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
 
-    await act(async () => finishSave({ ...view, revision: 'revision-2', stored: { ...saved, runs_dir: '/draft' } }))
+    await act(async () => finishSave({ ...view, revision: 'revision-2', stored: { ...saved, ui_dir: '/draft' } }))
     act(() => requestNavigation(proceed))
     expect(proceed).toHaveBeenCalledOnce()
 })
 
-it('describes an unset runs directory with its default placeholder and only shows provenance when overridden', async () => {
-    const unset = { runs_dir: null, ui_dir: null, project_roots: [] }
+it('describes an unset UI directory with its default placeholder and only shows provenance when overridden', async () => {
+    const unset = { ui_dir: null, project_roots: [] }
     vi.mocked(fetchRuntimeSettings).mockResolvedValue({
-        scope: 'workspace', revision: 'revision-1', restart_fields: ['runs_dir'], stored: unset, effective: unset,
-        sources: { runs_dir: 'built-in default', ui_dir: 'environment: SPARK_UI_DIR', project_roots: 'built-in default' },
+        scope: 'workspace', revision: 'revision-1', restart_fields: ['ui_dir'], stored: unset, effective: unset,
+        sources: { ui_dir: 'environment: SPARK_UI_DIR', project_roots: 'built-in default' },
     })
     render(<DialogProvider><RuntimeSettingsEditor /></DialogProvider>)
-    expect(await screen.findByLabelText('Runs directory')).toHaveAttribute('placeholder', "Each project's private storage")
-    expect(screen.getByLabelText('UI directory')).toHaveAttribute('placeholder', 'Not configured')
-    expect(screen.queryByText(/In use: Each project's private storage/)).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('UI directory')).toHaveAttribute('placeholder', 'Not configured')
     expect(screen.getByText(/In use: Not configured · environment: SPARK_UI_DIR/)).toBeInTheDocument()
 })
 
 it('sends bare ~, drive and UNC project roots to the backend as typed', async () => {
-    const unset = { runs_dir: null, ui_dir: null, project_roots: [] }
+    const unset = { ui_dir: null, project_roots: [] }
     const view: RuntimeSettingsView = { scope: 'workspace', revision: 'revision-1', restart_fields: ['project_roots'], stored: unset, effective: unset }
     vi.mocked(fetchRuntimeSettings).mockResolvedValue(view)
     vi.mocked(saveRuntimeSettings).mockImplementation(async (_revision, value) => ({ ...view, revision: 'revision-2', stored: value }))
@@ -94,7 +92,7 @@ it('sends bare ~, drive and UNC project roots to the backend as typed', async ()
 })
 
 it('shows the backend rejecting a project root in the editor', async () => {
-    const unset = { runs_dir: null, ui_dir: null, project_roots: [] }
+    const unset = { ui_dir: null, project_roots: [] }
     vi.mocked(fetchRuntimeSettings).mockResolvedValue({ scope: 'workspace', revision: 'revision-1', restart_fields: ['project_roots'], stored: unset, effective: unset })
     vi.mocked(saveRuntimeSettings).mockRejectedValueOnce(new ApiHttpError('/workspace/api/settings', 422, 'project root must be an absolute path: C:\\projects'))
     render(<DialogProvider><RuntimeSettingsEditor /></DialogProvider>)

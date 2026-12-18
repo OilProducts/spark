@@ -138,6 +138,7 @@ const HANDLE_NOUNS: &[&str] = &[
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnRequestContext {
+    pub instructions: Option<String>,
     pub latest_instructions_sha256: Option<String>,
     pub latest_model_usage: Option<Value>,
 }
@@ -210,7 +211,7 @@ impl ConversationRepository {
             .read(|read| read.summaries(project_path.as_deref()))
     }
 
-    /// Live conversations with pending review artifacts, newest first.
+    /// Live conversations with pending questions, newest first.
     pub fn attention_summaries(&self) -> Result<Vec<EntityRow>> {
         self.store
             .database()
@@ -278,11 +279,11 @@ impl ConversationRepository {
         let expected = self.expected_project(project_path)?;
         self.store.database().read(|read| {
             let connection = read.connection();
-            let Some(stored_project): Option<String> = connection
+            let Some((stored_project, instructions)): Option<(String, Option<String>)> = connection
                 .query_row(
-                    "SELECT project_path FROM conversations WHERE id = ?1 AND deleted = 0",
+                    "SELECT project_path, json_extract(metadata, '$.instructions') FROM conversations WHERE id = ?1 AND deleted = 0",
                     [conversation_id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
             else {
@@ -328,6 +329,7 @@ impl ConversationRepository {
                 None
             };
             Ok(Some(TurnRequestContext {
+                instructions,
                 latest_instructions_sha256,
                 latest_model_usage,
             }))
@@ -410,26 +412,7 @@ impl ConversationRepository {
         })
     }
 
-    /// One artifact of a live conversation, by collection and id.
-    pub fn read_artifact(
-        &self,
-        conversation_id: &str,
-        collection: crate::conversation::ArtifactCollection,
-        artifact_id: &str,
-    ) -> Result<Option<Value>> {
-        self.store.database().read(|read| {
-            crate::conversation::payload(
-                read.connection(),
-                "SELECT payload FROM artifacts WHERE conversation_id = ?1 AND collection = ?2 \
-                 AND artifact_id = ?3 AND deleted = 0",
-                [conversation_id, collection.key(), artifact_id],
-            )
-        })
-    }
-
-    /// Re-deliver a conversation's summary row to summary subscribers, when
-    /// something outside the database decorates it (a standing role's state).
-    /// A conversation with no row yet is created, so its summary is a SQL row.
+    /// Create the conversation if needed and publish its summary row.
     pub fn touch_conversation(&self, conversation_id: &str, project_path: &str) -> Result<()> {
         self.operate(
             conversation_id,
@@ -554,7 +537,8 @@ impl ConversationRepository {
                     )],
                     closed_segments: Vec::new(),
                     settled_executions: open.clone(),
-                    projects_changed: false,
+                    peer_messages_changed: true,
+                    user_requests_changed: true,
                     ..crate::conversation::CommitNotice::default()
                 })
             },

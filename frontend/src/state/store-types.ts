@@ -1,66 +1,11 @@
-import type { FlowProblem } from '@/features/editor/model/flowLoadFailure'
-import type { LaunchInputDefinition } from '@/lib/flowContracts'
 import type {
     HomeSessionSlice,
     ResourceStatus,
-    RunsSessionSlice,
     TriggersSessionSlice,
 } from './viewSessionTypes'
 
-export type ViewMode = 'overview' | 'home' | 'editor' | 'triggers' | 'settings' | 'runs' | 'missions' | 'roles'
-export type EditorMode = 'structured' | 'files'
-export type NodeStatus = 'idle' | 'running' | 'success' | 'failed' | 'waiting' | 'interrupted'
-export type DiagnosticSeverity = 'error' | 'warning' | 'info'
-export type RuntimeStatus =
-    | 'idle'
-    | 'running'
-    | 'abort_requested'
-    | 'cancel_requested'
-    | 'aborted'
-    | 'canceled'
-    | 'failed'
-    | 'validation_error'
-    | 'completed'
-export type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict'
-export type SaveErrorKind = 'parse_error' | 'validation_error' | 'conflict' | 'network' | 'http' | 'unknown'
-export type SelectedRunStatusSync = 'idle' | 'loading' | 'ready' | 'degraded'
+export type ViewMode = 'overview' | 'home' | 'triggers' | 'settings'
 export type { ResourceStatus }
-
-export interface HumanGateOption {
-    label: string
-    value: string
-}
-
-export interface HumanGateState {
-    id: string
-    runId: string
-    nodeId: string
-    prompt: string
-    options: HumanGateOption[]
-    flowName?: string
-}
-
-export interface FlowDefinitionMetadata {
-    [key: string]: unknown
-    schema_version?: string
-    id?: string
-    title?: string
-    description?: string
-    execution_lock?: string
-    inputs?: string
-    'spark.result_node'?: string
-    goal?: string
-    max_retries?: number | string
-    llm_model?: string
-    llm_provider?: string
-    reasoning_effort?: string
-    reasoning_summary?: string
-    service_tier?: string
-    /** An ACP harness's session controls for `llm_provider`, as a JSON object. */
-    session_config?: string
-}
-
-export type FlowMetadataErrors = Partial<Record<keyof FlowDefinitionMetadata, string>>
 
 export interface RegisteredProject {
     createdAt?: string
@@ -79,19 +24,6 @@ export interface ProjectRegistrationResult {
     error?: string
 }
 
-export interface DiagnosticEntry {
-    rule_id: string
-    severity: DiagnosticSeverity
-    message: string
-    line?: number
-    node_id?: string | null
-    /** The node's title, sent with problems in a flow that doesn't load, where no graph names it. */
-    node_label?: string | null
-    edge?: [string, string] | null
-    decision?: string | null
-    fix?: string | null
-}
-
 export interface UiDefaults {
     llm_model: string
     llm_provider: string
@@ -99,36 +31,15 @@ export interface UiDefaults {
     reasoning_summary?: string
 }
 
-export interface MissionSelection {
-    id: string
-    projectPath: string
-}
-
-/** The role Roles shows, by its name within its project. */
-export interface RoleSelection {
-    name: string
-    projectPath: string
-}
-
 /** Where the app reopens: the view and the last selection in each view. */
 export interface RouteState {
     activeProjectPath: string | null
     projectPagePath: string | null
-    selectedRunId: string | null
     selectedTriggerId: string | null
-    selectedMission: MissionSelection | null
-    activeFlow: string | null
     settingsCategory: string
 }
 
-export interface CanvasViewportState {
-    x: number
-    y: number
-    zoom: number
-}
-
 export interface ProjectSessionState {
-    workingDir: string
     conversationId: string | null
 }
 
@@ -148,8 +59,6 @@ export interface HydratedProjectRecord {
 export interface WorkspaceSlice {
     viewMode: ViewMode
     setViewMode: (mode: ViewMode) => void
-    /** The project of the chat last left for another view this session, if any. */
-    chatOriginProjectPath: string | null
     /**
      * The project of the chat the Chats view shows. It never filters what
      * other views list: every list spans all projects.
@@ -161,22 +70,9 @@ export interface WorkspaceSlice {
     /** Set anew each time a project's page is opened at its settings, which the page then scrolls to. */
     projectPageSettingsRequest: object | null
     openProjectPage: (projectPath: string | null, section?: 'settings') => void
-    selectedMission: MissionSelection | null
-    /** A cross-environment peer waiting for this workspace's board to supply its mission id. */
-    pendingPeerMission: { conversationId: string; projectPath: string } | null
-    setSelectedMission: (selection: MissionSelection | null) => void
-    selectedRole: RoleSelection | null
-    setSelectedRole: (selection: RoleSelection | null) => void
     /** The Settings category the Settings view shows. */
     settingsCategory: string
     setSettingsCategory: (category: string) => void
-    /** Every project's missions. */
-    missionBoard: import('@/features/missions/model/missionApi').Mission[]
-    /** Whether a full mission board fetch has succeeded; live upserts alone don't count. */
-    missionBoardLoaded: boolean
-    setMissionBoard: (
-        update: (missions: import('@/features/missions/model/missionApi').Mission[]) => import('@/features/missions/model/missionApi').Mission[],
-    ) => void
     projectRegistry: Record<string, RegisteredProject>
     hydrateProjectRegistry: (projects: HydratedProjectRecord[]) => void
     upsertProjectRegistryEntry: (project: HydratedProjectRecord) => void
@@ -187,104 +83,23 @@ export interface WorkspaceSlice {
     toggleProjectFavorite: (projectPath: string) => void
     setProjectRegistrationError: (error: string | null) => void
     clearProjectRegistrationError: () => void
-    activeFlow: string | null
-    setActiveFlow: (flow: string | null) => void
-    /** The open flow that couldn't load, in its project, whether that project has no such flow, and the
-     *  server's reason when it gave one (an invalid flow's validation errors). */
-    /** `invalid`: the flow's files read but don't make a valid flow, so fixing them can open it. */
-    flowLoadFailure: { flow: string; project: string | null; missing: boolean; invalid: boolean; problems?: FlowProblem[] | null } | null
-    setFlowLoadFailure: (failure: WorkspaceSlice['flowLoadFailure']) => void
     updateProjectSessionState: (projectPath: string, patch: ProjectSessionStatePatch) => void
 }
 
-/** The environment's preferences that apply across views, rather than to the editor alone. */
 export interface PreferencesSlice {
     /** Whether the environment's stored preferences have loaded; until then each holds its default. */
     clientPreferencesLoaded: boolean
     chatProjectOrder: string[]
-    clientRunPresentation: import('@/features/settings/services/clientPreferences').RunPresentation
-    setClientRunPresentation: (patch: import('@/features/settings/services/clientPreferences').RunPresentation) => void
     preferredShowThinking: boolean
     setPreferredShowThinking: (show: boolean) => void
     preferredHomeSidebarPrimarySplitRatio: number | null
-    /** The workspace's model defaults, which chats, launches and the editor fall back to. */
+    /** The workspace's model defaults, which chats fall back to. */
     uiDefaults: UiDefaults
     setUiDefaults: (values: Partial<UiDefaults>) => void
 }
 
-export interface EditorNodeInspectorSessionState {
-    showAdvanced: boolean
-    readsContextDraft: string
-    readsContextError: string | null
-    writesContextDraft: string
-    writesContextError: string | null
-}
-
-export interface EditorSlice {
-    editorSidebarWidth: number
-    setEditorSidebarWidth: (width: number) => void
-    clientFlowEdgePorts: import('@/features/settings/services/clientPreferences').FlowEdgePorts
-    clientFlowNodePositions: import('@/features/settings/services/clientPreferences').FlowNodePositions
-    preferredEditorMode: EditorMode
-    editorMode: EditorMode
-    setEditorMode: (mode: EditorMode) => void
-    selectedNodeId: string | null
-    setSelectedNodeId: (id: string | null) => void
-    selectedEdgeId: string | null
-    setSelectedEdgeId: (id: string | null) => void
-    pendingEditorNodeSelection: { flowName: string; nodeId: string | null } | null
-    setPendingEditorNodeSelection: (selection: { flowName: string; nodeId: string | null } | null) => void
-    workingDir: string
-    setWorkingDir: (value: string) => void
-    model: string
-    setModel: (value: string) => void
-    flowMetadata: FlowDefinitionMetadata
-    flowMetadataErrors: FlowMetadataErrors
-    flowMetadataUserEditVersion: number
-    setFlowMetadata: (metadata: FlowDefinitionMetadata) => void
-    replaceFlowMetadata: (metadata: FlowDefinitionMetadata) => void
-    updateFlowMetadata: (key: keyof FlowDefinitionMetadata, value: string) => void
-    diagnostics: DiagnosticEntry[]
-    setDiagnostics: (diagnostics: DiagnosticEntry[]) => void
-    clearDiagnostics: () => void
-    nodeDiagnostics: Record<string, DiagnosticEntry[]>
-    edgeDiagnostics: Record<string, DiagnosticEntry[]>
-    hasValidationErrors: boolean
-    saveState: SaveState
-    saveStateVersion: number
-    saveErrorMessage: string | null
-    saveErrorKind: SaveErrorKind | null
-    /** A refused save's problems, each with its file, when the server listed them. */
-    saveErrorProblems: FlowProblem[] | null
-    preferredAdvancedControls: boolean
-    preferredExpandChildFlows: boolean
-    preferredGraphSettingsOpen: boolean
-    editorGraphSettingsPanelOpenByFlow: Record<string, boolean>
-    setEditorGraphSettingsPanelOpen: (flowName: string, isOpen: boolean) => void
-    editorShowAdvancedFlowMetadataByFlow: Record<string, boolean>
-    setEditorShowAdvancedFlowMetadata: (flowName: string, showAdvanced: boolean) => void
-    editorExpandChildFlowsByFlow: Record<string, boolean>
-    setEditorExpandChildFlows: (flowName: string, expandChildren: boolean) => void
-    editorLaunchInputDraftsByFlow: Record<string, LaunchInputDefinition[]>
-    editorLaunchInputDraftErrorByFlow: Record<string, string | null>
-    setEditorLaunchInputDraftState: (
-        flowName: string,
-        drafts: LaunchInputDefinition[],
-        error: string | null,
-    ) => void
-    editorNodeInspectorSessionsByNodeId: Record<string, EditorNodeInspectorSessionState>
-    updateEditorNodeInspectorSession: (nodeId: string, patch: Partial<EditorNodeInspectorSessionState>) => void
-    markSaveInFlight: () => void
-    markSaveSuccess: () => void
-    markSaveConflict: (message: string) => void
-    markSaveFailure: (message: string, kind?: SaveErrorKind, problems?: FlowProblem[] | null) => void
-    resetSaveState: () => void
-}
-
 export type AppState =
     & WorkspaceSlice
-    & RunsSessionSlice
     & TriggersSessionSlice
     & HomeSessionSlice
     & PreferencesSlice
-    & EditorSlice

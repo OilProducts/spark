@@ -34,14 +34,6 @@ fn registry() -> &'static Registry {
     REGISTRY.get_or_init(Mutex::default)
 }
 
-/// Who answers the turn's `AskUserQuestion` calls.
-#[derive(Clone)]
-pub(super) enum Questions {
-    Deny,
-    /// The in-process request-user-input route.
-    Chat,
-}
-
 /// A running turn as other threads reach it: commands its worker answers,
 /// and a stop that goes past the worker straight to the process group.
 pub(super) struct Live {
@@ -102,7 +94,6 @@ pub(super) fn start(
     command: std::process::Command,
     request: &AgentTurnRequest,
     resumed: Option<&str>,
-    questions: Questions,
     content: Value,
     turn: &mut Turn,
     sink: bool,
@@ -112,10 +103,9 @@ pub(super) fn start(
     let (hand_over, handed) = tokio::sync::oneshot::channel::<Turn>();
     let closed = Arc::new(AtomicBool::new(false));
     let worker = Worker {
-        control: Control::new(request, questions),
+        control: Control::new(request, sink),
         turn: Turn::default(),
         messages,
-        sink,
         late: Vec::new(),
         closed: Arc::clone(&closed),
         exited: false,
@@ -151,7 +141,7 @@ pub(super) fn start(
 
 struct Control {
     stdin: Option<Outgoing>,
-    questions: Questions,
+    has_sink: bool,
     /// A plan-mode turn: `ExitPlanMode` submits the turn's plan.
     plan_mode: bool,
     enabled: bool,
@@ -203,10 +193,10 @@ struct Control {
 }
 
 impl Control {
-    fn new(request: &AgentTurnRequest, questions: Questions) -> Self {
+    fn new(request: &AgentTurnRequest, has_sink: bool) -> Self {
         Self {
             stdin: None,
-            questions,
+            has_sink,
             plan_mode: plan_mode(request),
             enabled: false,
             initialized: false,
@@ -730,7 +720,7 @@ impl Control {
             self.allow(id, input.clone());
             return None;
         }
-        if matches!(self.questions, Questions::Deny) {
+        if !self.has_sink {
             self.deny(id, NO_QUESTION_HANDLER);
             return None;
         }
@@ -796,8 +786,6 @@ struct Worker {
     control: Control,
     turn: Turn,
     messages: std::sync::mpsc::Sender<Message>,
-    /// The caller has a sink.
-    sink: bool,
     /// Events sequenced at teardown, for the handover.
     late: Vec<TurnStreamEvent>,
     closed: Arc<AtomicBool>,
@@ -947,7 +935,7 @@ impl Worker {
     /// Records events sequenced at teardown for the handover rather than
     /// the sink's queue.
     fn settle(&mut self, events: Vec<TurnStreamEvent>) {
-        let (late, sink) = (&mut self.late, self.sink);
+        let (late, sink) = (&mut self.late, self.control.has_sink);
         self.turn.push(events, |event| {
             if sink {
                 late.push(event.clone());
@@ -961,14 +949,14 @@ impl Worker {
     fn push(&mut self, events: Vec<TurnStreamEvent>) {
         let Self {
             turn,
-            sink,
+            control,
             messages,
             ..
         } = self;
         // ponytail: unbounded, like the turn's record, which already holds
         // every event.
         turn.push(events, |event| {
-            if *sink {
+            if control.has_sink {
                 let _ = messages.send(Message::Event(event.clone()));
             }
         });
@@ -1395,7 +1383,7 @@ mod tests {
             chat_mode: None,
             metadata: BTreeMap::new(),
         };
-        let mut control = Control::new(&request, Questions::Deny);
+        let mut control = Control::new(&request, false);
         // As after an init that advertised control.
         control.enabled = true;
         control.undelivered.insert("steer".into(), "note-1".into());

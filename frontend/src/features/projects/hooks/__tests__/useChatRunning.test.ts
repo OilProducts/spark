@@ -40,16 +40,16 @@ it('lights for a running summary in any project, a send in flight, or the open c
     act(() => useStore.getState().setSendingChat('chat', false))
     expect(result.current).toBe(false)
 
-    // An open chat outside any Threads list (such as a mission's) follows its own turns.
+    // An open chat outside any Threads list follows its own turns.
     const { conversationsById } = applyConversationPageToCache(useStore.getState().homeConversationCache, parseConversationPageResponse(conversationPage({
-        revision: 2, conversation_id: 'mission-chat', conversation_handle: '', project_path: '/p',
-        chat_mode: 'chat', title: 'Mission', created_at: '', updated_at: '',
+        revision: 2, conversation_id: 'open-chat', conversation_handle: '', project_path: '/p',
+        chat_mode: 'chat', title: 'Conversation', created_at: '', updated_at: '',
         turns: [{ id: 't', role: 'assistant', content: '', timestamp: '', kind: 'message', status: 'streaming', artifact_id: null }],
         segments: [], flow_run_requests: [], flow_launches: [],
     })), 'window')
     act(() => useStore.setState((state) => ({
         activeProjectPath: '/p',
-        projectSessionsByPath: { '/p': { ...state.projectSessionsByPath['/p'], conversationId: 'mission-chat' } },
+        projectSessionsByPath: { '/p': { ...state.projectSessionsByPath['/p'], conversationId: 'open-chat' } },
         homeConversationCache: { ...state.homeConversationCache, conversationsById },
     })))
     expect(result.current).toBe(true)

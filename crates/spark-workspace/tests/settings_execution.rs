@@ -278,45 +278,6 @@ fn conversations_with_backend(
 }
 
 #[allow(dead_code)]
-fn conversations_with_factory(
-    settings: spark_common::settings::SparkSettings,
-    factory: attractor_api::RuntimeHandlerRunnerFactory,
-) -> spark_workspace::WorkspaceConversationService {
-    let store = shared_store(&settings.data_dir);
-    spark_workspace::WorkspaceConversationService::new_with_runtime_handler_runner_factory(
-        settings, store, factory,
-    )
-}
-
-#[allow(dead_code)]
-fn conversations_with_factory_and_backend(
-    settings: spark_common::settings::SparkSettings,
-    factory: attractor_api::RuntimeHandlerRunnerFactory,
-    backend: std::sync::Arc<dyn spark_agent_adapter::AgentTurnBackend>,
-) -> spark_workspace::WorkspaceConversationService {
-    let store = shared_store(&settings.data_dir);
-    spark_workspace::WorkspaceConversationService::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
-        settings, store, factory, backend,
-    )
-}
-
-#[allow(dead_code)]
-fn missions(
-    settings: spark_common::settings::SparkSettings,
-) -> spark_workspace::missions::WorkspaceMissionService {
-    let store = shared_store(&settings.data_dir);
-    spark_workspace::missions::WorkspaceMissionService::new(settings, store)
-}
-
-#[allow(dead_code)]
-fn roles(
-    settings: spark_common::settings::SparkSettings,
-) -> spark_workspace::roles::WorkspaceRoleService {
-    let store = shared_store(&settings.data_dir);
-    spark_workspace::roles::WorkspaceRoleService::new(settings, store)
-}
-
-#[allow(dead_code)]
 fn triggers(
     settings: spark_common::settings::SparkSettings,
 ) -> spark_workspace::WorkspaceTriggerService {

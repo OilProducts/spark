@@ -5,7 +5,7 @@ import { artifactRow, conversationBatch, summarySnapshot } from '@/test/conversa
 
 import { conversationRowKey, mergeConversationRows, sortConversationSummaries } from '../conversationState'
 
-const summary = (id: string, updatedAt: string, standingRole?: unknown, revision = 1) => {
+const summary = (id: string, updatedAt: string, revision = 1) => {
     const row = parseConversationSummarySnapshotResponse(summarySnapshot([{
         conversation_id: id,
         conversation_handle: '',
@@ -14,34 +14,25 @@ const summary = (id: string, updatedAt: string, standingRole?: unknown, revision
         created_at: updatedAt,
         updated_at: updatedAt,
         revision,
-        launched_run_ids: [],
-        standing_role: standingRole ?? null,
     }])).rows[0] as Extract<ConversationRow, { kind: 'conversation' }>
     return conversationSummaryFromRow({ ...row, payload: row.payload! })
 }
 
 describe('conversation summaries', () => {
-    it('parses a standing role and leaves ordinary chats without one', () => {
-        expect(summary('coord', '', { name: 'coordinator', title: 'Coordinator', state: 'working' }).standing_role)
-            .toEqual({ name: 'coordinator', title: 'Coordinator', state: 'working' })
-        expect(summary('odd', '', { name: 'cos', title: 'CoS', state: 'unknown' }).standing_role?.state).toBe('idle')
-        expect(summary('chat', '2026-09-01T00:00:00Z').standing_role).toBeNull()
-    })
-
-    it('sorts standing roles first by name, then newest first', () => {
+    it('sorts all chats newest first', () => {
         const sorted = sortConversationSummaries([
             summary('old', '2026-09-01T00:00:00Z'),
-            summary('coord', '2026-09-03T00:00:00Z', { name: 'coordinator', title: 'Coordinator', state: 'idle' }),
+            summary('coord', '2026-09-03T00:00:00Z'),
             summary('new', '2026-09-02T00:00:00Z'),
-            summary('arch', '2026-08-01T00:00:00Z', { name: 'archivist', title: 'Archivist', state: 'idle' }),
+            summary('arch', '2026-08-01T00:00:00Z'),
         ])
-        expect(sorted.map((entry) => entry.conversation_id)).toEqual(['arch', 'coord', 'new', 'old'])
+        expect(sorted.map((entry) => entry.conversation_id)).toEqual(['coord', 'new', 'old', 'arch'])
     })
 
     it('breaks an updated-at tie by revision, compared as integers', () => {
         const sorted = sortConversationSummaries([
-            summary('lower', '2026-09-01T00:00:00Z', undefined, 9),
-            summary('higher', '2026-09-01T00:00:00Z', undefined, 10),
+            summary('lower', '2026-09-01T00:00:00Z', 9),
+            summary('higher', '2026-09-01T00:00:00Z', 10),
         ])
         expect(sorted.map((entry) => entry.conversation_id)).toEqual(['higher', 'lower'])
     })

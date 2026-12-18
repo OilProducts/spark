@@ -9,11 +9,13 @@ fn v15(home: &Path) -> Connection {
     drop(StateDatabase::open(home).unwrap());
     assert!(!home.join("state-backups").exists());
     let db = Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
-    // Only the delegation tables changed. Keep committed records in the WAL
+    // Restore the previous table names. Keep committed records in the WAL
     // so a backup that just copies the main file will fail this test.
     db.execute_batch(
         "PRAGMA wal_autocheckpoint = 0;
          DROP TABLE remote_owners;
+         ALTER TABLE archived_missions RENAME TO missions;
+         ALTER TABLE archived_standing_roles RENAME TO standing_roles;
          CREATE TABLE delegations_in (delegation_id TEXT PRIMARY KEY, result TEXT) WITHOUT ROWID;
          CREATE TABLE delegations_out (delegation_id TEXT PRIMARY KEY, phase TEXT) WITHOUT ROWID;
          INSERT INTO delegations_in VALUES ('in', 'result');
@@ -155,4 +157,91 @@ fn standalone_open_respects_an_older_servers_home_lock() {
     ));
     assert!(!home.path().join("state-backups").exists());
     assert_original(&db);
+}
+
+#[test]
+fn v16_upgrade_preserves_records_and_pauses_only_bound_conversations() {
+    let home = tempfile::tempdir().unwrap();
+    drop(StateDatabase::open(home.path()).unwrap());
+    let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
+    db.execute_batch(r#"
+        UPDATE store_meta SET schema_version = 16, generation = 'old';
+        ALTER TABLE archived_missions RENAME TO missions;
+        ALTER TABLE archived_standing_roles RENAME TO standing_roles;
+        INSERT INTO missions VALUES ('p','mission-one','{"project_path":"/p","source_conversation_id":"source","fields":{"title":"Exhibit","description":"Book room"}}');
+        INSERT INTO standing_roles VALUES ('p','lead','{"project_path":"/p","replacement_conversation_id":"replacement","stopped_at":"then"}');
+        INSERT INTO standing_roles VALUES ('p','editor','{"project_path":"/p"}');
+    "#).unwrap();
+    for id in [
+        "mission-one",
+        "mission-unrelated",
+        "role-p-lead",
+        "replacement",
+        "role-p-editor",
+    ] {
+        db.execute(r#"INSERT INTO conversations (id, handle, project_path, created_at, updated_at, revision, title,
+            preview, running, needs_attention, launched_run_ids, metadata)
+            VALUES (?1, ?1, '/p', 'time', 'time', 1, 'Old', '', 0, 0, '[]', '{"revision":1,"model":"kept"}')"#, [id]).unwrap();
+    }
+    db.execute_batch("CREATE TRIGGER refuse_update BEFORE UPDATE ON conversations BEGIN SELECT RAISE(ABORT,'blocked'); END;").unwrap();
+    assert!(StateDatabase::open(home.path()).is_err());
+    assert_eq!(
+        db.query_row("SELECT schema_version FROM store_meta", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        16
+    );
+    db.execute_batch("SELECT payload FROM missions; DROP TRIGGER refuse_update;")
+        .unwrap();
+    let store = StateDatabase::open(home.path()).unwrap();
+    assert_ne!(store.generation(), "old");
+    let notices: i64 = db
+        .query_row(
+            "SELECT count(*) FROM turns WHERE role = 'system' AND kind = 'notice'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(notices, 3);
+    let note: String = db.query_row("SELECT json_extract(payload, '$.content') FROM turns WHERE conversation_id='mission-one'", [], |r| r.get(0)).unwrap();
+    assert!(note.contains("Book room"));
+    assert!(note.contains("Inbox paused"));
+    for (id, title) in [
+        ("mission-one", "Exhibit"),
+        ("replacement", "lead"),
+        ("role-p-editor", "editor"),
+        ("mission-unrelated", "Old"),
+        ("role-p-lead", "Old"),
+    ] {
+        let (handle, label, metadata): (String, String, String) = db
+            .query_row(
+                "SELECT handle,title,metadata FROM conversations WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+        assert_eq!(label, title);
+        assert_eq!(handle, id);
+        assert_eq!(meta["model"], "kept");
+        assert_eq!(meta["inbox_paused"] == true, title != "Old");
+        if id == "mission-one" {
+            assert_eq!(meta["created_by_conversation_id"], "source");
+        }
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT json_extract(payload,'$.fields.description') FROM archived_missions",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "Book room"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM archived_standing_roles", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
 }

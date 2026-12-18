@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use spark_agent_adapter::{AgentError, AgentTurnBackend, AgentTurnOutput, AgentTurnRequest};
@@ -19,8 +19,7 @@ use spark_workspace::live::{
 use spark_workspace::settings::{update_workspace_settings, workspace_settings};
 use spark_workspace::utility::utility_complete;
 use spark_workspace::{
-    ConversationTurnRequest, LiveEnvelope, RawLiveQuery, RunLaunchRequest,
-    WorkspaceConversationService, WorkspaceError,
+    ConversationTurnRequest, RawLiveQuery, WorkspaceConversationService, WorkspaceError,
 };
 
 const PROJECT: &str = "/projects/utility";
@@ -556,315 +555,32 @@ fn stored_titles_stay_and_derived_titles_remain_when_off_or_failing() {
     assert_eq!(stored_title(&service, "failing"), "first question");
 }
 
-fn titled_flow() -> Value {
-    json!({
-        "schema_version": "2",
-        "id": "titled",
-        "title": "Implement Change",
-        "goal": "Implement the requested change.",
-        "inputs": [
-            {"key": "context.request.objective", "label": "Objective"},
-            {"key": "context.request.unused", "label": "Unused"}
-        ],
-        "nodes": {
-            "start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "done", "description": "Enter the first workflow step."}}},
-            "done": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}
-        }
-    })
-}
-
-/// A service whose run commits wake the receiver so the test can read
-/// `runs_overview_catch_up_envelopes` outside the database lock.
-fn run_service_with_updates(
-    settings: SparkSettings,
-) -> (WorkspaceConversationService, mpsc::Receiver<i64>) {
-    crate::install_named_flow(&settings, "ops/titled", titled_flow());
-    let (sender, receiver) = mpsc::channel();
-    let service = crate::conversations(settings);
-    service
-        .store()
-        .database()
-        .set_commit_listener(Arc::new(move |notice| {
-            if notice.runs_overview_changed {
-                let _ = sender.send(notice.revision);
-            }
-        }));
-    (service, receiver)
-}
-
-fn launch(service: &WorkspaceConversationService, project: &Path) -> String {
-    let response = service
-        .launch_workspace_run(RunLaunchRequest {
-            flow_name: "ops/titled".into(),
-            summary: "Repair the staging deploy.".into(),
-            project_path: Some(project.to_string_lossy().into_owned()),
-            launch_context: Some(json!({"context.request.objective": "fix the deploy pipeline"})),
-            ..RunLaunchRequest::default()
-        })
-        .unwrap();
-    response["run_id"].as_str().unwrap().to_string()
-}
-
-fn stored_run_title(settings: &SparkSettings, run_id: &str) -> Option<String> {
-    attractor_runtime::RunStore::for_settings(settings)
-        .read_run_bundle(run_id)
-        .unwrap()
-        .unwrap()
-        .record
-        .unwrap()
-        .title
-}
-
-#[cfg(unix)]
 #[test]
-fn root_run_gets_a_generated_title_in_the_background() {
-    let _env = claude_env();
-    let (temp, settings) = fixture();
-    let (calls, gate) = fake_claude_behind_gate(&settings, "\"Deploy pipeline fix.\"");
-    let (service, updates) = run_service_with_updates(settings.clone());
-
-    // Launch returns while the utility call is still held open.
-    let run_id = launch(&service, temp.path());
-    fs::write(&gate, "").unwrap();
-
-    // A live client gets the title as a run-record catch-up update.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut cursor = 0_i64;
-    let run = loop {
-        let (envelopes, next_cursor) =
-            spark_workspace::live::runs_overview_catch_up_envelopes(&settings, None, cursor)
-                .expect("runs overview catch-up");
-        cursor = next_cursor;
-        if let Some(found) = envelopes.into_iter().find_map(|envelope| {
-            if envelope.payload["run"]["run_id"] != run_id.as_str() {
-                return None;
-            }
-            // Every live record carries the launch input that names an untitled run
-            // and the flow's declared title.
-            assert_eq!(
-                envelope.payload["run"]["first_launch_input"],
-                "fix the deploy pipeline"
-            );
-            assert_eq!(envelope.payload["run"]["flow_title"], "Implement Change");
-            (envelope.payload["run"]["title"] != Value::Null)
-                .then(|| envelope.payload["run"].clone())
-        }) {
-            break found;
-        }
-        updates
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("titled run upsert");
-    };
-    assert_eq!(run["run_id"], run_id.as_str());
-    assert_eq!(run["title"], "Deploy pipeline fix");
-    assert_eq!(call_count(&calls), 1);
-    let input = fs::read_to_string(calls.with_extension("input")).unwrap();
-    assert!(input.contains("Implement Change"), "{input}");
-    assert!(input.contains("Implement the requested change."), "{input}");
-    assert!(
-        input.contains("Request: Repair the staging deploy."),
-        "{input}"
-    );
-    assert!(
-        input.contains("Objective: fix the deploy pipeline"),
-        "{input}"
-    );
-    assert!(!input.contains("Unused"), "{input}");
-
-    // A later write from a record read before the title keeps the title.
-    let store = attractor_runtime::RunStore::for_settings(&settings);
-    let paths = store.find_run_root(&run_id).unwrap().unwrap();
-    let mut stale = store.read_run_record(&paths).unwrap().unwrap();
-    stale.title = None;
-    store.write_run_record(&paths, &stale).unwrap();
-    assert_eq!(
-        stored_run_title(&settings, &run_id).as_deref(),
-        Some("Deploy pipeline fix")
-    );
-}
-
-fn wait_for_stored_title(settings: &SparkSettings, run_id: &str) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let title = stored_run_title(settings, run_id);
-        if title.is_some() || Instant::now() > deadline {
-            return title;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-fn create_untitled_run(
-    settings: &SparkSettings,
-    project: &Path,
-    run_id: &str,
-    parent: Option<&str>,
-) {
-    let mut record = attractor_core::RunRecord::new(run_id, project.to_string_lossy());
-    record.parent_run_id = parent.map(str::to_string);
-    attractor_runtime::RunStore::for_settings(settings)
-        .create_run(attractor_runtime::CreateRunRequest {
-            record,
-            checkpoint: None,
-            manifest: None,
-            flow_definition_json: Some(titled_flow().to_string()),
-            flow_files: None,
-        })
-        .unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn without_a_generated_title_the_launch_summary_names_the_run_and_child_runs_get_no_call() {
-    let _env = claude_env();
-
-    // Off: no utility model, so the request's summary is the title.
-    let (temp, settings) = fixture();
-    let (service, _updates) = run_service_with_updates(settings.clone());
-    let run_id = launch(&service, temp.path());
-    assert_eq!(
-        wait_for_stored_title(&settings, &run_id).as_deref(),
-        Some("Repair the staging deploy")
-    );
-    // No summary either: the run stays untitled.
-    create_untitled_run(&settings, temp.path(), "plain-run", None);
-    assert!(service
-        .generate_run_title("plain-run", None)
-        .unwrap()
-        .is_none());
-    assert_eq!(stored_run_title(&settings, "plain-run"), None);
-
-    // Failing: launch succeeds after one call, and the summary is the title.
-    let (temp, settings) = fixture();
-    let calls = fake_claude(&settings, "ignored", "0", 1);
-    let (service, _updates) = run_service_with_updates(settings.clone());
-    let run_id = launch(&service, temp.path());
-    assert_eq!(
-        wait_for_stored_title(&settings, &run_id).as_deref(),
-        Some("Repair the staging deploy")
-    );
-    assert_eq!(call_count(&calls), 1);
-
-    // Child: no utility call.
-    let (temp, settings) = fixture();
-    let calls = fake_claude(&settings, "Child title", "0", 0);
-    create_untitled_run(&settings, temp.path(), "child-run", Some("parent-run"));
-    let (service, _updates) = run_service_with_updates(settings.clone());
-    assert!(service
-        .generate_run_title("child-run", None)
-        .unwrap()
-        .is_none());
-    assert_eq!(call_count(&calls), 0);
-    assert_eq!(stored_run_title(&settings, "child-run"), None);
-}
-
-/// An initial run subscription and a live publication replay the journal the
-/// same way: entries after the cursor, ending with a resync at a gap.
-#[test]
-fn run_journal_replay_stops_at_a_gap_for_subscriptions_and_publications() {
-    let (temp, settings) = fixture();
-    let project = temp.path().join("project").to_string_lossy().into_owned();
-    let _paths = attractor_runtime::RunStore::for_settings(&settings)
-        .create_run(attractor_runtime::CreateRunRequest {
-            record: attractor_core::RunRecord::new("run-gap", project.as_str()),
-            ..Default::default()
-        })
-        .unwrap();
-    // Replace the initial events with sequences 1, 2, 4, 5 (sequence 3 missing).
-    let conn = rusqlite::Connection::open(
-        settings
-            .data_dir
-            .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
-    )
-    .unwrap();
-    conn.execute("DELETE FROM run_events WHERE run_id = 'run-gap'", [])
-        .unwrap();
-    for sequence in [1_i64, 2, 4, 5] {
-        conn.execute(
-            "INSERT INTO run_events (run_id, seq, event_type, emitted_at, payload) \
-             VALUES ('run-gap', ?1, 'StageStarted', '2026-07-08T12:00:00Z', '{\"name\":\"task\"}')",
-            [sequence],
-        )
-        .unwrap();
-    }
-    drop(conn);
-    let replay = |run_id: &str, after: u64| {
-        let initial = spark_workspace::live::run_initial_envelopes(&settings, run_id, Some(after));
-        let catch_up = spark_workspace::live::run_catch_up_envelopes(&settings, run_id, after);
-        (initial, catch_up)
-    };
-    let shape = |envelopes: &[LiveEnvelope]| {
-        envelopes
-            .iter()
-            .map(|envelope| {
-                (
-                    envelope.event_type.clone(),
-                    envelope.cursor.as_ref().map(|c| c.value),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-
-    for (after, expected, expected_cursor) in [
-        (
-            0,
-            vec![
-                ("run.journal_entry".to_string(), Some(1)),
-                ("run.journal_entry".to_string(), Some(2)),
-                ("resync_required".to_string(), None),
-            ],
-            None,
-        ),
-        (2, vec![("resync_required".to_string(), None)], None),
-        (
-            3,
-            vec![
-                ("run.journal_entry".to_string(), Some(4)),
-                ("run.journal_entry".to_string(), Some(5)),
-            ],
-            Some(5),
-        ),
-        (5, vec![], Some(5)),
-    ] {
-        let (initial, catch_up) = replay("run-gap", after);
-        let (initial_envelopes, initial_cursor) = initial.expect("known run");
-        let (catch_up_envelopes, catch_up_cursor) = catch_up.expect("catch-up");
-        assert_eq!(initial_cursor, expected_cursor, "after {after}");
-        assert_eq!(catch_up_cursor, expected_cursor, "after {after}");
-        assert_eq!(shape(&initial_envelopes), expected, "after {after}");
-        assert_eq!(shape(&catch_up_envelopes), expected, "after {after}");
-    }
-
-    let (initial, _) = replay("run-missing", 0);
-    assert!(matches!(initial, Err(WorkspaceError::NotFound(_))));
-}
-
-#[test]
-fn a_role_naming_another_model_takes_no_service_tier_from_the_defaults() {
-    use spark_common::settings::ModelSettings;
-    use spark_workspace::settings::conversation_model_settings;
+fn a_chat_selecting_another_model_takes_no_service_tier_from_the_defaults() {
     let (temp, settings) = fixture();
     fs::write(
         core(&settings),
         "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\nservice_tier = \"fast\"\n",
     )
     .unwrap();
-    let project = temp.path().to_string_lossy().into_owned();
-    let tier = |role: ModelSettings| {
-        conversation_model_settings(&settings, &project, Some(&role), None)
-            .unwrap()
-            .unwrap()
-            .0
-            .service_tier
-    };
-    let effort_only = ModelSettings {
-        reasoning_effort: Some("high".into()),
-        ..ModelSettings::default()
-    };
-    assert_eq!(tier(effort_only).as_deref(), Some("fast"));
-    let other_model = ModelSettings {
-        model: Some("other-model".into()),
-        ..ModelSettings::default()
-    };
-    assert_eq!(tier(other_model), None);
+    let project = temp.path().to_str().unwrap();
+    let service = crate::conversations(settings);
+    let models =
+        || service.get_snapshot("chat", Some(project)).unwrap()["settings"]["models"].clone();
+    let inherited = models();
+    assert_eq!(inherited["effective"]["service_tier"], "fast");
+    service
+        .update_conversation_settings(
+            "chat",
+            serde_json::from_value(json!({
+                "project_path":project, "expected_revision":inherited["revision"],
+                "model_settings":{"provider":"codex", "model":"other-model"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let selected = models();
+    assert_eq!(selected["source"], "conversation");
+    assert_eq!(selected["effective"]["model"], "other-model");
+    assert!(selected["effective"]["service_tier"].is_null());
 }

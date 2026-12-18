@@ -2,7 +2,7 @@ import { render, renderHook, screen, waitFor, act } from '@testing-library/react
 import type { ReactNode } from 'react'
 import { DialogProvider } from '@/components/app/dialog-controller'
 import { HomeSessionController } from '@/app/AppSessionControllers'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ClientPreferencesController } from '@/features/settings/ClientPreferencesController'
 import { completePreferenceInteraction } from '@/features/settings/services/clientPreferences'
 import { useConversationComposer } from '@/features/projects/hooks/useConversationComposer'
@@ -16,10 +16,6 @@ import { applyConversationPageToCache, applySummarySnapshotToCache, type Normali
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { cachedAppearance, applyTheme } from '@/lib/theme'
 import { requestNavigation } from '@/state/workspaceSlice'
-import { ATTENTION_CHANGED_EVENT } from '@/lib/api/attentionApi'
-import { reviewFlowRunRequestValidated } from '@/lib/api/conversationsApi'
-import { closeFlowOpening, primeFlowSaveBaseline, refusedFlowSaves, refusedFlowSaveStatus, resetFlowSaveBaselines, retryLastSaveContent, saveFlowContent, sendPendingFlowSaves, setInvalidDraft, waitForFlowSaves } from '@/lib/flowPersistence'
-import { useFlowSaveScheduler } from '@/lib/useFlowSaveScheduler'
 import { resetStoreForEnvironmentSwitch, useStore } from '@/store'
 import { parseConversationPageResponse, parseConversationSummarySnapshotResponse } from '@/lib/api/workspaceApi'
 import { conversationAcceptance, conversationBatch, conversationMutationAck, conversationPage, conversationRow, summarySnapshot } from '@/test/conversationWire'
@@ -28,7 +24,6 @@ import { deferred, switchEnvironment } from '@/test/environments'
 // Every write started in a remote environment reaches it, through its proxy, after a switch to local.
 const REMOTE = '/workspace/api/environments/links/env-r/proxy'
 const PROJECT = '/tmp/project'
-const flow = (title: string) => ({ flow: { schema_version: '2', id: 'demo', title, nodes: {} } })
 
 let sent: string[] = []
 let bodies: unknown[] = []
@@ -39,7 +34,6 @@ const json = (payload: unknown, status = 200) =>
 
 beforeEach(() => {
     useStore.setState(useStore.getInitialState(), true)
-    resetFlowSaveBaselines()
     sent = []
     bodies = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -55,235 +49,20 @@ afterEach(() => {
     vi.unstubAllGlobals()
 })
 
-describe('flow saves', () => {
-    beforeEach(() => {
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : { status: 'saved' })
-    })
-
-    it('sends a scheduled save from the cleanup flush to the environment it was scheduled in', async () => {
-        await switchEnvironment('env-r')
-        const { result, unmount } = renderHook(() => useFlowSaveScheduler({
-            flowName: 'demo',
-            debounceMs: 60_000,
-            buildContent: () => flow('Remote'),
-        }))
-        act(() => result.current.scheduleSave())
-        await switchEnvironment(null)
-        unmount()
-
-        await waitFor(() => expect(sent).toEqual([
-            `POST ${REMOTE}/attractor/preview`,
-            `POST ${REMOTE}/attractor/api/flows`,
-        ]))
-    })
-
-    it('saves after its preview in the environment the save started in, leaving the shown save state alone', async () => {
-        await switchEnvironment('env-r')
-        const preview = deferred<unknown>()
-        answer = (url) => (url.endsWith('/preview') ? preview.promise : { status: 'saved' })
-        const saving = saveFlowContent('demo', flow('Remote'), PROJECT)
-        await waitFor(() => expect(sent).toHaveLength(1))
-        await switchEnvironment(null)
-        resetStoreForEnvironmentSwitch(true)
-
-        preview.resolve({ status: 'ok' })
-        await expect(saving).resolves.toBe(true)
-        expect(sent).toEqual([`POST ${REMOTE}/attractor/preview`, `POST ${REMOTE}/attractor/api/flows`])
-        expect(useStore.getState().saveState).toBe('idle')
-    })
-
-    it('keeps each environment its own baseline for the same project and flow', async () => {
-        primeFlowSaveBaseline('demo', flow('Local'), PROJECT)
-        await switchEnvironment('env-r')
-        const saved = deferred<unknown>()
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : saved.promise)
-        const remoteSave = saveFlowContent('demo', flow('Remote'), PROJECT)
-        await waitFor(() => expect(sent).toHaveLength(2))
-        await switchEnvironment(null)
-        saved.resolve({ status: 'saved' })
-        await expect(remoteSave).resolves.toBe(true)
-
-        sent = []
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : { status: 'saved' })
-        // The late remote ack left the local baseline as it was.
-        await expect(saveFlowContent('demo', flow('Local'), PROJECT)).resolves.toBe(true)
-        expect(sent).toEqual([])
-        // Local content matching what remote saved is still a change here.
-        await expect(saveFlowContent('demo', flow('Remote'), PROJECT)).resolves.toBe(true)
-        expect(sent).toEqual(['POST /attractor/preview', 'POST /attractor/api/flows'])
-    })
-
-    it('sends a remote edit queued behind an autosave, whatever input is invalid in the environment switched to', async () => {
-        await switchEnvironment('env-r')
-        const firstSaved = deferred<unknown>()
-        const flowSaves = () => sent.filter((request) => request.endsWith('/api/flows'))
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : flowSaves().length === 1 ? firstSaved.promise : { status: 'saved' })
-        const first = saveFlowContent('demo', flow('Remote one'), PROJECT)
-        await waitFor(() => expect(flowSaves()).toHaveLength(1))
-        const queued = saveFlowContent('demo', flow('Remote two'), PROJECT)
-        await switchEnvironment(null)
-        resetStoreForEnvironmentSwitch(true)
-        useStore.setState({ activeFlow: 'demo', activeProjectPath: PROJECT })
-        setInvalidDraft('local-field', 'Routes: a line without a target.')
-        try {
-            firstSaved.resolve({ status: 'saved' })
-            await expect(first).resolves.toBe(true)
-            await expect(queued).resolves.toBe(true)
-            expect(flowSaves()).toEqual([`POST ${REMOTE}/attractor/api/flows`, `POST ${REMOTE}/attractor/api/flows`])
-            // Saves here still wait for it.
-            await expect(saveFlowContent('demo', flow('Local'), PROJECT)).resolves.toBe(false)
-            expect(useStore.getState().saveErrorMessage).toContain('Routes: a line without a target.')
-        } finally { setInvalidDraft('local-field', null) }
-    })
-
-    it('lets this environment go on while another environment\'s save is in flight, and still guards closing the browser', async () => {
-        await switchEnvironment('env-r')
-        const remoteSaved = deferred<unknown>()
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : remoteSaved.promise)
-        const remote = saveFlowContent('demo', flow('Remote'), PROJECT)
-        await waitFor(() => expect(sent).toContain(`POST ${REMOTE}/attractor/api/flows`))
-        await switchEnvironment(null)
-        const { unmount } = renderHook(() => useFlowSaveScheduler({ flowName: 'demo', debounceMs: 60_000, buildContent: () => flow('Local') }))
-        try {
-            // Opening another flow, switching editor mode or launching here waits for nothing.
-            expect(sendPendingFlowSaves(null)).toBe(false)
-            const held = new Promise((resolve) => setTimeout(resolve, 0, 'held'))
-            await expect(Promise.race([waitForFlowSaves().then(() => 'done'), held])).resolves.toBe('done')
-            const unload = new Event('beforeunload', { cancelable: true })
-            window.dispatchEvent(unload)
-            expect(unload.defaultPrevented).toBe(true)
-        } finally {
-            remoteSaved.resolve({ status: 'saved' })
-            await remote
-            unmount()
-        }
-    })
-
-    it('keeps a remote save refused after a switch away for that environment, for review only once the flow opens there, sending nothing', async () => {
-        await switchEnvironment('env-r')
-        primeFlowSaveBaseline('demo', flow('Base'), PROJECT)
-        const remoteSaved = deferred<unknown>()
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : url.startsWith(REMOTE) ? remoteSaved.promise : { status: 'saved' })
-        const remote = saveFlowContent('demo', flow('Remote'), PROJECT)
-        await waitFor(() => expect(sent).toContain(`POST ${REMOTE}/attractor/api/flows`))
-        await switchEnvironment(null)
-        resetStoreForEnvironmentSwitch(true)
-        closeFlowOpening('demo', PROJECT, 'env-r')
-        useStore.setState({ activeFlow: 'demo', activeProjectPath: PROJECT })
-        await expect(saveFlowContent('demo', flow('Local'), PROJECT)).resolves.toBe(true)
-        const local = useStore.getState()
-
-        remoteSaved.resolve(json({ detail: 'disk full' }, 500))
-        await expect(remote).resolves.toBe(false)
-        // This environment's flow of the same name is untouched; the refusal is kept for its own.
-        expect(useStore.getState()).toBe(local)
-        const [refused] = refusedFlowSaves()
-        expect(refused).toMatchObject({ name: 'demo', projectPath: PROJECT, environmentId: 'env-r', message: 'disk full', kind: 'http' })
-        expect(refusedFlowSaveStatus(refused)).toBe('hidden')
-
-        // Back there, nothing retries it through the save state shown; opened anew, even as the edits found
-        // it, it stays for review, and nothing is sent.
-        await switchEnvironment('env-r')
-        resetStoreForEnvironmentSwitch(false)
-        sent = []
-        await expect(retryLastSaveContent()).resolves.toBe(false)
-        primeFlowSaveBaseline('demo', flow('Base'), PROJECT)
-        expect(refusedFlowSaveStatus(refused)).toBe('hidden')
-        await expect(retryLastSaveContent()).resolves.toBe(false)
-        expect(sent).toEqual([])
-    })
-
-    it('never retries a save refused in its flow once the flow opens anew', async () => {
-        useStore.setState({ activeFlow: 'demo', activeProjectPath: PROJECT, viewMode: 'editor' })
-        primeFlowSaveBaseline('demo', flow('Base'), PROJECT)
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : json({ detail: 'unavailable' }, 503))
-        await expect(saveFlowContent('demo', flow('Refused'), PROJECT)).resolves.toBe(false)
-        expect(useStore.getState()).toMatchObject({ saveState: 'error', saveErrorMessage: 'unavailable' })
-        primeFlowSaveBaseline('demo', flow('Elsewhere'), PROJECT)
-        sent = []
-        await expect(retryLastSaveContent()).resolves.toBe(false)
-        expect(sent).toEqual([])
-    })
-
-    it('never sends an autosave whose preview answers after its flow opened anew with a newer version', async () => {
-        useStore.setState({ activeFlow: 'demo', activeProjectPath: PROJECT })
-        primeFlowSaveBaseline('demo', flow('Base'), PROJECT)
-        const preview = deferred<unknown>()
-        answer = (url) => (url.endsWith('/preview') ? preview.promise : { status: 'saved' })
-        const saving = saveFlowContent('demo', flow('Old'), PROJECT)
-        await waitFor(() => expect(sent).toEqual(['POST /attractor/preview']))
-        // The editor leaves the flow and opens it again, now as saved elsewhere, while the preview answers.
-        closeFlowOpening('demo', PROJECT, null)
-        primeFlowSaveBaseline('demo', flow('Newer'), PROJECT)
-
-        preview.resolve({ status: 'ok' })
-        await expect(saving).resolves.toBe(false)
-        expect(sent).toEqual(['POST /attractor/preview'])
-        expect(refusedFlowSaves()).toMatchObject([{ content: flow('Old'), message: 'These edits weren’t sent: the flow opened again first.' }])
-    })
-
-    it('keeps the baseline a newer opening loaded when an older save’s acknowledgment lands after it', async () => {
-        useStore.setState({ activeFlow: 'demo', activeProjectPath: PROJECT })
-        primeFlowSaveBaseline('demo', flow('Base'), PROJECT)
-        const saved = deferred<unknown>()
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : saved.promise)
-        const saving = saveFlowContent('demo', flow('Old'), PROJECT)
-        await waitFor(() => expect(sent).toHaveLength(2))
-        closeFlowOpening('demo', PROJECT, null)
-        primeFlowSaveBaseline('demo', flow('Newer'), PROJECT)
-        saved.resolve({ status: 'saved' })
-        await expect(saving).resolves.toBe(true)
-
-        // An edit back to the old snapshot is a change over the version this opening loaded.
-        sent = []
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : { status: 'saved' })
-        await expect(saveFlowContent('demo', flow('Old'), PROJECT)).resolves.toBe(true)
-        expect(sent).toEqual(['POST /attractor/preview', 'POST /attractor/api/flows'])
-    })
-
-    it('never sends a save queued before its flow opened anew, keeping it for the flow’s notice', async () => {
-        await switchEnvironment('env-r')
-        useStore.setState({ activeFlow: 'demo', activeProjectPath: PROJECT })
-        primeFlowSaveBaseline('demo', flow('Base'), PROJECT)
-        const firstSaved = deferred<unknown>()
-        const flowSaves = () => sent.filter((request) => request.endsWith('/api/flows'))
-        answer = (url) => (url.endsWith('/preview') ? { status: 'ok' } : flowSaves().length === 1 ? firstSaved.promise : { status: 'saved' })
-        const first = saveFlowContent('demo', flow('One'), PROJECT)
-        await waitFor(() => expect(flowSaves()).toHaveLength(1))
-        const queued = saveFlowContent('demo', flow('Two'), PROJECT)
-        // The editor leaves the flow and opens it again, now as saved elsewhere, before the queued save goes.
-        closeFlowOpening('demo', PROJECT, 'env-r')
-        useStore.getState().resetSaveState()
-        primeFlowSaveBaseline('demo', flow('Elsewhere'), PROJECT)
-
-        firstSaved.resolve(json({ detail: 'unavailable' }, 503))
-        await expect(first).resolves.toBe(false)
-        await expect(queued).resolves.toBe(false)
-        expect(flowSaves()).toHaveLength(1)
-        // The flow open now shows neither, nor retries them; its notice keeps the later edits for review.
-        expect(useStore.getState().saveState).toBe('idle')
-        await expect(retryLastSaveContent()).resolves.toBe(false)
-        expect(flowSaves()).toHaveLength(1)
-        const [refused] = refusedFlowSaves()
-        expect(refused).toMatchObject({ content: flow('Two'), message: 'These edits weren’t sent: the flow opened again first.', kind: 'unknown' })
-        expect(refusedFlowSaveStatus(refused)).toBe('hidden')
-    })
-})
-
 it('saves a preference change to the environment it was made in, even once its load answers after a switch', async () => {
     const view = (revision: string) => ({ preferences: {
         scope: 'client',
         client_id: 'browser-one',
         revision,
-        stored: { editor_mode: null, editor_sidebar_width: null },
-        effective: { editor_mode: 'files', editor_sidebar_width: 400 },
+        stored: { home_sidebar_primary_split_ratio: null },
+        effective: { home_sidebar_primary_split_ratio: 0.40 },
     } })
     localStorage.setItem('spark.client_id', 'browser-one')
     const load = deferred<unknown>()
     answer = (_url, method) => (method === 'GET' ? load.promise : view('second'))
     await switchEnvironment('env-r')
     render(<ClientPreferencesController />)
-    act(() => completePreferenceInteraction({ editor_sidebar_width: 450 }))
+    act(() => completePreferenceInteraction({ home_sidebar_primary_split_ratio: 0.45 }))
     await switchEnvironment(null)
     const local = useStore.getState()
 
@@ -293,44 +72,43 @@ it('saves a preference change to the environment it was made in, even once its l
     ]))
     expect(sent.every((request) => request.includes(REMOTE))).toBe(true)
     // The remote answers change nothing in the local view.
-    expect(useStore.getState().editorSidebarWidth).toBe(local.editorSidebarWidth)
-    expect(useStore.getState().preferredEditorMode).toBe(local.preferredEditorMode)
+    expect(useStore.getState().preferredHomeSidebarPrimarySplitRatio).toBe(local.preferredHomeSidebarPrimarySplitRatio)
     expect(useStore.getState().clientPreferencesLoaded).toBe(false)
 })
 
 it('saves a change queued behind a save in flight after the workspace unmounts, telling only its environment, and keeps this browser\'s appearance', async () => {
-    const view = (revision: string, width = 400) => ({ preferences: {
+    const view = (revision: string, width = 0.40) => ({ preferences: {
         scope: 'client',
         client_id: 'browser-one',
         revision,
-        stored: { editor_mode: null, editor_sidebar_width: null },
-        effective: { editor_mode: 'files', editor_sidebar_width: width, appearance: 'dark' },
+        stored: { home_sidebar_primary_split_ratio: null },
+        effective: { home_sidebar_primary_split_ratio: width, appearance: 'dark' },
     } })
     localStorage.setItem('spark.client_id', 'browser-one')
     applyTheme('light')
     const firstSave = deferred<unknown>()
-    answer = (_url, method) => (method === 'GET' ? view('first') : sent.filter((request) => request.startsWith('PATCH')).length === 1 ? firstSave.promise : view('third', 500))
+    answer = (_url, method) => (method === 'GET' ? view('first') : sent.filter((request) => request.startsWith('PATCH')).length === 1 ? firstSave.promise : view('third', 0.50))
     await switchEnvironment('env-r')
     const { unmount } = render(<ClientPreferencesController />)
     await waitFor(() => expect(useStore.getState().clientPreferencesLoaded).toBe(true))
     // A remote environment's appearance leaves this browser's as it is.
     expect(cachedAppearance()).toBe('light')
 
-    act(() => completePreferenceInteraction({ editor_sidebar_width: 450 }))
+    act(() => completePreferenceInteraction({ home_sidebar_primary_split_ratio: 0.45 }))
     await waitFor(() => expect(sent.filter((request) => request.startsWith('PATCH'))).toHaveLength(1))
-    act(() => completePreferenceInteraction({ editor_sidebar_width: 500 }))
+    act(() => completePreferenceInteraction({ home_sidebar_primary_split_ratio: 0.50 }))
     await switchEnvironment(null)
     resetStoreForEnvironmentSwitch(true)
     unmount()
     const live = vi.fn()
     window.addEventListener('spark:settings-live-event', live)
     try {
-        firstSave.resolve(view('second', 450))
+        firstSave.resolve(view('second', 0.45))
         await waitFor(() => expect(sent.filter((request) => request.startsWith('PATCH'))).toHaveLength(2))
         await new Promise((resolve) => setTimeout(resolve, 0))
 
         expect(sent.every((request) => request.includes(REMOTE))).toBe(true)
-        expect(bodies.at(-1)).toMatchObject({ expected_revision: 'second', value: { preferences: { editor_sidebar_width: 500 } } })
+        expect(bodies.at(-1)).toMatchObject({ expected_revision: 'second', value: { preferences: { home_sidebar_primary_split_ratio: 0.50 } } })
         expect(live).not.toHaveBeenCalled()
     } finally { window.removeEventListener('spark:settings-live-event', live) }
 })
@@ -1008,26 +786,4 @@ it('leaves this environment\'s chats and selection as they are when a chat delet
     expect(sent).toEqual([])
     expect(useStore.getState().projectSessionsByPath).toEqual(local.projectSessionsByPath)
     expect(useStore.getState().homeConversationCache).toBe(local.homeConversationCache)
-})
-
-it('refreshes the Inbox only in the environment a flow run request review was made in', async () => {
-    const thread = { conversation_id: 'conversation-1', project_path: PROJECT, title: 'Thread', created_at: '2026-09-01T00:00:00Z',
-        updated_at: '2026-09-01T00:00:00Z', revision: 3, turns: [], segments: [] }
-    const approved = deferred<unknown>()
-    answer = () => approved.promise
-    const refreshed = vi.fn()
-    window.addEventListener(ATTENTION_CHANGED_EVENT, refreshed)
-    try {
-        await switchEnvironment('env-r')
-        const approval = { project_path: PROJECT, disposition: 'approved' as const, message: 'Approved for launch.' }
-        const remote = reviewFlowRunRequestValidated('conversation-1', 'request-1', approval)
-        await switchEnvironment(null)
-        approved.resolve(conversationMutationAck(thread))
-        await remote
-        expect(sent).toEqual([`POST ${REMOTE}/workspace/api/conversations/conversation-1/flow-run-requests/request-1/review`])
-        expect(refreshed).not.toHaveBeenCalled()
-
-        await reviewFlowRunRequestValidated('conversation-1', 'request-1', approval)
-        expect(refreshed).toHaveBeenCalledTimes(1)
-    } finally { window.removeEventListener(ATTENTION_CHANGED_EVENT, refreshed) }
 })

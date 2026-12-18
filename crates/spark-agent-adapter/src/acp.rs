@@ -5,8 +5,7 @@
 //! idle timeout, config/instruction change, or explicit close so harness-owned
 //! background work survives turn boundaries. When `end_turn` arrives while a
 //! non-daemon tool call is still `in_progress`, the turn stays open until the
-//! background tool and its post-wakeup response settle. Flow nodes run
-//! one-shot processes after draining any open background tool calls.
+//! background tool and its post-wakeup response settle.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -579,8 +578,6 @@ struct Plan {
     harness_label: String,
     harness: AcpHarness,
     inheritance: EnvironmentInheritancePolicy,
-    /// Whether the turn allows interactive form elicitations.
-    allow_questions: bool,
     policy: AcpPermissionPolicy,
     cwd: PathBuf,
     generation: String,
@@ -970,7 +967,7 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
 const PROBE_INSTRUCTIONS: &str = "Spark is checking this harness's capabilities. No task follows.";
 
 /// A capability's effective state for Spark's use of a harness: `supported`,
-/// `unsupported` or `unverified`, or for flows `limited`, and why.
+/// `unsupported` or `unverified`, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Capability {
     pub state: String,
@@ -1685,7 +1682,7 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
         ("plan_mode".to_string(), unsupported("Spark can't confirm that an ACP agent's plan mode only reads.")),
         ("steering".to_string(), unsupported("A message sent during a turn waits for the next turn.")),
         ("child_intervention".to_string(), unsupported("Spark can't step into an ACP agent's subagents.")),
-        ("forms".to_string(), Capability::new("supported", "Spark shows the agent's questions and forms in chats and flows, and declines one it can't show.")),
+        ("forms".to_string(), Capability::new("supported", "Spark shows the agent's questions and forms in chats, and declines one it can't show.")),
         ("per_prompt_usage".to_string(), Capability::new("unverified", "Counted when the agent reports it; otherwise unknown.")),
     ]);
     let probed = match probed {
@@ -1826,16 +1823,10 @@ fn turn(
             "Plan mode is unavailable for ACP harness {harness_id}: no read-only mode is verified for it."
         ));
     }
-    // Refused, never silently ignored: a flow node's own, else the chat's.
     let reasoning = request
         .metadata
-        .get("spark.execution.reasoning")
-        .or_else(|| {
-            request
-                .metadata
-                .get("spark.execution.settings")?
-                .get("model_settings")
-        });
+        .get("spark.execution.settings")
+        .and_then(|settings| settings.get("model_settings"));
     if let Some((control, value)) = reasoning.and_then(|settings| {
         REASONING_CONTROLS
             .into_iter()
@@ -1862,16 +1853,6 @@ fn turn(
         .system_instructions
         .as_ref()
         .filter(|_| instructions.is_some());
-    let allow_questions = request
-        .metadata
-        .get(crate::codergen::ALLOW_QUESTIONS_METADATA_KEY)
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let persist = !request.metadata.contains_key("spark.runtime.run_id")
-        && !request
-            .metadata
-            .contains_key("spark.runtime.codergen.node_id");
-
     let mut selections = Vec::new();
     let mut harness_default_model = false;
     if let Some(model) = request
@@ -1901,8 +1882,6 @@ fn turn(
             effort.to_string(),
         ));
     }
-    // Session controls chosen for this harness; ones chosen for another
-    // provider, such as a flow's launch default a node overrides, are not its.
     let controls = reasoning
         .filter(|settings| {
             settings["provider"]
@@ -1945,7 +1924,6 @@ fn turn(
         harness_label: harness.name.clone(),
         harness: harness.clone(),
         inheritance: config.environment_inheritance,
-        allow_questions,
         policy: harness.permission_policy,
         generation: launch_generation(&harness, config.environment_inheritance),
         instructions_sha256: instructions
@@ -2012,55 +1990,53 @@ fn turn(
     // a fresh process if the pooled worker exited right before taking the turn.
     let mut worker: Option<LiveWorker> = None;
     let mut done: Option<Result<Finished, String>> = None;
-    if persist {
-        let pooled = pending
-            .as_ref()
-            .and_then(|(work, _)| take_pooled_session(&key, &work.plan));
-        if let Some(pooled) = pooled {
-            let (work, delivered) = pending.take().unwrap();
-            attach_stop(&live, &pooled.connection);
-            match pooled.turns.send(TurnWork::Prompt(work)) {
-                Ok(()) => {
-                    let mut rejected = None;
-                    for message in delivered {
-                        match message {
-                            Message::Event(mut event) => {
-                                event.source.app_turn_id = Some(app_turn_id.clone());
-                                if let Some(sink) = sink {
-                                    sink(event.clone());
-                                }
-                                seen.events.push(event);
+    let pooled = pending
+        .as_ref()
+        .and_then(|(work, _)| take_pooled_session(&key, &work.plan));
+    if let Some(pooled) = pooled {
+        let (work, delivered) = pending.take().unwrap();
+        attach_stop(&live, &pooled.connection);
+        match pooled.turns.send(TurnWork::Prompt(work)) {
+            Ok(()) => {
+                let mut rejected = None;
+                for message in delivered {
+                    match message {
+                        Message::Event(mut event) => {
+                            event.source.app_turn_id = Some(app_turn_id.clone());
+                            if let Some(sink) = sink {
+                                sink(event.clone());
                             }
-                            Message::Prompted => seen.prompted = true,
-                            Message::Done(result) => {
-                                done = Some(result);
-                                break;
-                            }
-                            Message::Rejected(TurnWork::Prompt(returned)) => {
-                                rejected = Some(returned);
-                                break;
-                            }
-                            Message::Rejected(TurnWork::Continuation(_)) => break,
+                            seen.events.push(event);
                         }
-                    }
-                    if let Some(mut returned) = rejected {
-                        drop(pooled);
-                        let (messages, fresh_delivered) = std::sync::mpsc::channel();
-                        returned.out = Out { messages };
-                        pending = Some((returned, fresh_delivered));
-                    } else {
-                        worker = Some(pooled);
+                        Message::Prompted => seen.prompted = true,
+                        Message::Done(result) => {
+                            done = Some(result);
+                            break;
+                        }
+                        Message::Rejected(TurnWork::Prompt(returned)) => {
+                            rejected = Some(returned);
+                            break;
+                        }
+                        Message::Rejected(TurnWork::Continuation(_)) => break,
                     }
                 }
-                Err(error) => {
+                if let Some(mut returned) = rejected {
                     drop(pooled);
-                    let TurnWork::Prompt(mut returned) = error.0 else {
-                        unreachable!("sent PromptWork");
-                    };
                     let (messages, fresh_delivered) = std::sync::mpsc::channel();
                     returned.out = Out { messages };
                     pending = Some((returned, fresh_delivered));
+                } else {
+                    worker = Some(pooled);
                 }
+            }
+            Err(error) => {
+                drop(pooled);
+                let TurnWork::Prompt(mut returned) = error.0 else {
+                    unreachable!("sent PromptWork");
+                };
+                let (messages, fresh_delivered) = std::sync::mpsc::channel();
+                returned.out = Out { messages };
+                pending = Some((returned, fresh_delivered));
             }
         }
     }
@@ -2098,7 +2074,6 @@ fn turn(
                     worker_key,
                     work,
                     turns_rx,
-                    persist,
                     alive_worker,
                     parked_worker,
                     pending_worker,
@@ -2163,8 +2138,7 @@ fn turn(
     };
     // A stopped process leaves its session in an unknown state: never resume it.
     let record = finished.record.filter(|_| !finished.forced);
-    let should_park = persist
-        && !finished.forced
+    let should_park = !finished.forced
         && !live.terminated.load(Ordering::SeqCst)
         && !live.do_not_pool.load(Ordering::SeqCst)
         && record.is_some();
@@ -2462,13 +2436,11 @@ fn is_continuation_trigger(dispatch: &Dispatch) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn drive_session(
     endpoints: Endpoints,
     key: Key,
     first_work: PromptWork,
     more_turns: UnboundedReceiver<TurnWork>,
-    persist: bool,
     alive: Arc<AtomicBool>,
     parked: Arc<tokio::sync::Notify>,
     pending_continuation: Arc<AtomicBool>,
@@ -2503,26 +2475,72 @@ async fn drive_session(
             let established = runner.run_first(&cx, &failure_closure).await;
             if let Ok(Some((mut session, mut options, mut record))) = established {
                 active_out_closure.lock().unwrap().take();
-                if persist {
-                    let mut buffered: Vec<Dispatch> = Vec::new();
-                    let mut attach_deadline: Option<Instant> = None;
-                    let mut wait_for_park = true;
-                    // Idle loop between chat turns: keep servicing stdout so
-                    // background tasks survive, and wake a continuation turn
-                    // whenever the harness emits unsolicited agent work.
-                    loop {
-                        if wait_for_park {
-                            let next = tokio::select! {
-                                biased;
-                                () = parked.notified() => None,
-                                next = more_turns.recv() => match next {
-                                    Some(work) => Some(work),
-                                    None => break,
-                                },
-                                _ = status.wait_for(|s| s.exited.is_some() || s.write_failure.is_some()) => break,
+                let mut buffered: Vec<Dispatch> = Vec::new();
+                let mut attach_deadline: Option<Instant> = None;
+                let mut wait_for_park = true;
+                // Idle loop between chat turns: keep servicing stdout so
+                // background tasks survive, and wake a continuation turn
+                // whenever the harness emits unsolicited agent work.
+                loop {
+                    if wait_for_park {
+                        let next = tokio::select! {
+                            biased;
+                            () = parked.notified() => None,
+                            next = more_turns.recv() => match next {
+                                Some(work) => Some(work),
+                                None => break,
+                            },
+                            _ = status.wait_for(|s| s.exited.is_some() || s.write_failure.is_some()) => break,
+                        };
+                        wait_for_park = false;
+                        if let Some(next_work) = next {
+                            pending_closure.store(false, Ordering::SeqCst);
+                            attach_deadline = None;
+                            let pending_buffered = std::mem::take(&mut buffered);
+                            *active_out_closure.lock().unwrap() = Some(Out {
+                                messages: next_work.out_sender(),
+                            });
+                            let keep = match next_work {
+                                TurnWork::Prompt(work) => {
+                                    runner
+                                        .run_next(
+                                            work,
+                                            pending_buffered,
+                                            &mut session,
+                                            &mut options,
+                                            &mut record,
+                                            &failure_closure,
+                                        )
+                                        .await
+                                }
+                                TurnWork::Continuation(work) => {
+                                    runner
+                                        .run_continuation(
+                                            work,
+                                            pending_buffered,
+                                            &mut session,
+                                            &mut options,
+                                            &record,
+                                            &failure_closure,
+                                        )
+                                        .await
+                                }
                             };
-                            wait_for_park = false;
-                            if let Some(next_work) = next {
+                            active_out_closure.lock().unwrap().take();
+                            if !keep {
+                                break;
+                            }
+                            wait_for_park = true;
+                            continue;
+                        }
+                    }
+
+                    let idle_deadline = (buffered.is_empty()
+                        && !runner.has_open_background_tools())
+                    .then(|| Instant::now() + SESSION_IDLE_TIMEOUT);
+                    tokio::select! {
+                        next = more_turns.recv() => match next {
+                            Some(next_work) => {
                                 pending_closure.store(false, Ordering::SeqCst);
                                 attach_deadline = None;
                                 let pending_buffered = std::mem::take(&mut buffered);
@@ -2560,106 +2578,58 @@ async fn drive_session(
                                     break;
                                 }
                                 wait_for_park = true;
-                                continue;
                             }
-                        }
-
-                        let idle_deadline = (buffered.is_empty()
-                            && !runner.has_open_background_tools())
-                        .then(|| Instant::now() + SESSION_IDLE_TIMEOUT);
-                        tokio::select! {
-                            next = more_turns.recv() => match next {
-                                Some(next_work) => {
-                                    pending_closure.store(false, Ordering::SeqCst);
-                                    attach_deadline = None;
-                                    let pending_buffered = std::mem::take(&mut buffered);
-                                    *active_out_closure.lock().unwrap() = Some(Out {
-                                        messages: next_work.out_sender(),
-                                    });
-                                    let keep = match next_work {
-                                        TurnWork::Prompt(work) => {
-                                            runner
-                                                .run_next(
-                                                    work,
-                                                    pending_buffered,
-                                                    &mut session,
-                                                    &mut options,
-                                                    &mut record,
-                                                    &failure_closure,
-                                                )
-                                                .await
-                                        }
-                                        TurnWork::Continuation(work) => {
-                                            runner
-                                                .run_continuation(
-                                                    work,
-                                                    pending_buffered,
-                                                    &mut session,
-                                                    &mut options,
-                                                    &record,
-                                                    &failure_closure,
-                                                )
-                                                .await
-                                        }
-                                    };
-                                    active_out_closure.lock().unwrap().take();
-                                    if !keep {
-                                        break;
-                                    }
-                                    wait_for_park = true;
-                                }
-                                None => break,
-                            },
-                            update = session.read_update() => match update {
-                                Ok(SessionMessage::Message(dispatch)) => {
-                                    let raw = dispatch.into_raw();
-                                    if !buffered.is_empty() {
+                            None => break,
+                        },
+                        update = session.read_update() => match update {
+                            Ok(SessionMessage::Message(dispatch)) => {
+                                let raw = dispatch.into_raw();
+                                if !buffered.is_empty() {
+                                    buffered.push(raw);
+                                } else if is_continuation_trigger(&raw) {
+                                    pending_closure.store(true, Ordering::SeqCst);
+                                    if notify_continuation(&key.0, &key.1) {
                                         buffered.push(raw);
-                                    } else if is_continuation_trigger(&raw) {
-                                        pending_closure.store(true, Ordering::SeqCst);
-                                        if notify_continuation(&key.0, &key.1) {
-                                            buffered.push(raw);
-                                            attach_deadline =
-                                                Some(Instant::now() + CONTINUATION_ATTACH_TIMEOUT);
-                                        } else {
-                                            pending_closure.store(false, Ordering::SeqCst);
-                                            if runner
-                                                .handle_idle_raw_dispatch(raw, &mut options)
-                                                .await
-                                                .is_err()
-                                            {
-                                                break;
-                                            }
+                                        attach_deadline =
+                                            Some(Instant::now() + CONTINUATION_ATTACH_TIMEOUT);
+                                    } else {
+                                        pending_closure.store(false, Ordering::SeqCst);
+                                        if runner
+                                            .handle_idle_raw_dispatch(raw, &mut options)
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
                                         }
-                                    } else if runner
-                                        .handle_idle_raw_dispatch(raw, &mut options)
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
                                     }
-                                }
-                                Ok(_) => {}
-                                Err(_) => break,
-                            },
-                            () = sleep_until(attach_deadline) => {
-                                attach_deadline = None;
-                                pending_closure.store(false, Ordering::SeqCst);
-                                for raw in std::mem::take(&mut buffered) {
-                                    if runner
-                                        .handle_idle_raw_dispatch(raw, &mut options)
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
+                                } else if runner
+                                    .handle_idle_raw_dispatch(raw, &mut options)
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
                                 }
                             }
-                            // Exit the idle loop immediately if the harness
-                            // process dies or stdout/stdin closes between turns.
-                            _ = status.wait_for(|s| s.exited.is_some() || s.write_failure.is_some()) => break,
-                            () = sleep_until(idle_deadline) => break,
+                            Ok(_) => {}
+                            Err(_) => break,
+                        },
+                        () = sleep_until(attach_deadline) => {
+                            attach_deadline = None;
+                            pending_closure.store(false, Ordering::SeqCst);
+                            for raw in std::mem::take(&mut buffered) {
+                                if runner
+                                    .handle_idle_raw_dispatch(raw, &mut options)
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
                         }
+                        // Exit the idle loop immediately if the harness
+                        // process dies or stdout/stdin closes between turns.
+                        _ = status.wait_for(|s| s.exited.is_some() || s.write_failure.is_some()) => break,
+                        () = sleep_until(idle_deadline) => break,
                     }
                 }
             } else {
@@ -3191,13 +3161,8 @@ impl Turn {
     /// the required selections.
     async fn setup(&mut self, cx: &ConnectionTo<Agent>) -> Result<Ready, String> {
         let id = self.plan.harness_id.clone();
-        let capabilities = if self.plan.allow_questions {
-            ClientCapabilities::new().elicitation(
-                ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()),
-            )
-        } else {
-            ClientCapabilities::new()
-        };
+        let capabilities = ClientCapabilities::new()
+            .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
         let init = answered(
             "initialize",
             cx.send_request(
@@ -3460,7 +3425,7 @@ impl Turn {
             };
             if !offered.contains(&value.as_str()) {
                 return Err(format!(
-                    "config option {config_id:?} does not offer the value {value:?}; it offers {offered:?}. Choose one of those for this chat or flow step, or run it on another harness"
+                    "config option {config_id:?} does not offer the value {value:?}; it offers {offered:?}. Choose one of those for this chat, or run it on another harness"
                 ));
             }
             if let Some(previous) = chosen
@@ -3925,8 +3890,9 @@ impl Turn {
             prompt_usage = usage;
             if stop_reason == StopReason::EndTurn && !cancelled && self.has_open_background_tools()
             {
-                // Keep the turn open while harness-owned background tools
-                // finish; any message so far is commentary.
+                // A listener may send a follow-up as soon as it sees the
+                // completed commentary. Accept it during the background wait.
+                self.accepting_messages.store(true, Ordering::SeqCst);
                 for event in self.translate.close(false) {
                     self.out.event(event);
                 }
@@ -3990,14 +3956,6 @@ impl Turn {
             let error = agent_client_protocol::Error::new(ErrorCode::INVALID_PARAMS, message);
             let _ = responder.respond_with_error(error);
         };
-        if !self.plan.allow_questions {
-            refuse(
-                responder,
-                "No one can answer questions during this turn. Proceed on your best judgment and state the assumptions you made."
-                    .into(),
-            );
-            return None;
-        }
         if params["mode"] != "form" {
             refuse(responder, "Spark supports only form elicitation".into());
             return None;
@@ -5438,23 +5396,22 @@ done
             model: None,
             reasoning_effort: None,
             chat_mode: None,
-            metadata: BTreeMap::from([
-                (
-                    "spark.execution.settings".to_string(),
-                    json!({"configuration": {"agents": {"acp_harnesses": {"shell": harness}}}}),
-                ),
-                // A flow node's turn: nothing parks, so each turn launches anew.
-                ("spark.runtime.run_id".to_string(), json!("run")),
-            ])
+            metadata: BTreeMap::from([(
+                "spark.execution.settings".to_string(),
+                json!({"configuration": {"agents": {"acp_harnesses": {"shell": harness}}}}),
+            )])
             .into_iter()
             .chain(saved.map(AcpSessionRecord::to_metadata).unwrap_or_default())
             .collect(),
         };
         let run = |saved, agent_capabilities: &str| {
             std::fs::write(&capabilities, agent_capabilities).unwrap();
-            run_turn(&request(saved), "shell", None)
+            let request = request(saved);
+            let turn = run_turn(&request, "shell", None)
                 .map_err(|failure| failure.message)
-                .unwrap()
+                .unwrap();
+            close_session(&request.project_path, &request.conversation_id);
+            turn
         };
 
         std::fs::write(&capabilities, "{}").unwrap();
@@ -5552,14 +5509,10 @@ done
             model: None,
             reasoning_effort: None,
             chat_mode: None,
-            metadata: BTreeMap::from([
-                (
-                    "spark.execution.settings".to_string(),
-                    json!({"configuration": {"agents": {"acp_harnesses": {"shell": harness}}}}),
-                ),
-                // Flow-node marker prevents pooling so every call runs a fresh process.
-                ("spark.runtime.run_id".to_string(), json!("run")),
-            ])
+            metadata: BTreeMap::from([(
+                "spark.execution.settings".to_string(),
+                json!({"configuration": {"agents": {"acp_harnesses": {"shell": harness}}}}),
+            )])
             .into_iter()
             .chain(saved.map(AcpSessionRecord::to_metadata).unwrap_or_default())
             .collect(),
@@ -5567,9 +5520,11 @@ done
 
         // 1. Establish initial session.
         std::fs::write(&capabilities, "{}").unwrap();
-        let initial = run_turn(&make_request(None, "First turn"), "shell", None)
+        let first = make_request(None, "First turn");
+        let initial = run_turn(&first, "shell", None)
             .map_err(|failure| failure.message)
             .unwrap();
+        close_session(&first.project_path, &first.conversation_id);
         let saved = initial.record.expect("saved ACP session");
 
         // 2. Successful session/resume skips the lazy history loader.
@@ -5587,6 +5542,7 @@ done
         )
         .map_err(|failure| failure.message)
         .unwrap();
+        close_session(&first.project_path, &first.conversation_id);
         assert!(resumed.output.thread_resume_failure.is_none());
         assert_eq!(resume_calls.load(Ordering::SeqCst), 0);
 
@@ -5610,6 +5566,7 @@ done
         )
         .map_err(|failure| failure.message)
         .unwrap();
+        close_session(&first.project_path, &first.conversation_id);
         assert!(fallback.output.thread_resume_failure.is_some());
         assert_eq!(fallback_calls.load(Ordering::SeqCst), 1);
 
@@ -5678,13 +5635,10 @@ done
                 model: None,
                 reasoning_effort: None,
                 chat_mode: None,
-                metadata: BTreeMap::from([
-                    (
-                        "spark.execution.settings".to_string(),
-                        json!({"configuration": {"agents": {"acp_harnesses": {"shell": harness}}}}),
-                    ),
-                    ("spark.runtime.run_id".to_string(), json!("run")),
-                ]),
+                metadata: BTreeMap::from([(
+                    "spark.execution.settings".to_string(),
+                    json!({"configuration": {"agents": {"acp_harnesses": {"shell": harness}}}}),
+                )]),
             }
         };
         let timed = |request: &AgentTurnRequest| {
@@ -5726,9 +5680,7 @@ done
         );
         assert!(waited >= PROMPT_SILENCE_LIMIT, "{waited:?}");
 
-        // A chat, so its session stays warm for the next turn.
         let mut chat = request("background");
-        chat.metadata.remove("spark.runtime.run_id");
         let (held, waited) = timed(&chat);
         let turn = held.expect("a silent background wait settles");
         assert_eq!(turn.stop_reason, StopReason::EndTurn);

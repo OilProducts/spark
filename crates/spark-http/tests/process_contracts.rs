@@ -7,12 +7,8 @@ mod isolated_spark_env;
 #[path = "contracts/owner.rs"]
 mod owner;
 pub(crate) use isolated_home::isolate_home;
-#[path = "contracts/flow_install.rs"]
-mod flow_install;
 #[path = "process_contracts/workspace_live_sse_contracts.rs"]
 mod workspace_live_sse_contracts;
-#[allow(unused_imports)]
-pub(crate) use flow_install::{install_flow, install_org_flow};
 
 /// One conversation store per test home, shared by the app and any service
 /// a test builds next to it, the way one app shares its store.

@@ -1,32 +1,23 @@
 //! Sending a request with its bearer, and printing its response or failure.
 
 use std::fmt::Write as _;
-use std::io::Write;
 use std::time::Duration;
 
 use serde_json::Value;
 use spark_common::paths::Environment;
 
-use crate::conversations::{
-    conversation_action, conversation_list_text, conversation_read_text, transcript_text,
-};
-use crate::flows::{flow_files_text, flow_inputs_output, flow_list_text, flow_validation_output};
+use crate::conversations::{conversation_action, conversation_list_text, conversation_read_text};
 use crate::inbox::{inbox, inbox_text};
 use crate::input::env_value;
-use crate::missions::create_and_start_mission;
 use crate::models::{models_text, provider_statuses};
 use crate::output::{failure, success_json, CommandOutput};
-use crate::plan::query;
 use crate::projects::{project_list_text, project_metadata_text};
-use crate::roles::role_memory_text;
-use crate::runs::{answer_open_run_question, run_result_text, stream_events};
 use crate::target::origin_url;
 use crate::triggers::{trigger_issues_text, trigger_list_text, trigger_text};
-use crate::{http_status_exit_code, ApiRequestPlan, Hint, HttpMethod, View, EXIT_GENERAL_FAILURE};
+use crate::{http_status_exit_code, ApiRequestPlan, HttpMethod, View, EXIT_GENERAL_FAILURE};
 
-/// The client's limit on one request, and so on a `run events` stream
-/// without `--until-done`. Longer than the 20 s a server gives a linked
-/// environment, so a stalled one's error reaches the CLI first.
+/// The client's limit on one request. Longer than the 20 s a server gives a
+/// linked environment, so a stalled one's error reaches the CLI first.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Automatic owner and agent credentials are pinned to one origin.
@@ -73,11 +64,7 @@ fn local_owner(
     }
 }
 
-pub(crate) fn execute(
-    plan: &ApiRequestPlan,
-    env: &impl Environment,
-    out: &mut dyn Write,
-) -> CommandOutput {
+pub(crate) fn execute(plan: &ApiRequestPlan, env: &impl Environment) -> CommandOutput {
     let origin = env_value(env, "SPARK_AGENT_API_ORIGIN");
     let bearer = env_value(env, "SPARK_AGENT_API_TOKEN");
     let managed = origin.is_some()
@@ -111,27 +98,13 @@ pub(crate) fn execute(
     let plan = if plan.environment.is_some() {
         resolved = match resolve_environment(plan, token) {
             Ok(plan) => plan,
-            Err(error) => return failure_output(plan, error, token),
+            Err(error) => return failure_output(plan, error),
         };
         &resolved
     } else {
         plan
     };
     let payload = match &plan.view {
-        View::RawText => return request_raw_text(plan, token),
-        View::Events {
-            run_id,
-            after,
-            text,
-            until_done,
-        } => return stream_events(plan, run_id, *after, *text, *until_done, token, out),
-        View::AnswerOnce { check_command } => {
-            return submit_answer_once(plan, token, check_command)
-        }
-        View::AnswerOpenRunQuestion { run_id } => {
-            return answer_open_run_question(plan, run_id, token)
-        }
-        View::MissionCreateAndStart => return create_and_start_mission(plan, token),
         View::Conversation(action) => return conversation_action(plan, action, token),
         View::Providers {
             providers,
@@ -142,18 +115,14 @@ pub(crate) fn execute(
     };
     let payload = match payload {
         Ok(payload) => payload,
-        Err(error) => return failure_output(plan, error, token),
+        Err(error) => return failure_output(plan, error),
     };
     let shaped = match plan.view {
-        View::FlowListText | View::ProjectListText | View::TriggerIssuesText => payload.is_array(),
-        View::FlowFilesText | View::FlowInputs | View::RoleFileText => payload["files"].is_array(),
+        View::ProjectListText | View::TriggerIssuesText => payload.is_array(),
         View::Inbox { .. } => payload["items"].is_array(),
-        View::ProjectMetadataText | View::RoleMemoryText => payload.is_object(),
-        View::ConversationListText | View::ConversationReadText | View::RunTranscriptText => {
-            payload["rows"].is_array()
-        }
+        View::ProjectMetadataText => payload.is_object(),
+        View::ConversationListText | View::ConversationReadText => payload["rows"].is_array(),
         View::ModelsText => payload.is_object() && payload["models"].is_array(),
-        View::RunResultText => payload.is_object(),
         _ => true,
     };
     if !shaped {
@@ -168,33 +137,17 @@ pub(crate) fn execute(
         );
     }
     // Text from agents, tools, project files and providers has its control
-    // characters escaped; flow files print exactly as authored.
+    // characters escaped.
     let inert_text = |text: String| CommandOutput::stdout(0, inert(&text));
     match plan.view {
-        View::FlowListText => CommandOutput::stdout(0, flow_list_text(&payload)),
-        View::FlowFilesText => CommandOutput::stdout(0, flow_files_text(&payload)),
-        View::FlowInputs => flow_inputs_output(&payload),
         View::ConversationListText => inert_text(conversation_list_text(&payload)),
         View::ConversationReadText => inert_text(conversation_read_text(&payload)),
         View::ModelsText => CommandOutput::stdout(0, models_text(&payload)),
         View::ProjectListText => CommandOutput::stdout(0, project_list_text(&payload)),
         View::TriggerListText => CommandOutput::stdout(0, trigger_list_text(&payload)),
         View::TriggerText => CommandOutput::stdout(0, trigger_text(&payload)),
-        View::RunTranscriptText => inert_text(transcript_text(&payload)),
-        View::RunResultText => inert_text(run_result_text(&payload)),
-        View::RunSteer => CommandOutput {
-            exit_code: if payload["status"] == "rejected" {
-                EXIT_GENERAL_FAILURE
-            } else {
-                0
-            },
-            ..success_json(&payload)
-        },
-        View::Validation { text } => flow_validation_output(&payload, text),
         View::TriggerIssuesText => inert_text(trigger_issues_text(&payload)),
         View::ProjectMetadataText => inert_text(project_metadata_text(&payload)),
-        View::RoleFileText => inert_text(flow_files_text(&payload)),
-        View::RoleMemoryText => inert_text(role_memory_text(&payload)),
         View::Inbox { ref project, text } => {
             let inbox = inbox(&payload, project.as_deref());
             match text {
@@ -255,13 +208,6 @@ fn qualify_handles(mut result: Value, id: &str) -> Value {
         }
     };
     qualify(&mut result, "conversation_handle");
-    for key in ["roles", "missions"] {
-        if let Some(items) = result.get_mut(key).and_then(Value::as_array_mut) {
-            for item in items {
-                qualify(item, "conversation_handle");
-            }
-        }
-    }
     if let Some(rows) = result.get_mut("rows").and_then(Value::as_array_mut) {
         for row in rows {
             if row["kind"] == "conversation" {
@@ -431,102 +377,14 @@ pub(crate) fn request_json(plan: &ApiRequestPlan, token: &Tokens) -> Result<Valu
     })
 }
 
-fn request_raw_text(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
-    let response = match send(plan, token, Some(REQUEST_TIMEOUT), true).and_then(check_status) {
-        Ok(response) => response,
-        Err(error) => return failure_output(plan, error, token),
-    };
-    match response.text().map_err(transport) {
-        Ok(text) => CommandOutput::stdout(0, text),
-        Err(error) => failure_output(plan, error, token),
-    }
-}
-
-/// The failure as JSON on stderr, naming the target, with the plan's hint
-/// when the server's error is the one it answers.
-pub(crate) fn failure_output(
-    plan: &ApiRequestPlan,
-    error: Failure,
-    token: &Tokens,
-) -> CommandOutput {
+/// The failure as JSON on stderr, naming the target.
+pub(crate) fn failure_output(plan: &ApiRequestPlan, error: Failure) -> CommandOutput {
     let target = Some((plan.base_url.as_str(), plan.target_source));
-    let (status, mut message) = match error {
+    let (status, message) = match error {
         Failure::Transport(message) => return failure(message, EXIT_GENERAL_FAILURE, None, target),
         Failure::Http(status, message) => (status, message),
     };
-    match &plan.hint {
-        Some(Hint::Flow {
-            name,
-            project,
-            conversation,
-        }) if status == 404 && message.contains("Unknown flow") => {
-            let project = project.clone().or_else(|| {
-                conversation
-                    .as_deref()
-                    .and_then(|handle| conversation_project(plan, handle, token))
-            });
-            if let Some(names) = similar_flows(plan, name, project, token) {
-                let _ = write!(message, "; did you mean {names}?");
-            }
-        }
-        Some(Hint::Retry { run_id })
-            if status == 409 && message.contains("Retry requires a failed pipeline") =>
-        {
-            let _ = write!(
-                message,
-                "; use spark run continue {run_id} --from <node> to resume a run that did not fail"
-            );
-        }
-        _ => {}
-    }
     failure(message, http_status_exit_code(status), Some(status), target)
-}
-
-/// The project of the conversation with this handle.
-// ponytail: reads every conversation's summary row, only after a flow 404;
-// add a by-handle read route if this path gets hot.
-fn conversation_project(plan: &ApiRequestPlan, handle: &str, token: &Tokens) -> Option<String> {
-    let list = ApiRequestPlan {
-        method: HttpMethod::Get,
-        path: "/workspace/api/projects/conversations".to_string(),
-        body: None,
-        ..plan.clone()
-    };
-    let conversations = request_json(&list, token).ok()?;
-    conversations["rows"]
-        .as_array()?
-        .iter()
-        .find(|row| row["kind"] == "conversation" && row["payload"]["handle"] == handle)
-        .and_then(|row| row["payload"]["project_path"].as_str())
-        .map(str::to_string)
-}
-
-/// Flows from `flow list` named `name`, or ending in `/<name>`.
-fn similar_flows(
-    plan: &ApiRequestPlan,
-    name: &str,
-    project: Option<String>,
-    token: &Tokens,
-) -> Option<String> {
-    let wanted = name.trim_matches('/');
-    let list = ApiRequestPlan {
-        method: HttpMethod::Get,
-        path: format!(
-            "/workspace/api/flows{}",
-            query(&[("project_path", project)])
-        ),
-        body: None,
-        ..plan.clone()
-    };
-    let flows = request_json(&list, token).ok()?;
-    let suffix = format!("/{wanted}");
-    let names = flows
-        .as_array()?
-        .iter()
-        .filter_map(|flow| flow["name"].as_str())
-        .filter(|flow| *flow == wanted || flow.ends_with(&suffix))
-        .collect::<Vec<_>>();
-    (!names.is_empty()).then(|| names.join(" or "))
 }
 
 /// Sends an answer once. A complete HTTP rejection is reported as usual; a
@@ -539,12 +397,6 @@ pub(crate) fn submit_answer_once(
     check_command: &str,
 ) -> CommandOutput {
     let unknown = |error: String| {
-        let mut check_command = check_command.to_string();
-        if let Some(env) = &plan.environment {
-            if plan.path.starts_with("/attractor/") {
-                let _ = write!(check_command, " --environment {env}");
-            }
-        }
         failure(
             format!(
                 "The answer's outcome is unknown ({error}); it was not resent. Run {check_command} to see whether the question closed."
@@ -560,7 +412,7 @@ pub(crate) fn submit_answer_once(
     };
     match read_payload(response) {
         Ok(payload) => success_json(&payload),
-        Err(error @ Failure::Http(..)) => failure_output(plan, error, token),
+        Err(error @ Failure::Http(..)) => failure_output(plan, error),
         Err(Failure::Transport(error)) => unknown(error),
     }
 }

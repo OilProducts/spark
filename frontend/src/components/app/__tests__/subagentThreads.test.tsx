@@ -529,7 +529,7 @@ describe('SubagentThreads', () => {
     })
 
     it('closes the subagent on Escape from anywhere in its pane before the pane closes', () => {
-        // The pane dismisses itself on an Escape no one handled, as a mission's details do.
+        // The pane dismisses itself on an Escape no one handled.
         const dismissed = vi.fn()
         render(
             <section data-escape-pane onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) dismissed() }}>

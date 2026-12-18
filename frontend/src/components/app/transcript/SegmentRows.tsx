@@ -3,29 +3,24 @@ import { ClaudeCodeReconnect } from '@/features/settings/ClaudeCodeConnectionSet
 import { CodexReconnect } from '@/features/settings/CodexConnectionSettings'
 import { isClaudeCodeAuthError } from '@/features/settings/services/claudeCodeConnection'
 import { isCodexAuthError } from '@/features/settings/services/codexConnection'
-import { ChevronRight, Columns2, FileText, Play, Terminal } from 'lucide-react'
+import { ChevronRight, Columns2, FileText, Terminal } from 'lucide-react'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import { formatAttachmentSize } from '@/features/projects/hooks/useComposerAttachments'
 import { Button } from '@/components/ui/button'
 import { DiffBlock } from '@/components/app/diff-block'
 import type { ToolCallFileChange } from '@/lib/api/conversationsApi'
 import { cn } from '@/lib/utils'
-import { formatCompactCount } from '@/features/runs/model/runOverviewModel'
-import { formatElapsed } from '@/features/runs/model/shared'
-import { StatusDot, statusTextClassName, type StatusTone } from '../status'
+import { formatCompactCount, formatElapsed } from '@/lib/format'
+import { StatusDot, statusTextClassName } from '../status'
 import { stripShellWrapper } from './displayCommand'
 import { plural, subagentReply, type ToolGroupSummary } from './groupTranscript'
 import { TranscriptCopyButton } from './TranscriptCopyButton'
 
-// Shared presentational rows for agent transcripts. A chat turn, a mission log and a
-// run node are the same activity — inference, tool calls, and thinking interspersed —
-// so all three surfaces render these rows; interactivity that only makes sense in one
-// surface (lazy tool-output fetches, flow run request review) arrives through optional props.
-//
+// Shared presentational rows for chats and subagents.
 // Grammar: consecutive tool calls fold into a ToolCallGroupRow (see groupTranscript.ts)
 // whose expanded body lists each call as a compact ToolCallRow variant="line"; thinking
 // follows the Show thinking preference and its ShowThinkingToggle; assistant turns open with an
-// AssistantTurnHeader; things that happen to a mission or chat are EventLines or RunCards.
+// AssistantTurnHeader; things that happen to a chat are EventLines.
 
 export type SurfaceTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
@@ -618,7 +613,7 @@ export function AssistantTurnHeader({ meta, className, ...props }: ComponentProp
 }
 
 /**
- * A quiet line for something that happened to a mission or chat (started, a run ended,
+ * A quiet line for something that happened to a chat (started,
  * a mode change). Wrap it in the list's `<li>`. Links and `<b>` inside read in the
  * foreground colour so the subject stands out from the verb.
  */
@@ -646,41 +641,9 @@ export function EventLine({
     )
 }
 
-/** An event line's detail under it, in full: a run's failure reason, a question, a message's text. */
+/** An event line's detail under it, in full: a question, a message's text. */
 export function EventDetail({ children }: { children: ReactNode }) {
     return <p className="ml-6.5 whitespace-pre-wrap border-l border-border pl-3 text-sm text-muted-foreground [overflow-wrap:anywhere]">{children}</p>
-}
-
-/**
- * A launched run as a bordered card: run icon, kicker ("Launched run · Implement
- * Change"), the title (pass the surface's own link), and live status with duration.
- * Wrap it in the list's `<li>`.
- */
-export function RunCard({
-    kicker,
-    title,
-    tone,
-    status,
-    duration,
-    className,
-    ...props
-}: Omit<ComponentProps<'div'>, 'title'> & { kicker: ReactNode; title: ReactNode; tone: StatusTone; status: ReactNode; duration?: ReactNode }) {
-    return (
-        <div className={cn('flex items-center gap-3 rounded-xl border border-border bg-background px-3 py-2.5', className)} {...props}>
-            <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-primary">
-                <Play className="size-3.5" />
-            </span>
-            <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-xs text-muted-foreground">{kicker}</span>
-                <span className="truncate text-sm font-medium text-foreground [&_a]:text-foreground [&_a:hover]:underline">{title}</span>
-            </span>
-            <span className={cn('inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs', statusTextClassName(tone))}>
-                <StatusDot tone={tone} className="size-1.5" />
-                {status}
-                {duration ? <span className="text-muted-foreground"> · {duration}</span> : null}
-            </span>
-        </div>
-    )
 }
 
 export const ThinkingRow = memo(function ThinkingRow({

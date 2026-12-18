@@ -70,19 +70,30 @@ fn desktop_uses_spark_home_or_home_dot_spark_as_its_data_directory() {
 fn first_launch_writes_the_bundled_library_into_desktop_runtime() {
     let temp = tempfile::tempdir().expect("tempdir");
     let paths = DesktopPaths::new(temp.path().join("data"), temp.path().join("config"));
+    let legacy_bundled = paths.data_dir.join("bundled");
+    fs::create_dir_all(legacy_bundled.join("flows/old")).expect("legacy flows");
+    fs::write(legacy_bundled.join("flows/old/flow.md"), "legacy\n").expect("legacy flow");
+    fs::create_dir_all(legacy_bundled.join("model-profiles")).expect("legacy profiles");
+    fs::write(
+        legacy_bundled.join("model-profiles/authoring.md"),
+        "legacy\n",
+    )
+    .expect("legacy profile");
+    let user_file = paths.data_dir.join("definitions/custom.md");
+    fs::create_dir_all(user_file.parent().expect("user dir")).expect("user dir");
+    fs::write(&user_file, "keep me\n").expect("user file");
 
     let bootstrap =
         bootstrap_desktop_runtime(&DesktopServerSettings::default(), &spark_home(&paths))
             .expect("bootstrap");
 
     let bundled = bootstrap.settings.bundled_dir();
-    assert!(bundled
-        .join("flows/software-development/implement-change/flow.md")
-        .is_file());
-    assert!(bundled.join("roles/coordinator.md").is_file());
-    for name in ["authoring", "review"] {
-        assert!(bundled.join(format!("model-profiles/{name}.md")).is_file());
-    }
+    assert!(!bundled.join("flows").exists());
+    assert!(!bundled.join("model-profiles").exists());
+    assert!(bundled.join("guides/assistant.md").is_file());
+    assert!(bundled.join("guides/spark-operations.md").is_file());
+    assert!(bundled.join("skills/delegate/SKILL.md").is_file());
+    assert_eq!(fs::read_to_string(&user_file).unwrap(), "keep me\n");
     assert!(!bootstrap
         .settings
         .config_dir
@@ -466,9 +477,9 @@ fn desktop_runtime_and_model_settings_survive_restarts_on_different_ports() {
         .unwrap()
         .json()
         .unwrap();
-    let runs = temp.path().canonicalize().unwrap().join("new-runs");
+    let projects_root = temp.path().canonicalize().unwrap().join("projects-root");
     let response = client.patch(format!("{first_url}workspace/api/settings")).json(&serde_json::json!({
-        "expected_revision": document["runtime"]["revision"], "section": "runtime", "value": {"runs_dir": runs, "project_roots": []}
+        "expected_revision": document["runtime"]["revision"], "section": "runtime", "value": {"project_roots": [projects_root]}
     })).send().unwrap();
     assert!(
         response.status().is_success(),
@@ -486,18 +497,26 @@ fn desktop_runtime_and_model_settings_survive_restarts_on_different_ports() {
     })).send().unwrap();
     assert!(preference_response.status().is_success());
     // One server per Spark home: the first releases it before the restart.
-    // Holding its old port makes the replacement necessarily get another.
+    // Reserve the old port unless another listener already took it.
     let first_port: SocketAddr = first_url
         .trim_start_matches("http://")
         .trim_end_matches('/')
         .parse()
         .unwrap();
+    drop((model_response, preference_response, client));
     first.shutdown();
-    let _held_port = std::net::TcpListener::bind(first_port).unwrap();
+    let _held_port = match std::net::TcpListener::bind(first_port) {
+        Ok(listener) => Some(listener),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => None,
+        Err(error) => panic!("Failed to reserve {first_port}: {error}"),
+    };
     let restarted =
         bootstrap_desktop_runtime(&load_desktop_settings(&paths).unwrap(), &spark_home(&paths))
             .unwrap();
-    assert_eq!(restarted.settings.runs_dir, Some(runs.clone()));
+    assert_eq!(
+        restarted.settings.project_roots,
+        vec![projects_root.clone()]
+    );
     let mut second = start_desktop_server(restarted.settings, LOCAL_BIND_HOST).unwrap();
     assert_ne!(second.url(), first_url);
     let client = http_client(&paths);
@@ -529,8 +548,8 @@ fn desktop_runtime_and_model_settings_survive_restarts_on_different_ports() {
         .json()
         .unwrap();
     assert_eq!(
-        response["runtime"]["effective"]["runs_dir"],
-        runs.to_string_lossy().as_ref()
+        response["runtime"]["effective"]["project_roots"],
+        serde_json::json!([projects_root.to_string_lossy().as_ref()])
     );
     assert_eq!(response["models"]["stored"]["model"], "restart-model");
     assert_eq!(response["models"]["effective"]["model"], "restart-model");
@@ -1220,7 +1239,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     let data_dir = temp.path().join("spark-home");
     fs::create_dir_all(&data_dir).expect("spark home");
     // Initialize empty state DB.
-    let db = spark_storage::StateDatabase::open_shared(&data_dir).expect("open db");
+    let _db = spark_storage::StateDatabase::open_shared(&data_dir).expect("open db");
     assert_eq!(
         read_active_work(&data_dir).unwrap(),
         ActiveWorkSummary::default()
@@ -1415,67 +1434,46 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     // Restore 99.0.0 manifest for active-work cases.
     *server_state.latest_json.lock().unwrap() = make_manifest("99.0.0", TEST_UPDATER_SIGNATURE);
 
-    // Case 6a: Idle NeedsYou mission with no active/waiting runs and no unsettled turns does NOT block.
+    // Case 6a: An idle project with no unsettled turns does not block.
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).unwrap();
     let project_path_str = project_path.to_string_lossy().into_owned();
-    let project_paths = spark_storage::ProjectRegistry::new(&data_dir)
+    spark_storage::ProjectRegistry::new(&data_dir)
         .ensure_project_paths(&project_path_str)
         .expect("register project");
-    spark_storage::workspace_records::RecordRepository::missions(
-        &data_dir,
-        &project_paths.project_id,
-    )
-    .write(
-        "mission-needs-you",
-        &serde_json::json!({
-            "mission_id": "mission-needs-you",
-            "title": "Waiting on user",
-            "status": "needs_you"
-        }),
-    )
-    .expect("write idle needs_you mission");
     assert_eq!(
         read_active_work(&data_dir).unwrap(),
         ActiveWorkSummary::default()
     );
 
-    let insert_run = |run_id: &str, status: &str| {
-        let project_id = project_paths.project_id.clone();
-        let project_path_str = project_path_str.clone();
-        let run_id = run_id.to_string();
-        let status = status.to_string();
-        db.write_run::<_, spark_storage::StorageError>(|tx| {
-            tx.insert_run(&spark_storage::StoredRunRow {
-                run_id: run_id.clone(),
-                project_id,
-                project_path: project_path_str.clone(),
-                working_directory: project_path_str,
-                owner_conversation_id: None,
-                title: Some("Test run".to_string()),
-                status,
-                parent_run_id: None,
-                parent_node_id: None,
-                root_run_id: run_id,
-                child_invocation_index: None,
-                sort_key: "2026-12-13T12:00:00Z".to_string(),
-                revision: 1,
-                record_json: serde_json::json!({}),
-                subtree_usage_json: None,
-            })?;
-            Ok(())
-        })
-        .expect("insert run");
+    let store = spark_storage::ConversationStore::open(&data_dir).expect("open store");
+    let conversations = spark_storage::ConversationRepository::new(store);
+    let start_unsettled = |conversation_id: &str, turn_suffix: &str| {
+        conversations
+            .accept_message(
+                conversation_id,
+                &project_path_str,
+                spark_storage::conversation::MessageInput {
+                    admission: spark_storage::conversation::Admission::Start,
+                    user_turn_id: format!("turn-user-{turn_suffix}"),
+                    content: "Hello".to_string(),
+                    attachments: None,
+                    client_request_sha256: None,
+                    expected_settings_revision: 0,
+                    settings: spark_storage::conversation::ConversationMetadataPatch::default(),
+                    held: false,
+                    assistant_turn_id: format!("turn-assistant-{turn_suffix}"),
+                    execution_settings: serde_json::json!({}),
+                },
+            )
+            .expect("accept message");
     };
 
-    // Case 6b: Waiting run (human gate) blocks pre-download without fetching payload.
-    insert_run("run-waiting-1", "waiting");
+    // Case 6b: Unsettled conversation blocks pre-download without fetching payload.
+    start_unsettled("conv-unsettled-1", "1");
     assert_eq!(
         read_active_work(&data_dir).unwrap(),
-        ActiveWorkSummary {
-            active_runs: 1,
-            active_sessions: 0,
-        }
+        ActiveWorkSummary { active_sessions: 1 }
     );
     let hits_before = server_state.payload_hits.load(Ordering::SeqCst);
     let update = app
@@ -1505,10 +1503,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     assert_eq!(
         outcome,
         InstallUpdateOutcome::BlockedByActiveWork {
-            active_work: ActiveWorkSummary {
-                active_runs: 1,
-                active_sessions: 0,
-            }
+            active_work: ActiveWorkSummary { active_sessions: 1 }
         }
     );
     assert_eq!(
@@ -1543,97 +1538,8 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     assert!(forced_install.load(Ordering::SeqCst));
     assert!(forced_restart.load(Ordering::SeqCst));
 
-    // Clear waiting run to completed and verify unsettled conversation blocks.
-    db.write_run::<_, spark_storage::StorageError>(|tx| {
-        tx.write_run_record(&spark_storage::StoredRunRow {
-            run_id: "run-waiting-1".to_string(),
-            project_id: project_paths.project_id.clone(),
-            project_path: project_path_str.clone(),
-            working_directory: project_path_str.clone(),
-            owner_conversation_id: None,
-            title: Some("Test run".to_string()),
-            status: "completed".to_string(),
-            parent_run_id: None,
-            parent_node_id: None,
-            root_run_id: "run-waiting-1".to_string(),
-            child_invocation_index: None,
-            sort_key: "2026-12-13T12:00:00Z".to_string(),
-            revision: 2,
-            record_json: serde_json::json!({}),
-            subtree_usage_json: None,
-        })?;
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(
-        read_active_work(&data_dir).unwrap(),
-        ActiveWorkSummary::default()
-    );
-
-    // Case 6d: Unsettled conversation blocks pre-download.
-    let store = spark_storage::ConversationStore::open(&data_dir).expect("open store");
-    let conversations = spark_storage::ConversationRepository::new(store);
-    conversations
-        .accept_message(
-            "conv-unsettled-1",
-            &project_path_str,
-            spark_storage::conversation::MessageInput {
-                admission: spark_storage::conversation::Admission::Start,
-                user_turn_id: "turn-user-1".to_string(),
-                content: "Hello".to_string(),
-                attachments: None,
-                client_request_sha256: None,
-                expected_settings_revision: 0,
-                settings: spark_storage::conversation::ConversationMetadataPatch::default(),
-                held: false,
-                assistant_turn_id: "turn-assistant-1".to_string(),
-                execution_settings: serde_json::json!({}),
-            },
-        )
-        .expect("accept message");
-    assert_eq!(
-        read_active_work(&data_dir).unwrap(),
-        ActiveWorkSummary {
-            active_runs: 0,
-            active_sessions: 1,
-        }
-    );
-    let update = app
-        .updater_builder()
-        .pubkey(TEST_UPDATER_PUBKEY)
-        .endpoints(vec![latest_url.parse().unwrap()])
-        .unwrap()
-        .build()
-        .unwrap()
-        .check()
-        .await
-        .unwrap()
-        .unwrap();
-    runtime
-        .lock()
-        .await
-        .record_available(update, &github_endpoints);
-    let outcome = install_update_with_hooks(
-        &runtime,
-        &data_dir,
-        false,
-        |_, _| panic!("unsettled session must block install"),
-        || panic!("unsettled session must block restart"),
-    )
-    .await
-    .expect("blocked by active session");
-    assert_eq!(
-        outcome,
-        InstallUpdateOutcome::BlockedByActiveWork {
-            active_work: ActiveWorkSummary {
-                active_runs: 0,
-                active_sessions: 1,
-            }
-        }
-    );
-
-    // Settle the conversation so active work returns to 0, then test Case 6e:
-    // a run starts DURING the payload download -> triggers post-download re-check.
+    // Settle the conversation so active work returns to 0, then test Case 6d:
+    // an unsettled conversation starts DURING the payload download -> triggers post-download re-check.
     conversations
         .settle_execution(
             "conv-unsettled-1",
@@ -1651,41 +1557,56 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
             &std::collections::BTreeMap::new(),
         )
         .expect("settle execution");
+    drop(conversations);
     assert_eq!(
         read_active_work(&data_dir).unwrap(),
         ActiveWorkSummary::default()
     );
 
-    let db_for_hook = db.clone();
-    let project_id_for_hook = project_paths.project_id.clone();
+    let update = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_PUBKEY)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .lock()
+        .await
+        .record_available(update, &github_endpoints);
+
+    let data_dir_for_hook = data_dir.clone();
     let project_path_for_hook = project_path_str.clone();
     let inserted_mid_download = Arc::new(AtomicBool::new(false));
     *server_state.on_payload_request.lock().unwrap() = Some(Box::new({
         let inserted = inserted_mid_download.clone();
         move || {
             if !inserted.swap(true, Ordering::SeqCst) {
-                db_for_hook
-                    .write_run::<_, spark_storage::StorageError>(|tx| {
-                        tx.insert_run(&spark_storage::StoredRunRow {
-                            run_id: "run-mid-download".to_string(),
-                            project_id: project_id_for_hook.clone(),
-                            project_path: project_path_for_hook.clone(),
-                            working_directory: project_path_for_hook.clone(),
-                            owner_conversation_id: None,
-                            title: Some("Mid-download run".to_string()),
-                            status: "running".to_string(),
-                            parent_run_id: None,
-                            parent_node_id: None,
-                            root_run_id: "run-mid-download".to_string(),
-                            child_invocation_index: None,
-                            sort_key: "2026-12-13T12:01:00Z".to_string(),
-                            revision: 1,
-                            record_json: serde_json::json!({}),
-                            subtree_usage_json: None,
-                        })?;
-                        Ok(())
-                    })
-                    .expect("insert mid-download run");
+                let store =
+                    spark_storage::ConversationStore::open(&data_dir_for_hook).expect("open store");
+                spark_storage::ConversationRepository::new(store)
+                    .accept_message(
+                        "conv-mid-download",
+                        &project_path_for_hook,
+                        spark_storage::conversation::MessageInput {
+                            admission: spark_storage::conversation::Admission::Start,
+                            user_turn_id: "turn-user-mid".to_string(),
+                            content: "Started mid-download".to_string(),
+                            attachments: None,
+                            client_request_sha256: None,
+                            expected_settings_revision: 0,
+                            settings:
+                                spark_storage::conversation::ConversationMetadataPatch::default(),
+                            held: false,
+                            assistant_turn_id: "turn-assistant-mid".to_string(),
+                            execution_settings: serde_json::json!({}),
+                        },
+                    )
+                    .expect("insert mid-download conversation");
             }
         }
     }));
@@ -1702,10 +1623,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     assert_eq!(
         outcome,
         InstallUpdateOutcome::BlockedByActiveWork {
-            active_work: ActiveWorkSummary {
-                active_runs: 1,
-                active_sessions: 0,
-            }
+            active_work: ActiveWorkSummary { active_sessions: 1 }
         }
     );
     assert!(inserted_mid_download.load(Ordering::SeqCst));

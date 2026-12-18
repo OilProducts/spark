@@ -6,8 +6,7 @@ Historical evidence in tests and notes may reference superseded shared UI paths.
 
 - Keep implementation organized around feature modules with an explicit shared UI boundary.
 - Use `src/components/ui` for shadcn-managed primitives.
-- Limit `src/components/app` to Spark-owned shared dialog orchestration and the shared flow tree.
-- Keep workflow canvas rendering custom under `src/features/workflow-canvas`.
+- Limit `src/components/app` to Spark-owned shared dialogs, transcripts and related components.
 - Treat this as an internal frontend architecture document. It does not change backend APIs, persisted contracts, or product behavior.
 
 ## Top-Level Layout
@@ -17,18 +16,12 @@ Historical evidence in tests and notes may reference superseded shared UI paths.
   - Safe to import from any non-canvas feature.
   - Import primitives directly from `@/components/ui/*`. Do not add or use a barrel.
 - `src/components/app`
-  - Limited to `dialog-controller` and `flow-tree`.
   - Shared dialog flows should use `DialogProvider` and `useDialogController`, not browser `alert`, `confirm`, or `prompt`.
-  - `FlowTree` remains shared because editor and execution both depend on the same Spark-specific file-tree behavior.
   - Import composites directly from `@/components/app/*`. Do not add or use a barrel.
 - `src/features/projects`
-- `src/features/runs`
-- `src/features/editor`
-- `src/features/execution`
+- `src/features/overview`
 - `src/features/triggers`
-- `src/features/workflow-canvas`
-  - Owns node renderers, edge renderers, canvas frames, and other React Flow-specific rendering concerns.
-  - Exempt from the shared primitive requirement because canvas visuals are intentionally custom.
+- `src/features/settings`
 - `src/app`
   - App-shell composition only.
 - `src/App.tsx`
@@ -75,9 +68,6 @@ Historical evidence in tests and notes may reference superseded shared UI paths.
   - route and view mode
   - project identity and project sessions
   - home session
-  - editor session
-  - execution session
-  - runs session
   - triggers session
 - Project-scope transitions should be centralized in dedicated transition helpers rather than spread throughout slice methods.
 - Derived presentation state should live in feature model modules instead of growing controller hooks.

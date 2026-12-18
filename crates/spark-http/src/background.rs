@@ -1,7 +1,4 @@
-//! The loops an app runs beside its routes: due trigger sources and the
-//! remote report follower.
-
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use spark_common::settings::SparkSettings;
 use spark_workspace::WorkspaceTriggerService;
@@ -10,13 +7,10 @@ use tokio::time::{self, Duration};
 use tokio_util::sync::CancellationToken;
 
 use crate::live_hub::WorkspaceLiveHub;
-use crate::run_side_effects::publish_trigger_upserts;
 
-/// The trigger source loop and, beside it, the remote report follower.
 pub(crate) struct TriggerSourceLoop {
     cancellation: CancellationToken,
     handle: JoinHandle<()>,
-    follower: JoinHandle<()>,
 }
 
 impl TriggerSourceLoop {
@@ -29,11 +23,6 @@ impl TriggerSourceLoop {
         };
         let cancellation = CancellationToken::new();
         let task_cancellation = cancellation.clone();
-        let follower = handle.spawn(run_report_follower(
-            settings.clone(),
-            live_hub.clone(),
-            cancellation.clone(),
-        ));
         let handle = handle.spawn(run_trigger_source_loop(
             settings,
             live_hub,
@@ -42,7 +31,6 @@ impl TriggerSourceLoop {
         Some(Arc::new(Self {
             cancellation,
             handle,
-            follower,
         }))
     }
 }
@@ -51,7 +39,6 @@ impl Drop for TriggerSourceLoop {
     fn drop(&mut self) {
         self.cancellation.cancel();
         self.handle.abort();
-        self.follower.abort();
     }
 }
 
@@ -126,33 +113,13 @@ async fn run_trigger_source_loop(
     }
 }
 
-/// Checks for remote reports every few seconds.
-async fn run_report_follower(
-    settings: Arc<SparkSettings>,
-    live_hub: Arc<WorkspaceLiveHub>,
-    cancellation: CancellationToken,
+pub(crate) fn publish_trigger_upserts(
+    live_hub: &WorkspaceLiveHub,
+    outcomes: Vec<spark_workspace::TriggerActivationOutcome>,
 ) {
-    let mut interval = time::interval(spark_workspace::environments::FOLLOW_INTERVAL);
-    interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-    let follower = Arc::new(Mutex::new(
-        spark_workspace::environments::Follower::default(),
-    ));
-    loop {
-        tokio::select! {
-            _ = cancellation.cancelled() => break,
-            _ = interval.tick() => {
-                let Some(store) = live_hub.conversation_store() else {
-                    break;
-                };
-                let (settings, follower) = (settings.clone(), follower.clone());
-                let _ = tokio::task::spawn_blocking(move || {
-                    follower
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .tick(&settings, &store);
-                })
-                .await;
-            }
+    for outcome in outcomes {
+        if let Ok(value) = serde_json::to_value(&outcome.trigger) {
+            live_hub.publish(spark_workspace::live::trigger_upsert_envelope(&value));
         }
     }
 }

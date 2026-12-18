@@ -5,7 +5,7 @@ import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '@/store'
 import { openPeerConversation } from '@/app/useAttention'
-import type { PeerMessageSender } from '@/features/missions/model/missionModel'
+import type { ConversationPeerIdentity } from '@/features/projects/model/types'
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
 import type { ModelSettings } from '@/lib/api/settingsApi'
 import type { FormReply } from '@/lib/forms'
@@ -22,7 +22,7 @@ import {
 import { useScrollFollow } from './useScrollFollow'
 import { useConversationComposer } from './useConversationComposer'
 import { useComposerAttachments } from './useComposerAttachments'
-import { useConversationReviews } from './useConversationReviews'
+import { useConversationInstructions } from './useConversationInstructions'
 import { useProjectConversationCache } from './useProjectConversationCache'
 import { useProjectsHomeInteractionState } from './useProjectsHomeInteractionState'
 import { usePersistProjectState } from './usePersistProjectState'
@@ -68,10 +68,7 @@ export function useProjectsHomeController() {
     const clearHomeConversationSession = useStore((state) => state.clearHomeConversationSession)
     const updateProjectSessionState = useStore((state) => state.updateProjectSessionState)
     const projectGitMetadata = useStore((state) => state.homeProjectGitMetadataByPath)
-    const model = useStore((state) => state.model)
     const uiDefaults = useStore((state) => state.uiDefaults)
-    const setRunsSelectedRunId = useStore((state) => state.setRunsSelectedRunId)
-    const setViewMode = useStore((state) => state.setViewMode)
 
     const persistProjectState = usePersistProjectState(upsertProjectRegistryEntry)
 
@@ -98,6 +95,7 @@ export function useProjectsHomeController() {
         ? conversationCache.summariesByProjectPath[activeProjectPath]?.find((entry) => entry.conversation_id === activeConversationId) ?? null
         : null
     const isConversationUnavailable = Boolean(activeConversationId && conversationCache.unavailableConversationIds?.[activeConversationId])
+    const conversationInstructions = useConversationInstructions(activeConversationRecord, isConversationUnavailable)
     const isConversationHistoryLoading = Boolean(activeConversationId) && activeConversationRecord === null && !isConversationUnavailable
     const {
         chatDraft,
@@ -155,41 +153,29 @@ export function useProjectsHomeController() {
         activeProjectChatProvider: storedChatProvider,
         activeProjectChatModel: storedChatModel,
         activeProjectChatReasoningEffort: storedChatReasoningEffort,
-        activeFlowLaunchesById,
-        activeFlowRunRequestsById,
-        activeRunRecoveriesById,
+        historicalWorkflowNoticesById,
         chatSendButtonLabel,
         hasRenderableConversationHistory,
         isChatInputDisabled,
         isConversationTurnStarting,
-        latestFlowLaunchId,
-        latestFlowRunRequestId,
     } = projectsHomeViewModel
     const recordModelView = activeConversationRecord?.model_settings_view
-    const inheritsRole = recordModelView?.source === 'role'
     const inheritsWorkspace = Boolean(
         recordModelView
         && !recordModelView.stored
-        && recordModelView.source !== 'conversation'
-        && !inheritsRole,
+        && recordModelView.source !== 'conversation',
     )
     const liveInheritedView = inheritedModelView.status === 'loaded' ? inheritedModelView.view : undefined
     const liveInheritedEffective = liveInheritedView?.effective ?? undefined
     const liveInheritedSource = liveInheritedView?.source
-    const activeModelView = inheritsRole
-        ? recordModelView
-        : inheritsWorkspace
-            ? (liveInheritedView ?? recordModelView)
-            : (recordModelView ?? liveInheritedView)
+    const activeModelView = inheritsWorkspace
+        ? (liveInheritedView ?? recordModelView)
+        : (recordModelView ?? liveInheritedView)
     const effectiveModelSettings = activeModelView ? activeModelView.effective : undefined
-    // Where "Use default" lands: a role chat's role default, else the live workspace default. A standing
-    // role's chat with its own choice hides the role default from this view, so its reset destination is unknown.
-    const roleHidesResetDestination = Boolean(activeConversationSummary?.standing_role) && recordModelView?.source === 'conversation'
-    const resetDestinationView = inheritsRole ? recordModelView : roleHidesResetDestination ? undefined : liveInheritedView
     const pendingInherits = Boolean(pendingChatSettings && !pendingChatSettings.provider)
     // A pending "Use default" resolves against the reset destination, as the backend will once it saves.
     const pendingEffectiveSettings = pendingChatSettings
-        ? withInheritedModelSettings(pendingChatSettings, resetDestinationView?.effective ?? undefined)
+        ? withInheritedModelSettings(pendingChatSettings, liveInheritedEffective)
         : null
     const currentModelSettings = useMemo<ModelSettings>(() => pendingChatSettings ?? (
         activeModelView
@@ -225,7 +211,7 @@ export function useProjectsHomeController() {
             : storedChatModel
     // An explicit pending choice has no backend view until it saves; the acknowledged view's errors are stale for it.
     const statusModelView = pendingChatSettings
-        ? (pendingInherits ? resetDestinationView : undefined)
+        ? (pendingInherits ? liveInheritedView : undefined)
         : activeModelView
     // Fresh chats and "Use default" are checked against the inherited view, so nothing is ready until it loads.
     const awaitsInheritedView = !statusModelView && (pendingInherits || (!pendingChatSettings && !activeConversationRecord))
@@ -327,31 +313,25 @@ export function useProjectsHomeController() {
 
     const isModelSettingsLocked = isConversationHydrating || isConversationTurnStarting || isConversationUnavailable
     // On a fresh chat, wait until the actual workspace default loads before resolving inherited settings.
-    // On an open inherited chat, track live workspace default updates while respecting role precedence.
+    // On an open inherited chat, track live workspace default updates.
     const isFreshInheritedChat = !activeConversationRecord && !pendingChatSettings
     const resolvedInheritedModelSettings = isFreshInheritedChat
         ? liveInheritedEffective
-        : inheritsRole
-            ? recordModelView?.effective ?? undefined
-            : editableModelSettings === INHERITED_MODEL_SETTINGS
-                ? (inheritedModelView.status === 'loading'
-                    ? undefined
-                    : (liveInheritedView ? (liveInheritedView.effective ?? undefined) : (recordModelView?.effective ?? currentModelSettings)))
-                : resetDestinationView?.effective ?? undefined
+        : editableModelSettings === INHERITED_MODEL_SETTINGS
+            ? (inheritedModelView.status === 'loading'
+                ? undefined
+                : (liveInheritedView ? liveInheritedEffective : (recordModelView?.effective ?? currentModelSettings)))
+            : liveInheritedEffective
     const resolvedModelSettingsSource = pendingChatSettings
-        ? (pendingInherits ? (inheritsRole || roleHidesResetDestination ? 'role' : liveInheritedSource) : 'conversation')
-        : inheritsRole
-            ? 'role'
-            : inheritsWorkspace
-                ? (liveInheritedSource ?? recordModelView?.source)
-                : (recordModelView?.source ?? liveInheritedSource)
+        ? (pendingInherits ? liveInheritedSource : 'conversation')
+        : inheritsWorkspace
+            ? (liveInheritedSource ?? recordModelView?.source)
+            : (recordModelView?.source ?? liveInheritedSource)
 
     // What "Use default" lands on when it names no model: a harness's own default, nothing, or not known here.
-    const modelDefaultLabel = roleHidesResetDestination
-        ? 'Role default'
-        : resolvedInheritedModelSettings?.provider
-            ? 'Provider default'
-            : resolvedInheritedModelSettings || resetDestinationView ? 'No default model' : 'Default not loaded'
+    const modelDefaultLabel = resolvedInheritedModelSettings?.provider
+        ? 'Provider default'
+        : resolvedInheritedModelSettings || liveInheritedView ? 'No default model' : 'Default not loaded'
 
     const persistChatSettings = useCallback((values: ModelSettings | null): Promise<boolean> => {
         if (!activeProjectPath) return Promise.resolve(false)
@@ -360,7 +340,7 @@ export function useProjectsHomeController() {
         setPanelError(null)
         // Compared with the harness acknowledged when the save started, so neither a later edit back to it nor a
         // live update showing the new one ends the switch before its save settles. Unknown harnesses count as a switch.
-        const resolved = withInheritedModelSettings(values ?? INHERITED_MODEL_SETTINGS, resetDestinationView?.effective ?? undefined)
+        const resolved = withInheritedModelSettings(values ?? INHERITED_MODEL_SETTINGS, liveInheritedEffective)
         const running = chatSettingsSaves.current.get(conversationId)
         const save: SettingsSave = running ?? {
             values,
@@ -412,7 +392,7 @@ export function useProjectsHomeController() {
         save.promise = run
         chatSettingsSaves.current.set(conversationId, save)
         return run
-    }, [activeProjectPath, applyConversationBatch, ensureConversationId, setPanelError, currentModelSettings, resetDestinationView, activeModelView, effectiveModelSettings])
+    }, [activeProjectPath, applyConversationBatch, ensureConversationId, setPanelError, currentModelSettings, liveInheritedEffective, activeModelView, effectiveModelSettings])
 
     // A switch first seen on render (a live default change under a pending reset) stays one until its save settles.
     useEffect(() => {
@@ -481,27 +461,7 @@ export function useProjectsHomeController() {
         persistProjectState,
     })
 
-    const {
-        onReviewFlowRunRequest,
-        pendingFlowRunRequestId,
-    } = useConversationReviews({
-        activeConversationId,
-        activeProjectPath,
-        applyConversationBatch,
-        formatErrorMessage: extractApiErrorMessage,
-        model,
-        setPanelError,
-    })
-
-    const onOpenFlowRun = useCallback((request: { run_id?: string | null; flow_name: string }) => {
-        if (!request.run_id) {
-            return
-        }
-        setRunsSelectedRunId(request.run_id)
-        setViewMode('runs')
-    }, [setRunsSelectedRunId, setViewMode])
-
-    const onOpenPeerConversation = useCallback((sender: PeerMessageSender) => {
+    const onOpenPeerConversation = useCallback((sender: ConversationPeerIdentity) => {
         openPeerConversation(sender, onSelectConversationThread)
     }, [onSelectConversationThread])
 
@@ -595,23 +555,16 @@ export function useProjectsHomeController() {
             isConversationHistoryLoading,
             hasRenderableConversationHistory,
             activeConversationHistory,
-            activeFlowRunRequestsById,
-            activeFlowLaunchesById,
-            activeRunRecoveriesById,
-            latestFlowRunRequestId,
-            latestFlowLaunchId,
+            historicalWorkflowNoticesById,
             expandedToolCalls,
             expandedThinkingEntries,
             showThinking,
-            pendingFlowRunRequestId,
             requestUserInputActionError,
             submittingRequestUserInputIds,
             formatConversationTimestamp,
             onSubmitRequestUserInput,
             onToggleToolCallExpanded: toggleToolCallExpanded,
             onToggleThinkingEntryExpanded: toggleThinkingEntryExpanded,
-            onReviewFlowRunRequest,
-            onOpenFlowRun,
             onOpenPeerConversation,
             onRetryTurn,
             isConversationUnavailable,
@@ -637,8 +590,10 @@ export function useProjectsHomeController() {
             activeProjectPath,
             hasOpenChat: Boolean(activeConversationId),
             activeConversationTitle: activeConversationRecord?.title ?? activeConversationSummary?.title ?? null,
+            inboxPaused: activeConversationSummary?.inbox_paused,
             activeConversationHandle: activeConversationRecord?.conversation_handle || activeConversationSummary?.conversation_handle || null,
             activeConversationUpdatedAt: activeConversationRecord?.updated_at ?? activeConversationSummary?.updated_at ?? null,
+            conversationInstructions,
             activeChatMode,
             planModeSupported: !planModeUnsupportedReason,
             contextUsage: latestContextUsage((activeConversationRecord?.orderedTurnIds ?? []).map((turnId) => activeConversationRecord?.turnsById[turnId])),

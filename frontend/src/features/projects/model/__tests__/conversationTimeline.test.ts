@@ -642,7 +642,6 @@ describe('conversation timeline normalization', () => {
         conversationId: 'conv-reviewer',
         projectPath: '/tmp/project',
         conversationHandle: 'reviewer',
-        conversationKind: 'role',
         title: 'Code Reviewer',
         label: 'standing role reviewer',
         provider: 'anthropic',

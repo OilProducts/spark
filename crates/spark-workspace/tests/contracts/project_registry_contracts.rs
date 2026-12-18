@@ -320,7 +320,6 @@ fn project_service_lists_conversation_summaries_for_python_created_state() {
         )
         .expect("conversations");
 
-    // Registration starts no role, so only real conversations are listed.
     assert_eq!(
         summaries
             .iter()
@@ -466,36 +465,6 @@ fn chat_models_preserve_a_successful_empty_codex_model_list() {
         .all(|model| model["provider"] != "codex"));
 }
 
-#[test]
-fn missing_project_profile_lookup_keeps_native_fallback_without_registration() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-    fs::create_dir_all(&settings.project_root).unwrap();
-    let response = attractor_api::AttractorApiService::new(settings.clone()).start_pipeline(
-        attractor_api::PipelineStartRequest {
-            flow_name: Some(crate::install_flow(
-                &settings,
-                super::review_artifact_contracts::simple_flow(),
-            )),
-            working_directory: settings.project_root.to_string_lossy().into_owned(),
-            llm_provider: Some("codex".to_string()),
-            model: Some("gpt-5.4".to_string()),
-            wait: Some(true),
-            ..attractor_api::PipelineStartRequest::default()
-        },
-    );
-    assert_eq!(response.body["status"], "started", "{:?}", response.body);
-    // Launch creates the project's work area, never its registration.
-    assert_eq!(
-        registry
-            .read_project_record(&settings.project_root.to_string_lossy())
-            .unwrap(),
-        None
-    );
-    assert!(registry.list_project_records().unwrap().is_empty());
-}
-
 /// State updates never register a project: an unregistered or deleted one
 /// is unknown, one whose deletion awaits cleanup is refused, and explicit
 /// registration still works afterwards.
@@ -581,11 +550,11 @@ fn project_state_updates_never_resurrect_deleted_projects() {
     assert!(updated.is_favorite);
 }
 
-/// Removing a project through the service keeps its working files, memory
-/// and runs usable: a Git worktree with an uncommitted edit still works, a
-/// running pipeline keeps writing its run, and nothing re-registers it.
+/// Removing a project through the service keeps its working files and memory
+/// usable: a Git worktree with an uncommitted edit still works, and nothing
+/// re-registers it.
 #[test]
-fn project_removal_keeps_a_usable_worktree_memory_and_a_writable_run() {
+fn project_removal_keeps_a_usable_worktree_and_memory() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let store = crate::shared_store(&settings.data_dir);
@@ -642,13 +611,6 @@ fn project_removal_keeps_a_usable_worktree_memory_and_a_writable_run() {
     let memory = storage.join("memory/coordinator");
     fs::create_dir_all(&memory).unwrap();
     fs::write(memory.join("index.md"), "# Known\n").unwrap();
-    let runs = attractor_runtime::RunStore::for_settings(&settings);
-    let run = runs
-        .create_run(attractor_runtime::CreateRunRequest {
-            record: attractor_core::RunRecord::new("run-active", &project),
-            ..attractor_runtime::CreateRunRequest::default()
-        })
-        .expect("run");
 
     service
         .delete_project(&conversations, &project)
@@ -661,35 +623,9 @@ fn project_removal_keeps_a_usable_worktree_memory_and_a_writable_run() {
         " M tracked.txt\n"
     );
     git(&worktree, &["commit", "-qam", "kept work"]);
-    let api = spark_workspace::definitions::WorkspaceDefinitionService::new(
-        settings.clone(),
-        store.clone(),
+    assert_eq!(
+        fs::read_to_string(memory.join("index.md")).unwrap(),
+        "# Known\n"
     );
-    let note = api
-        .memory(&project, "coordinator", Some("index.md"))
-        .unwrap();
-    assert_eq!(note["content"], "# Known\n");
-    // The pipeline keeps writing its run after removal.
-    runs.append_event(
-        &run,
-        attractor_core::RawRuntimeEvent {
-            sequence: None,
-            event_type: "after-removal".into(),
-            run_id: "run-active".into(),
-            emitted_at: "2026-11-10T00:00:00Z".into(),
-            payload: Default::default(),
-        },
-    )
-    .expect("append");
-    runs.update_run_record("run-active", |record| record.status = "completed".into())
-        .expect("update")
-        .expect("run found");
-    let found = runs.find_run_root("run-active").unwrap().expect("found");
-    assert_eq!(found.root, storage.join("runs/run-active"));
-    assert!(runs
-        .read_raw_events(&found)
-        .unwrap()
-        .iter()
-        .any(|event| event.event_type == "after-removal"));
     assert_eq!(registry.read_project_record(&project).unwrap(), None);
 }

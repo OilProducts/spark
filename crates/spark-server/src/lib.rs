@@ -31,8 +31,7 @@ const TOP_LEVEL_HELP: &str = concat!(
     "positional arguments:\n",
     "  {serve,init}\n",
     "    serve               Start the Spark API server\n",
-    "    init                Initialize Spark runtime directories and seed packaged\n",
-    "                        flows\n",
+    "    init                Initialize Spark runtime directories and bundled assets\n",
     "\n",
     "options:\n",
     "  -h, --help            show this help message and exit\n",
@@ -53,7 +52,7 @@ const SERVE_HELP: &str = concat!(
 const INIT_HELP: &str = concat!(
     "usage: spark-server init [-h] [--data-dir DATA_DIR]\n",
     "\n",
-    "Initialize Spark runtime directories and seed packaged flows.\n",
+    "Initialize Spark runtime directories and bundled assets.\n",
     "\n",
     "options:\n",
     "  -h, --help  show this help message and exit\n",
@@ -231,8 +230,8 @@ pub fn initialize_runtime_with_options(
     let settings = resolve_server_settings_with_env(
         &SettingsOverrides {
             data_dir: options.data_dir.clone(),
-            runs_dir: None,
             ui_dir: options.ui_dir.clone(),
+            ..Default::default()
         },
         env,
     )
@@ -256,8 +255,8 @@ pub fn build_serve_configuration_from_args(
     let mut settings = resolve_server_settings_with_env(
         &SettingsOverrides {
             data_dir: serve_args.data_dir.clone(),
-            runs_dir: None,
             ui_dir: serve_args.ui_dir.clone(),
+            ..Default::default()
         },
         env,
     )
@@ -459,23 +458,18 @@ fn run_serve_process(
     })
 }
 
-/// Wipes and rewrites `$SPARK_HOME/bundled/{flows,roles,model-profiles,playbooks}` from the packaged
-/// assets. The bundled library is read-only: projects override it in their
-/// `.spark/definitions`.
+/// Wipes and rewrites `$SPARK_HOME/bundled/{skills,guides}` from the packaged
+/// assets, and clears obsolete bundled directories (`flows`, `model-profiles`,
+/// `roles`, `playbooks`) without touching user files.
 fn write_bundled_library(settings: &SparkSettings) -> std::result::Result<(), String> {
-    let flows = spark_assets::flows::starter_flow_assets()
-        .map_err(|error| format!("Packaged flow assets are unavailable: {error:?}"))?
-        .into_iter()
-        .map(|asset| (asset.name, asset.content));
     let bundled = settings.bundled_dir();
     for (dir, assets) in [
-        (bundled.join("flows"), flows.collect::<Vec<_>>()),
-        (bundled.join("roles"), spark_assets::roles::assets()),
-        (
-            bundled.join("model-profiles"),
-            spark_assets::model_profiles::assets(),
-        ),
-        (bundled.join("playbooks"), spark_assets::playbooks::assets()),
+        // Remove obsolete packaged files on upgrade. Never touch user files.
+        (bundled.join("flows"), Vec::new()),
+        (bundled.join("model-profiles"), Vec::new()),
+        (bundled.join("roles"), Vec::new()),
+        (bundled.join("playbooks"), Vec::new()),
+        (bundled.join("skills"), spark_assets::skills::assets()),
         (bundled.join("guides"), spark_assets::guides::assets()),
     ] {
         match fs::remove_dir_all(&dir) {

@@ -993,10 +993,6 @@ fn acp_pinned_instructions_reach_every_harness() {
         PROJECT_WORK_DIR_METADATA_KEY.to_string(),
         json!("/spark-home/projects/p/work"),
     );
-    no_channel.metadata.insert(
-        spark_agent_adapter::MISSION_ID_METADATA_KEY.to_string(),
-        json!("mission-acp-1"),
-    );
     let turn = run(&no_channel, |_| {}).0.expect("turn");
     assert!(received(dir.path(), "session/new")[0]["systemPrompt"].is_null());
     let prompt = received(dir.path(), "session/prompt")[0].to_string();
@@ -1011,7 +1007,7 @@ fn acp_pinned_instructions_reach_every_harness() {
         startup_env["SPARK_PROJECT_WORK_DIR"],
         "/spark-home/projects/p/work"
     );
-    assert_eq!(startup_env["SPARK_MISSION_ID"], "mission-acp-1");
+    assert_eq!(startup_env["SPARK_MISSION_ID"], "");
     assert_eq!(startup_env["SPARK_RUN_ID"], "");
     let exe_dir = std::env::current_exe()
         .unwrap()
@@ -1120,7 +1116,7 @@ fn acp_pinned_instructions_reach_every_harness() {
     let dir = tempfile::tempdir().unwrap();
     run(&request(dir.path(), json!({}), json!({})), |_| {})
         .0
-        .expect("flow node");
+        .expect("turn without instructions");
 
     // Advertised systemPrompt carries them on session/new, never in the prompt.
     let dir = tempfile::tempdir().unwrap();
@@ -1288,7 +1284,7 @@ fn acp_finds_a_harness_beside_spark_in_a_directory_named_with_a_semicolon() {
         spark_common::paths::canonicalize_clean(std::env::current_exe().unwrap().parent().unwrap())
             .unwrap();
     let elsewhere = install.parent().unwrap().join("elsewhere");
-    let path = spark_agent_adapter::codex_app_server::spark_agent_environment(Some(
+    let path = spark_agent_adapter::process_env::spark_agent_environment(Some(
         elsewhere.to_str().unwrap(),
     ))
     .into_iter()
@@ -1694,71 +1690,16 @@ fn acp_fresh_session_bounds_replayed_history_and_preserves_current_prompt() {
     assert!(prompt_text.ends_with("\n\n---\n\nDid you push main?"));
 }
 
-/// Two runs of one flow node at once each get their own process and
-/// session; a harness with no instruction channel still runs flow nodes,
-/// which carry no pinned instructions, but never utility calls.
 #[test]
-fn acp_parallel_runs_of_one_flow_node_keep_separate_sessions() {
-    use spark_agent_adapter::{
-        run_utility_call, CodergenBackend, CodergenBackendRequest, CodergenBackendResponse,
-        RustLlmCodergenBackend, UtilityCall,
-    };
-
-    let dir = tempfile::tempdir().unwrap();
-    let gate = dir.path().join("gate");
-    let script = json!({"gate": gate, "updates": [chunk("agent_message_chunk", "Reviewed.")]});
-    let base = request(dir.path(), script, json!({}));
-    let node = |run_id: &str| {
-        let mut metadata = base.metadata.clone();
-        metadata.insert("spark.runtime.run_id".to_string(), json!(run_id));
-        CodergenBackendRequest {
-            node_id: "review".to_string(),
-            prompt: "Review it.".to_string(),
-            provider: "acp:fake".to_string(),
-            project_path: Some(dir.path().to_path_buf()),
-            metadata,
-            ..CodergenBackendRequest::default()
-        }
-    };
-    let runs = ["run-a", "run-b"].map(|run_id| {
-        let request = node(run_id);
-        std::thread::spawn(move || RustLlmCodergenBackend::new().run(request))
-    });
-    // Both prompts are open at once before either may finish.
-    let waited = std::time::Instant::now();
-    while received(dir.path(), "session/prompt").len() < 2 {
-        assert!(
-            waited.elapsed() < std::time::Duration::from_secs(10),
-            "both runs prompt"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    std::fs::write(&gate, "").unwrap();
-    for run in runs {
-        let output = run.join().unwrap().expect("node turn");
-        assert_eq!(
-            output.response,
-            CodergenBackendResponse::Text("Reviewed.".to_string())
-        );
-        assert!(AcpSessionRecord::from_metadata(&output.resume_metadata).is_some());
-        assert!(output.events.iter().any(|event| matches!(
-            event,
-            spark_agent_adapter::CodergenStreamEvent::RequestCompleted { provider, .. }
-                if provider == "acp:fake"
-        )));
-    }
-    assert_eq!(launches(dir.path()), 2);
-    assert!(received(dir.path(), "session/new")
-        .iter()
-        .all(|params| params.get("systemPrompt").is_none()));
-
+fn acp_harnesses_cannot_run_utility_calls() {
+    use spark_agent_adapter::{run_utility_call, UtilityCall};
     let error = run_utility_call(&UtilityCall {
         provider: Some("acp:fake".to_string()),
         model: None,
         reasoning_effort: None,
         instructions: "Summarize.".to_string(),
         input: "Text.".to_string(),
-        metadata: base.metadata.clone(),
+        metadata: Default::default(),
         timeout: std::time::Duration::from_secs(5),
     })
     .expect_err("utility calls need a utility-capable provider");
@@ -2313,122 +2254,6 @@ fn acp_unsupported_form_schemas_and_modes_are_refused_explicitly() {
     let warnings = other(&seen, "warning");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].message.as_deref().unwrap().contains("address"));
-}
-
-#[test]
-fn acp_flow_form_uses_in_process_answer_path_and_denies_when_disallowed() {
-    use spark_agent_adapter::{
-        AgentRequestUserInputAnswerRequest, AgentTurnBackend, CodergenBackend,
-        CodergenBackendRequest, CodergenStreamEvent, RustLlmAgentTurnBackend,
-        RustLlmCodergenBackend,
-    };
-
-    let dir = tempfile::tempdir().unwrap();
-    let agent_request = request_in(
-        dir.path(),
-        json!({"answers": ["Done."], "forms": [form(json!({}))]}),
-    );
-    let mut metadata = agent_request.metadata.clone();
-    metadata.insert("spark.runtime.run_id".into(), json!("run-acp-form"));
-    metadata.insert(
-        "spark.runtime.conversation_id".into(),
-        json!("run-acp-form:work"),
-    );
-    let codergen_request = CodergenBackendRequest {
-        node_id: "work".to_string(),
-        prompt: agent_request.prompt.clone(),
-        provider: "acp:fake".to_string(),
-        project_path: Some(dir.path().to_path_buf()),
-        metadata: metadata.clone(),
-        ..CodergenBackendRequest::default()
-    };
-
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let seen_sink = Arc::clone(&seen);
-    let project_path = dir.path().to_string_lossy().into_owned();
-    let mut backend = RustLlmCodergenBackend::new();
-    backend.set_allow_questions(true);
-    let output = backend
-        .run_with_event_sink(
-            codergen_request,
-            Some(Arc::new(move |event: CodergenStreamEvent| {
-                if let CodergenStreamEvent::TurnEvent(turn_event) = event {
-                    if let Some(asked) = turn_event
-                        .request_user_input
-                        .as_ref()
-                        .filter(|_| turn_event.status.is_none())
-                    {
-                        let request_id = asked["request_id"].as_str().unwrap().to_string();
-                        let reply_req: AgentRequestUserInputAnswerRequest =
-                            serde_json::from_value(json!({
-                                "conversation_id": "run-acp-form:work",
-                                "project_path": project_path,
-                                "request_id": request_id,
-                                "assistant_turn_id": "response",
-                                "form": typed_reply(),
-                                "provider": "acp:fake",
-                            }))
-                            .unwrap();
-                        let delivered = RustLlmAgentTurnBackend::new()
-                            .answer_request_user_input(reply_req)
-                            .unwrap();
-                        assert!(delivered.thread_resume_failure.is_none());
-                    }
-                    seen_sink.lock().unwrap().push(turn_event);
-                }
-            })),
-        )
-        .expect("answered ACP flow node");
-    assert!(matches!(
-        output.response,
-        spark_agent_adapter::CodergenBackendResponse::Text(_)
-    ));
-    assert_eq!(forms_seen(&seen.lock().unwrap()).len(), 1);
-    assert_eq!(
-        reply_to(dir.path(), "form-1")[0]["result"],
-        json!({"action": "accept", "content": {"name": "x", "count": 0, "agree": false, "tags": []}})
-    );
-
-    // Non-interactive flow node (`allow_questions == false`) does not advertise
-    // elicitation and refuses form requests without emitting RequestUserInputRequested.
-    let dir_deny = tempfile::tempdir().unwrap();
-    let deny_agent_req = request_in(dir_deny.path(), json!({"forms": [form(json!({}))]}));
-    let mut deny_metadata = deny_agent_req.metadata.clone();
-    deny_metadata.insert("spark.runtime.run_id".into(), json!("run-acp-deny"));
-    deny_metadata.insert(
-        "spark.runtime.conversation_id".into(),
-        json!("run-acp-deny:work"),
-    );
-    let deny_request = CodergenBackendRequest {
-        node_id: "work".to_string(),
-        prompt: deny_agent_req.prompt,
-        provider: "acp:fake".to_string(),
-        project_path: Some(dir_deny.path().to_path_buf()),
-        metadata: deny_metadata,
-        ..CodergenBackendRequest::default()
-    };
-    let seen_deny = Arc::new(Mutex::new(Vec::new()));
-    let seen_deny_sink = Arc::clone(&seen_deny);
-    let mut deny_backend = RustLlmCodergenBackend::new();
-    deny_backend.set_allow_questions(false);
-    let _ = deny_backend.run_with_event_sink(
-        deny_request,
-        Some(Arc::new(move |event: CodergenStreamEvent| {
-            if let CodergenStreamEvent::TurnEvent(turn_event) = event {
-                seen_deny_sink.lock().unwrap().push(turn_event);
-            }
-        })),
-    );
-    assert!(
-        forms_seen(&seen_deny.lock().unwrap()).is_empty(),
-        "disallowed ACP node must not emit RequestUserInputRequested"
-    );
-    assert!(
-        reply_to(dir_deny.path(), "form-1")[0]
-            .get("error")
-            .is_some(),
-        "disallowed ACP node must refuse elicitation with an RPC error"
-    );
 }
 
 #[test]
@@ -3261,17 +3086,15 @@ fn acp_antigravity_system_prompt_append_rides_session_meta_and_follows_changes()
     // A harness that only loads sessions carries them on `session/load`.
     let dir = tempfile::tempdir().unwrap();
     let script = json!({"load": true, "agent_meta": antigravity_append()});
-    let mut flow = request(dir.path(), script, json!({}));
-    flow.metadata.insert(
+    let mut chat = request(dir.path(), script, json!({}));
+    chat.metadata.insert(
         AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
         json!(instructions),
     );
-    flow.metadata
-        .insert("spark.runtime.run_id".to_string(), json!("run"));
-    let mut record = saved(dir.path(), &flow, "saved-1");
+    let mut record = saved(dir.path(), &chat, "saved-1");
     record.instructions_sha256 = sha("Older instructions.");
-    flow.metadata.extend(record.to_metadata());
-    let turn = run(&flow, |_| {}).0.expect("loaded");
+    chat.metadata.extend(record.to_metadata());
+    let turn = run(&chat, |_| {}).0.expect("loaded");
     let load = received(dir.path(), "session/load");
     assert_eq!(load.len(), 1);
     assert_eq!(
@@ -3281,6 +3104,7 @@ fn acp_antigravity_system_prompt_append_rides_session_meta_and_follows_changes()
     assert!(received(dir.path(), "session/new").is_empty());
     assert_eq!(turn.output.thread_resume_failure, None);
     assert_eq!(turn.record.unwrap().instructions_sha256, sha(instructions));
+    acp::close_session(&chat.project_path, &chat.conversation_id);
 }
 
 /// Antigravity 1.5.0 or later takes a live message into its open prompt as

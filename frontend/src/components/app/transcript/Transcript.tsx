@@ -15,13 +15,13 @@ import {
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { entryParentCallId, isThinkingEntry } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
-import { formatRunDate } from '@/features/runs/model/runOverviewModel'
+import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-// The one transcript list for chats, missions and run nodes, in the shared grammar:
+// The one transcript list for chats and subagents, in the shared grammar:
 // assistant turns open with a header, consecutive tool calls fold into a group (a lone
 // call stays a plain row), and thinking is hidden until asked for. Surface-specific rows
-// (flow run requests, run cards, mission events) arrive through `renderEntry`. A subagent is a
+// such as peer messages arrive through `renderEntry`. A subagent is a
 // compact anchor (SubagentRow), never folded into a tool group; its conversation reads in its own thread.
 
 type Entry = ConversationTimelineEntry
@@ -169,7 +169,7 @@ export function Transcript({
     formatTimestamp: (value: string) => string
     /** Feeds the row test ids, such as `${testIdPrefix}-tool-group-<call id>`. */
     testIdPrefix: string
-    /** Split into user messages, notices and assistant turns with headers. false: one flat list (run nodes). */
+    /** Split into user messages, notices and assistant turns with headers. false: one flat list (subagents). */
     turns?: boolean
     /** "Restoring thread history..." while there are no entries. */
     loading?: boolean
@@ -304,7 +304,7 @@ export function Transcript({
         case 'warning':
             return <li key={key}><EventLine data-testid={`${testIdPrefix}-warning-row-${entry.id}`} icon={<TriangleAlert className={statusTextClassName('warning')} />}>{entry.content}</EventLine></li>
         default:
-            // Questions and flow requests are only shown by surfaces that act on them.
+            // Questions are only shown by surfaces that act on them.
             return null
         }
     }
@@ -343,7 +343,7 @@ export function Transcript({
                 return (
                     <li key={`turn:${turn.id}`} data-testid={`${testIdPrefix}-assistant-turn-${turn.id}`} className="flex min-w-0 flex-col gap-3">
                         <AssistantTurnHeader
-                            meta={[formatRunDate(turn.timestamp, now), turn.worked].filter(Boolean).join(' · ')}
+                            meta={[formatDate(turn.timestamp, now), turn.worked].filter(Boolean).join(' · ')}
                             title={formatTimestamp(turn.timestamp)}
                         />
                         <ol className="flex min-w-0 flex-col gap-3 pl-8">{renderBody(turn.entries)}</ol>

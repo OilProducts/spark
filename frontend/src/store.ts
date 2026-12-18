@@ -1,9 +1,7 @@
 import { create } from 'zustand'
 import { getActiveEnvironmentId, isRemoteEnvironmentActive } from './lib/activeEnvironment'
-import { createEditorSlice, initialEditorSessionState } from './state/editorSlice'
 import { createHomeSessionSlice, initialHomeSessionState } from './state/homeSessionSlice'
 import { createPreferencesSlice, initialPreferencesState } from './state/preferencesSlice'
-import { createRunsSessionSlice, initialRunsSessionState } from './state/runsSessionSlice'
 import {
     DEFAULT_ROUTE_STATE,
     loadRouteState,
@@ -20,19 +18,14 @@ export * from './state/viewSessionTypes'
 export const useStore = create<AppState>()((...args) => ({
     ...createWorkspaceSlice(...args),
     ...createHomeSessionSlice(...args),
-    ...createRunsSessionSlice(...args),
     ...createTriggersSessionSlice(...args),
     ...createPreferencesSlice(...args),
-    ...createEditorSlice(...args),
 }))
 
 export const selectRouteState = (state: AppState): RouteState => ({
     activeProjectPath: state.activeProjectPath,
     projectPagePath: state.projectPagePath,
-    selectedRunId: state.runsListSession.selectedRunId,
     selectedTriggerId: state.triggersSession.selectedTriggerId,
-    selectedMission: state.selectedMission,
-    activeFlow: state.activeFlow,
     settingsCategory: state.settingsCategory,
 })
 
@@ -56,11 +49,8 @@ export const closeWorkspace = () => {
     workspaceShowings += 1
 }
 
-/** Reopens the route's run and trigger, which their sessions hold. */
+/** Reopens the route's trigger. */
 function restoreRouteSelections(route: RouteState) {
-    if (route.selectedRunId) {
-        useStore.getState().setRunsSelectedRunId(route.selectedRunId)
-    }
     if (route.selectedTriggerId) {
         useStore.getState().updateTriggersSession({ selectedTriggerId: route.selectedTriggerId })
     }
@@ -106,10 +96,8 @@ export function resetStoreForEnvironmentSwitch(restoreLocalRoute: boolean) {
         useStore.setState({
             ...initialWorkspaceState(route),
             ...initialHomeSessionState(),
-            ...initialRunsSessionState(),
             ...initialTriggersSessionState(),
             ...initialPreferencesState(),
-            ...initialEditorSessionState(route),
         })
         restoreRouteSelections(route)
         savedRouteState = JSON.stringify(selectRouteState(useStore.getState()))

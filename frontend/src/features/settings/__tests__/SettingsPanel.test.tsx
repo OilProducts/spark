@@ -27,7 +27,7 @@ beforeEach(() => {
     vi.mocked(fetchModelSettings).mockImplementation(async (section) => section === 'utility_models'
         ? { scope: 'workspace', source: 'workspace', revision: 'utility-one', stored: null, effective: null }
         : { scope: 'workspace', source: 'workspace', revision: 'one', stored: savedModel, effective: savedModel })
-    vi.mocked(fetchClientPreferences).mockResolvedValue({ client_id: 'browser-test', revision: 'one', stored: { editor_mode: null, editor_sidebar_width: null }, effective: { editor_mode: 'structured', editor_sidebar_width: 288 } })
+    vi.mocked(fetchClientPreferences).mockResolvedValue({ client_id: 'browser-test', revision: 'one', stored: { show_thinking: false }, effective: { show_thinking: false } })
     vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', failed: true, payload: { models: [], providers: { codex: { status: 'unavailable', error: 'offline' } } } })
 })
 afterEach(() => {
@@ -57,7 +57,7 @@ it('leaves the System cards unfetched on other tabs and loads them on entering S
     await waitFor(() => expect(card('Model defaults').getByRole('button', { name: /^Model:/ })).toBeEnabled())
     expect(systemRequests()).toEqual([])
     await user.click(screen.getByRole('tab', { name: 'Preferences' }))
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'Show advanced controls' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Show thinking' })).toBeEnabled())
     expect(systemRequests()).toEqual([])
 
     await user.click(screen.getByRole('tab', { name: 'System' }))
@@ -84,7 +84,7 @@ it('has local default selection, semantic headings, keyboard tabs, and mounted h
     expect(screen.getByRole('tab', { name: 'Preferences' })).toHaveFocus()
     // Under the category's h1, each preference group is a section heading.
     expect(screen.getByRole('heading', { name: 'Preferences', level: 1 })).toBeVisible()
-    for (const name of ['Appearance', 'Editor', 'Layout', 'Runs']) expect(screen.getByRole('heading', { name, level: 2 })).toBeVisible()
+    for (const name of ['Appearance', 'Transcripts', 'Layout']) expect(screen.getByRole('heading', { name, level: 2 })).toBeVisible()
     expect(screen.getByLabelText(/^Model:/)).not.toBeVisible()
     await user.keyboard('{End}')
     expect(screen.getByRole('tab', { name: 'System' })).toHaveFocus()
@@ -98,7 +98,7 @@ it('retains hidden dirty drafts, protects leaving, and discards per editor', asy
     const user = userEvent.setup()
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     await user.click(screen.getByRole('tab', { name: 'Preferences' }))
-    const toggle = await screen.findByRole('switch', { name: 'Show advanced controls' })
+    const toggle = await screen.findByRole('switch', { name: 'Show thinking' })
     await waitFor(() => expect(toggle).toBeEnabled())
     await user.click(toggle)
     await user.click(screen.getByRole('tab', { name: 'Execution' }))
@@ -109,7 +109,7 @@ it('retains hidden dirty drafts, protects leaving, and discards per editor', asy
     act(() => useStore.getState().setViewMode('editor'))
     await user.click(screen.getByRole('button', { name: 'Keep editing' }))
     expect(useStore.getState().viewMode).toBe('settings')
-    act(() => useStore.getState().setViewMode('runs'))
+    act(() => useStore.getState().setViewMode('triggers'))
     await user.click(screen.getByRole('button', { name: 'Keep editing' }))
     expect(useStore.getState().viewMode).toBe('settings')
     await user.click(screen.getByRole('tab', { name: 'Preferences' }))
@@ -117,8 +117,8 @@ it('retains hidden dirty drafts, protects leaving, and discards per editor', asy
     expect(screen.getByRole('button', { name: /^Save/ })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: /^Discard/ }))
     await waitFor(() => expect(toggle).not.toBeChecked())
-    act(() => useStore.getState().setViewMode('runs'))
-    expect(useStore.getState().viewMode).toBe('runs')
+    act(() => useStore.getState().setViewMode('triggers'))
+    expect(useStore.getState().viewMode).toBe('triggers')
 })
 
 it('validates discovery fallback, custom values and tab persistence in workspace model defaults', async () => {
@@ -154,7 +154,7 @@ it('keeps hidden requests mounted and blocks navigation before another dirty edi
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     // Register another dirty editor first to verify pending requests take precedence.
     await user.click(screen.getByRole('tab', { name: 'Preferences' }))
-    const toggle = await screen.findByRole('switch', { name: 'Show advanced controls' })
+    const toggle = await screen.findByRole('switch', { name: 'Show thinking' })
     await waitFor(() => expect(toggle).toBeEnabled())
     await user.click(toggle)
     await user.click(screen.getByRole('tab', { name: 'Models & accounts' }))
@@ -162,7 +162,7 @@ it('keeps hidden requests mounted and blocks navigation before another dirty edi
     await user.click(card('Model defaults').getByRole('button', { name: /^Save/ }))
     await user.click(screen.getByRole('tab', { name: 'Execution' }))
     act(() => useStore.getState().setViewMode('editor'))
-    act(() => useStore.getState().setViewMode('runs'))
+    act(() => useStore.getState().setViewMode('triggers'))
     expect(useStore.getState().viewMode).toBe('settings')
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(saveModelSettings).toHaveBeenCalledTimes(1)

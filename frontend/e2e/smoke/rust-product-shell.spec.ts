@@ -4,21 +4,6 @@ import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { ensureScreenshotDir, screenshotPath } from '../fixtures/smoke-helpers'
 
-const smokeFlow = {
-  schema_version: '2',
-  id: 'rust_product_shell',
-  title: 'Rust Product Shell',
-  nodes: {
-    start: {
-      kind: 'start',
-      label: 'Start',
-      config: { kind: 'start' },
-      routes: { next: { to: 'done', description: 'Enter the first workflow step.' } },
-    },
-    done: { kind: 'exit', label: 'Done', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' } } },
-  },
-}
-
 test.beforeAll(() => {
   ensureScreenshotDir()
 })
@@ -30,44 +15,23 @@ test('Rust product shell serves the built SPA and owns core browser routes', asy
   await expect(page.getByTestId('app-shell')).toBeVisible()
   await expect(page.getByTestId('activity-bar')).toBeVisible()
 
-  const attractorStatus = await page.request.get('/attractor/status')
-  expect(attractorStatus.ok()).toBeTruthy()
-  expect(attractorStatus.headers()['content-type']).toContain('application/json')
-  await expect(attractorStatus.json()).resolves.toMatchObject({ status: 'idle' })
-
   const workspaceSettings = await page.request.get('/workspace/api/settings')
   expect(workspaceSettings.ok()).toBeTruthy()
   expect(workspaceSettings.headers()['content-type']).toContain('application/json')
   await expect(workspaceSettings.json()).resolves.toHaveProperty('runtime')
+
+  const retiredAttractor = await page.request.get('/attractor/status')
+  expect(retiredAttractor.status()).toBe(404)
 
   const missingApi = await page.request.get('/workspace/api/not-a-real-route')
   expect(missingApi.status()).toBe(404)
   expect(missingApi.headers()['content-type']).toContain('application/json')
   await expect(missingApi.json()).resolves.toEqual({ detail: 'Not Found' })
 
-  const flowName = `rust-shell-${Date.now()}`
   const projectRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'spark-rust-shell-project-')))
   mkdirSync(projectRoot, { recursive: true })
-  const projectQuery = `project_path=${encodeURIComponent(projectRoot)}`
+  let createdTrigger: { id: string; revision: string } | null = null
   try {
-    const saveFlow = await page.request.post('/attractor/api/flows', {
-      data: { name: flowName, flow: smokeFlow, project_path: projectRoot },
-    })
-    expect(saveFlow.ok()).toBeTruthy()
-
-    const listFlows = await page.request.get(`/attractor/api/flows?${projectQuery}`)
-    expect(listFlows.ok()).toBeTruthy()
-    await expect(listFlows.json()).resolves.toContain(flowName)
-
-    const readFlow = await page.request.get(`/attractor/api/flows/${encodeURIComponent(flowName)}?${projectQuery}`)
-    expect(readFlow.ok()).toBeTruthy()
-    await expect(readFlow.json()).resolves.toMatchObject({
-      name: flowName,
-      layer: 'org',
-      files: expect.arrayContaining([expect.objectContaining({ name: 'flow.md', content: expect.stringContaining('rust_product_shell') })]),
-      flow: expect.objectContaining({ id: 'rust_product_shell' }),
-    })
-
     const registerProject = await page.request.post('/workspace/api/projects/register', {
       data: { project_path: projectRoot },
     })
@@ -86,13 +50,39 @@ test('Rust product shell serves the built SPA and owns core browser routes', asy
       is_favorite: true,
     })
 
-    await page.getByTestId('activity-flows').click()
-    await expect(page.getByTestId('canvas-workspace-primary')).toBeVisible()
-    await page.getByTestId('activity-runs').click()
-    await expect(page.getByTestId('runs-panel')).toBeVisible()
+    const createdChat = await page.request.post('/workspace/api/conversations', {
+      data: { project_path: projectRoot },
+    })
+    expect(createdChat.ok()).toBeTruthy()
+    const { conversation_id } = await createdChat.json()
+
+    const triggerResponse = await page.request.post('/workspace/api/triggers', {
+      data: {
+        project_path: projectRoot,
+        name: `Rust shell chat trigger ${Date.now()}`,
+        enabled: false,
+        source_type: 'schedule',
+        action: { mode: 'conversation', conversation_id, message: 'Check status' },
+        source: { kind: 'interval', interval_seconds: 3600 },
+      },
+    })
+    expect(triggerResponse.ok(), await triggerResponse.text()).toBeTruthy()
+    createdTrigger = await triggerResponse.json()
+
+    await page.getByTestId('activity-chats').click()
+    await expect(page.getByTestId('projects-panel')).toBeVisible()
+    await page.getByTestId('activity-triggers').click()
+    await expect(page.getByTestId('triggers-panel')).toBeVisible()
+    await page.getByTestId('activity-settings').click()
+    await expect(page.getByTestId('settings-panel')).toBeVisible()
     await page.screenshot({ path: screenshotPath('00-rust-product-shell.png'), fullPage: true })
   } finally {
-    await page.request.delete(`/attractor/api/flows/${encodeURIComponent(flowName)}?${projectQuery}`).catch(() => undefined)
+    if (createdTrigger) {
+      await page.request.delete(
+        `/workspace/api/triggers/${encodeURIComponent(createdTrigger.id)}?project_path=${encodeURIComponent(projectRoot)}&expected_revision=${encodeURIComponent(createdTrigger.revision)}`,
+      ).catch(() => undefined)
+    }
+    await page.request.delete(`/workspace/api/projects?project_path=${encodeURIComponent(projectRoot)}`).catch(() => undefined)
     rmSync(projectRoot, { recursive: true, force: true })
   }
 })

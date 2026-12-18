@@ -46,7 +46,6 @@ pub struct RemoteMessage {
 #[serde(deny_unknown_fields)]
 pub struct RemoteCreate {
     created_by_conversation_id: Option<String>,
-    created_by_run_id: Option<String>,
     sender: Option<Sender>,
     #[serde(flatten)]
     request: CreateConversationRequest,
@@ -164,24 +163,17 @@ impl RemotePeer {
             sender,
             mut request,
             created_by_conversation_id,
-            created_by_run_id,
         } = payload;
-        if let Some(id) = created_by_conversation_id
-            .as_ref()
-            .or(created_by_run_id.as_ref())
-        {
+        if let Some(id) = created_by_conversation_id.as_ref() {
             if id.trim().is_empty()
                 || id.len() > 4096
                 || id.chars().any(char::is_control)
                 || request.detached
-                || (created_by_run_id.is_some()
-                    && (created_by_conversation_id.is_some() || request.message.is_some()))
                 || sender.as_ref().is_some_and(|s| s.conversation_id != *id)
             {
                 return Err(invalid("Invalid remote creator."));
             }
             request.created_by_conversation_id = created_by_conversation_id;
-            request.created_by_run_id = created_by_run_id;
             // Remote IDs belong to the authenticated peer, never the local lineage.
             request.created_by_environment_id = Some(self.environment_id.clone());
         }
@@ -294,6 +286,8 @@ pub(crate) fn post_remote<T: serde::de::DeserializeOwned>(
                 &sender.project_path,
                 recipient,
                 body["message"].as_str().unwrap().trim(),
+                None,
+                None,
             )
             .map_err(|e| {
                 WorkspaceError::Internal(format!(

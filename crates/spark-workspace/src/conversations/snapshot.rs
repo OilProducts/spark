@@ -10,101 +10,38 @@ use spark_storage::{StorageError, CONVERSATION_STATE_SCHEMA_VERSION};
 use crate::errors::{WorkspaceError, WorkspaceResult};
 use crate::projects::normalize_project_path_or_400;
 
-use super::paths::{
-    normalize_optional_project_path, normalize_or_raw_project_path, normalize_project_path_string,
-};
+use super::paths::{normalize_optional_project_path, normalize_project_path_string};
 use super::titles::derive_conversation_title;
-use super::types::{
-    empty_changes, ConversationDeleteResponse, ConversationSummary, MutationAck,
-    StandingRoleSummary,
-};
+use super::types::{empty_changes, ConversationDeleteResponse, ConversationSummary, MutationAck};
 use super::WorkspaceConversationService;
 
 const UI_TOOL_OUTPUT_PREVIEW_BYTES: usize = 8 * 1024;
 
 impl WorkspaceConversationService {
-    /// Marks a standing role's conversation and titles it after the role.
-    fn with_standing_role(&self, mut summary: ConversationSummary) -> ConversationSummary {
-        if let Some(role) =
-            crate::roles::WorkspaceRoleService::new(self.settings.clone(), self.store.clone())
-                .conversation_role(&summary.project_path, &summary.conversation_id)
-        {
-            summary.title = role.title.clone();
-            summary.standing_role = Some(StandingRoleSummary {
-                state: role.state_beside(summary.running),
-                name: role.name,
-                title: role.title,
-            });
-        }
-        summary
-    }
-
     pub fn list_project_conversations(
         &self,
         project_path: &str,
     ) -> WorkspaceResult<Vec<ConversationSummary>> {
         let project_path = normalize_project_path_or_400(project_path)?;
         let repository = self.repository();
-        let project_paths = repository.project_paths(&project_path)?;
-        // A mission's conversation belongs to its mission, not the Threads list.
-        let mission_ids: std::collections::HashSet<String> =
-            spark_storage::workspace_records::RecordRepository::missions(
-                &self.settings.data_dir,
-                &project_paths.project_id,
-            )
-            .list()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|mission| mission["id"].as_str().map(str::to_string))
-            .collect();
         let mut summaries = Vec::new();
         for row in repository.conversation_summaries(Some(&project_path))? {
-            if mission_ids.contains(&row.id) {
-                continue;
-            }
             if let Some(summary) = conversation_summary_from_row(&row) {
-                summaries.push(self.with_standing_role(summary));
+                summaries.push(summary);
             }
         }
-        // Standing roles are pinned first, by name.
-        let pin = |summary: &ConversationSummary| match &summary.standing_role {
-            Some(role) => (false, role.name.clone()),
-            None => (true, String::new()),
-        };
         summaries.sort_by(|left, right| {
-            pin(left)
-                .cmp(&pin(right))
-                .then_with(|| right.updated_at.cmp(&left.updated_at))
+            right
+                .updated_at
+                .cmp(&left.updated_at)
                 .then_with(|| left.conversation_id.cmp(&right.conversation_id))
         });
         Ok(summaries)
     }
 
-    /// Marks a standing role's conversation row with the role and its state
-    /// now, titled after the role. Thread lists and an open conversation get
-    /// the same row at the same revision, and the browser keeps whichever
-    /// arrives first, so both scopes must carry it.
-    pub(crate) fn decorate_standing_role(&self, row: &mut EntityRow) {
-        let Some(payload) = row.payload.as_mut() else {
-            return;
-        };
-        let Some(project_path) = payload["project_path"].as_str().map(str::to_string) else {
-            return;
-        };
-        if let Some(role) =
-            crate::roles::WorkspaceRoleService::new(self.settings.clone(), self.store.clone())
-                .conversation_role(&project_path, &row.id)
-        {
-            payload["title"] = json!(role.title);
-            let state = role.state_beside(payload["running"] == true);
-            payload["standing_role"] =
-                json!({"name": role.name, "title": role.title, "state": state});
-        }
-    }
-
     /// Decorate a conversation row for the browser's conversation scope with
     /// its model-settings view and effective selectors, derived from its
-    /// metadata at the row's revision, and its standing role.
+    /// metadata at the row's revision.
     pub fn decorate_conversation_row(&self, row: &mut EntityRow) -> WorkspaceResult<()> {
         if row
             .payload
@@ -114,7 +51,6 @@ impl WorkspaceConversationService {
         {
             return Ok(());
         }
-        self.decorate_standing_role(row);
         let Some(payload) = row.payload.as_mut() else {
             return Ok(());
         };
@@ -281,12 +217,8 @@ impl WorkspaceConversationService {
         project_path: &str,
         content: &str,
     ) -> WorkspaceResult<()> {
-        self.repository().append_system_turn(
-            conversation_id,
-            project_path,
-            "mission_notice",
-            content,
-        )?;
+        self.repository()
+            .append_system_turn(conversation_id, project_path, "notice", content)?;
         Ok(())
     }
 
@@ -403,31 +335,6 @@ impl WorkspaceConversationService {
         );
         Ok(snapshot)
     }
-
-    /// The conversation exists and belongs to `project_path`.
-    pub(super) fn require_conversation_in_project(
-        &self,
-        conversation_id: &str,
-        project_path: &str,
-    ) -> WorkspaceResult<()> {
-        match self
-            .repository()
-            .conversation_project_path(conversation_id)?
-        {
-            None => Err(WorkspaceError::NotFound(format!(
-                "Unknown conversation: {conversation_id}"
-            ))),
-            Some(actual)
-                if normalize_or_raw_project_path(&actual)
-                    != normalize_or_raw_project_path(project_path) =>
-            {
-                Err(WorkspaceError::Validation(
-                    "Conversation not found for project.".to_string(),
-                ))
-            }
-            Some(_) => Ok(()),
-        }
-    }
 }
 
 pub(super) fn shell_snapshot(conversation_id: &str, project_path: &str) -> Value {
@@ -448,9 +355,6 @@ pub(super) fn shell_snapshot(conversation_id: &str, project_path: &str) -> Value
         "turns": [],
         "segments": [],
         "event_log": [],
-        "flow_run_requests": [],
-        "flow_launches": [],
-        "run_recoveries": [],
     })
 }
 
@@ -519,14 +423,7 @@ pub(super) fn prepare_snapshot_core_defaults(
             .to_string();
         object.insert("updated_at".to_string(), json!(fallback));
     }
-    for key in [
-        "turns",
-        "segments",
-        "event_log",
-        "flow_run_requests",
-        "flow_launches",
-        "run_recoveries",
-    ] {
+    for key in ["turns", "segments", "event_log"] {
         object.entry(key.to_string()).or_insert_with(|| json!([]));
     }
     if object
@@ -568,6 +465,11 @@ fn conversation_summary_from_row(
     Some(ConversationSummary {
         conversation_id: row.id.clone(),
         conversation_handle: text("handle"),
+        inbox_paused: payload["metadata"]["inbox_paused"] == true,
+        created_by_conversation_id: payload["metadata"]["created_by_conversation_id"]
+            .as_str()
+            .filter(|_| payload["metadata"]["created_by_environment_id"].is_null())
+            .map(str::to_string),
         project_path: text("project_path"),
         title: text("title"),
         created_at: text("created_at"),
@@ -578,14 +480,6 @@ fn conversation_summary_from_row(
             .filter(|preview| !preview.is_empty())
             .map(str::to_string),
         last_message_role: payload["preview_role"].as_str().map(str::to_string),
-        launched_run_ids: payload["launched_run_ids"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect(),
-        standing_role: None,
         running: payload["running"].as_bool().unwrap_or(false),
     })
 }

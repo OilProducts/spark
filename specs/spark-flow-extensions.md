@@ -1,5 +1,7 @@
 # Spark Flow Extensions
 
+> Historical specification for the [earlier workflow-based application](README.md).
+
 Spark workflows use the typed Attractor `FlowDefinition` YAML model described in
 [attractor-spec.md](attractor-spec.md). This document records Spark-owned metadata
 that may appear alongside the typed contract.

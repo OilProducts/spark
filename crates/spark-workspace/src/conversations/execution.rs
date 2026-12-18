@@ -44,9 +44,6 @@ impl WorkspaceConversationService {
             prepared.conversation_id.as_str(),
             prepared.project_path.as_str(),
         );
-        let instructions =
-            self.conversation_frame(project_path, conversation_id, &prepared.conversation_handle)?;
-        let instructions_sha256 = spark_common::project::sha256_hex(instructions.as_bytes());
         let resume = resume_runtime_session(&repository, conversation_id, project_path, prepared);
         let request_context = repository
             .read_turn_request_context(
@@ -57,6 +54,13 @@ impl WorkspaceConversationService {
             .ok_or_else(|| {
                 WorkspaceError::NotFound(format!("Conversation {conversation_id} was deleted."))
             })?;
+        let instructions = super::frame::conversation_frame(
+            &self.settings,
+            project_path,
+            &prepared.conversation_handle,
+            request_context.instructions.as_deref(),
+        );
+        let instructions_sha256 = spark_common::project::sha256_hex(instructions.as_bytes());
         // Providers that resume a thread keep its first instructions, so a change is announced once.
         let instructions_changed = request_context
             .latest_instructions_sha256
@@ -139,10 +143,10 @@ impl WorkspaceConversationService {
         self.attach_conversation_session_metadata(
             &mut metadata,
             project_path,
-            conversation_id,
             &prepared.conversation_handle,
         );
-        let mut prompt = prepared.prompt.clone();
+        let mut prompt = crate::inbox::request_reminder(&repository, conversation_id)?;
+        prompt.push_str(&prepared.prompt);
         // ACP handles instruction-change notices in `acp.rs` when resuming with
         // in-prompt instructions; other ACP modes start fresh on change.
         let acp = matches!(
@@ -642,9 +646,7 @@ impl WorkspaceConversationService {
     pub fn settle_orphaned_turns(&self) -> WorkspaceResult<()> {
         let repository = self.repository();
         for (conversation_id, project_path) in repository.unsettled_conversations()? {
-            // A stopped role's held messages wait for it to start again.
-            let fail_queued = !self.role_stopped(&project_path, &conversation_id);
-            let _ = repository.recover_interrupted(&conversation_id, &project_path, fail_queued);
+            repository.recover_interrupted(&conversation_id, &project_path, true)?;
         }
         Ok(())
     }

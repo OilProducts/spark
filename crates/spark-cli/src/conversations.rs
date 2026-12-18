@@ -54,7 +54,7 @@ pub(crate) fn conversation_action(
     };
     let page = match request_json(&read, token) {
         Ok(page) => page,
-        Err(error) => return failure_output(&read, error, token),
+        Err(error) => return failure_output(&read, error),
     };
     let rows = page["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let conversation = rows.iter().find(|row| row["kind"] == "conversation");
@@ -101,7 +101,7 @@ pub(crate) fn conversation_action(
                         rows.iter().any(is_failed_turn)
                     }) {
                         Ok(rows) => rows,
-                        Err((plan, error)) => return failure_output(&plan, error, token),
+                        Err((plan, error)) => return failure_output(&plan, error),
                     };
                     // Older pages hold lower positions, so the newest is the max.
                     let newest = rows
@@ -160,7 +160,7 @@ pub(crate) fn conversation_action(
                         }
                     }) {
                         Ok(rows) => rows,
-                        Err((plan, error)) => return failure_output(&plan, error, token),
+                        Err((plan, error)) => return failure_output(&plan, error),
                     };
                     let request = match user_input_request(&rows, request_id.as_deref(), handle) {
                         Ok(request) => request,
@@ -216,6 +216,28 @@ pub(crate) fn conversation_action(
                 &format!("spark conversation read {handle} --text"),
             );
         }
+        ConversationAction::ScheduleSelfMessage => {
+            if conversation["payload"]["scope"]
+                .as_str()
+                .is_some_and(|scope| scope != "workspace")
+            {
+                return json_error(
+                    "spark send --at supports only an ordinary local conversation.",
+                    EXIT_GENERAL_FAILURE,
+                );
+            }
+            body["action"]["conversation_id"] = json!(conversation_id);
+            let send = ApiRequestPlan {
+                path: "/workspace/api/triggers".to_string(),
+                body: Some(body),
+                ..plan.clone()
+            };
+            return match request_json(&send, token) {
+                Ok(payload) => scheduled_trigger_output(&send, &payload),
+                Err(error) => failure_output(&send, error),
+            };
+        }
+        ConversationAction::Instructions => (format!("{base}/instructions"), plan.body.clone()),
     };
     let send = ApiRequestPlan {
         path,
@@ -224,8 +246,38 @@ pub(crate) fn conversation_action(
     };
     match request_json(&send, token) {
         Ok(payload) => success_json(&payload),
-        Err(error) => failure_output(&send, error, token),
+        Err(error) => failure_output(&send, error),
     }
+}
+
+fn scheduled_trigger_output(plan: &ApiRequestPlan, payload: &Value) -> CommandOutput {
+    let Some(trigger_id) = text_of(&payload["id"]) else {
+        return failure(
+            format!(
+                "The server answered with JSON this command cannot read: {}",
+                payload.to_string().chars().take(200).collect::<String>()
+            ),
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    };
+    let activation_error = text_of(&payload["state"]["activation_error"]);
+    if payload["enabled"] != true || activation_error.is_some() {
+        let message = match activation_error {
+            Some(reason) => {
+                format!("Created trigger {trigger_id}, but it failed to arm: {reason}")
+            }
+            None => format!("Created trigger {trigger_id}, but it failed to arm."),
+        };
+        return failure(
+            message,
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    }
+    success_json(payload)
 }
 
 fn is_failed_turn(row: &Value) -> bool {
@@ -318,19 +370,6 @@ fn user_input_request(
             EXIT_GENERAL_FAILURE,
         )),
     }
-}
-
-/// A node execution's transcript, rendered as a conversation's turns.
-pub(crate) fn transcript_text(payload: &Value) -> String {
-    let mut text = format!(
-        "Run {} node {} (stage {}, attempt {})\n\n",
-        payload["run_id"].as_str().unwrap_or("?"),
-        payload["node_id"].as_str().unwrap_or("?"),
-        payload["stage_index"],
-        payload["attempt"]
-    );
-    text.push_str(&conversation_read_text(payload));
-    text
 }
 
 pub(crate) fn conversation_list_text(payload: &Value) -> String {
@@ -834,6 +873,14 @@ fn peer_message_lines(segment: &Value, status: Option<&str>) -> Vec<String> {
         (Some(provider), None) => descriptors.push(provider.to_string()),
         (None, Some(model)) => descriptors.push(model.to_string()),
         (None, None) => {}
+    }
+    if let (Some(id), Some(status)) = (
+        text_of(&segment["request"]["id"]),
+        text_of(&segment["request"]["status"]),
+    ) {
+        descriptors.push(format!("{} {}", one_line(id), one_line(status)));
+    } else if let Some(id) = text_of(&segment["request_id"]) {
+        descriptors.push(format!("about {}", one_line(id)));
     }
     let detail = if descriptors.is_empty() {
         format!("sent to {}", one_line(display))

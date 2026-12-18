@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Bundled resource discovery: the frontend build, starter flows, roles,
-//! guides, and playbooks.
+//! Bundled resource discovery: the frontend build, guides, and skills.
 
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
@@ -9,11 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use include_dir::{include_dir, Dir, DirEntry};
 
 static FRONTEND_DIST: Dir<'_> = include_dir!("$SPARK_FRONTEND_DIST_DIR");
-static STARTER_FLOWS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/flows");
+static SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/skills");
 static GUIDES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/guides");
-static PLAYBOOKS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/playbooks");
-static MODEL_PROFILES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/model-profiles");
-static ROLES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/roles");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceSource {
@@ -114,115 +110,6 @@ fn collect_file_names(dir: &'static Dir<'static>, output: &mut Vec<String>) {
                 output.push(file.path().to_string_lossy().replace('\\', "/"));
             }
         }
-    }
-}
-
-/// Authored flow resource boundary: each flow is a directory holding
-/// `flow.md` and one markdown file per node.
-pub mod flows {
-    use std::collections::BTreeMap;
-
-    use include_dir::{Dir, DirEntry};
-
-    use super::{validate_relative_path, STARTER_FLOWS};
-
-    const FLOW_FILE: &str = "flow.md";
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct StarterFlowAsset {
-        /// File path relative to the flows directory, e.g. `examples/simple-linear/flow.md`.
-        pub name: String,
-        pub content: String,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum FlowResourceError {
-        Missing,
-        InvalidName,
-        InvalidUtf8,
-    }
-
-    /// Names of the bundled flow directories, sorted.
-    pub fn starter_flow_names() -> Result<Vec<String>, FlowResourceError> {
-        fn collect(dir: &'static Dir<'static>, names: &mut Vec<String>) {
-            for child in dir.dirs() {
-                if child.get_file(child.path().join(FLOW_FILE)).is_some() {
-                    names.push(child.path().to_string_lossy().replace('\\', "/"));
-                } else {
-                    collect(child, names);
-                }
-            }
-        }
-        let mut names = Vec::new();
-        collect(&STARTER_FLOWS, &mut names);
-        names.sort();
-        if names.is_empty() {
-            return Err(FlowResourceError::Missing);
-        }
-        Ok(names)
-    }
-
-    /// The files of one bundled flow directory: file name -> text.
-    pub fn starter_flow_files(name: &str) -> Result<BTreeMap<String, String>, FlowResourceError> {
-        validate_relative_path(name).map_err(|_| FlowResourceError::InvalidName)?;
-        let dir = STARTER_FLOWS
-            .get_dir(name)
-            .filter(|dir| dir.get_file(dir.path().join(FLOW_FILE)).is_some())
-            .ok_or(FlowResourceError::Missing)?;
-        dir.files()
-            .map(|file| {
-                let file_name = file
-                    .path()
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or(FlowResourceError::InvalidName)?;
-                let text = file.contents_utf8().ok_or(FlowResourceError::InvalidUtf8)?;
-                Ok((file_name.to_string(), text.to_string()))
-            })
-            .collect()
-    }
-
-    /// Every bundled flow file, for seeding.
-    pub fn starter_flow_assets() -> Result<Vec<StarterFlowAsset>, FlowResourceError> {
-        fn collect(
-            dir: &'static Dir<'static>,
-            assets: &mut Vec<StarterFlowAsset>,
-        ) -> Result<(), FlowResourceError> {
-            for entry in dir.entries() {
-                match entry {
-                    DirEntry::Dir(child) => collect(child, assets)?,
-                    DirEntry::File(file) => assets.push(StarterFlowAsset {
-                        name: file.path().to_string_lossy().replace('\\', "/"),
-                        content: file
-                            .contents_utf8()
-                            .ok_or(FlowResourceError::InvalidUtf8)?
-                            .to_string(),
-                    }),
-                }
-            }
-            Ok(())
-        }
-        let mut assets = Vec::new();
-        collect(&STARTER_FLOWS, &mut assets)?;
-        assets.sort_by(|left, right| left.name.cmp(&right.name));
-        if assets.is_empty() {
-            return Err(FlowResourceError::Missing);
-        }
-        Ok(assets)
-    }
-}
-
-/// Model defaults available to all projects.
-pub mod model_profiles {
-    pub fn assets() -> Vec<(String, String)> {
-        super::markdown_assets(&super::MODEL_PROFILES)
-    }
-}
-
-/// Bundled role files (`roles/<name>.md`): `(file name, Markdown text)`, sorted.
-pub mod roles {
-    pub fn assets() -> Vec<(String, String)> {
-        super::markdown_assets(&super::ROLES)
     }
 }
 
@@ -338,7 +225,7 @@ pub mod frontend {
 pub mod guides {
     use super::{collect_file_names, packaged_file, ResourceFile, GUIDES};
 
-    pub const FLOW_DEFINITION_AUTHORING_GUIDE_NAME: &str = "flow-definition-authoring.md";
+    pub const ASSISTANT_GUIDE_NAME: &str = "assistant.md";
     pub const SPARK_OPERATIONS_GUIDE_NAME: &str = "spark-operations.md";
 
     pub fn guide_names() -> Vec<String> {
@@ -353,8 +240,8 @@ pub mod guides {
         packaged_file(&GUIDES, name)
     }
 
-    pub fn flow_definition_authoring_guide() -> Option<ResourceFile> {
-        load_guide(FLOW_DEFINITION_AUTHORING_GUIDE_NAME)
+    pub fn assistant_guide() -> Option<ResourceFile> {
+        load_guide(ASSISTANT_GUIDE_NAME)
     }
 
     pub fn spark_operations_guide() -> Option<ResourceFile> {
@@ -367,10 +254,16 @@ pub mod guides {
     }
 }
 
-/// Bundled mission playbooks: `(file name, Markdown text)`, sorted by name.
-pub mod playbooks {
+/// Bundled skills (`skills/<name>/SKILL.md`): `(relative path, Markdown text)`, sorted by path.
+pub mod skills {
+    /// One folder per skill. Keep the same paths when writing the bundled library.
     pub fn assets() -> Vec<(String, String)> {
-        super::markdown_assets(&super::PLAYBOOKS)
+        let mut assets: Vec<(String, String)> = super::SKILLS
+            .dirs()
+            .flat_map(super::markdown_assets)
+            .collect();
+        assets.sort();
+        assets
     }
 }
 
@@ -379,7 +272,7 @@ fn markdown_assets(dir: &'static Dir<'static>) -> Vec<(String, String)> {
         .files()
         .filter_map(|file| {
             Some((
-                file.path().to_str()?.to_string(),
+                file.path().to_str()?.replace('\\', "/"),
                 file.contents_utf8()?.to_string(),
             ))
         })

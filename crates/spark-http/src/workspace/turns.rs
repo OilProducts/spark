@@ -55,7 +55,6 @@ async fn send_conversation_turn(
     Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
-    State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     AxumPath(conversation_id): AxumPath<String>,
@@ -64,12 +63,7 @@ async fn send_conversation_turn(
     principal.reject_agent()?;
     let request = json_payload(payload)?;
     let project_path = request.project_path.clone();
-    let service = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    );
+    let service = conversation_service(&settings, &store, &agent_turn_backend);
     run_conversation_turn(
         live_hub,
         service,
@@ -84,7 +78,6 @@ async fn retry_conversation_turn(
     Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
-    State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     AxumPath((conversation_id, turn_id)): AxumPath<(String, String)>,
@@ -92,12 +85,7 @@ async fn retry_conversation_turn(
 ) -> ApiResult<Value> {
     principal.reject_agent()?;
     let project_path = json_payload(payload)?.project_path;
-    let service = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    );
+    let service = conversation_service(&settings, &store, &agent_turn_backend);
     let project_path_for_start = project_path.clone();
     run_conversation_turn(
         live_hub,
@@ -178,18 +166,12 @@ struct ConversationProjectPathRequest {
 async fn interrupt_conversation_turn(
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
-    State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<ConversationProjectPathRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
     let request = json_payload(payload)?;
-    let service = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    );
+    let service = conversation_service(&settings, &store, &agent_turn_backend);
     let interrupted = tokio::task::spawn_blocking(move || {
         service.interrupt_turn(&conversation_id, &request.project_path)
     })
@@ -206,25 +188,18 @@ async fn answer_conversation_request_user_input(
     Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
-    State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     AxumPath((conversation_id, request_id)): AxumPath<(String, String)>,
     payload: Result<Json<ConversationRequestUserInputAnswerRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
-    if matches!(&principal, Principal::Run { .. })
-        || matches!(&principal, Principal::Conversation { conversation_id: id } if id == &conversation_id)
+    if matches!(&principal, Principal::Conversation { conversation_id: id } if id == &conversation_id)
     {
         return Err(super::forbidden_caller().into());
     }
     let request = json_payload(payload)?;
-    let service = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    )
-    .with_live_publisher(live_publisher(&live_hub));
+    let service = conversation_service(&settings, &store, &agent_turn_backend)
+        .with_live_publisher(live_publisher(&live_hub));
     let ack = tokio::task::spawn_blocking(move || {
         let ack =
             service.submit_request_user_input_answer(&conversation_id, &request_id, request)?;

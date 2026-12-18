@@ -82,9 +82,6 @@ const sparkProxy: ProxyOptions = {
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
-    // ponytail: a budget just above today's startup bundle (~1,530 kB), so growth past it still warns.
-    // The editor, runs, triggers and missions screens stay mounted while hidden, so they load at startup;
-    // loading them on first visit is what would bring this under Vite's 500 kB default.
     chunkSizeWarningLimit: 1600,
   },
   resolve: {
@@ -95,7 +92,6 @@ export default defineConfig({
   server: {
     // HTTP only: no Spark route upgrades, so nothing here sets `ws`.
     proxy: {
-      '/attractor': sparkProxy,
       '/workspace': sparkProxy,
       '/environment/': sparkProxy,
       // The public descriptor is also available to cross-origin callers.

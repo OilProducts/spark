@@ -45,82 +45,12 @@ impl RuntimeStdin {
     }
 }
 
-/// The launch payload for local and remote runs.
-pub(crate) fn launch_body(
-    m: &ArgMatches,
-    stdin: &mut RuntimeStdin,
-) -> Result<Map<String, Value>, CommandOutput> {
-    let mut body = Map::new();
-    put(&mut body, "flow_name", value_of(m, "flow"));
-    put(&mut body, "summary", value_of(m, "summary"));
-    let goal = match value_of(m, "goal") {
-        Some(goal) if goal == "-" => Some(stdin.read("goal")?.trim().to_string()),
-        goal => goal,
-    };
-    put(&mut body, "goal", goal.filter(|goal| !goal.is_empty()));
-    let mut launch_context = json_input(m, "context", stdin)?;
-    if let Some(inputs) = m.try_get_many::<String>("input").ok().flatten() {
-        let map = launch_context.get_or_insert_with(Map::new);
-        for entry in inputs {
-            let Some((raw_key, raw_value)) = entry.split_once('=') else {
-                return Err(usage_error(format!(
-                    "Invalid --input {entry:?}: expected KEY=VALUE."
-                )));
-            };
-            let key = raw_key.trim();
-            if key.is_empty() {
-                return Err(usage_error(format!(
-                    "Invalid --input {entry:?}: key before '=' must not be empty."
-                )));
-            }
-            if map.contains_key(key) {
-                return Err(usage_error(format!(
-                    "Duplicate launch input key '{key}': each key may be set once across --input and --context."
-                )));
-            }
-            let value = if raw_value == "-" {
-                stdin.read(&format!("input {key}"))?.trim().to_string()
-            } else {
-                raw_value.to_string()
-            };
-            map.insert(key.to_string(), Value::String(value));
-        }
-    }
-    if let Some(context) = launch_context {
-        body.insert("launch_context".to_string(), Value::Object(context));
-    }
-    // The server checks each override's fields.
-    if let Some(overrides) = json_input(m, "node-overrides", stdin)? {
-        body.insert("node_overrides".to_string(), Value::Object(overrides));
-    }
-    model_fields(&mut body, m);
-    Ok(body)
-}
-
 pub(crate) fn env_conversation_handle(env: &impl Environment) -> Option<String> {
     env_value(env, spark_common::project::CONVERSATION_HANDLE_ENV)
 }
 
 pub(crate) fn env_project_path(env: &impl Environment) -> Option<String> {
     env_value(env, spark_common::project::PROJECT_PATH_ENV)
-}
-
-pub(crate) fn env_mission_id(env: &impl Environment) -> Option<String> {
-    env_value(env, spark_common::project::MISSION_ID_ENV)
-}
-
-pub(crate) fn env_run_id(env: &impl Environment) -> Option<String> {
-    env_value(env, spark_common::project::RUN_ID_ENV)
-}
-
-pub(crate) fn model_fields(body: &mut Map<String, Value>, m: &ArgMatches) {
-    put(body, "model", value_of(m, "model"));
-    put(
-        body,
-        "llm_provider",
-        value_of(m, "provider").map(|provider| provider.to_lowercase()),
-    );
-    put(body, "reasoning_effort", value_of(m, "reasoning-effort"));
 }
 
 /// A JSON-object flag: inline JSON when the value starts with `{` or `[`,
@@ -153,7 +83,6 @@ pub(crate) fn json_input(
         Ok(_) => Err(fail(format!(
             "--{flag} must be a JSON object{}.",
             match flag {
-                "node-overrides" => " keyed by node id",
                 "answers" => " of question ID to answer",
                 _ => "",
             }

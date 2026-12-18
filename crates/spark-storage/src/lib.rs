@@ -17,14 +17,11 @@ pub mod codecs;
 /// Typed conversation record model and commit boundary.
 pub mod conversation;
 
-/// Environment identity, peer tokens, links and remote ownership.
+/// Environment identity, peer tokens and links.
 pub mod environment;
 
 /// Storage error types.
 pub mod error;
-
-/// SQLite storage primitives for workflow runs, checkpoints, and events.
-pub mod runs;
 
 /// Revision-checked settings documents and backed-up version transitions.
 pub mod settings;
@@ -45,7 +42,6 @@ pub use codecs::{
 };
 pub use conversation::{ConversationStore, StateDatabase};
 pub use error::{Result, StorageError};
-pub use runs::{RunWriteTransaction, StoredRunEventRow, StoredRunOwner, StoredRunRow};
 pub use workspace_conversations::{
     normalize_conversation_handle, split_conversation_address, ConversationHandleMatch,
     ConversationRepository, RawConversationLogLine, TurnRequestContext,
@@ -60,4 +56,3 @@ pub use workspace_triggers::{
     TriggerReconciliation, TriggerRepositories, TriggerRuntimeStateRepository, TriggerState,
     TriggerStateHistoryEntry, DEFINITION_CHANGED,
 };
-pub mod workspace_records;

@@ -45,15 +45,7 @@ export function ClientPreferencesController() {
             }
             useStore.setState(() => ({
                 clientPreferencesLoaded: true,
-                clientFlowNodePositions: effective.flow_node_positions ?? {},
-                clientFlowEdgePorts: effective.flow_edge_ports ?? {},
                 chatProjectOrder: effective.chat_project_order ?? [],
-                clientRunPresentation: effective.run_presentation ?? {},
-                preferredEditorMode: effective.editor_mode,
-                editorSidebarWidth: effective.editor_sidebar_width,
-                preferredAdvancedControls: effective.show_advanced_controls ?? false,
-                preferredExpandChildFlows: effective.expand_child_flows ?? false,
-                preferredGraphSettingsOpen: effective.graph_settings_open ?? false,
                 preferredShowThinking: effective.show_thinking ?? true,
                 preferredHomeSidebarPrimarySplitRatio: effective.home_sidebar_primary_split_ratio ?? null,
             }))

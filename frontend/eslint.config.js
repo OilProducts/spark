@@ -84,7 +84,6 @@ export default defineConfig([
       'src/features/**/hooks/**',
       'src/features/**/model/**',
       'src/features/**/services/**',
-      'src/features/workflow-canvas/**',
     ],
     rules: {
       'no-restricted-syntax': ['error',

@@ -15,6 +15,7 @@ mod database;
 mod database_tests;
 mod execution;
 pub mod operations;
+mod peer_requests;
 mod projection;
 mod records;
 mod runtime_session;
@@ -27,7 +28,6 @@ pub(crate) use commit::{
 };
 pub(crate) use store::remove_dir_if_exists;
 pub(crate) use store::{open_executions, EVENT_LOG_COLLECTION};
-pub(crate) use tool_output::is_safe_segment_file_id;
 
 pub use attachments::{turn_attachment_ids, ConversationAttachment, ATTACHMENTS_DIR_NAME};
 pub use commit::{title_from_first_message, ConversationCommit};
@@ -39,11 +39,11 @@ pub use database::{
 };
 pub use execution::ExecutionState;
 pub use operations::{
-    Accepted, Admission, Answer, AnsweredQuestion, ArtifactChange, ArtifactOutcome,
-    ConversationMetadataPatch, Delivery, EventOutcome, ExecutionOutcome, FlowRequestApproval,
-    InboxAdmission, InboxEvent, InboxRun, MessageInput, NewInboxEvent, Settlement,
-    TERMINAL_RUN_STATUSES,
+    Accepted, Admission, Answer, AnsweredQuestion, ConversationMetadataPatch, Delivery,
+    EventOutcome, ExecutionOutcome, InboxAdmission, InboxEvent, MessageInput, NewInboxEvent,
+    Settlement,
 };
+pub use peer_requests::PeerRequest;
 pub use projection::{record_from_snapshot, snapshot_from_record};
 pub use records::{
     ArtifactCollection, BoundaryMeta, ConversationArtifacts, ConversationMeta, ConversationRecord,

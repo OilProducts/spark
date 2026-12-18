@@ -1,5 +1,4 @@
-//! Shared live execution projector for workspace turns and workflow agent-node
-//! executions.
+//! Live execution projector for workspace turns.
 //!
 //! Growing text (assistant, reasoning, plan, streamed tool output) is held in
 //! memory by item segment while its segment is open and published as transient

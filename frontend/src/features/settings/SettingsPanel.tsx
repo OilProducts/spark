@@ -37,7 +37,7 @@ type DesktopServerSettings = {
 
 // Each category's heading and intro open the main pane.
 const categories = {
-    models: { title: 'Models & accounts', intro: 'The agents that run chats and flows, provider sign-ins, and the models new work uses by default.' },
+    models: { title: 'Models & accounts', intro: 'The agents that run chats, provider sign-ins, and the models new work uses by default.' },
     preferences: { title: 'Preferences', intro: 'Appearance and editor defaults for this browser or desktop app.' },
     execution: { title: 'Execution', intro: 'Environment inheritance and diagnostic logging for agent sessions.' },
     system: { title: 'System', intro: 'Manage your machines, server connections and storage.' },
@@ -168,7 +168,7 @@ export function SettingsPanel() {
                         <h2 className="text-base font-semibold">Model defaults</h2>
                     </CardHeader>
                     <CardContent className="space-y-3 px-4 pt-0">
-                        <p className="text-sm text-muted-foreground">Used by chats, missions, and flows that don’t choose their own model. Changes apply from their next message.</p>
+                        <p className="text-sm text-muted-foreground">Used by chats that don’t choose their own model. Changes apply from their next message.</p>
                         <fieldset disabled={!models.saved || models.pending} className="space-y-3">
                         {models.pending ? <p role="status">Updating…</p> : !models.saved && !models.error ? <p role="status">Loading settings…</p> : null}
                         {/* The workspace has no parent and no built-in default model until the user chooses one. */}

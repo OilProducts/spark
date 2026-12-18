@@ -8,7 +8,6 @@ import {
     groupChatsByProject,
     isFolderMissing,
     isUnregisteredTarget,
-    launchWorkingDirectory,
     lastUsedProjectPath,
     orderProjects,
     projectLabel,
@@ -58,14 +57,6 @@ describe('project choices', () => {
             .toEqual(['/home/me', '/work/never', '/fresh', '/work/old', '/work/new'])
     })
 
-    it('pins standing roles first, by name, above newer chats', () => {
-        const role = (id: string, name: string, updatedAt: string) => ({ ...chat(id, updatedAt), standing_role: { name } })
-        const groups = groupChatsByProject(registry, {
-            '/home/me': [chat('new-chat', '2026-09-30T00:00:00Z'), role('coord', 'coordinator', '2026-09-29T00:00:00Z'), role('arch', 'archivist', '2026-09-01T00:00:00Z')],
-        })
-        expect(groups[0].chats.map((entry) => entry.conversation_id)).toEqual(['arch', 'coord', 'new-chat'])
-    })
-
     it('names Home by its display name and other projects by their folder', () => {
         expect(projectLabel(registry, '/home/me')).toBe('Home')
         expect(projectLabel(registry, '/work/new')).toBe('new')
@@ -75,7 +66,7 @@ describe('project choices', () => {
     it('starts new work in the project it came from, else the last used, else Home', () => {
         // A flow run from a chat suggests that chat's project.
         expect(defaultProjectChoice(registry, '/work/old')).toBe('/work/old')
-        // A new mission (or a run with no originating chat) suggests the last used project.
+        // A run with no originating chat suggests the last used project.
         expect(defaultProjectChoice(registry)).toBe('/work/new')
         expect(defaultProjectChoice(registry, '/removed/project')).toBe('/work/new')
         expect(lastUsedProjectPath({ '/home/me': registry['/home/me'], '/work/never': registry['/work/never'] })).toBe('/home/me')
@@ -95,19 +86,6 @@ describe('project choices', () => {
         expect(isUnregisteredTarget(registry, '/work/new/')).toBe(false)
         expect(isUnregisteredTarget(registry, '/somewhere/else')).toBe(true)
         expect(isUnregisteredTarget(registry, null)).toBe(false)
-    })
-})
-
-describe('launchWorkingDirectory', () => {
-    it('keeps an explicit editor working directory over the chosen project', () => {
-        expect(launchWorkingDirectory('/tmp/explicit', '/work/old', '/work/new')).toBe('/tmp/explicit')
-    })
-
-    it('defaults to the chosen project when no working directory was set', () => {
-        expect(launchWorkingDirectory('./test-app', null, '/work/new')).toBe('/work/new')
-        expect(launchWorkingDirectory('  ', null, '/work/new')).toBe('/work/new')
-        // The field defaults to the chat's project; another chosen project still wins.
-        expect(launchWorkingDirectory('/work/old', '/work/old', '/work/new')).toBe('/work/new')
     })
 })
 

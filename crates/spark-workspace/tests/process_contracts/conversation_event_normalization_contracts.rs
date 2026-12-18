@@ -4263,7 +4263,12 @@ fn assert_retry_succeeds(
     let completed = service.get_snapshot(id, Some(project)).unwrap();
     assert_eq!(turn_with(&completed, "user", 1)["content"], text);
     assert_eq!(turn_with(&completed, "assistant", 1)["status"], "complete");
-    let sent = std::fs::read_to_string(log).unwrap().matches(text).count();
+    // The fake CLI logs the user content as JSON, including multiline inbox batches.
+    let encoded = json!(text).to_string();
+    let sent = std::fs::read_to_string(log)
+        .unwrap()
+        .matches(&encoded[1..encoded.len() - 1])
+        .count();
     assert!(sent >= 2, "both attempts carry the user text");
 }
 
@@ -4305,8 +4310,28 @@ fn a_chat_turn_failed_on_sign_in_retries_with_the_same_message() {
     assert_retry_succeeds(&service, "retry-chat", &project, &log, "Summarize the plan");
 }
 
+fn inbox_message(config: &SparkSettings, chat: &str, message: &str) {
+    let store = crate::shared_store(&config.data_dir);
+    ConversationRepository::new(store.clone())
+        .append_inbox_event(
+            chat,
+            spark_storage::conversation::NewInboxEvent {
+                id: "reply".into(),
+                kind: "user.response".into(),
+                source: "user".into(),
+                payload: json!({
+                    "message": message,
+                    "request": {"id": "request-1"},
+                    "question": "What's next?"
+                }),
+            },
+        )
+        .unwrap();
+    spark_workspace::inbox::process_conversation(config, &store, chat).unwrap();
+}
+
 #[test]
-fn a_mission_turn_failed_on_sign_in_retries_with_the_same_delivered_prompt() {
+fn an_inbox_turn_failed_on_sign_in_retries_with_the_same_delivered_prompt() {
     use spark_workspace::inbox::{install_runtime, InboxRuntime};
 
     let _lock = ENV_LOCK
@@ -4330,21 +4355,17 @@ fn a_mission_turn_failed_on_sign_in_retries_with_the_same_delivered_prompt() {
         &config,
         InboxRuntime {
             agent_turn_backend: WorkspaceConversationService::default_agent_turn_backend(&config),
-            runtime_handler_runner_factory: attractor_api::default_runtime_handler_runner_factory(),
             publish: Arc::new(|_| {}),
         },
     );
-    let missions = crate::missions(config.clone());
-    let mission = missions
-        .create(
-            &project,
-            serde_json::from_value(json!({"fields": {"title": "Retry"}})).unwrap(),
-        )
+    let chat = "retry-inbox";
+    ConversationRepository::new(crate::shared_store(&config.data_dir))
+        .touch_conversation(chat, &project)
         .unwrap();
     let service = crate::conversations(config.clone());
     service
         .update_conversation_settings(
-            &mission.id,
+            chat,
             ConversationSettingsUpdate {
                 project_path: project.clone(),
                 provider: Some("claude-code".into()),
@@ -4356,23 +4377,20 @@ fn a_mission_turn_failed_on_sign_in_retries_with_the_same_delivered_prompt() {
         .unwrap();
     {
         let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "auth-error");
-        missions.start(&project, &mission.id).unwrap();
+        inbox_message(&config, chat, "Summarize the plan");
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while turn_status(&service, &mission.id, &project) != Some("failed".into()) {
+        while turn_status(&service, chat, &project) != Some("failed".into()) {
             assert!(
                 std::time::Instant::now() < deadline,
-                "mission turn never failed"
+                "inbox turn never failed"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    assert_retry_succeeds(
-        &service,
-        &mission.id,
-        &project,
-        &log,
-        "Begin work on this mission.",
-    );
+    let failed = service.get_snapshot(chat, Some(&project)).unwrap();
+    let prompt = turn_with(&failed, "user", 0)["content"].as_str().unwrap();
+    assert!(prompt.starts_with("[Inbox:") && prompt.contains("Summarize the plan"));
+    assert_retry_succeeds(&service, chat, &project, &log, prompt);
 }
 
 fn turn_status(service: &WorkspaceConversationService, id: &str, project: &str) -> Option<String> {
@@ -4729,11 +4747,11 @@ fn a_message_sent_between_a_provider_error_and_the_return_runs_after_it() {
     );
 }
 
-/// A mission message that arrives between a provider error and the return
+/// An inbox message that arrives between a provider error and the return
 /// waits in the inbox, and runs once the execution settles.
 #[test]
-fn a_mission_message_between_a_provider_error_and_the_return_runs_after_it() {
-    use spark_workspace::inbox::{install_runtime, InboxPost, InboxRuntime};
+fn an_inbox_message_between_a_provider_error_and_the_return_runs_after_it() {
+    use spark_workspace::inbox::{install_runtime, InboxRuntime};
 
     let temp = tempfile::tempdir().unwrap();
     let project = temp
@@ -4751,34 +4769,16 @@ fn a_mission_message_between_a_provider_error_and_the_return_runs_after_it() {
         &config,
         InboxRuntime {
             agent_turn_backend: backend.clone(),
-            runtime_handler_runner_factory: attractor_api::default_runtime_handler_runner_factory(),
             publish: Arc::new(|_| {}),
         },
     );
-    let missions = crate::missions(config.clone());
-    let mission = missions
-        .create(
-            &project,
-            serde_json::from_value(json!({"fields": {"title": "Error gap"}})).unwrap(),
-        )
-        .unwrap();
-    let service = crate::conversations(config.clone());
-    missions.start(&project, &mission.id).unwrap();
-    wait_for_turn_status(&service, &mission.id, &project, "failed");
-
-    missions
-        .post_event(
-            &project,
-            &mission.id,
-            InboxPost {
-                kind: "human.message".into(),
-                payload: json!({"message": "Also check the docs."}),
-                ..InboxPost::default()
-            },
-        )
-        .unwrap();
+    let chat = "error-gap";
+    let service = crate::conversations_with_backend(config.clone(), backend.clone());
+    let running = start_gated_turn(&service, chat, &project);
+    wait_for_turn_status(&service, chat, &project, "failed");
+    inbox_message(&config, chat, "Also check the docs.");
     let statuses = || {
-        message_turns(&service.get_snapshot(&mission.id, Some(&project)).unwrap())
+        message_turns(&service.get_snapshot(chat, Some(&project)).unwrap())
             .into_iter()
             .map(|(role, status, _)| format!("{role} {status}"))
             .collect::<Vec<_>>()
@@ -4786,12 +4786,13 @@ fn a_mission_message_between_a_provider_error_and_the_return_runs_after_it() {
     assert_eq!(statuses(), ["user complete", "assistant failed"]);
     assert_eq!(
         spark_storage::ConversationRepository::new(crate::shared_store(&config.data_dir))
-            .pending_inbox_events(&mission.id)
+            .pending_inbox_events(chat)
             .unwrap()
             .len(),
         1
     );
     backend.gate.release();
+    running.join().unwrap().unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !statuses().contains(&"assistant complete".to_string()) {
         assert!(

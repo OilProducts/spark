@@ -4,16 +4,21 @@ import {
     fetchConversationChangesValidated,
     fetchConversationPageValidated,
     fetchProjectConversationListValidated,
+    fetchPeerRequests,
     parseConversationAcceptanceResponse,
+    parsePeerRequestStamp,
     parseConversationBatchResponse,
     parseConversationMutationAckResponse,
     parseConversationPageResponse,
     parseConversationResetResponse,
     parseConversationSummarySnapshotResponse,
+    setInboxPaused,
     submitConversationRequestUserInputValidated,
     type ConversationRow,
 } from '@/lib/api/conversationsApi'
-import { afterEach, vi } from 'vitest'
+import { afterEach, onTestFinished, vi } from 'vitest'
+import { resetActiveEnvironmentForTests } from '@/lib/activeEnvironment'
+import { switchEnvironment } from '@/test/environments'
 import { draftReply, formFields } from '@/lib/forms'
 import { artifactRow, conversationBatch, conversationPage, conversationRow, segmentRow, summarySnapshot, tombstoneRow, turnRow } from '@/test/conversationWire'
 
@@ -460,6 +465,16 @@ describe('conversationsApi parsing', () => {
         expect(parse({})).toMatchObject({ form: null, reply: null })
     })
 
+    it('keeps historical remote launch links on the original chat and environment', () => {
+        const row = turnRow('conversation-plan', {
+            id: 'launch', role: 'system', kind: 'remote_launch', content: '', status: 'complete', timestamp: '2026-04-16T18:00:01Z',
+            remote_work: { kind: 'mission', target_id: 'mission-1', environment_id: 'B', project_path: '/museum' },
+        }, '1')
+        expect(batchOf([row]).rows[0].payload).toMatchObject({
+            remote_work: { kind: 'chat', target_id: 'mission-1', environment_id: 'B', project_path: '/museum' },
+        })
+    })
+
     it('rejects a batch whose turn row has a numeric revision', () => {
         const row = turnRow('conversation-plan', {
             id: 'turn-assistant-1',
@@ -598,7 +613,20 @@ describe('conversationsApi parsing', () => {
         expect(row.payload?.tool_call?.completion_reason).toBe('turn_boundary_yield')
     })
 
-    it('parses outgoing peer_message segments with recipient provenance', () => {
+    it('ignores malformed optional request metadata in a transcript', () => {
+        const stamp = { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', version: 3, status: 'failed' }
+        for (const status of ['open', 'resolved', 'withdrawn', 'failed', 'question']) {
+            expect(parsePeerRequestStamp({ ...stamp, status })).toEqual({ ...stamp, status })
+        }
+        expect(parsePeerRequestStamp(undefined, stamp.id)).toEqual({ id: stamp.id })
+        expect(parsePeerRequestStamp(undefined, 'bad')).toBeUndefined()
+        for (const patch of [{ id: 'bad' }, { status: 'pending' }, { version: 0 }, { version: '3' }]) {
+            expect(parsePeerRequestStamp({ ...stamp, ...patch })).toBeUndefined()
+        }
+    })
+
+    it('parses outgoing peer_message segments with recipient provenance and a request reference', () => {
+        const id = 'request-f8de461e-6271-4ef4-a1f8-51aa55253430'
         const at = '2026-12-06T12:00:00Z'
         const batch = batchOf([segmentRow('conversation-peer', {
             id: 'segment-peer-message-1',
@@ -611,6 +639,7 @@ describe('conversationsApi parsing', () => {
             updated_at: at,
             completed_at: at,
             content: 'Please review **Slice 4**.',
+            request_id: id,
             recipient: {
                 conversation_id: 'conv-reviewer',
                 project_path: '/tmp/project',
@@ -633,11 +662,11 @@ describe('conversationsApi parsing', () => {
             role: 'system',
             status: 'complete',
             content: 'Please review **Slice 4**.',
+            request: { id },
             recipient: {
                 conversation_id: 'conv-reviewer',
                 project_path: '/tmp/project',
                 conversation_handle: 'reviewer',
-                conversation_kind: 'role',
                 title: 'Code Reviewer',
                 label: 'standing role reviewer',
                 provider: 'anthropic',
@@ -742,10 +771,33 @@ describe('conversation wire envelopes', () => {
         expect(() => parseConversationResetResponse({ code: 'window_reset', reason: 'because', generation: 'g', watermark: '12' })).toThrow()
     })
 
+    it('keeps only local conversation creators in snapshots and live changes', () => {
+        const rows = [{ created_by_conversation_id: 'parent' }, { created_by_conversation_id: 'parent', created_by_environment_id: 'remote' }]
+            .map((metadata, index) => ({
+                ...conversationRow({ ...fixture, conversation_id: `child-${index}` }),
+                payload: { project_path: fixture.project_path, metadata },
+            }))
+        const snapshot = parseConversationSummarySnapshotResponse({ ...summarySnapshot([fixture]), rows })
+        for (const batch of [snapshot, batchOf(rows)]) {
+            expect(batch.rows.map((row) => {
+                if (row.kind !== 'conversation' || !row.payload) throw new Error('expected a conversation row')
+                return conversationSummaryFromRow({ ...row, payload: row.payload }).created_by_conversation_id
+            })).toEqual(['parent', null])
+        }
+    })
+
+    it('carries paused inbox delivery through both snapshots and live changes', () => {
+        const rows = [{ ...conversationRow(fixture), payload: { project_path: fixture.project_path, metadata: { inbox_paused: true } } }]
+        for (const batch of [parseConversationSummarySnapshotResponse({ ...summarySnapshot([fixture]), rows }), batchOf(rows)]) {
+            const row = batch.rows[0]
+            if (row.kind !== 'conversation' || !row.payload) throw new Error('expected a conversation row')
+            expect(conversationSummaryFromRow({ ...row, payload: row.payload }).inbox_paused).toBe(true)
+        }
+    })
+
     it('parses a summary snapshot and maps its rows to thread-list entries', () => {
-        const role = { name: 'coordinator', title: 'Coordinator', state: 'working' }
         const snapshot = parseConversationSummarySnapshotResponse(summarySnapshot([
-            { ...fixture, conversation_handle: 'steady-harbor', last_message_preview: 'Hi.', last_message_role: 'assistant', launched_run_ids: ['run-1'], running: true, needs_attention: true, standing_role: role },
+            { ...fixture, conversation_handle: 'steady-harbor', last_message_preview: 'Hi.', last_message_role: 'assistant', running: true, needs_attention: true },
         ], { project_path: null }))
         expect(snapshot).toMatchObject({ project_path: null, watermark: '4' })
         const row = snapshot.rows[0]
@@ -760,8 +812,7 @@ describe('conversation wire envelopes', () => {
             revision: '4',
             last_message_preview: 'Hi.',
             last_message_role: 'assistant',
-            launched_run_ids: ['run-1'],
-            standing_role: role,
+            inbox_paused: false,
             running: true,
             needs_attention: true,
         })
@@ -779,6 +830,39 @@ describe('conversation reads', () => {
         vi.stubGlobal('fetch', fetchMock)
         return fetchMock
     }
+
+    it('changes only a local inbox and requires confirmation of the requested state', async () => {
+        onTestFinished(resetActiveEnvironmentForTests)
+        const mock = respond(200, { paused: true })
+        await setInboxPaused('a b', true)
+        expect(mock).toHaveBeenCalledWith('/workspace/api/conversations/a%20b/inbox', expect.objectContaining({
+            method: 'PUT', body: JSON.stringify({ paused: true }),
+        }))
+        await expect(setInboxPaused('a b', false)).rejects.toMatchObject({ name: 'ApiSchemaError' })
+        await switchEnvironment('env-other')
+        mock.mockClear()
+        await expect(setInboxPaused('a b', true)).rejects.toThrow(/local owner/)
+        expect(mock).not.toHaveBeenCalled()
+    })
+
+    it('reads open requests and rejects malformed responses before assigning responsibility', async () => {
+        const signal = new AbortController().signal
+        const request = {
+            id: 'frame', requester: 'curator', assignee: 'artist', message: 'Frame the print.',
+            status: 'open', update: null, version: 1, updated_at: '2026-12-17T13:00:00Z',
+        }
+        const mock = respond(200, { requests: [request, { ...request, assignee: null, assignee_handle: 'user' }] })
+        await expect(fetchPeerRequests(signal)).resolves.toEqual([request])
+        expect(mock).toHaveBeenCalledWith('/workspace/api/conversation-requests', expect.objectContaining({ signal }))
+        for (const status of ['requested', 'accepted', 'progress', 'question', 'answer']) {
+            respond(200, { requests: [{ ...request, status }] })
+            await expect(fetchPeerRequests(signal)).resolves.toEqual([request])
+        }
+        for (const patch of [{ status: 'resolved' }, { status: 'withdrawn' }, { status: 'closed' }, { assignee: null }, { update: 1 }, { updated_at: 'yesterday' }, { version: 1.5 }]) {
+            respond(200, { requests: [{ ...request, ...patch }] })
+            await expect(fetchPeerRequests(signal)).rejects.toMatchObject({ name: 'ApiSchemaError' })
+        }
+    })
 
     it('sends a form reply beside the string answers', async () => {
         const fetchMock = respond(200, { generation: 'g', watermark: '1', start: '1', rows: [] })

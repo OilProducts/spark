@@ -100,8 +100,7 @@ const readingOf = (main: HTMLElement, bar: HTMLElement | null): Reading => {
 
 /**
  * How to put a scroller back where it is now; one scrolled down to its end follows what arrives
- * meanwhile. One that no longer scrolls, its place taken by another past a layout breakpoint (a run's
- * details beside its steps, the page on a phone), instead brings what was read back to where it stood.
+ * meanwhile. One that no longer scrolls, its place taken by another past a layout breakpoint, instead brings what was read back to where it stood.
  */
 const placeOf = (scroller: HTMLElement, reading: Reading) => {
     const top = scroller.scrollTop
@@ -218,7 +217,7 @@ export function SubagentThreads({
     const selected = subagents.find((entry) => entry.toolCall.id === selectedId) ?? null
     const selectedIndex = selected ? subagents.indexOf(selected) : -1
     const openId = selected?.toolCall.id ?? null
-    // Another transcript (chat, run visit) opens on Main; so does one whose open subagent left it,
+    // Another transcript opens on Main; so does one whose open subagent left it,
     // which coming back does not reopen.
     if (selection.scope !== scope || (selectedId !== null && !selected)) setSelection({ scope, id: null, split: false })
 
@@ -287,8 +286,7 @@ export function SubagentThreads({
         if (focusLost || mainRef.current?.contains(active)) view.focus({ preventScroll: true })
     }, [openId])
 
-    // Escape anywhere in the pane the surface dismisses on Escape, marked `data-escape-pane` (a mission's
-    // details, a run's details with its header and steps), closes the subagent first. Captured ahead of
+    // Escape anywhere in the pane the surface dismisses on Escape, marked `data-escape-pane`, closes the subagent first. Captured ahead of
     // the pane's own handlers, which see it handled (defaultPrevented); overlays portaled outside the
     // pane (menus, dialogs) keep their Escape.
     useEffect(() => {

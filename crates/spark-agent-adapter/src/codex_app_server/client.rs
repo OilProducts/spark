@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,8 +48,6 @@ pub(super) enum CodexQuestions {
     Deny,
     /// Chat turn: accept `requestUserInput` without enabling default-mode questions.
     Chat,
-    /// Interactive agent node: enable default-mode questions and accept `requestUserInput`.
-    DefaultMode,
 }
 
 /// A synchronous handle on one app-server. Its connection's worker owns the
@@ -60,8 +58,6 @@ pub struct CodexAppServerClient {
     commands: UnboundedSender<(Command, Held)>,
     command_budget: Budget,
     controls: Arc<TurnStop>,
-    /// Enable `features.default_mode_request_user_input` on started/resumed threads.
-    default_mode_questions: bool,
     /// Pinned system instructions sent as `developerInstructions` on
     /// `thread/start` and `thread/resume`.
     pub(super) developer_instructions: Option<String>,
@@ -137,7 +133,6 @@ impl CodexAppServerClient {
         };
         let (completions, completed) = unbounded_channel();
         let allow_questions = questions != CodexQuestions::Deny;
-        let default_mode_questions = questions == CodexQuestions::DefaultMode;
         let trace = match trace_path {
             Some(path) => Some(Trace::new(
                 path,
@@ -164,7 +159,6 @@ impl CodexAppServerClient {
             commands,
             command_budget: Budget::new(&LIMITS),
             controls,
-            default_mode_questions,
             developer_instructions: None,
             service_tier: super::codex_service_tier(None).to_string(),
             executable,
@@ -205,7 +199,7 @@ impl CodexAppServerClient {
         if let Some(model) = model.and_then(non_empty) {
             params["model"] = json!(model);
         }
-        params["config"] = self.thread_config();
+        params["config"] = Self::thread_config();
         if let Some(instructions) = &self.developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
@@ -247,7 +241,7 @@ impl CodexAppServerClient {
         if let Some(model) = model.and_then(non_empty) {
             params["model"] = json!(model);
         }
-        params["config"] = self.thread_config();
+        params["config"] = Self::thread_config();
         if let Some(instructions) = &self.developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
@@ -285,15 +279,9 @@ impl CodexAppServerClient {
         Ok(response.get("result").cloned().unwrap_or_else(|| json!({})))
     }
 
-    /// Config overrides for a started or resumed thread: tool calls never
-    /// wait on detailed reasoning summaries, and a clarifying turn may ask
-    /// questions in default mode.
-    fn thread_config(&self) -> Value {
-        let mut config = json!({"features.concurrent_reasoning_summaries": true});
-        if self.default_mode_questions {
-            config["features.default_mode_request_user_input"] = json!(true);
-        }
-        config
+    // Tool calls can proceed while Codex prepares detailed reasoning summaries.
+    fn thread_config() -> Value {
+        json!({"features.concurrent_reasoning_summaries": true})
     }
 
     /// Adds the app-server's stderr to `error`; an exit's message also names
@@ -347,7 +335,7 @@ impl CodexAppServerClient {
         cwd: Option<&str>,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<CodexAppServerTurnResult, CodexAppServerError> {
-        self.run_turn_with_capture(
+        self.run_turn_with_options(
             thread_id,
             prompt,
             &[],
@@ -357,12 +345,11 @@ impl CodexAppServerClient {
             chat_mode,
             cwd,
             event_sink,
-            None,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn run_turn_with_capture(
+    pub(super) fn run_turn_with_options(
         &mut self,
         thread_id: &str,
         prompt: &str,
@@ -373,7 +360,6 @@ impl CodexAppServerClient {
         chat_mode: Option<&str>,
         cwd: Option<&str>,
         event_sink: Option<AgentTurnEventSink>,
-        capture_path: Option<&Path>,
     ) -> Result<CodexAppServerTurnResult, CodexAppServerError> {
         // An image-only turn sends no empty text item.
         let mut input = Vec::new();
@@ -419,15 +405,6 @@ impl CodexAppServerClient {
         // stays detailed summaries; an explicitly chosen level wins.
         params["summary"] = json!(reasoning_summary.unwrap_or(DEFAULT_REASONING_SUMMARY));
         params["serviceTier"] = json!(self.service_tier);
-        if let Some(path) = capture_path {
-            crate::initial_context::write_capture_if_absent(path, prompt, "codex_turn_input")
-                .map_err(|error| {
-                    CodexAppServerError::artifact(format!(
-                        "persist initial LLM context at {}: {error}",
-                        path.display()
-                    ))
-                })?;
-        }
         let (messages, received) = mpsc::channel();
         let bytes = json_len(&params);
         self.submit(

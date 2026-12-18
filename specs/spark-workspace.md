@@ -1,5 +1,7 @@
 # Spark Workspace Specification
 
+> Historical specification for the [earlier workflow-based application](README.md).
+
 This document is the canonical workspace-layer specification for Spark.
 
 It defines Spark-owned domain behavior above [attractor-spec.md](attractor-spec.md) and below the frontend client.

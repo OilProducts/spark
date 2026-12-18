@@ -1,5 +1,7 @@
 # Spark UI/UX Specification
 
+> Historical specification for the [earlier workflow-based application](README.md).
+
 This document is the canonical operator-facing client specification for Spark.
 
 ## 1. Purpose

@@ -11,7 +11,7 @@ pub fn is_source_checkout(project_root: impl AsRef<Path>) -> bool {
         || (root.join("Cargo.toml").is_file()
             && root.join("crates/spark-cli").is_dir()
             && root.join("crates/spark-server").is_dir()
-            && root.join("crates/spark-assets/assets/flows").is_dir()
+            && root.join("crates/spark-assets/assets/skills").is_dir()
             && root.join("frontend").is_dir())
 }
 
@@ -91,9 +91,7 @@ pub fn default_api_target_refusal_message(command: &str, project_root: &Path) ->
             "Run the source checkout with an explicit dev server target before `{command}`, for example:"
         ),
         String::new(),
-        "  SPARK_API_BASE_URL=http://127.0.0.1:8010 cargo run -p spark-cli --bin spark -- flow list".to_string(),
-        "  SPARK_API_BASE_URL=http://127.0.0.1:8010 cargo run -p spark-cli --bin spark -- flow get examples/simple-linear".to_string(),
-        "  cargo run -p spark-cli --bin spark -- flow validate --dir crates/spark-assets/assets/flows/examples/simple-linear --text".to_string(),
+        "  SPARK_API_BASE_URL=http://127.0.0.1:8010 cargo run -p spark-cli --bin spark -- project list".to_string(),
     ])
 }
 

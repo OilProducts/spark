@@ -9,10 +9,9 @@ use serde_json::{json, Value};
 use spark_agent_adapter::{
     build_codex_runtime_environment, parse_jsonrpc_line, process_codex_app_server_message,
     AgentAttachment, AgentRequestUserInputAnswerRequest, AgentTurnBackend, AgentTurnOutput,
-    AgentTurnRequest, CodergenBackend, CodergenBackendRequest, CodexAppServerBackend,
-    CodexAppServerClient, CodexAppServerError, CodexAppServerTurnState, HistoryTurn,
-    RustLlmAgentTurnBackend, RustLlmCodergenBackend, UserTurn, AGENT_ATTACHMENTS_METADATA_KEY,
-    AGENT_INSTRUCTIONS_METADATA_KEY,
+    AgentTurnRequest, CodexAppServerBackend, CodexAppServerClient, CodexAppServerError,
+    CodexAppServerTurnState, HistoryTurn, RustLlmAgentTurnBackend, UserTurn,
+    AGENT_ATTACHMENTS_METADATA_KEY, AGENT_INSTRUCTIONS_METADATA_KEY,
 };
 use spark_common::debug::{CODEX_JSONRPC_TRACE_PATH_METADATA_KEY, ENV_SPARK_DEBUG_CODEX_JSONRPC};
 use spark_common::events::{TurnStreamChannel, TurnStreamEventKind};
@@ -1093,160 +1092,6 @@ fn terminate_settles_controls_and_ends_the_process_while_the_sink_is_blocked() {
 }
 
 #[test]
-fn codergen_question_uses_in_process_answer_path_and_denies_when_disallowed() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let _env = fake_codex(temp.path(), "request-user-input");
-    let request = |timeout_seconds: Option<f64>| CodergenBackendRequest {
-        node_id: "task".to_string(),
-        prompt: "Ask me".to_string(),
-        context: BTreeMap::new(),
-        response_contract: String::new(),
-        contract_repair_attempts: 0,
-        timeout_seconds,
-        write_contract: Default::default(),
-        provider: "codex".to_string(),
-        model: Some("gpt-codex-test".to_string()),
-        reasoning_effort: None,
-        repair_attempt: None,
-        runtime_mode: Default::default(),
-        project_path: Some(temp.path().to_path_buf()),
-        metadata: BTreeMap::new(),
-        ..CodergenBackendRequest::default()
-    };
-
-    // Interactive node: enables default-mode questions, emits RequestUserInputRequested,
-    // pauses node timeout while HumanWait is held, and wakes immediately via
-    // RustLlmAgentTurnBackend::answer_request_user_input.
-    let (raised, raised_receiver) = mpsc::channel();
-    let clock = spark_agent_adapter::HumanWaitClock::new();
-    let project_path = temp.path().to_string_lossy().into_owned();
-    let answerer = {
-        let project_path = project_path.clone();
-        let clock = clock.clone();
-        thread::spawn(move || {
-            let (request_id, wait_guard) =
-                raised_receiver.recv_timeout(PROMPTLY).expect("question");
-            // Wait longer than the 0.8s node timeout while HumanWait is held.
-            thread::sleep(Duration::from_millis(1100));
-            drop(wait_guard);
-            let delivery = spark_agent_adapter::RustLlmAgentTurnBackend::new()
-                .answer_request_user_input(AgentRequestUserInputAnswerRequest {
-                    conversation_id: "codergen:task".to_string(),
-                    project_path,
-                    request_id,
-                    assistant_turn_id: "response".to_string(),
-                    answers: BTreeMap::from([("choice".to_string(), "A".to_string())]),
-                    form: None,
-                    request_user_input: None,
-                    history: Vec::new(),
-                    provider: Some("codex".to_string()),
-                    model: None,
-                    reasoning_effort: None,
-                    chat_mode: Some("agent".to_string()),
-                    metadata: BTreeMap::new(),
-                })
-                .expect("answer delivery");
-            assert!(
-                delivery.thread_resume_failure.is_none(),
-                "{:?}",
-                delivery.thread_resume_failure
-            );
-            let _ = clock;
-        })
-    };
-    let mut backend = RustLlmCodergenBackend::new();
-    backend.set_allow_questions(true);
-    backend.set_human_wait_clock(clock.clone());
-    let sink: spark_agent_adapter::CodergenEventSink = Arc::new(move |event| {
-        if let spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn_event) = event {
-            if turn_event.kind == TurnStreamEventKind::RequestUserInputRequested {
-                let request_id = turn_event
-                    .request_user_input
-                    .as_ref()
-                    .and_then(|v| v.get("request_id").or_else(|| v.get("itemId")))
-                    .and_then(Value::as_str)
-                    .or(turn_event.source.item_id.as_deref())
-                    .expect("request_id")
-                    .to_string();
-                let wait = clock.pause();
-                let _ = raised.send((request_id, wait));
-            }
-        }
-    });
-    let output = backend
-        .run_with_event_sink(request(Some(0.8)), Some(sink))
-        .expect("answered node");
-    answerer.join().expect("answerer");
-    assert!(
-        matches!(
-            output.response,
-            spark_agent_adapter::CodergenBackendResponse::Text(ref text) if text == "Ack"
-        ),
-        "{:?}",
-        output.response
-    );
-    let log = read_jsonrpc_log(&temp.path().join("codex-rpc.jsonl"));
-    assert!(log
-        .iter()
-        .any(|message| message["id"] == json!("server-request-1")
-            && message["result"] == json!({"answers": {"choice": {"answers": ["A"]}}})));
-    let thread_start = log
-        .iter()
-        .find(|message| message["method"] == "thread/start")
-        .expect("thread/start");
-    assert_eq!(
-        thread_start["params"]["config"],
-        json!({
-            "features.concurrent_reasoning_summaries": true,
-            "features.default_mode_request_user_input": true,
-        })
-    );
-
-    // Non-interactive node (`allow_questions == false`): does not enable
-    // default-mode questions, refuses `item/tool/requestUserInput` with an
-    // RPC error, and emits no `RequestUserInputRequested` event.
-    let temp_deny = tempfile::tempdir().expect("tempdir");
-    let _env_deny = fake_codex(temp_deny.path(), "request-user-input");
-    let seen_question = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen_question_sink = Arc::clone(&seen_question);
-    let mut deny_backend = RustLlmCodergenBackend::new();
-    deny_backend.set_allow_questions(false);
-    let mut deny_req = request(None);
-    deny_req.project_path = Some(temp_deny.path().to_path_buf());
-    let _ = deny_backend.run_with_event_sink(
-        deny_req,
-        Some(Arc::new(move |event| {
-            if let spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn_event) = event {
-                if turn_event.kind == TurnStreamEventKind::RequestUserInputRequested {
-                    seen_question_sink.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-        })),
-    );
-    assert!(
-        !seen_question.load(std::sync::atomic::Ordering::SeqCst),
-        "disallowed node must not emit RequestUserInputRequested"
-    );
-    let deny_log = read_jsonrpc_log(&temp_deny.path().join("codex-rpc.jsonl"));
-    assert!(deny_log.iter().any(
-        |message| message["id"] == json!("server-request-1") && message.get("error").is_some()
-    ));
-    let deny_thread_start = deny_log
-        .iter()
-        .find(|message| message["method"] == "thread/start")
-        .expect("thread/start");
-    assert_eq!(
-        deny_thread_start["params"]["config"],
-        json!({
-            "features.concurrent_reasoning_summaries": true,
-        })
-    );
-}
-
-#[test]
 fn model_list_is_supported_and_matches_generated_schema_shape() {
     let _lock = ENV_LOCK
         .lock()
@@ -1371,6 +1216,8 @@ fn app_server_runs_with_the_turns_project_work_dir() {
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("executable");
     let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", wrapper.as_os_str());
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
+    let _mission_guard = EnvVarGuard::set("SPARK_MISSION_ID", "stale-mission");
+    let _run_guard = EnvVarGuard::set("SPARK_RUN_ID", "stale-run");
     let _runtime_guard = EnvVarGuard::set(
         "ATTRACTOR_CODEX_RUNTIME_ROOT",
         temp.path().join("codex-runtime"),
@@ -1388,14 +1235,9 @@ fn app_server_runs_with_the_turns_project_work_dir() {
         spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY.to_string(),
         json!("amber-owl"),
     );
-    request.metadata.insert(
-        spark_agent_adapter::MISSION_ID_METADATA_KEY.to_string(),
-        json!("mission-codex-1"),
-    );
-    request.metadata.insert(
-        spark_agent_adapter::RUN_ID_METADATA_KEY.to_string(),
-        json!("run-codex-1"),
-    );
+    request
+        .metadata
+        .insert("spark.runtime.run_id".to_string(), json!("run-codex-1"));
 
     CodexAppServerBackend::new()
         .run_agent_turn(request)
@@ -1403,7 +1245,7 @@ fn app_server_runs_with_the_turns_project_work_dir() {
 
     assert_eq!(
         fs::read_to_string(&seen).expect("recorded"),
-        "/repo/project|/spark-home/projects/p/work|amber-owl|mission-codex-1|run-codex-1"
+        "/repo/project|/spark-home/projects/p/work|amber-owl||"
     );
 }
 
@@ -1653,9 +1495,9 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         temp.path().join("codex-runtime"),
     );
     let mut request = AgentTurnRequest {
-        conversation_id: "conversation-mission".to_string(),
+        conversation_id: "conversation-chat".to_string(),
         project_path: temp.path().to_string_lossy().to_string(),
-        prompt: "Run run-1 ended completed.".to_string(),
+        prompt: "What happened today?".to_string(),
         history: Vec::new(),
         provider: Some("codex".to_string()),
         model: Some("gpt-codex-test".to_string()),
@@ -1664,11 +1506,11 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         metadata: BTreeMap::from([
             (
                 AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
-                json!("Mission frame: pinned."),
+                json!("Keep a daily log."),
             ),
             (
                 "spark.execution.settings".to_string(),
-                json!({"model_settings": {"service_tier": "fast"}}),
+                json!({"model_settings": {"service_tier": "fast", "reasoning_summary":"concise"}}),
             ),
         ]),
     };
@@ -1698,7 +1540,7 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
             .unwrap_or_else(|| panic!("{method} sent"));
         assert_eq!(
             message["params"]["developerInstructions"],
-            json!("Mission frame: pinned.")
+            json!("Keep a daily log.")
         );
         assert_eq!(
             message["params"]["serviceTier"],
@@ -1731,12 +1573,14 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         .filter(|message| message["method"] == json!("turn/start"))
         .collect();
     assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["params"]["summary"], "concise");
+    assert_eq!(turns[1]["params"]["summary"], "detailed");
     assert_eq!(turns[0]["params"]["serviceTier"], json!("fast"));
     assert_eq!(turns[1]["params"]["serviceTier"], json!("default"));
     for turn in turns {
         let params = turn["params"].to_string();
-        assert!(params.contains("Run run-1 ended completed."));
-        assert!(!params.contains("Mission frame"));
+        assert!(params.contains("What happened today?"));
+        assert!(!params.contains("Keep a daily log."));
     }
 }
 
@@ -3365,86 +3209,6 @@ fn captured_native_configuration_controls_actual_codex_launch_and_runtime_home()
     assert!(config
         .lines()
         .any(|line| line == "service_tier = \"default\""));
-}
-
-#[test]
-fn workflow_native_tracing_uses_saved_settings_and_retains_captured_choice() {
-    use spark_agent_adapter::{CodergenHandler, CodergenRequest, RustLlmCodergenBackend};
-    use spark_common::debug::CODEX_JSONRPC_TRACE_FILE_NAME;
-    use spark_common::paths::ProcessEnvironment;
-    use spark_storage::settings::read_execution_configuration;
-
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().unwrap();
-    let _bin = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
-    let _runtime = EnvVarGuard::set("ATTRACTOR_CODEX_RUNTIME_ROOT", temp.path().join("runtime"));
-    let _seed = EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", temp.path().join("empty-seed"));
-    let _debug = EnvVarGuard::remove(ENV_SPARK_DEBUG_CODEX_JSONRPC);
-    let config_dir = temp.path().join("config");
-    fs::create_dir_all(&config_dir).unwrap();
-    let core = config_dir.join("spark.toml");
-    let capture = || read_execution_configuration(&config_dir, &ProcessEnvironment).unwrap();
-    let graph = serde_json::from_value::<attractor_core::FlowDefinition>(json!({
-        "schema_version": "1", "id": "trace", "title": "Trace",
-        "nodes": {"task": {
-            "kind": "agent_task",
-            "config": {"kind": "agent_task", "prompt": "Say hello"},
-            "execution": {"llm_provider": "codex", "llm_model": "gpt-codex-test"}
-        }}
-    }))
-    .unwrap()
-    .to_runtime_dot_graph();
-    let execute = |name: &str,
-                   configuration: &spark_common::settings::ExecutionConfiguration,
-                   expected: bool| {
-        let logs = temp.path().join(name);
-        let request: CodergenRequest = serde_json::from_value(json!({
-            "node_id": "task", "node": graph.nodes["task"], "graph": graph,
-            "logs_root": logs, "project_path": temp.path(),
-            "settings": {"provider": "codex", "model": "gpt-codex-test"},
-            "metadata": {"spark.execution.settings": {"configuration": configuration}}
-        }))
-        .unwrap();
-        let result = CodergenHandler::with_backend(RustLlmCodergenBackend::new())
-            .execute(request)
-            .expect("workflow native launch");
-        assert_eq!(result.response_text, "Ack");
-        let trace = logs.join("task").join(CODEX_JSONRPC_TRACE_FILE_NAME);
-        assert_eq!(trace.exists(), expected, "{name}");
-        if expected {
-            let records: Vec<Value> = fs::read_to_string(trace)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            assert!(records
-                .iter()
-                .any(|record| record["direction"] == "outgoing"));
-            assert!(records
-                .iter()
-                .any(|record| record["direction"] == "incoming"));
-        }
-    };
-
-    execute("default-disabled", &capture(), false);
-    fs::write(&core, "[agents.native]\ncodex_jsonrpc_trace = true\n").unwrap();
-    let enabled = capture();
-    execute("saved-enabled", &enabled, true);
-    fs::write(&core, "[agents.native]\ncodex_jsonrpc_trace = false\n").unwrap();
-    let disabled = capture();
-    execute("active-enabled", &enabled, true);
-    execute("new-disabled", &disabled, false);
-    fs::write(&core, "[agents.native]\ncodex_jsonrpc_trace = true\n").unwrap();
-    let _off = EnvVarGuard::set(ENV_SPARK_DEBUG_CODEX_JSONRPC, "0");
-    execute("environment-disabled", &capture(), false);
-    drop(_off);
-    fs::write(&core, "[agents.native]\ncodex_jsonrpc_trace = false\n").unwrap();
-    let _on = EnvVarGuard::set(ENV_SPARK_DEBUG_CODEX_JSONRPC, "1");
-    execute("environment-enabled", &capture(), true);
-    execute("active-disabled", &disabled, false);
 }
 
 /// `UserInput` text and localImage variants from the installed Codex

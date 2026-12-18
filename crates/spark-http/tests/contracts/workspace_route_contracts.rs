@@ -172,176 +172,6 @@ async fn project_deletion_route_removes_conversations_then_the_directory() {
     assert_eq!(again.0, StatusCode::NOT_FOUND, "{}", again.1);
 }
 
-/// Records each turn's conversation and pinned frame.
-#[derive(Default)]
-struct FrameAgent {
-    frames: std::sync::Mutex<Vec<(String, String)>>,
-}
-impl FrameAgent {
-    /// The frame of the first turn in `conversation`, once it has run.
-    async fn frame(&self, conversation: &str) -> String {
-        for _ in 0..600 {
-            let frames = self.frames.lock().unwrap().clone();
-            if let Some((_, frame)) = frames.iter().find(|(id, _)| id == conversation) {
-                return frame.clone();
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        panic!("no turn in {conversation}");
-    }
-}
-impl spark_agent_adapter::AgentTurnBackend for FrameAgent {
-    fn run_turn(
-        &self,
-        request: spark_agent_adapter::AgentTurnRequest,
-    ) -> Result<spark_agent_adapter::AgentTurnOutput, spark_agent_adapter::AgentError> {
-        let frame = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        self.frames
-            .lock()
-            .unwrap()
-            .push((request.conversation_id, frame));
-        Ok(final_answer("Understood."))
-    }
-}
-
-/// A standing role started again after its project was removed and
-/// registered again begins in a new conversation with its retained memory;
-/// the removed conversation stays deleted and takes no late writes.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_role_started_again_after_project_removal_keeps_its_memory_in_a_new_conversation() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().canonicalize().expect("canonical tempdir");
-    let settings = settings(&root);
-    write_default_model(&settings);
-    let roles = settings.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).unwrap();
-    fs::write(
-        roles.join("coordinator.md"),
-        include_str!("../../../spark-assets/assets/roles/coordinator.md"),
-    )
-    .unwrap();
-    let project_dir = root.join("returning");
-    fs::create_dir_all(&project_dir).expect("project");
-    let store = crate::shared_store(&settings.data_dir);
-    let agent = std::sync::Arc::new(FrameAgent::default());
-    let app = crate::owner::build_app_with_conversation_store(
-        settings.clone(),
-        store.clone(),
-        agent.clone(),
-    )
-    .expect("app");
-    let register = || {
-        request_json(
-            app.clone(),
-            "POST",
-            "/workspace/api/projects/register",
-            Some(json!({"project_path": project_dir})),
-        )
-    };
-    let registered = register().await;
-    assert_eq!(registered.0, StatusCode::OK, "{}", registered.1);
-    let project = registered.1["project_path"].as_str().unwrap().to_string();
-    let query = crate::encode_query(&project);
-    let start = format!("/workspace/api/roles/coordinator/start?project_path={query}");
-
-    let first = request_json(app.clone(), "POST", &start, None).await;
-    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    let removed_conversation = first.1["conversation_id"].as_str().unwrap().to_string();
-    agent.frame(&removed_conversation).await;
-    let memory = spark_common::project::project_storage_dir_for(&settings.data_dir, &project)
-        .unwrap()
-        .join("memory/coordinator");
-    fs::create_dir_all(&memory).unwrap();
-    fs::write(memory.join("index.md"), "The build is slow.").unwrap();
-
-    let deleted = request_json(
-        app.clone(),
-        "DELETE",
-        &format!("/workspace/api/projects?project_path={query}"),
-        None,
-    )
-    .await;
-    assert_eq!(deleted.0, StatusCode::OK, "{}", deleted.1);
-    let again = register().await;
-    assert_eq!(again.0, StatusCode::OK, "{}", again.1);
-    // Registration alone restarts nothing.
-    let listed = request_json(
-        app.clone(),
-        "GET",
-        &format!("/workspace/api/roles?project_path={query}"),
-        None,
-    )
-    .await;
-    assert_eq!(listed.1["roles"], json!([]), "{}", listed.1);
-
-    let restarted = request_json(app.clone(), "POST", &start, None).await;
-    assert_eq!(restarted.0, StatusCode::OK, "{}", restarted.1);
-    let conversation = restarted.1["conversation_id"].as_str().unwrap().to_string();
-    assert_ne!(conversation, removed_conversation);
-    let frame = agent.frame(&conversation).await;
-    assert!(
-        frame.contains(&format!("Your memory is {}", memory.display())),
-        "{frame}"
-    );
-    let read = request_json(
-        app.clone(),
-        "GET",
-        &format!("/workspace/api/roles/coordinator/memory?project_path={query}&file=index.md"),
-        None,
-    )
-    .await;
-    assert_eq!(read.0, StatusCode::OK, "{}", read.1);
-    assert!(
-        read.1.to_string().contains("The build is slow."),
-        "{}",
-        read.1
-    );
-    // The removed conversation stays deleted: a late write is rejected and
-    // reads do not find it.
-    let repository = spark_storage::ConversationRepository::new(store.clone());
-    assert!(repository
-        .touch_conversation(&removed_conversation, &project)
-        .is_err());
-    assert_eq!(
-        repository
-            .conversation_project_path(&removed_conversation)
-            .unwrap(),
-        None
-    );
-    let old = request_json(
-        app.clone(),
-        "GET",
-        &format!("/workspace/api/conversations/{removed_conversation}?project_path={query}"),
-        None,
-    )
-    .await;
-    assert_eq!(old.0, StatusCode::NOT_FOUND, "{}", old.1);
-    // The role keeps its new conversation across later controls.
-    let stopped = request_json(
-        app.clone(),
-        "POST",
-        &format!("/workspace/api/roles/coordinator/stop?project_path={query}"),
-        None,
-    )
-    .await;
-    assert_eq!(stopped.0, StatusCode::OK, "{}", stopped.1);
-    assert_eq!(stopped.1["conversation_id"], conversation.as_str());
-    let summaries = request_json(
-        app.clone(),
-        "GET",
-        &format!("/workspace/api/projects/conversations?project_path={query}"),
-        None,
-    )
-    .await;
-    assert!(crate::summary_entries(&summaries.1)
-        .iter()
-        .any(|entry| entry["conversation_id"] == conversation.as_str()
-            && entry["standing_role"]["name"] == "coordinator"));
-}
-
 /// Reads of a project and its conversations, as a stale browser tab sends them.
 async fn stale_project_reads(app: &axum::Router, project_path: &str) {
     let project = crate::encode_query(project_path);
@@ -349,8 +179,6 @@ async fn stale_project_reads(app: &axum::Router, project_path: &str) {
         format!("/workspace/api/projects/conversations?project_path={project}"),
         format!("/workspace/api/conversations/conversation-doomed?project_path={project}"),
         format!("/workspace/api/conversations/conversation-unseen?project_path={project}"),
-        format!("/workspace/api/roles?project_path={project}"),
-        format!("/workspace/api/missions?project_path={project}"),
     ] {
         request_json(app.clone(), "GET", &uri, None).await;
     }
@@ -676,7 +504,6 @@ async fn project_conversations_route_returns_summary_shape_for_existing_state() 
     .await;
 
     assert_eq!(listed.0, StatusCode::OK);
-    // A SummarySnapshot. A project with no started roles has no role threads.
     let entries = crate::summary_entries(&listed.1);
     assert_eq!(entries.len(), 1);
     let thread = entries
@@ -836,30 +663,12 @@ async fn home_project_is_default_and_lists_span_projects() {
         )
         .await;
         assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
-        let mission = request_json(
-            app.clone(),
-            "POST",
-            &format!(
-                "/workspace/api/missions?project_path={}",
-                crate::encode_query(&project_path)
-            ),
-            Some(json!({"fields": {"title": name}})),
-        )
-        .await;
-        assert_eq!(mission.0, StatusCode::OK, "{}", mission.1);
-        assert!(mission.1.get("source_conversation_id").is_none());
         paths.push(project_path);
     }
-    // Thread lists are SummarySnapshots; missions are a plain list.
     let project_paths = |items: &Value| {
-        let entries = if items.is_array() {
-            items.as_array().unwrap().clone()
-        } else {
-            crate::summary_entries(items)
-        };
+        let entries = crate::summary_entries(items);
         let mut paths: Vec<String> = entries
             .iter()
-            .filter(|item| item.get("standing_role").is_none())
             .map(|item| item["project_path"].as_str().unwrap().to_string())
             .collect();
         paths.sort();
@@ -882,48 +691,7 @@ async fn home_project_is_default_and_lists_span_projects() {
     let chats = request_json(app.clone(), "GET", &scoped, None).await;
     assert_eq!(project_paths(&chats.1), [paths[0].clone()]);
 
-    let all = request_json(app.clone(), "GET", "/workspace/api/missions", None).await;
-    assert_eq!(all.0, StatusCode::OK, "{}", all.1);
-    assert_eq!(project_paths(&all.1["missions"]), paths);
-    let scoped = format!(
-        "/workspace/api/missions?project_path={}",
-        crate::encode_query(&paths[1])
-    );
-    let one = request_json(app.clone(), "GET", &scoped, None).await;
-    assert_eq!(project_paths(&one.1["missions"]), [paths[1].clone()]);
-
     assert_eq!(chats.1["project_path"], paths[0].as_str());
-    let handle = crate::summary_entries(&chats.1)
-        .iter()
-        .find(|entry| entry.get("standing_role").is_none())
-        .expect("chat")["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let from_chat = request_json(
-        app.clone(),
-        "POST",
-        &format!("/workspace/api/missions?conversation_handle={handle}"),
-        Some(json!({"fields": {"title": "From chat"}})),
-    )
-    .await;
-    assert_eq!(from_chat.0, StatusCode::OK, "{}", from_chat.1);
-    assert_eq!(from_chat.1["project_path"], paths[0].as_str());
-    assert_eq!(
-        from_chat.1["source_conversation_id"],
-        "conversation-project-a"
-    );
-    let conflicting = request_json(
-        app.clone(),
-        "POST",
-        &format!(
-            "/workspace/api/missions?conversation_handle={handle}&project_path={}",
-            crate::encode_query(&paths[1])
-        ),
-        Some(json!({"fields": {"title": "Wrong project"}})),
-    )
-    .await;
-    assert_eq!(conflicting.0, StatusCode::BAD_REQUEST, "{}", conflicting.1);
 
     fs::remove_dir_all(root.join("project-b")).expect("remove project folder");
     let projects = request_json(app, "GET", "/workspace/api/projects", None).await;
@@ -942,35 +710,11 @@ async fn home_project_is_default_and_lists_span_projects() {
 }
 
 #[tokio::test]
-async fn a_chat_without_a_project_belongs_to_home_and_so_do_its_missions_and_runs() {
+async fn a_chat_without_a_project_belongs_to_home() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().canonicalize().expect("canonical tempdir");
     let settings = settings(&root);
     write_default_model(&settings);
-    let flow_name = crate::install_flow(
-        &settings,
-        json!({
-            "schema_version": "2",
-            "id": "review",
-            "title": "Review",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {
-                        "next": {"to": "done", "description": "Enter the first workflow step."}
-                    }
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {
-                        "kind": "exit",
-                        "result": {"name": "completed", "outcome": "success"}
-                    }
-                }
-            }
-        }),
-    );
     let project = root.join("bound-project");
     fs::create_dir_all(&project).unwrap();
     let project = project.to_string_lossy().into_owned();
@@ -1036,70 +780,33 @@ async fn a_chat_without_a_project_belongs_to_home_and_so_do_its_missions_and_run
         crate::conversation_payload(&rebound.1["changes"])["project_path"],
         project.as_str()
     );
-
-    let handle = turn_chat_row["handle"].as_str().unwrap();
-    let mission = request_json(
-        app.clone(),
-        "POST",
-        &format!("/workspace/api/missions?conversation_handle={handle}"),
-        Some(json!({"fields": {"title": "From a Home chat"}})),
-    )
-    .await;
-    assert_eq!(mission.0, StatusCode::OK, "{}", mission.1);
-    assert_eq!(mission.1["project_path"], home.as_str());
-    let run = request_json(
-        app.clone(),
-        "POST",
-        &format!("/workspace/api/conversations/by-handle/{handle}/flow-run-requests"),
-        Some(json!({"flow_name": flow_name, "summary": "Run from Home."})),
-    )
-    .await;
-    assert_eq!(run.0, StatusCode::OK, "{}", run.1);
-    let runs = request_json(
-        app,
-        "GET",
-        &format!(
-            "/attractor/runs?project_path={}",
-            crate::encode_query(&home)
-        ),
-        None,
-    )
-    .await;
-    assert!(
-        runs.1["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|listed| listed["run_id"] == run.1["run_id"]),
-        "{}",
-        runs.1
-    );
 }
 
 #[tokio::test]
-async fn mission_picker_lists_every_packaged_playbook_and_opens_its_instructions() {
+async fn retired_role_mission_and_playbook_routes_are_gone() {
     let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    let dir = settings.bundled_dir().join("playbooks");
-    fs::create_dir_all(&dir).unwrap();
-    let assets = spark_assets::playbooks::assets();
-    for (name, text) in &assets {
-        fs::write(dir.join(name), text).unwrap();
-    }
-    let app = build_app(settings).unwrap();
-    let url = "/workspace/api/playbooks";
-    let (status, list, _) = request_json(app.clone(), "GET", url, None).await;
-    assert_eq!(status, StatusCode::OK);
-    let listed = list.as_array().unwrap();
-    assert_eq!(listed.len(), assets.len());
-    for (entry, (file, _)) in listed.iter().zip(assets) {
-        let name = file.strip_suffix(".md").unwrap();
-        assert_eq!(entry["name"], name);
-        assert!(!entry["title"].as_str().unwrap().is_empty());
-        let (status, book, _) =
-            request_json(app.clone(), "GET", &format!("{url}/{name}"), None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(!book["text"].as_str().unwrap().is_empty(), "{name}");
+    let app = crate::store_app_default(settings(temp.path()));
+    for (method, path) in [
+        ("GET", "roles"),
+        ("GET", "roles/coordinator/file"),
+        ("GET", "roles/coordinator/memory"),
+        ("POST", "roles/coordinator/start"),
+        ("GET", "missions"),
+        ("POST", "missions"),
+        ("GET", "missions/example"),
+        ("PATCH", "missions/example"),
+        ("POST", "missions/example/events"),
+        ("POST", "missions/example/start"),
+        ("GET", "playbooks"),
+        ("GET", "playbooks/example"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/workspace/api/{path}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(crate::local(request)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
     }
 }
 
@@ -1179,78 +886,6 @@ fn settings(root: &Path) -> SparkSettings {
     }
 }
 
-/// A mission agent scripted over the real HTTP routes: its first turn launches
-/// two flows, and once both runs have reported back it closes the mission. It
-/// reads its handle, mission, and project from the pinned frame, as an agent
-/// would.
-struct ScriptedMissionAgent {
-    app: std::sync::OnceLock<axum::Router>,
-    runtime: tokio::runtime::Handle,
-    prompts: std::sync::Mutex<Vec<String>>,
-}
-impl ScriptedMissionAgent {
-    fn call(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value, String) {
-        let app = self.app.get().expect("app").clone();
-        self.runtime
-            .block_on(request_json(app, method, uri, Some(body)))
-    }
-}
-impl spark_agent_adapter::AgentTurnBackend for ScriptedMissionAgent {
-    fn run_turn(
-        &self,
-        request: spark_agent_adapter::AgentTurnRequest,
-    ) -> Result<spark_agent_adapter::AgentTurnOutput, spark_agent_adapter::AgentError> {
-        let frame = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
-            .as_str()
-            .expect("pinned frame")
-            .to_string();
-        let field = |label: &str| {
-            frame
-                .lines()
-                .find_map(|line| line.strip_prefix(label))
-                .expect(label)
-                .to_string()
-        };
-        let (handle, mission, project) = (
-            field("Conversation handle: "),
-            field("Mission ID: "),
-            field("Project path: "),
-        );
-        let mut prompts = self.prompts.lock().unwrap();
-        prompts.push(request.prompt.clone());
-        let reported = prompts
-            .iter()
-            .map(|prompt| prompt.matches("Run run-").count())
-            .sum::<usize>();
-        drop(prompts);
-        let reply = if request.prompt == "Begin work on this mission." {
-            for (flow, summary) in [("tests/ok", "Build it"), ("tests/ok", "Test it")] {
-                let launched = self.call(
-                    "POST",
-                    &format!("/workspace/api/conversations/by-handle/{handle}/flow-run-requests"),
-                    json!({"flow_name": flow, "summary": summary}),
-                );
-                assert_eq!(launched.0, StatusCode::OK, "{}", launched.1);
-            }
-            "Launched both runs."
-        } else if reported == 2 {
-            let closed = self.call(
-                "POST",
-                &format!(
-                    "/workspace/api/missions/{mission}/close?project_path={}",
-                    crate::encode_query(&project)
-                ),
-                json!({"status": "done", "reason": "Both runs completed", "actor": "assistant"}),
-            );
-            assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
-            "Closed the mission."
-        } else {
-            "Waiting for the other run."
-        };
-        Ok(final_answer(reply))
-    }
-}
-
 #[derive(Default)]
 struct GatedAgent {
     released: std::sync::Mutex<bool>,
@@ -1275,570 +910,9 @@ impl spark_agent_adapter::AgentTurnBackend for GatedAgent {
                 |released| !*released,
             )
             .unwrap();
-        assert!(*released, "mission agent gate was never released");
+        assert!(*released, "chat agent gate was never released");
         Ok(final_answer("Understood."))
     }
-}
-
-async fn wait_for_mission(app: &axum::Router, uri: &str, status: &str) -> Value {
-    for _ in 0..600 {
-        let mission = request_json(app.clone(), "GET", uri, None).await.1;
-        if mission["status"] == status {
-            return mission;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("mission never reached {status}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn role_routes_list_start_and_stop_roles_that_take_messages_by_handle() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    let roles = settings.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).unwrap();
-    for (name, text) in [
-        (
-            "coordinator",
-            include_str!("../../../spark-assets/assets/roles/coordinator.md"),
-        ),
-        (
-            "chief-of-staff",
-            include_str!("../../../spark-assets/assets/roles/chief-of-staff.md"),
-        ),
-    ] {
-        fs::write(roles.join(format!("{name}.md")), text).unwrap();
-    }
-    let project = temp.path().join("roles-project");
-    fs::create_dir_all(&project).unwrap();
-    let agent = std::sync::Arc::new(GatedAgent::default());
-    agent.release();
-    let app = crate::owner::build_app_with_agent_turn_backend(settings, agent).expect("app");
-    let project = project.to_string_lossy().to_string();
-    let at = |suffix: &str| {
-        format!(
-            "/workspace/api/roles{suffix}?project_path={}",
-            crate::encode_query(&project)
-        )
-    };
-    // No role exists until it is started; listing starts none.
-    let listed = request_json(app.clone(), "GET", &at(""), None).await;
-    assert_eq!(listed.0, StatusCode::OK, "{}", listed.1);
-    assert_eq!(listed.1["roles"], json!([]));
-    let definitions = format!(
-        "/workspace/api/definitions?project_path={}",
-        crate::encode_query(&project)
-    );
-    let live = |list: &Value, name: &str| {
-        list["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|item| item["kind"] == "role" && item["name"] == name)
-            .unwrap_or_else(|| panic!("{name} in {list}"))["live"]
-            .clone()
-    };
-    let browsed = request_json(app.clone(), "GET", &definitions, None).await;
-    assert_eq!(browsed.0, StatusCode::OK, "{}", browsed.1);
-    assert_eq!(live(&browsed.1, "coordinator"), Value::Null);
-    assert_eq!(live(&browsed.1, "chief-of-staff"), Value::Null);
-    let unknown = request_json(app.clone(), "POST", &at("/coordinator/pause"), None).await;
-    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
-    let missing = request_json(app.clone(), "POST", &at("/no-such-role/start"), None).await;
-    assert_eq!(missing.0, StatusCode::BAD_REQUEST, "{}", missing.1);
-
-    let started = request_json(app.clone(), "POST", &at("/chief-of-staff/start"), None).await;
-    assert_eq!(started.0, StatusCode::OK, "{}", started.1);
-    assert_eq!(started.1["title"], "Chief of Staff");
-    let coordinator = request_json(app.clone(), "POST", &at("/coordinator/start"), None).await;
-    assert_eq!(coordinator.0, StatusCode::OK, "{}", coordinator.1);
-    let listed = request_json(app.clone(), "GET", &at(""), None).await;
-    let names: Vec<_> = listed.1["roles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|role| role["name"].clone())
-        .collect();
-    assert_eq!(names, [json!("chief-of-staff"), json!("coordinator")]);
-    // The Roles tab's list shows the started role and its conversation.
-    let browsed = request_json(app.clone(), "GET", &definitions, None).await;
-    let chief = live(&browsed.1, "chief-of-staff");
-    assert_eq!(chief["conversation_id"], started.1["conversation_id"]);
-    assert!(chief["conversation_handle"].as_str().is_some(), "{chief}");
-    assert!(chief["recent_events"].is_array(), "{chief}");
-    let threads = request_json(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/projects/conversations?project_path={}",
-            crate::encode_query(&project)
-        ),
-        None,
-    )
-    .await;
-    assert!(crate::summary_entries(&threads.1)
-        .iter()
-        .any(
-            |entry| entry["conversation_id"] == started.1["conversation_id"]
-                && entry["standing_role"]["name"] == "chief-of-staff"
-        ));
-    let conversation = crate::conversation_view(
-        app.clone(),
-        started.1["conversation_id"].as_str().unwrap(),
-        &project,
-    )
-    .await;
-    let handle = conversation["conversation_handle"].as_str().unwrap();
-    assert!(!handle.is_empty());
-    // Roles take messages through their conversation, not a role control.
-    let removed = request_json(
-        app.clone(),
-        "POST",
-        &at("/chief-of-staff/send"),
-        Some(json!({"conversation_handle": handle, "message": "Fixed it"})),
-    )
-    .await;
-    assert_eq!(removed.0, StatusCode::NOT_FOUND);
-    let messages = format!("/workspace/api/conversations/by-handle/{handle}/messages");
-    let message = json!({"conversation_handle": handle, "message": "Fixed it"});
-    for _ in 0..2 {
-        let sent = request_json(app.clone(), "POST", &messages, Some(message.clone())).await;
-        assert_eq!(sent.0, StatusCode::ACCEPTED, "{}", sent.1);
-    }
-    let listed = request_json(app.clone(), "GET", &at(""), None).await;
-    assert_eq!(listed.1["roles"][0]["event_seq"], 2, "{}", listed.1);
-    for bad in [
-        json!({"message": "No sender"}),
-        json!({"conversation_handle": handle, "message": "  "}),
-        json!({"conversation_handle": handle, "message": 7}),
-        json!({"conversation_handle": handle, "message": "Hi", "id": "retry-1"}),
-    ] {
-        let rejected = request_json(app.clone(), "POST", &messages, Some(bad.clone())).await;
-        assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{bad}: {}", rejected.1);
-    }
-    let unknown = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/conversations/by-handle/no-such-handle/messages",
-        Some(message),
-    )
-    .await;
-    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
-    let stopped = request_json(app.clone(), "POST", &at("/chief-of-staff/stop"), None).await;
-    assert_eq!(stopped.0, StatusCode::OK, "{}", stopped.1);
-    assert_eq!(stopped.1["state"], "stopped");
-}
-
-/// Answers every turn at once and records each prompt it was given.
-#[derive(Default)]
-struct RecordingAgent {
-    prompts: std::sync::Mutex<Vec<String>>,
-}
-impl spark_agent_adapter::AgentTurnBackend for RecordingAgent {
-    fn run_turn(
-        &self,
-        request: spark_agent_adapter::AgentTurnRequest,
-    ) -> Result<spark_agent_adapter::AgentTurnOutput, spark_agent_adapter::AgentError> {
-        self.prompts.lock().unwrap().push(request.prompt);
-        Ok(final_answer("Noted."))
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stopped_role_holds_user_messages_until_it_is_started_again() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    write_default_model(&settings);
-    let roles = settings.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).unwrap();
-    fs::write(
-        roles.join("coordinator.md"),
-        include_str!("../../../spark-assets/assets/roles/coordinator.md"),
-    )
-    .unwrap();
-    let project = temp.path().join("held-project");
-    fs::create_dir_all(&project).unwrap();
-    let project = project.to_string_lossy().to_string();
-    let agent = std::sync::Arc::new(RecordingAgent::default());
-    let app =
-        crate::owner::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
-    let control = |action: &str| {
-        format!(
-            "/workspace/api/roles/coordinator/{action}?project_path={}",
-            crate::encode_query(&project)
-        )
-    };
-    let prompts = || agent.prompts.lock().unwrap().clone();
-    let settled = |conversation: Value| {
-        conversation["turns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|turn| turn["status"] == "complete")
-    };
-    let wait_settled = |id: String| {
-        let (app, project) = (app.clone(), project.clone());
-        async move {
-            for _ in 0..600 {
-                let conversation = crate::conversation_view(app.clone(), &id, &project).await;
-                if settled(conversation.clone()) {
-                    return conversation;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-            panic!("conversation {id} never settled");
-        }
-    };
-    let send = |id: &str, message: &str| {
-        let (app, uri) = (
-            app.clone(),
-            format!("/workspace/api/conversations/{id}/turns"),
-        );
-        let body = json!({"project_path": project, "message": message});
-        async move { request_json(app, "POST", &uri, Some(body)).await }
-    };
-
-    let started = request_json(app.clone(), "POST", &control("start"), None).await;
-    assert_eq!(started.0, StatusCode::OK, "{}", started.1);
-    let role_chat = started.1["conversation_id"].as_str().unwrap().to_string();
-    wait_settled(role_chat.clone()).await;
-    assert_eq!(prompts().len(), 1);
-    let stopped = request_json(app.clone(), "POST", &control("stop"), None).await;
-    assert_eq!(stopped.1["state"], "stopped");
-
-    // Held: recorded as queued, no assistant turn, nothing reaches the backend.
-    for message in ["First held", "Second held"] {
-        let (status, acceptance, _) = send(&role_chat, message).await;
-        assert_eq!(status, StatusCode::OK, "{acceptance}");
-        assert_eq!(acceptance["status"], "queued");
-        let snapshot = crate::conversation_view(app.clone(), &role_chat, &project).await;
-        let turns = snapshot["turns"].as_array().unwrap();
-        let last = turns.last().unwrap();
-        assert_eq!(
-            (last["content"].as_str(), last["status"].as_str()),
-            (Some(message), Some("queued"))
-        );
-        assert!(turns.iter().all(|turn| turn["status"] != "pending"));
-    }
-    // An ordinary chat still runs while the role is stopped.
-    send("ordinary-chat", "Hello").await;
-    let ordinary = wait_settled("ordinary-chat".into()).await;
-    assert_eq!(ordinary["turns"].as_array().unwrap().len(), 2);
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(prompts()[1..], ["Hello".to_string()]);
-
-    // Started again, the held messages run in order, each exactly once.
-    let resumed = request_json(app.clone(), "POST", &control("start"), None).await;
-    assert_eq!(resumed.0, StatusCode::OK, "{}", resumed.1);
-    let conversation = wait_settled(role_chat.clone()).await;
-    assert_eq!(conversation["turns"].as_array().unwrap().len(), 6);
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(
-        prompts()[2..],
-        ["First held".to_string(), "Second held".to_string()]
-    );
-    // And a message to the running role starts a turn again.
-    send(&role_chat, "After").await;
-    wait_settled(role_chat).await;
-    assert_eq!(prompts().last().unwrap(), "After");
-    assert_eq!(prompts().len(), 5);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_mission_agent_launches_runs_hears_their_events_and_closes_the_mission() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    write_default_model(&settings);
-    let project = temp.path().join("missions-project");
-    fs::create_dir_all(&project).unwrap();
-    // The scripted agent launches `tests/ok`.
-    assert_eq!(
-        crate::install_flow(
-            &settings,
-            json!({
-                "schema_version": "2",
-                "id": "ok",
-                "nodes": {
-                    "start": {
-                        "kind": "start",
-                        "config": {"kind": "start"},
-                        "routes": {
-                            "next": {
-                                "to": "done",
-                                "description": "Enter the first workflow step."
-                            }
-                        }
-                    },
-                    "done": {
-                        "kind": "exit",
-                        "config": {
-                            "kind": "exit",
-                            "result": {"name": "completed", "outcome": "success"}
-                        }
-                    }
-                }
-            })
-        ),
-        "tests/ok"
-    );
-    let agent = std::sync::Arc::new(ScriptedMissionAgent {
-        app: std::sync::OnceLock::new(),
-        runtime: tokio::runtime::Handle::current(),
-        prompts: Default::default(),
-    });
-    let app =
-        crate::owner::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
-    agent.app.set(app.clone()).ok().unwrap();
-    let project = project.display().to_string();
-    let created = request_json(
-        app.clone(),
-        "POST",
-        &format!(
-            "/workspace/api/missions?project_path={}",
-            crate::encode_query(&project)
-        ),
-        Some(json!({"fields": {"title": "Ship", "description": "Build and test the change."}})),
-    )
-    .await;
-    let id = created.1["id"].as_str().unwrap().to_string();
-    let at = format!(
-        "/workspace/api/missions/{id}?project_path={}",
-        crate::encode_query(&project)
-    );
-    let started = request_json(
-        app.clone(),
-        "POST",
-        &format!(
-            "/workspace/api/missions/{id}/start?project_path={}",
-            crate::encode_query(&project)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(started.0, StatusCode::OK, "{}", started.1);
-    let closed = wait_for_mission(&app, &at, "closed").await;
-    assert_eq!(closed["closed"]["actor"], "assistant");
-    assert_eq!(closed["closed"]["reason"], "Both runs completed");
-    let runs = closed["runs"].as_array().unwrap();
-    assert_eq!(runs.len(), 2);
-    assert!(runs.iter().all(|run| run["status"] == "completed"));
-
-    // The agent closed the mission inside its turn; let that turn finish.
-    let mut transcript = Value::Null;
-    for _ in 0..600 {
-        transcript = crate::conversation_view(app.clone(), &id, &project).await;
-        if !transcript["turns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|turn| turn["status"] == "pending" || turn["status"] == "streaming")
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    let launches: Vec<_> = transcript["flow_launches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|launch| launch["run_id"].clone())
-        .collect();
-    assert_eq!(
-        launches,
-        runs.iter()
-            .map(|run| run["run_id"].clone())
-            .collect::<Vec<_>>()
-    );
-    let turns = transcript["turns"].as_array().unwrap();
-    let user_text: String = turns
-        .iter()
-        .filter(|turn| turn["role"] == "user")
-        .map(|turn| turn["content"].as_str().unwrap())
-        .collect();
-    for run in runs {
-        let run_id = run["run_id"].as_str().unwrap();
-        assert_eq!(
-            user_text.matches(&format!("Run {run_id} ")).count(),
-            1,
-            "{user_text}"
-        );
-    }
-    assert!(turns
-        .iter()
-        .filter(|turn| turn["role"] == "assistant")
-        .all(|turn| turn["status"] == "complete"));
-    assert!(turns.iter().any(|turn| turn["kind"] == "mission_notice"
-        && turn["content"] == "Closed as done: Both runs completed"));
-    // Mission conversations stay out of the Threads list.
-    let threads = request_json(
-        app,
-        "GET",
-        &format!(
-            "/workspace/api/projects/conversations?project_path={}",
-            crate::encode_query(&project)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(threads.0, StatusCode::OK);
-    assert!(!threads.1.to_string().contains(&id), "{}", threads.1);
-}
-
-#[tokio::test]
-async fn mission_routes_enforce_records_revisions_messages_and_controls() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    write_default_model(&settings);
-    let project = temp.path().join("missions-project");
-    fs::create_dir_all(&project).unwrap();
-    let agent = std::sync::Arc::new(GatedAgent::default());
-    let app =
-        crate::owner::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
-    let list_uri = format!(
-        "/workspace/api/missions?project_path={}",
-        crate::encode_query(project.to_string_lossy())
-    );
-    let refused = request_json(
-        app.clone(),
-        "POST",
-        &list_uri,
-        Some(json!({"fields":{"title":"Hooked","hooks":[]}})),
-    )
-    .await;
-    assert_eq!(refused.0, StatusCode::BAD_REQUEST, "{}", refused.1);
-    let created = request_json(
-        app.clone(),
-        "POST",
-        &list_uri,
-        Some(
-            json!({"fields":{"title":"Quick capture"},"actor":"assistant","note":"Captured issue"}),
-        ),
-    )
-    .await;
-    assert_eq!(created.0, StatusCode::OK);
-    assert_eq!(created.1["status"], "draft");
-    assert_eq!(created.1["activity"][0]["actor"], "assistant");
-    let id = created.1["id"].as_str().unwrap().to_string();
-    assert!(id.starts_with("mission-"));
-    let at = |suffix: &str| {
-        format!(
-            "/workspace/api/missions/{id}{suffix}?project_path={}",
-            crate::encode_query(project.to_string_lossy())
-        )
-    };
-    let updated = request_json(
-        app.clone(),
-        "PATCH",
-        &at(""),
-        Some(json!({"revision":1,"fields":{"budget":{"total_runs":3}}})),
-    )
-    .await;
-    assert_eq!(updated.0, StatusCode::OK);
-    assert_eq!(updated.1["fields"]["budget"]["total_runs"], 3);
-    let stale = request_json(
-        app.clone(),
-        "PATCH",
-        &at(""),
-        Some(json!({"revision":1,"fields":{"title":"Stale"}})),
-    )
-    .await;
-    assert_eq!(stale.0, StatusCode::CONFLICT);
-    for key in ["stage", "state", "runs", "cursor", "hooks", "reaction_flow"] {
-        let rejected = request_json(
-            app.clone(),
-            "PATCH",
-            &at(""),
-            Some(json!({"revision":2,"fields":{key:null}})),
-        )
-        .await;
-        assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{key}: {}", rejected.1);
-    }
-    let listed = request_json(app.clone(), "GET", &list_uri, None).await;
-    assert_eq!(listed.1, json!({"missions":[updated.1]}));
-    let fetched = request_json(app.clone(), "GET", &at(""), None).await;
-    assert_eq!(fetched.1, updated.1);
-
-    let message = json!({"id":"note-1","kind":"human.message","payload":{"message":"hello"}});
-    let sent = request_json(app.clone(), "POST", &at("/events"), Some(message.clone())).await;
-    assert_eq!(sent.0, StatusCode::OK, "{}", sent.1);
-    assert_eq!(sent.1["event_seq"], 1);
-    let again = request_json(app.clone(), "POST", &at("/events"), Some(message)).await;
-    assert_eq!(again.1["event_seq"], 1);
-    for bad in [
-        json!({"payload":{}}),
-        json!({"kind":"run.completed","payload":{}}),
-    ] {
-        let bad = request_json(app.clone(), "POST", &at("/events"), Some(bad)).await;
-        assert_eq!(bad.0, StatusCode::BAD_REQUEST);
-    }
-    // The transcript replaced the inbox read route.
-    let read = app
-        .clone()
-        .oneshot(crate::local(
-            Request::builder()
-                .uri(at("/events"))
-                .body(Body::empty())
-                .unwrap(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(read.status(), StatusCode::METHOD_NOT_ALLOWED);
-
-    let started = request_json(app.clone(), "POST", &at("/start"), None).await;
-    assert_eq!(started.0, StatusCode::OK, "{}", started.1);
-    assert_eq!(started.1["conversation_id"], json!(id));
-    assert_eq!(started.1["status"], "running");
-    agent.release();
-    let idle = wait_for_mission(&app, &at(""), "needs_you").await;
-    assert_eq!(idle["status"], "needs_you");
-    assert_eq!(
-        request_json(app.clone(), "POST", &at("/start"), None)
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
-    for removed in ["/pause", "/resume", "/explode"] {
-        assert_eq!(
-            request_json(app.clone(), "POST", &at(removed), None)
-                .await
-                .0,
-            StatusCode::NOT_FOUND,
-            "{removed}"
-        );
-    }
-    let closed = request_json(
-        app.clone(),
-        "POST",
-        &at("/close"),
-        Some(json!({"status":"done","reason":"Shipped"})),
-    )
-    .await;
-    assert_eq!(closed.1["closed"]["status"], "done");
-    assert_eq!(closed.1["closed"]["actor"], "human");
-    assert_eq!(closed.1["status"], "closed");
-    let canceled = request_json(app.clone(), "POST", &at("/cancel"), None).await;
-    assert_eq!(canceled.1["closed"]["status"], "done");
-    assert_eq!(
-        request_json(
-            app.clone(),
-            "GET",
-            "/workspace/api/tasks?project_path=/tmp",
-            None
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    let other = temp.path().join("other");
-    fs::create_dir(&other).unwrap();
-    let other_uri = format!(
-        "/workspace/api/missions/{id}?project_path={}",
-        crate::encode_query(other.to_string_lossy())
-    );
-    assert_eq!(
-        request_json(app, "GET", &other_uri, None).await.0,
-        StatusCode::NOT_FOUND
-    );
 }
 
 #[tokio::test]
@@ -1855,7 +929,7 @@ async fn runtime_settings_http_preserve_sections_reject_stale_writes_and_scope_i
     let app = build_app(config.clone()).expect("app");
     let first = request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
     let revision = first.1["runtime"]["revision"].clone();
-    let payload = json!({"expected_revision": revision, "section": "runtime", "value": {"runs_dir": "/new/runs", "project_roots": []}});
+    let payload = json!({"expected_revision": revision, "section": "runtime", "value": {"ui_dir": "/new/ui", "project_roots": []}});
     let valid = request_json(
         app.clone(),
         "POST",
@@ -1878,8 +952,8 @@ async fn runtime_settings_http_preserve_sections_reject_stale_writes_and_scope_i
     )
     .await;
     assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
-    assert_eq!(saved.1["runtime"]["stored"]["runs_dir"], "/new/runs");
-    assert_eq!(saved.1["runtime"]["effective"]["runs_dir"], json!(null));
+    assert_eq!(saved.1["runtime"]["stored"]["ui_dir"], "/new/ui");
+    assert_eq!(saved.1["runtime"]["effective"]["ui_dir"], json!(null));
     assert_ne!(saved.1["runtime"]["revision"], revision);
     let persisted = fs::read_to_string(&path).unwrap();
     assert!(persisted.contains("keep = 12"));
@@ -2267,7 +1341,7 @@ async fn removed_profile_routes_return_not_found_and_settings_omits_profiles() {
 }
 
 #[tokio::test]
-async fn file_edited_model_defaults_have_scoped_errors_and_workflow_rejects_before_persistence() {
+async fn file_edited_model_defaults_have_scoped_errors_and_chat_rejects_before_persistence() {
     for group in [
         "provider='nonexistent-provider'",
         "provider='openai'\nmodel='claude-sonnet-4-5'",
@@ -2279,10 +1353,9 @@ async fn file_edited_model_defaults_have_scoped_errors_and_workflow_rejects_befo
         let settings = settings(temp.path());
         let project = temp.path().join("project");
         fs::create_dir_all(&project).unwrap();
+        let project_path = project.to_string_lossy().into_owned();
         let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-        registry
-            .register_project(project.to_str().unwrap())
-            .unwrap();
+        registry.register_project(&project_path).unwrap();
         let path = settings.config_dir.join("spark.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, format!("[models]\n{group}\n")).unwrap();
@@ -2294,18 +1367,28 @@ async fn file_edited_model_defaults_have_scoped_errors_and_workflow_rejects_befo
             .as_array()
             .unwrap()
             .is_empty());
-        let launched = request_json(app, "POST", "/attractor/pipelines", Some(json!({
-            "run_id":"invalid-defaults", "working_directory":project, "wait":true,
-            "flow_name": crate::install_flow(&settings, json!({"schema_version": "2", "id": "invalid", "nodes": {"start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}}, "end": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}}}))
-        }))).await;
-        assert_eq!(
-            launched.1["status"], "validation_error",
-            "{group}: {launched:?}"
-        );
-        assert!(attractor_runtime::RunStore::for_settings(&settings)
-            .read_run_bundle("invalid-defaults")
-            .unwrap()
-            .is_none());
+        let rejected = request_json(
+            app.clone(),
+            "POST",
+            "/workspace/api/conversations/invalid-defaults/turns",
+            Some(json!({
+                "project_path": project_path,
+                "message": "Hello?"
+            })),
+        )
+        .await;
+        assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{group}: {rejected:?}");
+        let persisted = request_json(
+            app,
+            "GET",
+            &format!(
+                "/workspace/api/conversations/invalid-defaults?project_path={}",
+                crate::encode_query(&project_path)
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(persisted.0, StatusCode::NOT_FOUND, "{group}: {persisted:?}");
     }
 }
 
@@ -2361,6 +1444,85 @@ where
         let event = event.unwrap().unwrap();
         assert_eq!(event.as_ref(), b": keepalive\n\n", "unexpected live event");
     }
+}
+
+#[tokio::test]
+async fn peer_changes_cover_pending_messages_requests_and_deleted_participants() {
+    use spark_storage::conversation::NewInboxEvent;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    for id in ["a", "b"] {
+        repo.touch_conversation(id, "/project").unwrap();
+    }
+    let live = crate::store_app_default(settings)
+        .oneshot(crate::local(
+            Request::builder()
+                .uri("/workspace/api/live/events?include_peers=true")
+                .body(Body::empty())
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(live.status(), StatusCode::OK);
+    let mut events = live.into_body().into_data_stream();
+    let check = |frame: String, attention: bool| {
+        let event: Value = serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap();
+        assert_eq!(event["type"], "peers.changed");
+        assert_eq!(event["resource"]["kind"], "peers");
+        assert_eq!(event["payload"]["attention_changed"], attention);
+    };
+    check(next_live_event(&mut events).await, true);
+
+    let mut event = NewInboxEvent {
+        id: "message".into(),
+        kind: "thread.message".into(),
+        source: "a".into(),
+        payload: json!({"message": "Hello"}),
+    };
+    repo.append_inbox_event("b", event.clone())
+        .unwrap()
+        .unwrap();
+    check(next_live_event(&mut events).await, false);
+    assert!(repo.inbox_events("b").unwrap()[0].delivered_at.is_none());
+    assert_eq!(repo.peer_links().unwrap().len(), 1);
+    assert!(repo
+        .append_inbox_event("b", event.clone())
+        .unwrap()
+        .is_none());
+
+    event.id = "request".into();
+    event.payload["request"] = json!({"id": "r", "status": "open", "version": 1});
+    repo.append_peer_request("b", event.clone(), 0)
+        .unwrap()
+        .unwrap();
+    check(next_live_event(&mut events).await, false);
+    repo.delete_conversation("a", "/project").unwrap();
+    check(next_live_event(&mut events).await, true);
+    assert!(repo.peer_links().unwrap().is_empty());
+    assert!(repo.peer_requests(None, false).unwrap().is_empty());
+
+    for (kind, source, status, version) in [
+        ("user.request", "b", "open", 1),
+        ("user.response", "user", "resolved", 2),
+    ] {
+        event.id = kind.into();
+        event.kind = kind.into();
+        event.source = source.into();
+        event.payload["request"] = json!({"id": "human", "status": status, "version": version});
+        repo.append_inbox_event("b", event.clone())
+            .unwrap()
+            .unwrap();
+        check(next_live_event(&mut events).await, true);
+    }
+
+    event.id = "remote".into();
+    event.kind = "thread.message".into();
+    event.source = "peer@other".into();
+    event.payload = json!({"sender": {"environment_id": "other"}});
+    repo.append_inbox_event("b", event).unwrap().unwrap();
+    assert_no_live_event(&mut events).await;
 }
 
 /// Lists models at `uri`, then, for each harness still being checked, waits
@@ -2694,7 +1856,7 @@ EOF
 }
 
 #[tokio::test]
-async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_is_chosen() {
+async fn fresh_install_defaults_validate_and_refuse_chat_until_a_model_is_chosen() {
     use spark_common::settings::{ModelSettings, NO_MODEL_SELECTED_ERROR};
 
     let defaults = ModelSettings::default();
@@ -2710,7 +1872,9 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     spark_storage::ProjectRegistry::new(&config.data_dir)
         .register_project(&project_path)
         .unwrap();
-    let app = build_app(config.clone()).expect("app");
+    let agent = std::sync::Arc::new(GatedAgent::default());
+    agent.release();
+    let app = crate::owner::build_app_with_agent_turn_backend(config.clone(), agent).expect("app");
 
     // Fresh install loads workspace settings without validation errors; project-only scope is rejected.
     let (status, workspace, _) =
@@ -2761,46 +1925,7 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     assert_eq!(turn_status, StatusCode::BAD_REQUEST, "{turn_body}");
     assert_eq!(turn_body["detail"], NO_MODEL_SELECTED_ERROR);
 
-    // Flow launch with no model chosen anywhere is refused with the choose-a-model error.
-    let flow_name = crate::install_flow(
-        &config,
-        json!({
-            "schema_version": "2",
-            "id": "fresh-install-flow",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "done", "description": "Enter the first step."}}
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
-                }
-            }
-        }),
-    );
-    let (launch_status, launch_body, _) = request_json(
-        app.clone(),
-        "POST",
-        "/attractor/pipelines",
-        Some(json!({
-            "run_id": "fresh-install-refused",
-            "working_directory": project_path,
-            "flow_name": flow_name,
-            "wait": true
-        })),
-    )
-    .await;
-    assert_eq!(launch_status, StatusCode::OK, "{launch_body}");
-    assert_eq!(launch_body["status"], "validation_error", "{launch_body}");
-    assert_eq!(launch_body["error"], NO_MODEL_SELECTED_ERROR);
-    assert!(attractor_runtime::RunStore::for_settings(&config)
-        .read_run_bundle("fresh-install-refused")
-        .unwrap()
-        .is_none());
-
-    // Choosing a model in workspace Settings lets the flow launch succeed; clearing it restores unset defaults cleanly.
+    // Choosing a model in workspace Settings lets chat succeed; clearing it restores unset defaults cleanly.
     let (save_status, saved, _) = request_json(
         app.clone(),
         "PATCH",
@@ -2815,23 +1940,21 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     assert_eq!(save_status, StatusCode::OK, "{saved}");
     assert_eq!(saved["models"]["effective"]["model"], "gpt-codex-test");
 
-    let (ok_status, ok_launch, _) = request_json(
+    let (ok_status, ok_turn, _) = request_json(
         app.clone(),
         "POST",
-        "/attractor/pipelines",
+        "/workspace/api/conversations/fresh-chat/turns",
         Some(json!({
-            "run_id": "fresh-install-started",
-            "working_directory": project_path,
-            "flow_name": flow_name,
-            "wait": true
+            "project_path": project_path,
+            "message": "Now it works"
         })),
     )
     .await;
-    assert_eq!(ok_status, StatusCode::OK, "{ok_launch}");
-    assert_eq!(ok_launch["status"], "started", "{ok_launch}");
+    assert_eq!(ok_status, StatusCode::OK, "{ok_turn}");
+    assert_eq!(ok_turn["status"], "accepted", "{ok_turn}");
 
     let (clear_status, cleared, _) = request_json(
-        app,
+        app.clone(),
         "PATCH",
         "/workspace/api/settings",
         Some(json!({
@@ -2845,6 +1968,23 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     assert!(cleared["models"]["stored"].is_null());
     assert!(cleared["models"]["effective"].is_null());
     assert_eq!(cleared["models"]["validation_errors"], json!([]));
+
+    let (after_clear_status, after_clear_body, _) = request_json(
+        app,
+        "POST",
+        "/workspace/api/conversations/fresh-chat-after-clear/turns",
+        Some(json!({
+            "project_path": project_path,
+            "message": "Cleared again"
+        })),
+    )
+    .await;
+    assert_eq!(
+        after_clear_status,
+        StatusCode::BAD_REQUEST,
+        "{after_clear_body}"
+    );
+    assert_eq!(after_clear_body["detail"], NO_MODEL_SELECTED_ERROR);
 }
 
 #[tokio::test]
@@ -2951,167 +2091,41 @@ async fn empty_model_settings_group_is_rejected_on_save_and_on_read() {
 }
 
 #[tokio::test]
-async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
+async fn missing_harness_refusal_wording_for_chat() {
     use spark_common::settings::{NO_HARNESS_SELECTED_ERROR, NO_MODEL_SELECTED_ERROR};
 
     let temp = tempfile::tempdir().unwrap();
     let config = settings(temp.path());
     let project = temp.path().join("no-harness-project");
-    let roles_dir = spark_common::project::definitions_dir(&project).join("roles");
-    fs::create_dir_all(&roles_dir).unwrap();
-    fs::write(
-        roles_dir.join("effort-only.md"),
-        "---\ntype: Role\nstanding: true\nexecution:\n  reasoning_effort: high\n---\n\nThink carefully.\n",
-    )
-    .unwrap();
-    fs::write(
-        roles_dir.join("tier-only.md"),
-        "---\ntype: Role\nstanding: true\nexecution:\n  service_tier: fast\n---\n\nRun fast.\n",
-    )
-    .unwrap();
-    fs::write(
-        roles_dir.join("summary-only.md"),
-        "---\ntype: Role\nstanding: true\nexecution:\n  reasoning_summary: concise\n---\n\nSummarize reasoning.\n",
-    )
-    .unwrap();
-    fs::write(
-        roles_dir.join("plain-role.md"),
-        "---\ntype: Role\nstanding: true\nexecution: {}\n---\n\nJust help.\n",
-    )
-    .unwrap();
+    fs::create_dir_all(&project).unwrap();
     let project_path = project.to_string_lossy().into_owned();
-    let project_paths = spark_storage::ProjectRegistry::new(&config.data_dir)
+    spark_storage::ProjectRegistry::new(&config.data_dir)
         .ensure_project_paths(&project_path)
         .unwrap();
     let app = build_app(config.clone()).expect("app");
 
-    // 1. Flow launch sending only a model (no harness anywhere) says no harness is selected.
-    let flow_name = crate::install_flow(
-        &config,
-        json!({
-            "schema_version": "2",
-            "id": "only-model-launch",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "done", "description": "Enter the first step."}}
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
-                }
-            }
-        }),
-    );
-    let (launch_status, launch_body, _) = request_json(
+    // 1. Chat turn sending only a model (no harness anywhere) says no harness is selected.
+    let (model_only_status, model_only_body, _) = request_json(
         app.clone(),
         "POST",
-        "/attractor/pipelines",
+        "/workspace/api/conversations/chat-only-model/turns",
         Some(json!({
-            "run_id": "launch-only-model",
-            "working_directory": project_path,
-            "flow_name": flow_name,
-            "model": "gpt-5.4",
-            "wait": true
+            "project_path": project_path,
+            "message": "Hello?",
+            "model": "gpt-5.4"
         })),
     )
     .await;
-    assert_eq!(launch_status, StatusCode::OK, "{launch_body}");
-    assert_eq!(launch_body["status"], "validation_error", "{launch_body}");
-    let launch_err = launch_body["error"].as_str().unwrap();
-    assert_eq!(launch_err, NO_HARNESS_SELECTED_ERROR);
-    assert!(!launch_err.contains("No model is selected."));
-
-    // 2. Standing roles whose file sets only reasoning_effort, service_tier, or reasoning_summary refuse chat with no-harness wording.
-    for role_name in ["effort-only", "tier-only", "summary-only"] {
-        let (start_status, start_body, _) = request_json(
-            app.clone(),
-            "POST",
-            &format!(
-                "/workspace/api/roles/{role_name}/start?project_path={}",
-                crate::encode_query(&project_path)
-            ),
-            None,
-        )
-        .await;
-        assert_eq!(start_status, StatusCode::OK, "{role_name}: {start_body}");
-        let role_conv_id = start_body["conversation_id"].as_str().unwrap().to_string();
-        assert_eq!(
-            role_conv_id,
-            spark_workspace::roles::conversation_id(&project_paths.project_id, role_name)
-        );
-
-        let (role_view_status, role_view, _) = request_json(
-            app.clone(),
-            "GET",
-            &format!(
-                "/workspace/api/settings?project_path={}&conversation_id={}",
-                crate::encode_query(&project_path),
-                crate::encode_query(&role_conv_id),
-            ),
-            None,
-        )
-        .await;
-        assert_eq!(role_view_status, StatusCode::OK, "{role_name}: {role_view}");
-        assert_eq!(
-            role_view["models"]["source"], "role",
-            "{role_name}: {role_view}"
-        );
-        assert!(
-            role_view["models"]["effective"].is_null(),
-            "{role_name}: {role_view}"
-        );
-        assert_eq!(
-            role_view["models"]["validation_errors"],
-            json!([NO_HARNESS_SELECTED_ERROR]),
-            "{role_name}: {role_view}"
-        );
-
-        let (turn_status, turn_body, _) = request_json(
-            app.clone(),
-            "POST",
-            &format!("/workspace/api/conversations/{role_conv_id}/turns"),
-            Some(json!({
-                "project_path": project_path,
-                "message": "Status?"
-            })),
-        )
-        .await;
-        assert_eq!(
-            turn_status,
-            StatusCode::BAD_REQUEST,
-            "{role_name}: {turn_body}"
-        );
-        let turn_err = turn_body["detail"].as_str().unwrap();
-        assert_eq!(
-            turn_err, NO_HARNESS_SELECTED_ERROR,
-            "{role_name}: {turn_err}"
-        );
-        assert!(!turn_err.contains("No model is selected."));
-    }
-
-    // 3. Standing role whose file sets no model fields contributes nothing and is never the reported source.
-    let (plain_start_status, plain_start_body, _) = request_json(
-        app.clone(),
-        "POST",
-        &format!(
-            "/workspace/api/roles/plain-role/start?project_path={}",
-            crate::encode_query(&project_path)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(plain_start_status, StatusCode::OK, "{plain_start_body}");
-    let plain_conv_id = plain_start_body["conversation_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
     assert_eq!(
-        plain_conv_id,
-        spark_workspace::roles::conversation_id(&project_paths.project_id, "plain-role")
+        model_only_status,
+        StatusCode::BAD_REQUEST,
+        "{model_only_body}"
     );
+    let model_only_err = model_only_body["detail"].as_str().unwrap();
+    assert_eq!(model_only_err, NO_HARNESS_SELECTED_ERROR);
+    assert!(!model_only_err.contains("No model is selected."));
 
+    let plain_conv_id = "chat";
     let (plain_turn_status, plain_turn_body, _) = request_json(
         app.clone(),
         "POST",
@@ -3151,7 +2165,7 @@ async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
         &format!(
             "/workspace/api/settings?project_path={}&conversation_id={}",
             crate::encode_query(&project_path),
-            crate::encode_query(&plain_conv_id),
+            crate::encode_query(plain_conv_id),
         ),
         None,
     )
@@ -3159,4 +2173,127 @@ async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
     assert_eq!(conv_status, StatusCode::OK, "{conv_view}");
     assert_eq!(conv_view["models"]["source"], "workspace");
     assert_eq!(conv_view["models"]["effective"]["model"], "gpt-codex-test");
+}
+
+/// Routes with a typed JSON body answer 415 without a JSON media type and
+/// keep 400 for a malformed body sent as JSON.
+#[tokio::test]
+async fn typed_json_routes_need_a_json_media_type() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let app = crate::store_app_default(settings(temp.path()));
+    for (method, uri) in [
+        ("POST", "/workspace/api/projects/register"),
+        ("PATCH", "/workspace/api/settings"),
+        ("POST", "/workspace/api/settings/validate"),
+    ] {
+        for content_type in [None, Some("text/plain")] {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(content_type) = content_type {
+                builder = builder.header("content-type", content_type);
+            }
+            let request = builder.body(Body::from("{}")).expect("request");
+            let response = app
+                .clone()
+                .oneshot(crate::local(request))
+                .await
+                .expect("response");
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            assert_eq!(
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).expect("json")
+                ),
+                (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    json!({"detail": "Expected Content-Type: application/json."})
+                ),
+                "{method} {uri} {content_type:?}"
+            );
+        }
+        let malformed = request_raw(app.clone(), method, uri, "{", Some("application/json")).await;
+        assert_eq!(malformed.0, StatusCode::BAD_REQUEST, "{method} {uri}");
+        assert!(malformed.1["detail"].is_string(), "{method} {uri}");
+    }
+}
+
+#[test]
+fn blocking_workspace_handlers_do_not_starve_single_worker_runtime() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("single-worker runtime");
+    runtime.block_on(async {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let settings = settings(temp.path());
+        write_default_model(&settings);
+        let app = build_app(settings.clone()).expect("app");
+
+        // A blocking `/workspace/api/settings` PATCH waiting on the exclusive
+        // settings file lock does not starve unrelated routes on a single worker.
+        let (settings_status, current_settings, _) =
+            request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+        assert_eq!(settings_status, StatusCode::OK);
+        let revision = current_settings["runtime"]["revision"]
+            .as_str()
+            .expect("runtime revision")
+            .to_string();
+        let runtime_value = current_settings["runtime"]["stored"].clone();
+
+        let lock_path = settings.config_dir.join("spark.toml.lock");
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("settings lock file");
+        lock_file.lock().expect("hold settings lock");
+
+        let blocking_patch = tokio::spawn({
+            let app = app.clone();
+            async move {
+                request_json(
+                    app,
+                    "PATCH",
+                    "/workspace/api/settings",
+                    Some(json!({
+                        "section": "runtime",
+                        "expected_revision": revision,
+                        "value": runtime_value
+                    })),
+                )
+                .await
+            }
+        });
+
+        // Give the spawned PATCH task a turn to reach `lock()`.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !blocking_patch.is_finished(),
+            "PATCH /workspace/api/settings should still be waiting on the settings lock"
+        );
+
+        for uri in ["/environment", "/workspace/api/projects"] {
+            let (status, _, _) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                request_json(app.clone(), "GET", uri, None),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{uri} starved behind blocking workspace settings PATCH"));
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
+
+        drop(lock_file);
+        let (patch_status, _, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), blocking_patch)
+                .await
+                .expect("settings PATCH finished after unlock")
+                .expect("settings PATCH join");
+        assert_eq!(patch_status, StatusCode::OK);
+    });
 }

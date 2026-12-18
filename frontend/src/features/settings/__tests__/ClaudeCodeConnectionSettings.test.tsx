@@ -73,7 +73,7 @@ it('shows sign-in text instead of the raw CLI error and retries the failed turn 
     vi.mocked(claudeCodeConnectionRequest).mockResolvedValueOnce(disconnected).mockResolvedValueOnce(pending).mockResolvedValue(connected)
     render(<ul><MessageRow entry={{ id: 'segment', turnId: 'turn-failed', role: 'assistant', timestamp: '', status: 'failed',
         content: 'Failed to authenticate: OAuth session expired and could not be refreshed',
-        error: 'Claude Code needs sign-in. Sign in to Claude, then retry your message or run.' }}
+        error: 'Claude Code needs sign-in. Sign in to Claude, then retry your message.' }}
     formatConversationTimestamp={() => ''} onRetryTurn={onRetryTurn} /></ul>)
     expect(screen.getByText('Claude Code needs sign-in. Your conversation is saved.')).toBeInTheDocument()
     expect(screen.queryByText(/Failed to authenticate/)).not.toBeInTheDocument()

@@ -9,7 +9,7 @@ use spark_common::paths::{
     canonicalize_clean, ensure_directory, resolve_runtime_workspace_path_with_env,
 };
 use spark_common::project::{
-    build_project_id, normalize_project_path, project_storage_dir, project_work_dir, RunsRoot,
+    build_project_id, normalize_project_path, project_storage_dir, project_work_dir,
 };
 use spark_common::settings::{
     parse_project_roots, resolve_settings_with_env, validate_settings, SettingsOverrides,
@@ -72,15 +72,6 @@ fn settings_resolution_preserves_precedence_and_derived_paths() {
     assert_eq!(settings.data_dir, cli_home);
     assert_eq!(settings.config_dir, settings.data_dir.join("config"));
     assert_eq!(settings.runtime_dir, settings.data_dir.join("runtime"));
-    // Runs default to each project's private storage `G/runs`.
-    assert_eq!(settings.runs_dir, None);
-    let runs = settings.runs_root();
-    assert_eq!(runs, RunsRoot::Home(cli_home.clone()));
-    assert_eq!(runs.projects_dir(), cli_home.join("projects"));
-    assert_eq!(
-        runs.project_runs_dir("demo-0123456789ab"),
-        project_storage_dir(&cli_home, "demo-0123456789ab").join("runs")
-    );
     assert_eq!(
         project_storage_dir(&cli_home, "demo-0123456789ab"),
         cli_home.join("projects/demo-0123456789ab")
@@ -92,13 +83,6 @@ fn settings_resolution_preserves_precedence_and_derived_paths() {
             .join("projects")
             .join(build_project_id(project).unwrap())
             .join("work")
-    );
-    // A configured external root keeps `<root>/<project-id>/<run-id>`.
-    let external = RunsRoot::External(cli_home.join("elsewhere"));
-    assert_eq!(external.projects_dir(), cli_home.join("elsewhere"));
-    assert_eq!(
-        external.project_runs_dir("demo-0123456789ab"),
-        cli_home.join("elsewhere/demo-0123456789ab")
     );
     assert_eq!(settings.bundled_dir(), settings.data_dir.join("bundled"));
     assert_eq!(
@@ -223,7 +207,10 @@ fn validate_settings_creates_runtime_directories_and_checks_ui_index() {
         ..settings
     })
     .expect("valid external runs root");
-    assert!(external.is_dir());
+    assert!(
+        !external.exists(),
+        "an archived setting must not create a directory"
+    );
 }
 
 #[test]
@@ -409,7 +396,7 @@ fn source_checkout_guard_messages_match_cargo_contract() {
     std::fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("cargo manifest");
     std::fs::create_dir_all(root.join("crates/spark-cli")).expect("cli crate");
     std::fs::create_dir_all(root.join("crates/spark-server")).expect("server crate");
-    std::fs::create_dir_all(root.join("crates/spark-assets/assets/flows")).expect("flows");
+    std::fs::create_dir_all(root.join("crates/spark-assets/assets/skills")).expect("skills");
     std::fs::create_dir_all(root.join("frontend")).expect("frontend");
     let empty_env = BTreeMap::<String, String>::new();
 
@@ -422,11 +409,11 @@ fn source_checkout_guard_messages_match_cargo_contract() {
         default_runtime_home_refusal_message("spark-server init", root)
     );
     let api_error =
-        require_explicit_agent_base_url_with_env("spark flow list", None, root, &empty_env)
+        require_explicit_agent_base_url_with_env("spark project list", None, root, &empty_env)
             .expect_err("api guard");
     assert_eq!(
         api_error.to_string(),
-        default_api_target_refusal_message("spark flow list", root)
+        default_api_target_refusal_message("spark project list", root)
     );
 
     let mut configured_env = BTreeMap::new();

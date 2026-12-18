@@ -25,8 +25,6 @@ use super::WorkspaceConversationService;
 
 const ACTIVE_ASSISTANT_TURN_MESSAGE: &str = "An assistant turn is still in progress for this conversation. Wait for it to finish before sending another message.";
 
-const ROLE_STOPPED_MESSAGE: &str = "This role is stopped. Start it to run a turn.";
-
 impl WorkspaceConversationService {
     /// Starts a turn now. A running or queued turn is a conflict.
     pub fn start_turn(
@@ -57,8 +55,27 @@ impl WorkspaceConversationService {
         self.begin_turn(conversation_id, request, TurnStart::Send)
     }
 
-    /// Admits the inbox's pending events through `through_seq`, after
-    /// `begin` when given, as one message: it starts a turn, or joins the
+    pub fn set_inbox_paused(&self, conversation_id: &str, paused: bool) -> WorkspaceResult<()> {
+        let repository = self.repository();
+        let project = repository
+            .conversation_project_path(conversation_id)?
+            .ok_or_else(|| {
+                WorkspaceError::NotFound(format!("Unknown conversation: {conversation_id}"))
+            })?;
+        {
+            let lock = conversation_turn_lock(conversation_id);
+            let _lock = lock.lock().unwrap();
+            repository.set_inbox_paused(conversation_id, &project, paused)?;
+        }
+        // Delivery takes the same turn lock and rechecks the pause at admission.
+        if !paused {
+            crate::inbox::process_conversation(&self.settings, &self.store, conversation_id)?;
+        }
+        Ok(())
+    }
+
+    /// Admits the inbox's pending events through `through_seq`
+    /// as one message. It starts a turn, or joins the
     /// running one when nothing is held or queued ahead; otherwise the events
     /// wait in the inbox.
     pub(crate) fn deliver_inbox_batch(
@@ -66,7 +83,6 @@ impl WorkspaceConversationService {
         conversation_id: &str,
         project_path: &str,
         through_seq: i64,
-        begin: Option<&str>,
     ) -> WorkspaceResult<InboxDelivery> {
         let lock = conversation_turn_lock(conversation_id);
         let _lock = lock.lock().unwrap();
@@ -74,7 +90,7 @@ impl WorkspaceConversationService {
             project_path: project_path.to_string(),
             ..Default::default()
         };
-        let mode = TurnStart::Inbox { through_seq, begin };
+        let mode = TurnStart::Inbox(through_seq);
         Ok(match self.begin_turn(conversation_id, request, mode)? {
             (Some(prepared), _) => InboxDelivery::Started(prepared),
             (None, acceptance) if acceptance.status == INBOX_WAITING => InboxDelivery::Waiting,
@@ -83,9 +99,7 @@ impl WorkspaceConversationService {
     }
 
     /// Starts the oldest queued message once no turn runs. A queued message
-    /// that cannot start is marked failed, never left behind. A stopped
-    /// role keeps its queued messages without a turn; a closed mission's
-    /// fail, since it never takes another turn.
+    /// that cannot start is marked failed, never left behind.
     pub(crate) fn start_queued_turn(
         &self,
         conversation_id: &str,
@@ -98,23 +112,12 @@ impl WorkspaceConversationService {
             let Some(head) = repository.read_head(conversation_id, Some(project_path))? else {
                 return Ok(None);
             };
-            if active_assistant_turn_id(&head).is_some()
-                || self.role_stopped(project_path, conversation_id)
-            {
+            if active_assistant_turn_id(&head).is_some() {
                 return Ok(None);
             }
             let Some(queued) = first_queued_turn(&head).cloned() else {
                 return Ok(None);
             };
-            if self.mission_closed(project_path, conversation_id) {
-                repository.fail_queued_message(
-                    conversation_id,
-                    project_path,
-                    queued["id"].as_str().unwrap_or_default(),
-                    "Not sent: the mission closed.",
-                )?;
-                continue;
-            }
             let request = ConversationTurnRequest {
                 project_path: project_path.to_string(),
                 ..Default::default()
@@ -175,17 +178,13 @@ impl WorkspaceConversationService {
                 crate::attachments::turn_attachment_ids(turn),
             ),
             // The batch message is built from the events it admits.
-            TurnStart::Inbox { .. } => (String::new(), Vec::new()),
+            TurnStart::Inbox(_) => (String::new(), Vec::new()),
             _ => (
                 request.message.trim().to_string(),
                 request.attachment_ids.clone(),
             ),
         };
-        let inbox = match mode {
-            TurnStart::Inbox { through_seq, begin } => Some((through_seq, begin)),
-            _ => None,
-        };
-        if message.is_empty() && attachment_ids.is_empty() && inbox.is_none() {
+        if message.is_empty() && attachment_ids.is_empty() && !matches!(mode, TurnStart::Inbox(_)) {
             return Err(WorkspaceError::Validation(
                 "Message is required.".to_string(),
             ));
@@ -271,12 +270,15 @@ impl WorkspaceConversationService {
             snapshot["model_settings"] = json!(group);
         }
         let group = snapshot_model_group(&snapshot)?;
-        let (effective, source) = self
-            .resolve_model_settings(&snapshot, &project_path, group.as_ref())
-            .map_err(|(_, error)| error)?
-            .ok_or_else(|| {
-                WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
-            })?;
+        let (effective, source) = crate::settings::resolve_conversation_model(
+            &self.settings,
+            &project_path,
+            group.as_ref(),
+        )
+        .map_err(|(_, error)| error)?
+        .ok_or_else(|| {
+            WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
+        })?;
         let mut execution_settings = capture_execution_settings(&self.settings, &effective)?;
         let effective_provider = effective.provider.clone().ok_or_else(|| {
             WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
@@ -297,8 +299,6 @@ impl WorkspaceConversationService {
         if snapshot["reasoning_effort"] != json!(effective_reasoning_effort) {
             settings_patch.reasoning_effort = Some(effective_reasoning_effort.clone());
         }
-        // A stopped standing role holds messages until it is started again.
-        let held = self.role_stopped(&project_path, conversation_id);
         let attachments =
             self.resolve_turn_attachments(conversation_id, &project_path, &attachment_ids)?;
         validate_provider_attachments(&effective_provider, &attachments)?;
@@ -315,7 +315,7 @@ impl WorkspaceConversationService {
                 TurnStart::Now => Admission::Start,
                 TurnStart::Send => Admission::Send,
                 TurnStart::Queued(_) => Admission::StartQueued,
-                TurnStart::Inbox { .. } => Admission::Deliver,
+                TurnStart::Inbox(_) => Admission::Deliver,
             },
             user_turn_id: user_turn_id.clone(),
             content: message.clone(),
@@ -332,16 +332,15 @@ impl WorkspaceConversationService {
                 .then(|| request_sha256.clone()),
             expected_settings_revision: settings_revision(&snapshot),
             settings: settings_patch,
-            held,
+            held: false,
             assistant_turn_id: assistant_turn_id.clone(),
             execution_settings: execution_settings.clone(),
         };
-        let (commit, accepted, message) = match inbox {
-            Some((through_seq, begin)) => match repository.accept_inbox_batch(
+        let (commit, accepted, message) = match mode {
+            TurnStart::Inbox(through_seq) => match repository.accept_inbox_batch(
                 conversation_id,
                 &project_path,
                 through_seq,
-                begin,
                 input,
             )? {
                 (commit, Some(InboxAdmission { accepted, message }))
@@ -364,7 +363,7 @@ impl WorkspaceConversationService {
                     ))
                 }
             },
-            None => {
+            _ => {
                 let (commit, accepted) =
                     repository.accept_message(conversation_id, &project_path, input)?;
                 (commit, accepted, message)
@@ -376,11 +375,9 @@ impl WorkspaceConversationService {
             })
         };
         match accepted {
-            Accepted::Busy { held } => Err(WorkspaceError::Conflict(if held {
-                ROLE_STOPPED_MESSAGE.to_string()
-            } else {
-                ACTIVE_ASSISTANT_TURN_MESSAGE.to_string()
-            })),
+            Accepted::Busy { .. } => Err(WorkspaceError::Conflict(
+                ACTIVE_ASSISTANT_TURN_MESSAGE.into(),
+            )),
             // The execution settings came from older settings: read them again.
             Accepted::SettingsChanged => self.begin_turn(conversation_id, request, mode),
             Accepted::NotQueued => Err(WorkspaceError::Conflict(
@@ -420,7 +417,7 @@ impl WorkspaceConversationService {
                 }
                 acceptance.status = match delivery {
                     Delivery::Queued => "queued",
-                    Delivery::Accepted | Delivery::Unchanged | Delivery::Rejected => "accepted",
+                    Delivery::Accepted | Delivery::Unchanged => "accepted",
                 };
                 Ok((None, acceptance))
             }
@@ -520,7 +517,7 @@ impl WorkspaceConversationService {
     }
 
     /// Starts a new turn that resends the user input of a failed assistant
-    /// turn: its text, including a mission's delivered prompt, and attachments.
+    /// turn: its text and attachments.
     pub fn retry_turn(
         &self,
         conversation_id: &str,
@@ -528,12 +525,6 @@ impl WorkspaceConversationService {
         turn_id: &str,
     ) -> WorkspaceResult<(PreparedConversationTurn, TurnAcceptance)> {
         let project_path = self.bound_chat_project_path(conversation_id, project_path)?;
-        // A closed mission's agent stays stopped.
-        if self.mission_closed(&project_path, conversation_id) {
-            return Err(WorkspaceError::Conflict(
-                "The mission is closed, so its agent can't be restarted.".to_string(),
-            ));
-        }
         let repository = self.repository();
         let failed = repository
             .read_turn(conversation_id, turn_id)?
@@ -561,29 +552,6 @@ impl WorkspaceConversationService {
             },
         )
     }
-
-    /// Whether the conversation has an assistant turn pending or streaming.
-    pub(crate) fn turn_in_flight(&self, conversation_id: &str, project_path: &str) -> bool {
-        matches!(
-            self.repository().read_head(conversation_id, Some(project_path)),
-            Ok(Some(head)) if active_assistant_turn_id(&head).is_some()
-        )
-    }
-
-    /// Whether this is a stopped standing role's conversation.
-    pub(super) fn role_stopped(&self, project_path: &str, conversation_id: &str) -> bool {
-        crate::roles::WorkspaceRoleService::new(self.settings.clone(), self.store.clone())
-            .conversation_role(project_path, conversation_id)
-            .is_some_and(|role| role.stopped_at.is_some())
-    }
-
-    /// Whether this is a closed mission's conversation. Reads the record
-    /// without its lock, so it is safe under the turn lock.
-    fn mission_closed(&self, project_path: &str, conversation_id: &str) -> bool {
-        crate::missions::WorkspaceMissionService::new(self.settings.clone(), self.store.clone())
-            .conversation_mission(project_path, conversation_id)
-            .is_some_and(|mission| mission.closed.is_some())
-    }
 }
 
 /// How a message reaches the conversation's agent.
@@ -595,11 +563,8 @@ enum TurnStart<'a> {
     Send,
     /// This queued message, as the next turn.
     Queued(&'a Value),
-    /// The inbox's pending events through `through_seq`, after `begin`.
-    Inbox {
-        through_seq: i64,
-        begin: Option<&'a str>,
-    },
+    /// The inbox's pending events through this sequence number.
+    Inbox(i64),
 }
 
 /// The acceptance status of an inbox batch left waiting in the inbox.
@@ -639,7 +604,9 @@ fn queued_turns(snapshot: &Value) -> impl Iterator<Item = &Value> {
 }
 
 fn first_queued_turn(snapshot: &Value) -> Option<&Value> {
-    queued_turns(snapshot).next()
+    // An inbox batch declined by a running agent is queued as a user turn.
+    queued_turns(snapshot)
+        .find(|turn| snapshot["inbox_paused"] != true || turn.get("inbox_events").is_none())
 }
 
 fn active_assistant_turn_id(snapshot: &Value) -> Option<String> {

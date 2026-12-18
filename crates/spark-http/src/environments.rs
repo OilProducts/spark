@@ -1,10 +1,10 @@
-//! Links to other environments, the UI proxy, and owned remote work.
+//! Links to other environments, the UI proxy, and linked conversation actions.
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -12,11 +12,10 @@ use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_storage::environment::EnvironmentRepository;
-use spark_workspace::conversations::WorkspaceConversationService;
 use spark_workspace::environments::{self, LinkAddRequest};
 use spark_workspace::{WorkspaceError, WorkspaceResult};
 
-use crate::workspace::{conversation_service, json_payload, optional_query_payload};
+use crate::workspace::json_payload;
 use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 type ApiResult<T> = Result<Json<T>, WorkspaceApiError>;
@@ -35,44 +34,14 @@ pub(crate) fn router() -> Router<HttpAppState> {
             get(link_projects),
         )
         .route(
-            "/environments/links/{environment_id}/flows",
-            get(link_flows),
-        )
-        .route(
-            "/environments/links/{environment_id}/flows/{*flow_path}",
-            get(link_flow_files),
-        )
-        .route(
             "/environments/links/{environment_id}/proxy/{*rest}",
             any(proxy_linked_environment).layer(axum::middleware::map_response(sandboxed)),
         )
         .route("/environment", get(environment))
         .route(
-            "/environments/links/{environment_id}/runs/launch",
-            post(launch_run),
+            "/environments/links/{environment_id}/conversations/{conversation}/request-user-input/{question}/answer",
+            post(answer_remote_conversation_question),
         )
-        .route(
-            "/environments/links/{environment_id}/missions",
-            post(create_mission),
-        )
-        .route(
-            "/environments/links/{environment_id}/missions/{mission}/{action}",
-            post(remote_control),
-        )
-        .route(
-            "/environments/links/{environment_id}/conversations/{mission}/request-user-input/{question}/answer",
-            post(remote_control),
-        )
-        .route(
-            "/environments/links/{environment_id}/attractor/pipelines/{run}/cancel",
-            post(remote_control),
-        )
-        .route(
-            "/environments/links/{environment_id}/attractor/pipelines/{run}/questions/{question}/answer",
-            post(remote_control),
-        )
-        .route("/runs/{id}/report", get(run_report))
-        .route("/missions/{id}/report", get(mission_report))
 }
 
 /// Runs storage and network work off the async runtime.
@@ -80,15 +49,6 @@ async fn blocking<T: Serialize + Send + 'static>(
     work: impl FnOnce() -> WorkspaceResult<T> + Send + 'static,
 ) -> ApiResult<T> {
     crate::run_blocking_result(work).await.map(Json)
-}
-
-fn conversations(state: &HttpAppState) -> WorkspaceConversationService {
-    conversation_service(
-        &state.settings,
-        &state.conversation_store,
-        &state.runtime_handler_runner_factory,
-        &state.agent_turn_backend,
-    )
 }
 
 async fn list_links(State(state): State<HttpAppState>) -> ApiResult<Value> {
@@ -128,56 +88,11 @@ async fn remove_link(
     .await
 }
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LinkFlowQuery {
-    #[serde(default)]
-    project_path: Option<String>,
-}
-
 async fn link_projects(
     State(state): State<HttpAppState>,
     Path(environment_id): Path<String>,
 ) -> ApiResult<Value> {
     blocking(move || environments::link_projects(&state.settings, &environment_id)).await
-}
-
-async fn link_flows(
-    State(state): State<HttpAppState>,
-    Path(environment_id): Path<String>,
-    query: Result<Query<LinkFlowQuery>, axum::extract::rejection::QueryRejection>,
-) -> ApiResult<Value> {
-    let query = optional_query_payload(query)?;
-    blocking(move || {
-        environments::link_flows(
-            &state.settings,
-            &environment_id,
-            query.project_path.as_deref(),
-        )
-    })
-    .await
-}
-
-async fn link_flow_files(
-    State(state): State<HttpAppState>,
-    Path((environment_id, flow_path)): Path<(String, String)>,
-    query: Result<Query<LinkFlowQuery>, axum::extract::rejection::QueryRejection>,
-) -> ApiResult<Value> {
-    let query = optional_query_payload(query)?;
-    let flow_name = flow_path
-        .trim_start_matches('/')
-        .strip_suffix("/files")
-        .ok_or_else(|| WorkspaceApiError(WorkspaceError::NotFound("Not Found".to_string())))?
-        .to_string();
-    blocking(move || {
-        environments::link_flow_files(
-            &state.settings,
-            &environment_id,
-            &flow_name,
-            query.project_path.as_deref(),
-        )
-    })
-    .await
 }
 
 fn proxy_client(cert_sha256: Option<&str>) -> Result<reqwest::Client, WorkspaceError> {
@@ -259,6 +174,32 @@ fn percent_decoded(segment: &str) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
+// Reject retired routes before forwarding, even when a link points to an older server.
+// Match route positions so a chat ID or attachment named "flow-run-requests" still works.
+fn is_legacy_workspace_path(rest: &str) -> bool {
+    let mut segments = rest.split('/').map(|segment| {
+        percent_decoded(segment)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|value| value.to_ascii_lowercase())
+    });
+    let Some(Some(surface)) = segments.next() else {
+        return true;
+    };
+    match surface.split('/').next() {
+        Some(
+            "definitions" | "flows" | "runs" | "model-profiles" | "missions" | "roles"
+            | "playbooks",
+        ) => true,
+        Some("conversations") => {
+            if segments.next().flatten().as_deref() == Some("by-handle") {
+                segments.next();
+            }
+            segments.next().flatten().as_deref() == Some("flow-run-requests")
+        }
+        _ => false,
+    }
+}
+
 /// Only Spark's own API surfaces may be proxied through a link. The raw path
 /// and each decoded segment are checked, so no encoding smuggles in a
 /// traversal, backslash or control byte.
@@ -273,13 +214,13 @@ fn percent_decoded(segment: &str) -> Option<Vec<u8>> {
 /// ponytail: the fragment is dropped, not refused; refusing it would need an
 /// HTTP/1 framing scanner on the TCP listener, ahead of hyper, for all routes.
 fn allowed_proxy_path(raw: &str) -> bool {
-    let surface = raw == "environment"
-        || raw == "workspace/api"
-        || raw.starts_with("workspace/api/")
-        || raw
-            .strip_prefix("attractor/")
-            .is_some_and(|rest| !rest.is_empty());
+    let surface =
+        raw == "environment" || raw == "workspace/api" || raw.starts_with("workspace/api/");
+    let legacy = raw
+        .strip_prefix("workspace/api/")
+        .is_some_and(is_legacy_workspace_path);
     surface
+        && !legacy
         && !raw
             .bytes()
             .any(|byte| matches!(byte, b'?' | b'#' | b'\\') || byte.is_ascii_control())
@@ -622,168 +563,29 @@ fn executable_hash() -> std::io::Result<u64> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RemoteLaunch {
-    project_path: String,
-    conversation_handle: Option<String>,
-    #[serde(default)]
-    detached: bool,
-}
-
-async fn launch_run(
-    Extension(principal): Extension<Principal>,
-    State(state): State<HttpAppState>,
-    Path(env): Path<String>,
-    Query(query): Query<RemoteLaunch>,
-    Json(payload): Json<Value>,
-) -> ApiResult<Value> {
-    launch(state, principal, env, query, payload, "run").await
-}
-
-async fn create_mission(
-    Extension(principal): Extension<Principal>,
-    State(state): State<HttpAppState>,
-    Path(env): Path<String>,
-    Query(query): Query<RemoteLaunch>,
-    Json(payload): Json<spark_workspace::missions::MissionMutation>,
-) -> ApiResult<Value> {
-    launch(state, principal, env, query, json!(payload), "mission").await
-}
-
-async fn launch(
-    state: HttpAppState,
-    principal: Principal,
-    env: String,
-    query: RemoteLaunch,
-    payload: Value,
-    kind: &'static str,
-) -> ApiResult<Value> {
-    blocking(move || {
-        if query.detached {
-            principal.reject_agent()?;
-        }
-        let (conversation, run) = match &principal {
-            Principal::Run { run_id } if query.conversation_handle.is_none() => {
-                (None, Some(run_id.as_str()))
-            }
-            _ => (
-                principal.caller_handle(
-                    &state.conversation_store,
-                    query.conversation_handle.as_deref(),
-                )?,
-                None,
-            ),
-        };
-        environments::launch(
-            &state.settings,
-            &state.conversation_store,
-            &env,
-            &query.project_path,
-            conversation.as_deref(),
-            run,
-            payload,
-            kind,
-        )
-    })
-    .await
-}
-
-async fn run_report(
-    State(state): State<HttpAppState>,
-    Path(id): Path<String>,
-) -> ApiResult<environments::Report> {
-    blocking(move || environments::run_report(&conversations(&state), &id)).await
-}
-
-#[derive(Deserialize, Default)]
-struct ProjectQuery {
-    project_path: Option<String>,
-}
-
-async fn mission_report(
-    State(state): State<HttpAppState>,
-    Path(id): Path<String>,
-    Query(query): Query<ProjectQuery>,
-) -> ApiResult<environments::Report> {
-    blocking(move || {
-        environments::mission_report(
-            &state.settings,
-            &state.conversation_store,
-            query.project_path.as_deref().unwrap_or_default(),
-            &id,
-        )
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-struct Control {
+struct RemoteConversationQuestion {
     environment_id: String,
-    run: Option<String>,
-    mission: Option<String>,
-    action: Option<String>,
-    question: Option<String>,
+    conversation: String,
+    question: String,
 }
 
-/// Agent credentials cannot write through the general proxy. Only the original
-/// caller or its owning conversation may act on an accepted remote target.
-async fn remote_control(
+/// Agent credentials cannot write through linked environment controls.
+async fn answer_remote_conversation_question(
     Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
-    Path(target): Path<Control>,
-    Query(query): Query<ProjectQuery>,
+    Path(target): Path<RemoteConversationQuestion>,
     payload: Option<Json<Value>>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     blocking(move || {
-        let env = target.environment_id;
-        let (kind, id) = match (target.run, target.mission) {
-            (Some(id), None) => ("run", id),
-            (None, Some(id)) => ("mission", id),
-            _ => return Err(crate::workspace::forbidden_caller()),
-        };
-        let encoded = environments::route_id(kind, &id)?;
-        if let Some(caller) = principal.agent_id() {
-            let repo = EnvironmentRepository::new(&state.settings.data_dir);
-            let owns = |target: &str| repo.owns_remote(&env, kind, target, &caller);
-            let allowed = match owns(&id)? {
-                Some(owned) => owned,
-                // A question can belong to a child. Verify its root on the
-                // destination, never from an ID supplied by the caller.
-                None if kind == "run" && target.question.is_some() => {
-                    let path = format!("/attractor/pipelines/{encoded}");
-                    let run = environments::linked_request(&state.settings, &env, &path, None)?;
-                    match run["root_run_id"].as_str() {
-                        Some(root) if run["run_id"] == id => owns(root)? == Some(true),
-                        _ => false,
-                    }
-                }
-                None => false,
-            };
-            if !allowed {
-                return Err(crate::workspace::forbidden_caller());
-            }
-        }
-        let id = encoded;
-        let path = match (kind, target.action.as_deref(), target.question) {
-            ("run", None, None) => format!("/attractor/pipelines/{id}/cancel"),
-            ("run", None, Some(q)) => format!(
-                "/attractor/pipelines/{id}/questions/{}/answer",
-                environments::route_id("question", &q)?
-            ),
-            ("mission", None, Some(q)) => format!(
-                "/workspace/api/conversations/{id}/request-user-input/{}/answer",
-                environments::route_id("question", &q)?
-            ),
-            ("mission", Some(action @ ("start" | "cancel" | "close")), None) => format!(
-                "/workspace/api/missions/{id}/{action}{}",
-                environments::project_query(query.project_path.as_deref())
-            ),
-            _ => return Err(crate::workspace::forbidden_caller()),
-        };
+        let id = environments::route_id("conversation", &target.conversation)?;
+        let question = environments::route_id("question", &target.question)?;
+        let path =
+            format!("/workspace/api/conversations/{id}/request-user-input/{question}/answer");
         let body = payload
             .map(|Json(value)| value)
             .unwrap_or_else(|| json!({}));
-        environments::linked_request(&state.settings, &env, &path, Some(&body))
+        environments::linked_request(&state.settings, &target.environment_id, &path, Some(&body))
     })
     .await
 }

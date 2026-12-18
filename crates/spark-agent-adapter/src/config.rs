@@ -17,19 +17,14 @@ pub fn captured_session_config(
     Ok(Some(config))
 }
 
-/// A resolved model setting for a turn: a flow node's
-/// `spark.execution.reasoning`, else a conversation's captured model settings.
+/// A setting from the conversation's captured model settings.
 pub(crate) fn execution_setting<'a>(
     metadata: &'a std::collections::BTreeMap<String, serde_json::Value>,
     key: &str,
 ) -> Option<&'a str> {
     metadata
-        .get("spark.execution.reasoning")
-        .or_else(|| {
-            metadata
-                .get("spark.execution.settings")
-                .and_then(|value| value.get("model_settings"))
-        })
+        .get("spark.execution.settings")
+        .and_then(|value| value.get("model_settings"))
         .and_then(|value| value[key].as_str())
 }
 

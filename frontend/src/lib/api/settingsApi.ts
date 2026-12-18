@@ -7,7 +7,6 @@ import {
 import { fetchWorkspaceJsonValidated } from './apiClient'
 
 export interface RuntimeSettings {
-    runs_dir: string | null
     ui_dir: string | null
     project_roots: string[]
 }
@@ -29,7 +28,8 @@ function parseRuntimeSettings(value: unknown, endpoint: string): RuntimeSettings
     const path = (key: string) => record[key] == null ? null : expectString(record[key], endpoint, key)
     if (!Array.isArray(record.project_roots)) throw new ApiSchemaError(endpoint, 'Expected project roots.')
     return {
-        runs_dir: path('runs_dir'), ui_dir: path('ui_dir'),
+        ...record,
+        ui_dir: path('ui_dir'),
         project_roots: record.project_roots.map((entry) => expectString(entry, endpoint, 'project_roots')),
     }
 }
@@ -80,7 +80,7 @@ export interface ModelSettingsView {
     repair_defaults?: ModelSettings | null
     effective: ModelSettings | null
     validation_errors?: string[]
-    source: 'workspace' | 'role' | 'conversation'
+    source: 'workspace' | 'conversation'
 }
 
 // `utility_models` is the workspace utility model; a null group turns utility inference off.
@@ -101,7 +101,7 @@ export function parseModelSettingsView(payload: unknown, endpoint: string, secti
     const scope = record.scope
     const source = record.source
     if (scope !== 'workspace' && scope !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings scope.')
-    if (source !== 'workspace' && source !== 'role' && source !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings source.')
+    if (source !== 'workspace' && source !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings source.')
     // A hand-edited empty section reads as all-unset, so nothing would differ from a draft; when the server
     // flags it and offers a repair, take the repair path like a malformed section.
     const storedGroup = (value: unknown) => {

@@ -69,7 +69,7 @@ export function useTriggersList({ manageSync = true }: { manageSync?: boolean } 
     }, [hasTriggersSession, manageSync, triggersSession.status])
 
     // The live snapshot keeps the list current from the start, so a failing trigger shows in the
-    // activity bar, the Overview and its flow before the Triggers view is ever opened.
+    // activity bar and Overview before the Triggers view is ever opened.
     useEffect(() => {
         if (!manageSync) {
             return

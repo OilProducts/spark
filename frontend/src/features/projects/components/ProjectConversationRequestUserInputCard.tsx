@@ -20,7 +20,7 @@ interface ProjectConversationRequestUserInputCardProps {
 const cardClassName = 'w-full max-w-[72ch] rounded-xl border border-border px-4 py-3 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
 // Unsent answers outlive the card, so opening another conversation and coming back keeps them.
-// ponytail: module-level like mission replies; lost on reload.
+// ponytail: module-level; lost on reload.
 const draftAnswersByEntry = new Map<string, Record<string, string>>()
 
 function answeredSummaryValue(

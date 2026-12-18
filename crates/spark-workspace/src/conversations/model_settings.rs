@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use spark_common::segments::non_empty_string;
-use spark_common::settings::{ModelSettings, ModelSettingsSource};
+use spark_common::settings::ModelSettings;
 use spark_storage::conversation::{ChangeBatch, ConversationMetadataPatch};
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
@@ -31,9 +31,12 @@ impl WorkspaceConversationService {
             return Ok(None);
         }
         let current = snapshot_model_group(snapshot)?;
-        let inherited = self
-            .resolve_model_settings(snapshot, project_path, current.as_ref())
-            .map_err(|(_, error)| error);
+        let inherited = crate::settings::resolve_conversation_model(
+            &self.settings,
+            project_path,
+            current.as_ref(),
+        )
+        .map_err(|(_, error)| error);
         let mut group = if provider.is_some_and(|value| {
             inherited
                 .as_ref()
@@ -82,30 +85,25 @@ impl WorkspaceConversationService {
         Ok(Some(group))
     }
 
-    /// Resolve a standing role's defaults only when the conversation inherits them.
-    pub(super) fn resolve_model_settings(
+    pub fn set_conversation_instructions(
         &self,
-        snapshot: &Value,
-        project: &str,
-        group: Option<&ModelSettings>,
-    ) -> Result<Option<(ModelSettings, ModelSettingsSource)>, (ModelSettingsSource, WorkspaceError)>
-    {
-        let role = snapshot["conversation_id"]
-            .as_str()
-            .filter(|_| group.is_none())
-            .and_then(|id| {
-                crate::roles::WorkspaceRoleService::new(self.settings.clone(), self.store.clone())
-                    .conversation_role(project, id)
-            })
-            .map(|role| role.name);
-        crate::settings::resolve_conversation_model(&self.settings, project, role.as_deref(), group)
+        conversation_id: &str,
+        instructions: &str,
+    ) -> WorkspaceResult<()> {
+        let repository = self.repository();
+        let project = repository
+            .conversation_project_path(conversation_id)?
+            .ok_or_else(|| {
+                WorkspaceError::NotFound(format!("Unknown conversation: {conversation_id}"))
+            })?;
+        repository.set_conversation_instructions(conversation_id, &project, instructions)?;
+        Ok(())
     }
 
     pub(super) fn attach_conversation_session_metadata(
         &self,
         metadata: &mut BTreeMap<String, Value>,
         project_path: &str,
-        conversation_id: &str,
         conversation_handle: &str,
     ) {
         let handle = conversation_handle.trim();
@@ -130,22 +128,13 @@ impl WorkspaceConversationService {
                 );
             }
         }
-        if let Some(mission) =
-            crate::missions::WorkspaceMissionService::new(self.settings.clone(), self.store.clone())
-                .conversation_mission(project_path, conversation_id)
-        {
-            metadata.insert(
-                spark_agent_adapter::MISSION_ID_METADATA_KEY.to_string(),
-                json!(mission.id),
-            );
-        }
     }
 
     pub(super) fn attach_model_settings(&self, snapshot: &mut Value) -> WorkspaceResult<()> {
         let project_path = snapshot_project_path(snapshot).unwrap_or_default();
         let group = snapshot_model_group(snapshot)?;
-        let (effective, source) = match self.resolve_model_settings(
-            snapshot,
+        let (effective, source) = match crate::settings::resolve_conversation_model(
+            &self.settings,
             &project_path,
             group.as_ref(),
         ) {
@@ -308,7 +297,6 @@ impl WorkspaceConversationService {
                     .map(Some);
                 let mut patch = ConversationMetadataPatch {
                     created_by_conversation_id: request.created_by_conversation_id,
-                    created_by_run_id: request.created_by_run_id,
                     created_by_environment_id: request.created_by_environment_id,
 
                     model_settings: group_patch,
@@ -388,6 +376,7 @@ impl WorkspaceConversationService {
                 &created.conversation_handle,
                 sender,
                 &message,
+                None,
             )?;
             created.message_accepted = Some(true);
         }

@@ -64,22 +64,13 @@ impl CodexAppServerBackend {
             ),
             Arc::downgrade(&stop),
         );
-        let questions = match request
-            .metadata
-            .get(crate::codergen::ALLOW_QUESTIONS_METADATA_KEY)
-            .and_then(serde_json::Value::as_bool)
-        {
-            Some(true) => super::client::CodexQuestions::DefaultMode,
-            Some(false) => super::client::CodexQuestions::Deny,
-            None => super::client::CodexQuestions::Chat,
-        };
         let mut client = CodexAppServerClient::connect_with_settings(
             PathBuf::from(&request.project_path),
             trace_path,
             native,
             crate::agent::agent_turn_env(Some(&request)),
             Some(Arc::clone(&stop)),
-            questions,
+            super::client::CodexQuestions::Chat,
             Some((
                 request.project_path.clone(),
                 request.conversation_id.clone(),
@@ -153,14 +144,9 @@ impl CodexAppServerBackend {
                 Err(error) => return Ok(resume_failed("thread/resume", error)),
             }
         } else {
-            client.start_thread(
-                model.as_deref(),
-                Some(&request.project_path),
-                codex_app_server_thread_is_ephemeral(&request),
-            )?
+            client.start_thread(model.as_deref(), Some(&request.project_path), false)?
         };
-        let capture_path = crate::initial_context::path_from_metadata(&request.metadata);
-        let result = client.run_turn_with_capture(
+        let result = client.run_turn_with_options(
             &thread_id,
             &prompt,
             &local_images,
@@ -170,7 +156,6 @@ impl CodexAppServerBackend {
             request.chat_mode.as_deref(),
             Some(&request.project_path),
             event_sink.clone(),
-            capture_path.as_deref(),
         );
         match result {
             Ok(result) => Ok(agent_output_from_app_server_result(result)),
@@ -352,18 +337,6 @@ impl CodexAppServerBackend {
             ..AgentTurnOutput::default()
         })
     }
-}
-
-/// Flow agent turns run in throwaway threads, except a session node's,
-/// which a later node resumes.
-fn codex_app_server_thread_is_ephemeral(request: &AgentTurnRequest) -> bool {
-    request
-        .chat_mode
-        .as_deref()
-        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("agent"))
-        && !request
-            .metadata
-            .contains_key(crate::codergen::SESSION_NAME_METADATA_KEY)
 }
 
 fn agent_output_from_app_server_result(result: CodexAppServerTurnResult) -> AgentTurnOutput {

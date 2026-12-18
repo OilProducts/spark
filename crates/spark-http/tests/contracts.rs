@@ -19,14 +19,8 @@ mod workspace_conversation_attachment_route_contracts;
 mod workspace_conversation_route_contracts;
 #[path = "contracts/workspace_conversation_turn_route_contracts.rs"]
 mod workspace_conversation_turn_route_contracts;
-#[path = "contracts/workspace_flow_route_contracts.rs"]
-mod workspace_flow_route_contracts;
-#[path = "contracts/workspace_review_route_contracts.rs"]
-mod workspace_review_route_contracts;
 #[path = "contracts/workspace_route_contracts.rs"]
 mod workspace_route_contracts;
-#[path = "contracts/workspace_run_route_contracts.rs"]
-mod workspace_run_route_contracts;
 #[path = "contracts/workspace_trigger_route_contracts.rs"]
 mod workspace_trigger_route_contracts;
 
@@ -71,11 +65,6 @@ fn encode_query(value: impl AsRef<str>) -> String {
         })
         .collect()
 }
-#[path = "contracts/flow_install.rs"]
-mod flow_install;
-#[allow(unused_imports)]
-pub(crate) use flow_install::{install_flow, install_org_flow};
-
 /// One conversation store per test home, shared by the app and any service
 /// a test builds next to it, the way one app shares its store.
 #[allow(dead_code)]
@@ -147,6 +136,135 @@ fn conversations_with_backend(
 #[allow(dead_code)]
 fn seed_conversation(data_dir: &std::path::Path, snapshot: &serde_json::Value) {
     conversation_seed::seed_conversation_snapshot(&shared_store(data_dir), snapshot);
+}
+
+/// Seeds a historical `run_node` conversation directly in SQLite (with an
+/// optional pending `request_user_input` segment) so workspace routes can be
+/// checked against legacy workflow-node rows without any workflow runtime.
+#[allow(dead_code)]
+fn seed_historical_run_node(
+    data_dir: &std::path::Path,
+    conversation_id: &str,
+    project_path: &str,
+    pending_question_id: Option<&str>,
+) {
+    use rusqlite::params;
+    use serde_json::json;
+    let store = shared_store(data_dir);
+    let ts = "2026-01-01T00:00:00Z";
+    conversation_seed::write_rows(&store, |tx, revision| {
+        let meta = json!({
+            "schema_version": 5,
+            "settings_schema_version": 1,
+            "conversation_id": conversation_id,
+            "project_path": project_path,
+            "scope": "run_node",
+            "created_at": ts,
+            "updated_at": ts,
+            "revision": revision,
+        });
+        tx.execute(
+            "INSERT INTO conversations (id, project_path, scope, handle, created_at, updated_at, \
+             revision, title, preview, running, needs_attention, launched_run_ids, metadata) \
+             VALUES (?1, ?2, 'run_node', NULL, ?3, ?3, ?4, 'Work prompt', '', 0, ?5, '[]', ?6)",
+            params![
+                conversation_id,
+                project_path,
+                ts,
+                revision,
+                pending_question_id.is_some(),
+                meta.to_string(),
+            ],
+        )?;
+        let prompt = json!({
+            "id": "prompt",
+            "role": "user",
+            "content": "Work prompt",
+            "timestamp": ts,
+            "status": "complete",
+            "kind": "message",
+        });
+        let response = json!({
+            "id": "response",
+            "role": "assistant",
+            "content": "",
+            "timestamp": ts,
+            "status": if pending_question_id.is_some() { "streaming" } else { "complete" },
+            "kind": "message",
+        });
+        for (position, turn_id, role, status, settled, payload) in [
+            (0i64, "prompt", "user", "complete", true, prompt),
+            (
+                1i64,
+                "response",
+                "assistant",
+                if pending_question_id.is_some() {
+                    "streaming"
+                } else {
+                    "complete"
+                },
+                pending_question_id.is_none(),
+                response,
+            ),
+        ] {
+            tx.execute(
+                "INSERT INTO turns (conversation_id, turn_id, role, kind, position, settled, \
+                 status, updated_at, revision, payload) \
+                 VALUES (?1, ?2, ?3, 'message', ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    conversation_id,
+                    turn_id,
+                    role,
+                    position,
+                    settled,
+                    status,
+                    ts,
+                    revision,
+                    payload.to_string(),
+                ],
+            )?;
+        }
+        if let Some(request_id) = pending_question_id {
+            let segment = json!({
+                "id": format!("segment-{request_id}"),
+                "turn_id": "response",
+                "order": 1,
+                "kind": "request_user_input",
+                "role": "assistant",
+                "status": "pending",
+                "timestamp": ts,
+                "updated_at": ts,
+                "content": "",
+                "source": {"app_turn_id": "app-turn", "item_id": request_id},
+                "request_user_input": {
+                    "request_id": request_id,
+                    "status": "pending",
+                    "questions": [{
+                        "id": "decision",
+                        "header": "Approve",
+                        "question": "Approve this change?",
+                        "options": [
+                            {"label": "Approve", "description": "Continue"},
+                            {"label": "Reject", "description": "Stop"}
+                        ]
+                    }]
+                }
+            });
+            tx.execute(
+                "INSERT INTO segments (conversation_id, segment_id, turn_id, kind, sort_order, \
+                 status, updated_at, revision, payload) \
+                 VALUES (?1, ?2, 'response', 'request_user_input', 1, 'pending', ?3, ?4, ?5)",
+                params![
+                    conversation_id,
+                    format!("segment-{request_id}"),
+                    ts,
+                    revision,
+                    segment.to_string(),
+                ],
+            )?;
+        }
+        Ok(())
+    });
 }
 
 /// The conversation's committed turn and segment rows as upsert payloads,
@@ -243,76 +361,4 @@ fn summary_entries(snapshot: &serde_json::Value) -> Vec<serde_json::Value> {
             entry
         })
         .collect()
-}
-
-/// A conversation's newest window read through the route, as the fields
-/// tests inspect: `revision` and `handle` from its conversation row,
-/// `settings`, `turns` in position order and `segments` in turn order.
-#[allow(dead_code)]
-async fn conversation_view(
-    app: axum::Router,
-    conversation_id: &str,
-    project_path: &str,
-) -> serde_json::Value {
-    use tower::ServiceExt;
-    let uri = format!(
-        "/workspace/api/conversations/{conversation_id}?project_path={}&limit=100",
-        encode_query(project_path)
-    );
-    let response = app
-        .oneshot(local(
-            axum::http::Request::builder()
-                .uri(uri)
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    let page: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let conversation = conversation_payload(&page);
-    let position = |row: &serde_json::Value| {
-        row["position"]
-            .as_str()
-            .and_then(|position| position.parse::<i64>().ok())
-            .unwrap_or_default()
-    };
-    let mut turns: Vec<&serde_json::Value> = page["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["kind"] == "turn")
-        .collect();
-    turns.sort_by_key(|row| position(row));
-    let mut view = serde_json::json!({
-        "conversation_id": conversation_id,
-        "revision": conversation_revision(&page),
-        "conversation_handle": conversation["handle"],
-        "project_path": conversation["project_path"],
-        "title": conversation["title"],
-        "settings": conversation["settings"],
-        "turns": turns.iter().map(|row| row["payload"].clone()).collect::<Vec<_>>(),
-        "segments": row_payloads(&page, "segment"),
-    });
-    for collection in [
-        "flow_run_requests",
-        "flow_launches",
-        "run_recoveries",
-        "event_log",
-    ] {
-        let mut artifacts: Vec<&serde_json::Value> = page["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["kind"] == "artifact" && row["collection"] == collection)
-            .collect();
-        artifacts.sort_by_key(|row| position(row));
-        view[collection] = artifacts.iter().map(|row| row["payload"].clone()).collect();
-    }
-    view
 }

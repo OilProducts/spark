@@ -62,7 +62,6 @@ export interface ConversationPeerIdentity {
     conversationId: string
     conversationHandle: string
     projectPath: string
-    conversationKind: string
     title: string | null
     label: string | null
     provider: string | null
@@ -159,4 +158,5 @@ export type ConversationTimelineEntry =
         timestamp: string
         content: string
         recipient: ConversationPeerIdentity
+        request?: ConversationSegmentResponse['request']
     }

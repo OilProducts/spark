@@ -2,6 +2,7 @@ import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useStore } from '@/store'
 import { applyConversationPageToCache } from '@/features/projects/model/projectsHomeState'
+import { subscribePeerChanges } from '@/features/workspace/services/peerChanges'
 import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
 import {
     TEST_GENERATION,
@@ -71,6 +72,52 @@ beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock)
 })
 afterEach(() => { vi.unstubAllGlobals() })
+
+it('shares a fallback until peer events arrive and refreshes again on lag and reconnect', () => {
+    vi.useFakeTimers()
+    const { unmount } = render(<WorkspaceLiveEventsController />)
+    const first = latest()
+    const links = vi.fn(), requests = vi.fn(), attention = vi.fn()
+    const timers = vi.getTimerCount()
+    const stopLinks = subscribePeerChanges(links)
+    const stopRequests = subscribePeerChanges(requests)
+    window.addEventListener('spark:attention-changed', attention)
+    const changed = { type: 'peers.changed', resource: { kind: 'peers' } }
+    try {
+        expect(params(first).get('include_peers')).toBe('true')
+        expect(vi.getTimerCount()).toBe(timers + 1)
+        vi.advanceTimersByTime(15_000)
+        expect(links).toHaveBeenCalledTimes(1)
+        expect(requests).toHaveBeenCalledTimes(1)
+
+        emit({ ...changed, payload: { attention_changed: false } })
+        vi.advanceTimersByTime(30_000)
+        expect(links).toHaveBeenCalledTimes(2)
+        expect(attention).not.toHaveBeenCalled()
+        emit({ ...changed, type: 'resync_required' })
+        expect(requests).toHaveBeenCalledTimes(3)
+        expect(attention).toHaveBeenCalledTimes(1)
+
+        act(() => first.onerror!())
+        act(() => vi.advanceTimersByTime(500))
+        expect(latest()).not.toBe(first)
+        emit(changed, first)
+        expect(links).toHaveBeenCalledTimes(3)
+        // A replacement server may be older. The stale connection cannot disable its fallback.
+        vi.advanceTimersByTime(15_000)
+        expect(links).toHaveBeenCalledTimes(4)
+        emit({ ...changed, payload: { attention_changed: true } })
+        expect(links).toHaveBeenCalledTimes(5)
+        expect(requests).toHaveBeenCalledTimes(5)
+        expect(attention).toHaveBeenCalledTimes(2)
+    } finally {
+        window.removeEventListener('spark:attention-changed', attention)
+        stopLinks()
+        stopRequests()
+        unmount()
+        vi.useRealTimers()
+    }
+})
 
 it('opens the summary feed without a cursor and initializes every project\'s list from its snapshot', () => {
     useStore.setState({
@@ -178,23 +225,6 @@ it('removes a deleted conversation from its thread list', () => {
     // A row no newer than the tombstone can't bring it back.
     emit(changesEnvelope([conversationRow(summary('b', '/p', 6))], { watermark: '7' }))
     expect(listed('/p')).toEqual([['a', 'Chat a', '3']])
-})
-
-it('drops a run journal entry repeated because the server subscribes before reading initial state', () => {
-    render(<WorkspaceLiveEventsController />)
-    const source = MockEventSource.instances.at(-1)!
-    const received: unknown[] = []
-    const onEntry = (event: Event) => received.push((event as CustomEvent).detail.entry)
-    window.addEventListener('spark:run-journal-entry', onEntry)
-    const entry = (sequence: number) => ({ data: JSON.stringify({
-        type: 'run.journal_entry', resource: { kind: 'run', id: 'run-1' },
-        cursor: { kind: 'run_sequence', value: sequence }, payload: { sequence },
-    }) } as MessageEvent)
-    act(() => {
-        for (const sequence of [1, 2, 2, 3]) source.onmessage!(entry(sequence))
-    })
-    window.removeEventListener('spark:run-journal-entry', onEntry)
-    expect(received).toEqual([{ sequence: 1 }, { sequence: 2 }, { sequence: 3 }])
 })
 
 it('a project\'s HTTP thread list loaded before the feed\'s snapshot never starts the feed\'s cursor', async () => {
@@ -362,7 +392,7 @@ it('subscribes with include_projects=true and dispatches spark:projects-live-eve
     }
 })
 
-it('tracks runs_overview_cursor on reconnect and skips unfiltered settings refetch on routine chat/run navigation', async () => {
+it('refreshes settings at startup and on recovery, skipping routine chat navigation', async () => {
     const settingsEvents = vi.fn()
     window.addEventListener('spark:settings-live-event', settingsEvents)
     try {
@@ -372,69 +402,23 @@ it('tracks runs_overview_cursor on reconnect and skips unfiltered settings refet
         })
         render(<WorkspaceLiveEventsController />)
         const initial = latest()
-        expect(params(initial).has('runs_overview_generation')).toBe(false)
-        expect(params(initial).has('runs_overview_revision')).toBe(false)
 
         // Initial open dispatches settings refresh once.
         act(() => initial.onopen!())
         expect(settingsEvents).toHaveBeenCalledTimes(1)
 
-        // run.upsert records the runs_overview generation and watermark.
-        emit({
-            type: 'run.upsert',
-            project_path: '/p',
-            resource: { kind: 'runs_overview', id: null },
-            cursor: { kind: 'runs_overview_revision', value: 14 },
-            payload: {
-                generation: TEST_GENERATION,
-                watermark: '14',
-                run: { run_id: 'run-1', status: 'running', project_path: '/p' },
-            },
-        }, initial)
-
-        // Routine navigation (switching chats while connected) passes runs_overview cursor
-        // and does NOT broadcast unfiltered spark:settings-live-event.
         act(() => {
             useStore.getState().updateProjectSessionState('/p', { conversationId: 'chat-b' })
         })
         const navigated = latest()
         expect(navigated).not.toBe(initial)
         expect(params(navigated).get('conversation_id')).toBe('chat-b')
-        expect(params(navigated).get('runs_overview_generation')).toBe(TEST_GENERATION)
-        expect(params(navigated).get('runs_overview_revision')).toBe('14')
         act(() => navigated.onopen!())
         expect(settingsEvents).toHaveBeenCalledTimes(1)
 
-        // Advancing runs_overview watermark carries forward on subsequent disconnect recovery,
-        // and disconnect recovery DOES dispatch spark:settings-live-event.
-        emit({
-            type: 'run.upsert',
-            project_path: '/p',
-            resource: { kind: 'runs_overview', id: null },
-            cursor: { kind: 'runs_overview_revision', value: 19 },
-            payload: {
-                generation: TEST_GENERATION,
-                watermark: '19',
-                run: { run_id: 'run-1', status: 'completed', project_path: '/p' },
-            },
-        }, navigated)
-
         const recovered = await reconnect()
-        expect(params(recovered).get('runs_overview_generation')).toBe(TEST_GENERATION)
-        expect(params(recovered).get('runs_overview_revision')).toBe('19')
         act(() => recovered.onopen!())
         expect(settingsEvents).toHaveBeenCalledTimes(2)
-
-        // runs_overview resync_required clears the cursor for the next connection.
-        emit({
-            type: 'resync_required',
-            project_path: null,
-            resource: { kind: 'runs_overview', id: null },
-            payload: { reason: 'lagged' },
-        }, recovered)
-        const afterResync = await reconnect()
-        expect(params(afterResync).has('runs_overview_generation')).toBe(false)
-        expect(params(afterResync).has('runs_overview_revision')).toBe(false)
     } finally {
         window.removeEventListener('spark:settings-live-event', settingsEvents)
     }

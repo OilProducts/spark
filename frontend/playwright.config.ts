@@ -40,8 +40,7 @@ export default defineConfig({
   testDir: "./e2e",
   // Playwright empties this at the start of a run; concurrent runs each keep their own.
   outputDir,
-  // Generous for runs that share the machine. Saving profiles re-checks every flow
-  // in every registered project, which took 8 s on this debug server under load.
+  // Generous for runs that share the machine.
   timeout: 120_000,
   expect: { timeout: 30_000 },
   fullyParallel: false,

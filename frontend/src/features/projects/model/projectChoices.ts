@@ -1,8 +1,6 @@
 import type { RegisteredProject } from '@/state/store-types'
 import { formatProjectPathLabel, normalizeProjectPath } from '@/lib/projectPaths'
-import { DEFAULT_WORKING_DIRECTORY } from '@/state/store-helpers'
 
-import { pinRank } from './conversationState'
 
 type Registry = Record<string, RegisteredProject>
 
@@ -47,20 +45,11 @@ export function recentProjectPath(registry: Registry, runs: { project_path?: str
 }
 
 /**
- * The project a new chat, mission or flow run starts in: the one it came from
+ * The project a new chat starts in: the one it came from
  * (such as the chat you were in) when that is still registered, else the last used.
  */
 export function defaultProjectChoice(registry: Registry, origin?: string | null): string | null {
     return origin && registry[origin] ? origin : lastUsedProjectPath(registry)
-}
-
-/**
- * A flow run's working directory: the editor's explicit choice, else the chosen project.
- * The editor field follows the chat's project, so a value equal to that project is its default, not a choice.
- */
-export function launchWorkingDirectory(workingDir: string, workingDirProjectPath: string | null, projectPath: string): string {
-    const explicit = workingDir.trim()
-    return explicit && explicit !== DEFAULT_WORKING_DIRECTORY && explicit !== workingDirProjectPath ? explicit : projectPath
 }
 
 export type ChatGroup<Chat> = { project: RegisteredProject; chats: Chat[] }
@@ -69,7 +58,7 @@ export type ChatGroup<Chat> = { project: RegisteredProject; chats: Chat[] }
 export const chatProjectKey = (project: RegisteredProject) => JSON.stringify([project.directoryPath, project.createdAt])
 
 /** Home, pinned projects, then the rest. New registrations lead each custom order. */
-export function groupChatsByProject<Chat extends { updated_at: string, standing_role?: { name: string } | null }>(
+export function groupChatsByProject<Chat extends { updated_at: string }>(
     registry: Registry,
     chatsByProjectPath: Record<string, Chat[]>,
     order: string[] = [],
@@ -84,7 +73,7 @@ export function groupChatsByProject<Chat extends { updated_at: string, standing_
     )).map((project) => ({
         project,
         chats: [...(chatsByProjectPath[project.directoryPath] ?? [])]
-            .sort((left, right) => pinRank(left).localeCompare(pinRank(right)) || right.updated_at.localeCompare(left.updated_at)),
+            .sort((left, right) => right.updated_at.localeCompare(left.updated_at)),
     }))
 }
 

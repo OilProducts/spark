@@ -29,33 +29,31 @@ pub(crate) fn inbox_text(inbox: &Value) -> String {
     let mut text = String::new();
     for item in items {
         let kind = field(item, "kind");
-        let _ = write!(text, "[{kind}] {}", field(item, "title"));
+        let title = field(item, "title");
         let question = field(item, "question");
+        let _ = write!(text, "[{kind}]");
+        if !title.is_empty() {
+            let _ = write!(text, " {title}");
+        }
         if !question.is_empty() {
-            let _ = write!(text, ": {question}");
+            let separator = if title.is_empty() { " " } else { ": " };
+            let _ = write!(text, "{separator}{question}");
         }
         let ids = match kind.as_str() {
-            "run_gate" => {
-                let run_id = field(item, "run_id");
-                let flow_name = field(item, "flow_name");
-                let question_id = field(item, "id")
-                    .strip_prefix(&format!("{run_id}:"))
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_string);
-                match question_id {
-                    Some(question_id) => {
-                        format!("run {run_id} ({flow_name}), question {question_id}")
-                    }
-                    None => format!("run {run_id} ({flow_name})"),
-                }
-            }
-            "mission" => format!("mission {}", field(item, "mission_id")),
-            "chat_question" | "flow_run_request" => format!(
+            "chat_question" => format!(
                 "conversation {}, request {}",
                 field(item, "conversation_handle"),
                 field(item, "id")
             ),
+            "user_request" => {
+                let handle = field(item, "conversation_handle");
+                let id = field(item, "id");
+                if handle.is_empty() {
+                    format!("request {id}")
+                } else {
+                    format!("conversation {handle}, request {id}")
+                }
+            }
             _ => format!("id {}", field(item, "id")),
         };
         let _ = writeln!(

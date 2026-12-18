@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use attractor_api::NodeOverride;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spark_common::forms::FormReply;
@@ -13,6 +12,11 @@ use spark_storage::conversation::{ChangeBatch, ConversationCommit, EntityRow};
 pub struct ConversationSummary {
     pub conversation_id: String,
     pub conversation_handle: String,
+    #[serde(default)]
+    pub inbox_paused: bool,
+    /// Only creators in this environment can be identified by conversation ID alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by_conversation_id: Option<String>,
     pub project_path: String,
     pub title: String,
     pub created_at: String,
@@ -23,21 +27,9 @@ pub struct ConversationSummary {
     /// Whose message the preview is: `user` for one typed into the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message_role: Option<String>,
-    /// The runs this chat launched, oldest first, from its flow launches.
-    pub launched_run_ids: Vec<String>,
-    /// Set on a standing role's conversation, which the Threads list pins first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing_role: Option<StandingRoleSummary>,
     /// An assistant turn is pending or streaming.
     #[serde(default)]
     pub running: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StandingRoleSummary {
-    pub name: String,
-    pub title: String,
-    pub state: crate::roles::RoleState,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,8 +37,6 @@ pub struct StandingRoleSummary {
 pub struct CreateConversationRequest {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub created_by_conversation_id: Option<String>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub created_by_run_id: Option<String>,
     #[serde(skip)]
     pub created_by_environment_id: Option<String>,
 
@@ -150,88 +140,6 @@ pub struct ConversationRequestUserInputAnswerRequest {
     /// A form question's typed reply, in place of `answers`.
     #[serde(default)]
     pub form: Option<FormReply>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FlowRunRequestCreateByHandleRequest {
-    pub flow_name: String,
-    pub summary: String,
-    #[serde(default)]
-    pub goal: Option<String>,
-    #[serde(default)]
-    pub launch_context: Option<Value>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub llm_provider: Option<String>,
-    #[serde(default)]
-    pub reasoning_effort: Option<String>,
-    #[serde(default)]
-    pub node_overrides: Option<BTreeMap<String, NodeOverride>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct FlowRunRequestReviewRequest {
-    pub project_path: String,
-    pub disposition: String,
-    pub message: String,
-    #[serde(default)]
-    pub flow_name: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub llm_provider: Option<String>,
-    #[serde(default)]
-    pub reasoning_effort: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct RunLaunchRequest {
-    pub flow_name: String,
-    pub summary: String,
-    #[serde(default)]
-    pub conversation_handle: Option<String>,
-    #[serde(default)]
-    pub project_path: Option<String>,
-    #[serde(default)]
-    pub goal: Option<String>,
-    #[serde(default)]
-    pub launch_context: Option<Value>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub llm_provider: Option<String>,
-    #[serde(default)]
-    pub reasoning_effort: Option<String>,
-    #[serde(default)]
-    pub node_overrides: Option<BTreeMap<String, NodeOverride>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunRetryRequest {
-    #[serde(default)]
-    pub conversation_handle: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunContinueRequest {
-    pub start_node: String,
-    pub flow_source_mode: String,
-    #[serde(default)]
-    pub flow_name: Option<String>,
-    #[serde(default)]
-    pub project_path: Option<String>,
-    #[serde(default)]
-    pub conversation_handle: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub llm_provider: Option<String>,
-    #[serde(default)]
-    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

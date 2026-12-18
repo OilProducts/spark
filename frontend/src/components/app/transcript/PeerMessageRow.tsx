@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { Flag, MessageSquare, Monitor, Network, Send } from 'lucide-react'
+import { MessageSquare, Monitor, Send } from 'lucide-react'
+import type { PeerRequestStamp } from '@/lib/api/conversationsApi'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
 import { peerEnvironment } from '@/lib/peerEnvironment'
 import { Badge } from '@/components/ui/badge'
@@ -7,17 +8,11 @@ import { ProjectConversationMarkdown } from '@/features/projects/components/Proj
 import type { ConversationPeerIdentity } from '@/features/projects/model/types'
 import { TranscriptCopyButton } from './TranscriptCopyButton'
 
-function peerKindMeta(kind: string) {
-    switch (kind) {
-        case 'mission':
-            return { label: 'Mission', variant: 'default' as const, Icon: Flag }
-        case 'role':
-            return { label: 'Role', variant: 'default' as const, Icon: Network }
-        case 'chat':
-            return { label: 'Chat', variant: 'secondary' as const, Icon: MessageSquare }
-        default:
-            return { label: null, variant: 'secondary' as const, Icon: MessageSquare }
-    }
+const requestLabels = {
+    open: 'Request opened', resolved: 'Request resolved', withdrawn: 'Request withdrawn',
+    requested: 'New request', accepted: 'Request accepted', progress: 'Request in progress',
+    question: 'Question about request', answer: 'Request question answered', completed: 'Request completed',
+    failed: 'Request failed', canceled: 'Request canceled',
 }
 
 function formatModelPill(provider: string | null, model: string | null): string | null {
@@ -29,12 +24,13 @@ function formatModelPill(provider: string | null, model: string | null): string 
 
 /**
  * A peer conversation message rendered in group-chat style: clickable peer identity,
- * direction indicator (for outgoing), kind and model badges, timestamp, copy button,
+ * direction indicator (for outgoing), model badges, timestamp, copy button,
  * and full Markdown body.
  */
 export const PeerMessageRow = memo(function PeerMessageRow({
     direction = 'incoming',
     peer,
+    request,
     message,
     timestamp,
     formatTimestamp,
@@ -43,6 +39,7 @@ export const PeerMessageRow = memo(function PeerMessageRow({
 }: {
     direction?: 'incoming' | 'outgoing'
     peer: ConversationPeerIdentity
+    request?: PeerRequestStamp
     message: string
     timestamp: string
     formatTimestamp: (value: string) => string
@@ -53,7 +50,6 @@ export const PeerMessageRow = memo(function PeerMessageRow({
     const displayName = peer.title || peer.conversationHandle || peer.label || peer.conversationId || 'Peer conversation'
     const handle = peer.conversationHandle
     const showHandle = Boolean(handle && handle !== displayName)
-    const { label: kindLabel, variant: kindVariant, Icon: KindIcon } = peerKindMeta(peer.conversationKind)
     const modelPill = formatModelPill(peer.provider, peer.model)
     const environment = peerEnvironment(peer, useActiveEnvironment())
     const canOpen = Boolean(onOpenPeer && peer.conversationId && peer.projectPath && (!environment || environment.reachable))
@@ -61,7 +57,7 @@ export const PeerMessageRow = memo(function PeerMessageRow({
     const openTitle = `Open ${displayName}${showHandle ? ` (${handle})` : ''}`
     const ariaLabel = outgoing ? `Message sent to ${displayName}` : `Message from ${displayName}`
     const copyLabel = outgoing ? `Copy message sent to ${displayName}` : `Copy message from ${displayName}`
-    const HeaderIcon = outgoing ? Send : KindIcon
+    const HeaderIcon = outgoing ? Send : MessageSquare
 
     return (
         <li className="flex min-w-0 justify-start">
@@ -105,9 +101,7 @@ export const PeerMessageRow = memo(function PeerMessageRow({
                             {handle}
                         </span>
                     ) : null}
-                    {kindLabel ? (
-                        <Badge variant={kindVariant}>{kindLabel}</Badge>
-                    ) : null}
+                    <Badge variant="secondary">Chat</Badge>
                     {environment && (
                         <Badge variant="secondary" className="max-w-full" title={environment.label}>
                             <Monitor aria-hidden="true" />
@@ -133,6 +127,12 @@ export const PeerMessageRow = memo(function PeerMessageRow({
                         ) : null}
                     </span>
                 </header>
+                {request && (
+                    <details className="mt-1 text-xs text-muted-foreground">
+                        <summary className="w-fit cursor-pointer font-medium text-primary">{request.status ? requestLabels[request.status] : 'Related request'}</summary>
+                        <code className="select-all break-all">{request.id}</code>{request.version && <> · Version {request.version}</>}
+                    </details>
+                )}
                 <div className="mt-2 min-w-0 text-sm text-foreground">
                     <ProjectConversationMarkdown content={message} enableCodeCopy />
                 </div>

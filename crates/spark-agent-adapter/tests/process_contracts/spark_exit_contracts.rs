@@ -194,8 +194,7 @@ fn what_spark_started_stops_when_spark_is_killed_without_warning() {
     );
 }
 
-/// As a tool's shell that leaves `sleep 60 &` behind and ends, before the flow
-/// moves on to its next tool.
+/// A tool shell can exit while its background process is still running.
 #[test]
 fn what_outlives_the_process_spark_started_stops_when_spark_is_killed() {
     let dir = tempfile::tempdir().unwrap();

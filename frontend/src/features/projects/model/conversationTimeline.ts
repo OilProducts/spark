@@ -191,11 +191,11 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             role: 'system',
             timestamp: segment.timestamp,
             content: segment.content,
+            request: segment.request,
             recipient: {
                 conversationId: segment.recipient.conversation_id.trim(),
                 conversationHandle: segment.recipient.conversation_handle.trim(),
                 projectPath: segment.recipient.project_path.trim(),
-                conversationKind: segment.recipient.conversation_kind.trim(),
                 environmentId: segment.recipient.environment_id?.trim() || undefined,
                 environmentLabel: segment.recipient.environment_label?.trim() || undefined,
                 title: segment.recipient.title?.trim() || null,
@@ -320,7 +320,7 @@ export function buildConversationTimelineEntriesForTurn(
     if (turn.kind === 'mode_change') {
         return [buildModeChangeTimelineEntry(turn)]
     }
-    if (turn.kind === 'mission_notice' || turn.kind === 'remote_launch') {
+    if (turn.kind === 'notice' || turn.kind === 'remote_launch') {
         return [{
             id: turn.id,
             kind: 'final_separator',

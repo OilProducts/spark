@@ -71,10 +71,6 @@ pub enum StorageError {
     #[error("Project {project_id} is not registered.")]
     ProjectNotRegistered { project_id: String },
 
-    /// A record another writer changed since it was read.
-    #[error("Record {id} changed since it was read; reload and retry.")]
-    RecordChanged { id: String },
-
     #[error("{reason}")]
     InvalidConversationState { path: PathBuf, reason: String },
 

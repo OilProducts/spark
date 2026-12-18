@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
-import { conversationBatch, conversationRow, conversationRowOf, liveFrame, summarySnapshot } from '../fixtures/smoke-helpers'
+import { conversationBatch, conversationRow, liveFrame, summarySnapshot } from '../fixtures/smoke-helpers'
 
 // The smoke server runs chat turns on the fake Codex app-server in gated mode
 // (see scripts/run-rust-smoke-server.mjs); this test opens its gates.
@@ -12,23 +12,11 @@ const openGate = (name: string) => {
     writeFileSync(path.join(tmpRoot, 'gates', name), '')
 }
 const closeGates = () => rmSync(path.join(tmpRoot, 'gates'), { recursive: true, force: true })
-const smokeFlow = {
-    schema_version: '2',
-    id: 'live-turn-smoke',
-    title: 'Live turn smoke',
-    nodes: {
-        start: {
-            kind: 'start',
-            label: 'Start',
-            config: { kind: 'start' },
-            routes: { next: { to: 'done', description: 'Enter the first workflow step.' } },
-        },
-        done: { kind: 'exit', label: 'Done', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' } } },
-    },
-}
 
-test('a long chat turn keeps rendering live updates after it launches a flow partway through', async ({ page }) => {
+test('a long chat turn keeps rendering live updates across mid-turn delivery and view switches', async ({ page }) => {
     test.setTimeout(180_000)
+    closeGates()
+    try {
     const projectPath = path.join(tmpRoot, 'projects', 'live-turn')
     mkdirSync(projectPath, { recursive: true })
     expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: projectPath } })).ok()).toBe(true)
@@ -36,15 +24,14 @@ test('a long chat turn keeps rendering live updates after it launches a flow par
     const otherProject = path.join(tmpRoot, 'projects', 'live-turn-other')
     mkdirSync(otherProject, { recursive: true })
     expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: otherProject } })).ok()).toBe(true)
-    expect((await page.request.post('/attractor/api/flows', { data: { name: 'live-turn-smoke', flow: smokeFlow, project_path: projectPath } })).ok()).toBe(true)
     await page.addInitScript(({ projectPath }) => {
-        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'projects', activeProjectPath: projectPath, activeFlow: null }))
+        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'home', activeProjectPath: projectPath }))
     }, { projectPath })
     await page.goto('/')
     await page.getByTestId('activity-chats').click()
 
     const turnPosted = page.waitForRequest((request) => request.method() === 'POST' && /\/workspace\/api\/conversations\/[^/]+\/turns$/.test(request.url()))
-    await page.getByTestId('project-ai-conversation-input').fill('Take your time and launch the flow.')
+    await page.getByTestId('project-ai-conversation-input').fill('Take your time and finish the notes.')
     await page.getByTestId('project-ai-conversation-send-button').click()
     const conversationId = (await turnPosted).url().split('/').at(-2)!
     const history = page.getByTestId('project-ai-conversation-history-list')
@@ -61,41 +48,41 @@ test('a long chat turn keeps rendering live updates after it launches a flow par
         }
     })
 
-    // The agent launches a flow mid-turn, as the spark CLI does: a real artifact commit published as live row changes.
-    const opened = await (await page.request.get(`/workspace/api/conversations/${conversationId}?project_path=${encodeURIComponent(projectPath)}`)).json()
-    const launched = await page.request.post('/workspace/api/runs/launch', {
-        data: { flow_name: 'live-turn-smoke', summary: 'Launch the live turn smoke flow.', conversation_handle: conversationRowOf(opened)!.payload.handle },
-    })
-    expect(launched.ok()).toBe(true)
-    await expect(history).toContainText('live-turn-smoke')
-    await expect(history).toContainText('Planning the work.')
-    await expect(history).toContainText('Half done.')
+    // Sending a follow-up message while the turn is running delivers live into the running turn.
+    await page.getByTestId('project-ai-conversation-input').fill('Mid-turn note.')
+    await page.getByTestId('project-ai-conversation-send-button').click()
+    await expect(history).toContainText('Mid-turn note.')
+    await expect(history).toContainText('Sent into the running turn')
 
     openGate('continue')
-    await expect(history).toContainText('Half done. Still going.')
+    await expect(history).toContainText('Still going.')
     await expect(history).toContainText('Planning the work.')
-    await expect(history).toContainText('live-turn-smoke')
     expect(snapshotFetches).toBe(0)
 
-    // Leaving the chat for one in another project keeps the dot until the turn ends there.
+    // Leaving the chat for one in another project and another view keeps the dot until the turn ends there.
     const otherGroup = page.locator(`[data-testid="chats-project-group"][data-project-path="${otherProject}"]`)
     await otherGroup.hover()
     await otherGroup.getByTestId('chats-project-new-chat').click()
     await expect(page.getByTestId('chat-project')).toContainText('live-turn-other')
-    await page.waitForTimeout(3_000)
     await expect(page.getByTestId('activity-chats-dot')).toHaveAttribute('data-dot', 'running')
-    await page.getByTestId('activity-runs').click()
+    await page.getByTestId('activity-triggers').click()
     await expect(page.getByTestId('activity-chats-dot')).toHaveAttribute('data-dot', 'running')
 
     openGate('finish')
     await expect(page.getByTestId('activity-chats-dot')).toHaveCount(0)
     await page.getByTestId('activity-chats').click()
     const liveGroup = page.locator(`[data-testid="chats-project-group"][data-project-path="${projectPath}"]`)
-    await liveGroup.locator('[data-testid="chats-chat-row"]:not([data-standing-role])').first().click()
-    // The finished run's report was sent into the running turn, so it sits before the output that followed it.
-    await expect(history).toContainText(/Half done\. Still going\.[\s\S]*Launch the live turn smoke flow\. ended · Completed[^\n]*Sent into the running turn[\s\S]*All done\./)
+    await liveGroup.locator('[data-testid="chats-chat-row"]').first().click()
+    await expect(history).toContainText('Half done.')
+    await expect(history).toContainText('Mid-turn note.')
+    await expect(history).toContainText('Sent into the running turn')
+    await expect(history).toContainText('All done.')
     await expect(page.getByTestId('project-chat-stop')).toHaveCount(0)
     await expect(page.getByTestId('activity-chats-dot')).toHaveCount(0)
+    } finally {
+        openGate('continue')
+        openGate('finish')
+    }
 })
 
 test('the Chats dot follows a turn started in another tab, across a reload, until it ends while another view is open', async ({ page }) => {
@@ -106,7 +93,7 @@ test('the Chats dot follows a turn started in another tab, across a reload, unti
         mkdirSync(projectPath, { recursive: true })
         expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: projectPath } })).ok()).toBe(true)
         await page.addInitScript(() => {
-            localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'runs', activeProjectPath: null, activeFlow: null }))
+            localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'triggers', activeProjectPath: null }))
         })
         await page.goto('/')
         await expect(page.getByTestId('activity-chats')).toBeVisible()
@@ -115,7 +102,7 @@ test('the Chats dot follows a turn started in another tab, across a reload, unti
         // Another tab starts a long turn.
         const other = await page.context().newPage()
         await other.addInitScript(({ projectPath }) => {
-            localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'projects', activeProjectPath: projectPath, activeFlow: null }))
+            localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'home', activeProjectPath: projectPath }))
         }, { projectPath })
         await other.goto('/')
         await other.getByTestId('activity-chats').click()
@@ -145,7 +132,7 @@ test('a rejected chat send leaves the Chats dot clear', async ({ page }) => {
         ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'Turn rejected.' }) })
         : route.continue())
     await page.addInitScript(({ projectPath }) => {
-        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'projects', activeProjectPath: projectPath, activeFlow: null }))
+        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'home', activeProjectPath: projectPath }))
     }, { projectPath })
     // Hold the project registry until the text is typed: the restored chat must keep it once the registry loads.
     let releaseRegistry = () => {}
@@ -168,7 +155,7 @@ test('a rejected chat send leaves the Chats dot clear', async ({ page }) => {
     await expect(page.getByTestId('activity-chats-dot')).toHaveCount(0)
 })
 
-test('reopening on Runs shows a running chat behind three newer finished ones, and clears it once the live stream reports it finished', async ({ page }) => {
+test('reopening on Triggers shows a running chat behind three newer finished ones, and clears it once the live stream reports it finished', async ({ page }) => {
     const projectPath = '/tmp/older-running-chat'
     const timestamp = '2026-09-10T00:00:00Z'
     let finished = () => {}
@@ -202,7 +189,7 @@ test('reopening on Runs shows a running chat behind three newer finished ones, a
         if (request.url().includes('/workspace/api/conversations/older-running-')) snapshotRequests.push(request.url())
     })
     await page.addInitScript(() => {
-        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'runs', activeProjectPath: null, activeFlow: null }))
+        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'triggers', activeProjectPath: null }))
     })
     await page.goto('/')
     await expect(page.getByTestId('activity-chats')).toBeVisible()
@@ -214,32 +201,81 @@ test('reopening on Runs shows a running chat behind three newer finished ones, a
     expect(snapshotRequests).toEqual([])
 })
 
-test('an opened standing role keeps its row, and its state chip follows stop and start live', async ({ page }) => {
-    const projectPath = path.join(tmpRoot, 'projects', 'standing-role-row')
-    mkdirSync(projectPath, { recursive: true })
-    expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: projectPath } })).ok()).toBe(true)
-    const control = (action: string) => page.request.post(`/workspace/api/roles/coordinator/${action}?project_path=${encodeURIComponent(projectPath)}`)
-    // A role has a row once started; its first turn runs through the gates.
-    openGate('continue')
-    openGate('finish')
-    expect((await control('start')).ok()).toBe(true)
-    await page.addInitScript(({ projectPath }) => {
-        localStorage.setItem('spark.ui_route_state', JSON.stringify({ viewMode: 'projects', activeProjectPath: projectPath, activeFlow: null }))
-    }, { projectPath })
-    await page.goto('/')
-    await page.getByTestId('activity-chats').click()
-    const group = page.locator(`[data-testid="chats-project-group"][data-project-path="${projectPath}"]`)
-    const row = group.locator('[data-testid="chats-chat-row"][data-standing-role="coordinator"]')
-    await row.click()
-    await expect(page.getByTestId('project-ai-conversation-input')).toBeVisible()
-    await expect(row).toContainText('Coordinator')
-    await expect(row.getByTestId('standing-role-state')).toHaveText('idle')
-    const conversationId = await row.getAttribute('data-conversation-id')
-    await expect(page.getByTestId(`project-thread-delete-${conversationId}`)).toHaveCount(0)
+test('an Inbox answer reaches the asking chat once, after the owner resumes delivery', async ({ page }) => {
+    const project_path = path.join(tmpRoot, 'projects', 'museum')
+    mkdirSync(project_path, { recursive: true })
+    const post = async (route: string, data: unknown) => {
+        const response = await page.request.post('/workspace/api/' + route, { data })
+        expect(response.ok(), await response.text()).toBe(true)
+        return response.json()
+    }
+    await post('projects/register', { project_path })
+    try {
+        const { conversation_id, conversation_handle } = await post('conversations', { project_path })
+        const inbox = `/workspace/api/conversations/${conversation_id}/inbox`
+        expect((await page.request.put(inbox, { data: { paused: true } })).ok()).toBe(true)
+        await page.goto('/')
+        await page.getByTestId('activity-overview').click()
+        const question = 'Which date should appear on the invitation?'
+        const request = await post('conversation-requests', { conversation_handle, to: 'user', message: question })
+        const item = page.getByTestId('overview-needs-you-item').filter({ hasText: question })
+        await item.click()
+        const reply = page.getByTestId('user-request-reply-input')
+        await expect(reply).toBeFocused()
+        await reply.fill('August 11')
+        await page.getByTestId('user-request-reply-submit').click()
+        await expect(item).toHaveCount(0)
+        const transcript = async () => (await page.request.get(`/workspace/api/conversations/by-handle/${conversation_handle}`)).text()
+        expect(await transcript()).not.toContain('August 11')
 
-    expect((await control('stop')).ok()).toBe(true)
-    await expect(row.getByTestId('standing-role-state')).toHaveText('stopped')
-    expect((await control('start')).ok()).toBe(true)
-    await expect(row.getByTestId('standing-role-state')).toHaveText('idle')
-    await expect(row).toContainText('Coordinator')
+        openGate('continue')
+        openGate('finish')
+        await page.keyboard.press('Escape')
+        await page.getByRole('button', { name: 'Agent graph', exact: true }).click()
+        await page.getByLabel('Focus conversation').selectOption(conversation_id)
+        await page.getByRole('button', { name: 'Chat controls' }).click()
+        const controls = page.getByRole('dialog', { name: 'Chat controls' })
+        await controls.getByRole('checkbox', { name: new RegExp(conversation_handle) }).check()
+        await controls.getByRole('button', { name: 'Resume (1)' }).click()
+        await expect(controls.getByRole('status')).toContainText('Resumed delivery for 1 of 1')
+        await expect.poll(transcript).toContain('August 11')
+        expect((await transcript()).split(`User reply to ${request.id}`)).toHaveLength(2)
+    } finally {
+        await page.request.delete(`/workspace/api/projects?project_path=${encodeURIComponent(project_path)}`)
+    }
+})
+
+test('a saved mission link opens its chat and owner instructions survive reopening', async ({ page }) => {
+    const project_path = path.join(tmpRoot, 'projects', 'exhibition')
+    mkdirSync(project_path, { recursive: true })
+    const register = await page.request.post('/workspace/api/projects/register', { data: { project_path } })
+    expect(register.ok()).toBe(true)
+    const created = await page.request.post('/workspace/api/conversations', { data: { project_path } })
+    expect(created.ok()).toBe(true)
+    const { conversation_id } = await created.json()
+    const link = '/#/missions/' + encodeURIComponent(conversation_id) + '?project=' + encodeURIComponent(project_path)
+    const open = async () => {
+        await page.goto(link)
+        await page.getByTestId('chat-instructions-toggle').click()
+    }
+    const instructions = page.getByTestId('chat-instructions-input')
+    const save = async () => {
+        const response = page.waitForResponse(response =>
+            response.url().endsWith('/conversations/' + conversation_id + '/instructions')
+            && response.request().method() === 'PUT')
+        await page.getByTestId('chat-instructions-save').click()
+        expect((await response).ok()).toBe(true)
+    }
+    await open()
+    const guidance = 'Check dates against the museum catalogue.'
+    await instructions.fill(guidance)
+    await save()
+    await page.goto('about:blank')
+    await open()
+    await expect(instructions).toHaveValue(guidance)
+    await page.getByTestId('chat-instructions-clear').click()
+    await save()
+    await page.goto('about:blank')
+    await open()
+    await expect(instructions).toHaveValue('')
 })

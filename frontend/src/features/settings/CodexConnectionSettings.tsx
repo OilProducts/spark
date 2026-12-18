@@ -90,7 +90,7 @@ export function CodexReconnect() {
         <DialogContent>
             <DialogHeader>
                 <DialogTitle>Reconnect Codex</DialogTitle>
-                <DialogDescription>Your conversation is saved. Sign in, then close this dialog and retry your message or run.</DialogDescription>
+                <DialogDescription>Your conversation is saved. Sign in, then close this dialog and retry your message.</DialogDescription>
             </DialogHeader>
             <CodexConnectionControls />
         </DialogContent>

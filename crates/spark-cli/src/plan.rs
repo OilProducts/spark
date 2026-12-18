@@ -27,7 +27,6 @@ pub struct ApiRequestPlan {
     pub path: String,
     pub body: Option<Value>,
     pub view: View,
-    pub hint: Option<Hint>,
 }
 
 /// How a command prints its response.
@@ -35,12 +34,6 @@ pub struct ApiRequestPlan {
 pub enum View {
     /// The server payload, pretty-printed.
     Json,
-    /// Raw text response body (e.g. an artifact file).
-    RawText,
-    FlowListText,
-    FlowFilesText,
-    /// Only the inputs `flow.md` declares.
-    FlowInputs,
     ConversationListText,
     ConversationReadText,
     ModelsText,
@@ -49,8 +42,6 @@ pub enum View {
     TriggerText,
     TriggerIssuesText,
     ProjectMetadataText,
-    RoleFileText,
-    RoleMemoryText,
     /// The attention items in `project` (every project's when `None`).
     Inbox {
         project: Option<String>,
@@ -64,33 +55,6 @@ pub enum View {
         endpoint: &'static str,
         text: bool,
     },
-    /// A validation report, exiting 1 when it records an error.
-    Validation {
-        text: bool,
-    },
-    /// The run's event stream, one line per event.
-    Events {
-        run_id: String,
-        after: Option<u64>,
-        text: bool,
-        until_done: bool,
-    },
-    /// Sends the answer once; a lost response is reported, never resent,
-    /// naming `check_command` to see whether the question closed.
-    AnswerOnce {
-        check_command: String,
-    },
-    /// Reads open questions for `run_id`, then answers its only open question once.
-    AnswerOpenRunQuestion {
-        run_id: String,
-    },
-    /// Creates a mission, then immediately starts it using the created id and project_path.
-    MissionCreateAndStart,
-    /// A node execution's transcript records as readable turns.
-    RunTranscriptText,
-    RunResultText,
-    /// A steer response, exiting 1 when the server reports `"status": "rejected"`.
-    RunSteer,
     /// Reads the conversation at `path` by handle, then sends the action to
     /// its conversation id and project with the plan's body.
     Conversation(ConversationAction),
@@ -115,20 +79,12 @@ pub enum ConversationAction {
         request_id: Option<String>,
         value: Option<String>,
     },
-}
-
-/// What a failed request adds to its error to name the next step.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Hint {
-    /// A 404 for this flow lists the flows whose names end in it, from the
-    /// project, else the conversation's project.
-    Flow {
-        name: String,
-        project: Option<String>,
-        conversation: Option<String>,
-    },
-    /// A 409 retry of a run that did not fail names `run continue`.
-    Retry { run_id: String },
+    /// Creates an enabled one-shot schedule trigger delivering a message back
+    /// to this ordinary local conversation.
+    ScheduleSelfMessage,
+    /// Sets or clears the conversation's custom instructions via
+    /// `PUT /workspace/api/conversations/{conversation_id}/instructions`.
+    Instructions,
 }
 
 /// `?key=value&...` for the pairs that have a value.
@@ -153,9 +109,4 @@ pub(crate) fn encode(value: &str) -> String {
         }
     }
     encoded
-}
-
-/// Percent-encodes each path segment while preserving `/` separators.
-pub(crate) fn encode_path_segments(path: &str) -> String {
-    path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }

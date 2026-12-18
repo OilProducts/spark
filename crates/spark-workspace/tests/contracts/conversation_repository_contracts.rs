@@ -23,6 +23,7 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
             "revision": 7,
             "conversation_id": "conversation-a",
             "conversation_handle": "amber-anchor",
+            "created_by_conversation_id": "conversation-b",
             "project_path": project_path,
             "chat_mode": "chat",
             "provider": "codex",
@@ -93,6 +94,8 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
             "settings_schema_version": 1,
             "revision": 2,
             "conversation_id": "conversation-b",
+            "created_by_conversation_id": "conversation-a",
+            "created_by_environment_id": "other-environment",
             "project_path": project_path,
             "title": "Working",
             "created_at": "2025-12-01T00:00:00Z",
@@ -134,20 +137,20 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
     let summaries = service
         .list_project_conversations(project_path)
         .expect("summaries");
-    // No role is started, so no role row is listed.
-    assert!(summaries
-        .iter()
-        .all(|summary| summary.standing_role.is_none()));
     assert_eq!(summaries[0].conversation_id, "conversation-a");
+    assert_eq!(
+        summaries[0].created_by_conversation_id.as_deref(),
+        Some("conversation-b")
+    );
     assert_eq!(summaries[0].last_message_preview.as_deref(), Some("Done"));
     assert_eq!(summaries[0].last_message_role.as_deref(), Some("assistant"));
-    assert_eq!(summaries[0].launched_run_ids, vec!["run-a".to_string()]);
     assert!(!summaries[0].running);
     let running = summaries
         .iter()
         .find(|summary| summary.conversation_id == "conversation-b")
         .expect("streaming conversation listed");
     assert!(running.running);
+    assert!(running.created_by_conversation_id.is_none());
     // The reply has no text yet, so the preview is the message the user typed.
     assert_eq!(running.last_message_preview.as_deref(), Some("Go"));
     assert_eq!(running.last_message_role.as_deref(), Some("user"));
@@ -384,8 +387,20 @@ fn decorate_conversation_row_skips_workspace_metadata_for_run_node_rows() {
         spark_storage::conversation::ConversationMetadataPatch::default(),
     )
     .expect("workspace conversation");
-    repo.start_execution_transcript("run-1:node-a", project_path, "Do work", json!({}))
-        .expect("run_node conversation");
+    // Seed a historical run_node conversation row directly (schema preserved).
+    crate::conversation_seed::write_rows(
+        &crate::shared_store(&settings.data_dir),
+        |tx, revision| {
+            tx.execute(
+                "INSERT INTO conversations \
+                 (id, project_path, scope, handle, created_at, updated_at, revision, deleted, \
+                  title, preview, running, needs_attention, launched_run_ids, metadata) \
+                 VALUES ('run-1:node-a', ?1, 'run_node', NULL, '2026-01-01T00:00:00Z', \
+                         '2026-01-01T00:00:00Z', ?2, 0, 'Do work', '', 0, 0, '[]', '{}')",
+                rusqlite::params![project_path, revision],
+            )
+        },
+    );
 
     let mut ws_row = crate::shared_store(&settings.data_dir)
         .database()

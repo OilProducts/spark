@@ -2,7 +2,6 @@ use std::fs;
 use std::path::Path;
 
 use crate::build_app;
-use attractor_runtime::RunStore;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Map, Value};
@@ -13,12 +12,206 @@ use spark_storage::{
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn conversation_trigger_mutations_require_the_owner_or_the_bound_chat() {
+    use spark_agent_adapter::AgentSession;
+    use spark_storage::environment::EnvironmentRepository;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    let app = crate::store_app_default(settings.clone());
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    for id in ["mine", "other"] {
+        repo.touch_conversation(id, &project).unwrap();
+    }
+    let token = |session| format!("Bearer {}", store.agent_tokens.token(session).unwrap());
+    let mine = token(AgentSession::Conversation("mine".into()));
+    let other = token(AgentSession::Conversation("other".into()));
+    let environment = EnvironmentRepository::new(&settings.data_dir);
+    let (code, _) = environment.create_pairing_code("peer").unwrap();
+    let (_, secret) = environment.pair(&code, "peer").unwrap().unwrap();
+    let peer = format!("Bearer {secret}");
+    let create = json!({
+        "project_path": project, "name": "Reminder", "source_type": "webhook", "source": {},
+        "action": {"mode":" Conversation ", "conversation_id":" mine ", "message":"Check the booking"}
+    });
+    let url = "/workspace/api/triggers";
+    let (status, created) = request_json_with_headers(
+        app.clone(),
+        "POST",
+        url,
+        &[("authorization", &mine)],
+        Some(create.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["enabled"], true);
+    assert_eq!(created["action"]["conversation_id"], "mine");
+    let id = created["id"].as_str().unwrap();
+    let revision = created["revision"].as_str().unwrap();
+    let edit = format!("{url}/{id}?project_path={project}");
+    let delete = format!("{edit}&expected_revision={revision}");
+    let disable = json!({"enabled":false, "expected_revision":revision});
+    let rebind = json!({"action":{"conversation_id":"other"}, "expected_revision":revision});
+    for denied in [&other, &peer] {
+        for (method, uri, body) in [
+            ("POST", url, Some(create.clone())),
+            ("PATCH", &edit, Some(disable.clone())),
+            ("PATCH", &edit, Some(rebind.clone())),
+            ("DELETE", &delete, None),
+        ] {
+            let (status, body) = request_json_with_headers(
+                app.clone(),
+                method,
+                uri,
+                &[("authorization", denied)],
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+        }
+    }
+    let auth = [("authorization", mine.as_str())];
+    let patch = |body| request_json_with_headers(app.clone(), "PATCH", &edit, &auth, Some(body));
+    assert_eq!(patch(rebind.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(patch(disable).await.0, StatusCode::OK);
+    let (status, changed) = request_json(app.clone(), "PATCH", &edit, Some(rebind)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["action"]["conversation_id"], "other");
+    assert_eq!(changed["revision"], revision);
+    assert_eq!(
+        request_json_with_headers(app.clone(), "DELETE", &delete, &auth, None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request_json_with_headers(app, "DELETE", &delete, &[("authorization", &other)], None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn retired_trigger_modes_cannot_be_created_or_taken_over_by_an_agent() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    let app = crate::store_app_default(settings.clone());
+    let url = "/workspace/api/triggers";
+    for mode in ["mission", "role", "static"] {
+        let create = json!({
+            "project_path":project,"name":"Old","enabled":false,"source_type":"webhook","source":{},
+            "action":{"mode":mode,"flow_name":"old","mission_id":"mission-old","role":"old"}
+        });
+        let (status, body) = request_json(app.clone(), "POST", url, Some(create)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["detail"].as_str().unwrap().contains("retired"));
+    }
+    let definitions = TriggerRepositories::from_settings(&settings)
+        .definitions(&project)
+        .unwrap();
+    assert!(definitions.list().unwrap().is_empty());
+    fs::create_dir_all(definitions.root_dir()).unwrap();
+    fs::write(
+        definitions.definition_path("legacy").unwrap(),
+        "name = 'Old'\nsource_type = 'webhook'\n[action]\nmode = 'role'\nrole = 'old'\n[source]\n",
+    )
+    .unwrap();
+    let edit = format!("{url}/legacy?project_path={project}");
+    let (status, old) = request_json(app.clone(), "GET", &edit, None).await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    assert_eq!(old["action"]["role"], "old");
+    assert_eq!(old["enabled"], false);
+    let store = crate::shared_store(&settings.data_dir);
+    let token = store
+        .agent_tokens
+        .token(spark_agent_adapter::AgentSession::Conversation(
+            "mine".into(),
+        ))
+        .unwrap();
+    let patch = json!({"expected_revision":old["revision"], "action":{"mode":"conversation","conversation_id":"mine"}});
+    let denied = request_json_with_headers(
+        app.clone(),
+        "PATCH",
+        &edit,
+        &[("authorization", &format!("Bearer {token}"))],
+        Some(patch.clone()),
+    )
+    .await;
+    assert_eq!(denied.0, StatusCode::FORBIDDEN);
+    let (status, rebound) = request_json(app.clone(), "PATCH", &edit, Some(patch)).await;
+    assert_eq!(status, StatusCode::OK, "{rebound}");
+    assert_eq!(rebound["enabled"], false);
+    assert_eq!(rebound["action"]["conversation_id"], "mine");
+    assert!(rebound["action"].get("role").is_none());
+    assert!(rebound["state"].get("activation_error").is_none());
+
+    // An existing private chat binding does not grant control over a retired source.
+    fs::write(definitions.definition_path("events").unwrap(),
+        "name = 'Old'\nsource_type = 'flow_event'\n[action]\nmode = 'conversation'\n[source]\nstatuses = ['completed']\n").unwrap();
+    let states = TriggerRepositories::from_settings(&settings)
+        .runtime_state(&project)
+        .unwrap();
+    let definition = definitions.get("events").unwrap().unwrap();
+    states
+        .update("events", |state| {
+            state.conversation_id = Some("mine".into());
+            state.enabled = true;
+            state.fingerprint = Some(spark_storage::definition_fingerprint(&definition));
+            state
+                .flow_event_deliveries
+                .push("previous:completed".into());
+        })
+        .unwrap();
+    let edit = format!("{url}/events?project_path={project}");
+    let (status, old) = request_json(app.clone(), "GET", &edit, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(old["enabled"], false);
+    assert!(old["state"]["activation_error"]
+        .as_str()
+        .unwrap()
+        .contains("Delete"));
+    let delete = format!("{edit}&expected_revision={}", definition.revision);
+    let auth = format!("Bearer {token}");
+    let enable = json!({"expected_revision":definition.revision,"enabled":true});
+    for (method, path, body) in [
+        ("PATCH", &edit, Some(enable.clone())),
+        ("DELETE", &delete, None),
+    ] {
+        assert_eq!(
+            request_json_with_headers(app.clone(), method, path, &[("authorization", &auth)], body)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        request_json(app.clone(), "PATCH", &edit, Some(enable))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    TriggerRepositories::from_settings(&settings)
+        .reconcile()
+        .unwrap();
+    let disarmed = states.load("events").unwrap();
+    assert!(!disarmed.enabled);
+    assert_eq!(disarmed.flow_event_deliveries, ["previous:completed"]);
+    assert_eq!(
+        request_json(app, "DELETE", &delete, None).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn trigger_crud_routes_persist_definition_and_state_contracts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    install_run_flow(&settings);
     let other = project(&settings, "other");
-    let project = project(&settings, "project");
+    let project = project_with_chat(&settings);
     let org = spark_common::project::definitions_dir(Path::new(&project));
     let app = build_app(settings.clone()).expect("app");
 
@@ -34,10 +227,7 @@ async fn trigger_crud_routes_persist_definition_and_state_contracts() {
             "project_path": project,
             "name": "Compat webhook",
             "source_type": "webhook",
-            "action": {
-                "flow_name": RUN_FLOW,
-                "static_context": {"origin": "compat"}
-            },
+            "action": {"mode":"conversation", "conversation_id":"chat"},
             "source": {}
         })),
     )
@@ -158,7 +348,6 @@ async fn trigger_crud_routes_persist_definition_and_state_contracts() {
 async fn triggers_are_created_in_registered_projects_only() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    install_run_flow(&settings);
     let unregistered = temp.path().join("unregistered");
     fs::create_dir_all(&unregistered).expect("project");
     let response = request_json(
@@ -169,7 +358,7 @@ async fn triggers_are_created_in_registered_projects_only() {
             "project_path": unregistered,
             "name": "Nowhere",
             "source_type": "webhook",
-            "action": {"flow_name": RUN_FLOW},
+            "action": {"mode":"conversation", "conversation_id":"chat"},
             "source": {}
         })),
     )
@@ -182,13 +371,11 @@ async fn triggers_are_created_in_registered_projects_only() {
 }
 
 #[tokio::test]
-async fn webhook_route_authenticates_storage_backed_trigger_and_dispatches_run() {
+async fn webhook_route_authenticates_storage_backed_trigger_and_delivers_to_a_chat() {
     let temp = tempfile::tempdir().expect("tempdir");
-    // Canonicalize: dispatched run records hold canonical paths (macOS /var -> /private/var).
     let root = temp.path().canonicalize().expect("canonical tempdir");
     let settings = settings(&root);
-    install_run_flow(&settings);
-    let project_dir = project(&settings, "webhook-project");
+    let project_dir = project_with_chat(&settings);
     let app = build_app(settings.clone()).expect("app");
 
     let created = request_json(
@@ -199,10 +386,7 @@ async fn webhook_route_authenticates_storage_backed_trigger_and_dispatches_run()
             "project_path": project_dir,
             "name": "Compat webhook",
             "source_type": "webhook",
-            "action": {
-                "flow_name": RUN_FLOW,
-                "static_context": {"origin": "route"}
-            },
+            "action": {"mode":"conversation", "conversation_id":"chat"},
             "source": {}
         })),
     )
@@ -334,150 +518,22 @@ async fn webhook_route_authenticates_storage_backed_trigger_and_dispatches_run()
     assert_eq!(accepted.1, json!({"ok": true, "trigger_id": trigger_id}));
     let state = load_state(&settings, &project_dir, &trigger_id);
     assert_eq!(state.last_result.as_deref(), Some("success"));
-    let run_id = state.recent_history[0].run_id.as_deref().expect("run id");
-    let run = RunStore::for_settings(&settings)
-        .read_run_bundle(run_id)
-        .expect("read webhook run")
-        .expect("webhook run");
-    let record = run.record.expect("run record");
-    assert_eq!(record.flow_name, RUN_FLOW);
-    assert_eq!(record.project_path, project_dir);
-    let context = run.checkpoint.expect("checkpoint").context;
+    let events =
+        spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir))
+            .pending_inbox_events("chat")
+            .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].id, format!("trigger:{trigger_id}:request-1"));
     assert_eq!(
-        context["context.trigger_static"],
-        json!({"origin": "route"})
-    );
-    assert_eq!(
-        context["context.trigger_payload"],
-        json!({"payload": "compat"})
-    );
-    assert_eq!(
-        context["context.spark_trigger"],
-        json!({
-            "trigger_id": trigger_id,
-            "trigger_name": "Compat webhook",
-            "source_type": "webhook"
-        })
+        events[0].payload["source_payload"],
+        json!({"payload":"compat"})
     );
 }
 
-/// A trigger's run uses the server's runner: its gate waits for an answer as
-/// a run launched from the UI does. Once the run ends, the gate lists no
-/// question and takes no answer.
 #[tokio::test]
-async fn a_trigger_run_waits_at_its_gate_until_it_ends() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().canonicalize().expect("canonical tempdir");
-    let settings = settings(&root);
-    let project_dir = project(&settings, "gate-project");
-    let gate_flow = crate::install_flow(
-        &settings,
-        json!({
-            "schema_version": "2",
-            "id": "trigger_gate",
-            "title": "Trigger Gate",
-            "nodes": {
-                "start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "review", "description": "Enter the first workflow step."}}},
-                "review": {
-                    "kind": "human_gate",
-                    "config": {"kind": "human_gate", "prompt": "Ship it?"},
-                    "routes": {"approve": {"to": "done", "label": "Approve", "description": "The change is approved."}}
-                },
-                "done": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}
-            }
-        }),
-    );
-    let factory: attractor_api::RuntimeHandlerRunnerFactory = std::sync::Arc::new(|| {
-        attractor_runtime::RuntimeHandlerRunner::new().with_blocking_human_gates()
-    });
-    let app =
-        crate::owner::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
-            .expect("app");
-    let created = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/triggers",
-        Some(json!({
-            "project_path": project_dir,
-            "name": "Gate webhook",
-            "source_type": "webhook",
-            "action": {"flow_name": gate_flow},
-            "source": {}
-        })),
-    )
-    .await;
-    assert_eq!(created.0, StatusCode::OK);
-    let trigger_id = created.1["id"].as_str().expect("trigger id").to_string();
-    let fired = fire_webhook(
-        app.clone(),
-        created.1["source"]["webhook_key"].as_str().unwrap(),
-        created.1["webhook_secret"].as_str().unwrap(),
-    )
-    .await;
-    assert_eq!(fired.0, StatusCode::OK);
-    let run_id = load_state(&settings, &project_dir, &trigger_id).recent_history[0]
-        .run_id
-        .clone()
-        .expect("run id");
-
-    let wait_for = |status: &'static str| {
-        let settings = settings.clone();
-        let run_id = run_id.clone();
-        async move {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            loop {
-                let current = RunStore::for_settings(&settings)
-                    .read_run_bundle(&run_id)
-                    .expect("bundle")
-                    .and_then(|bundle| bundle.record)
-                    .map(|record| record.status);
-                if current.as_deref() == Some(status) {
-                    return;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "run never reached {status} (last: {current:?})"
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        }
-    };
-    wait_for("waiting").await;
-    let questions_path = format!("/attractor/pipelines/{run_id}/questions");
-    let open = request_json(app.clone(), "GET", &questions_path, None).await;
-    assert_eq!(open.0, StatusCode::OK);
-    let question_id = open.1["questions"][0]["question_id"]
-        .as_str()
-        .expect("an open question")
-        .to_string();
-
-    let canceled = request_json(
-        app.clone(),
-        "POST",
-        &format!("/attractor/pipelines/{run_id}/cancel"),
-        None,
-    )
-    .await;
-    assert_eq!(canceled.0, StatusCode::OK);
-    wait_for("canceled").await;
-    let ended = request_json(app.clone(), "GET", &questions_path, None).await;
-    assert_eq!(ended.1["questions"], json!([]));
-    let answered = request_json(
-        app,
-        "POST",
-        &format!("/attractor/pipelines/{run_id}/questions/{question_id}/answer"),
-        Some(json!({"selected_value": "approve"})),
-    )
-    .await;
-    assert_eq!(answered.0, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn trigger_routes_return_json_errors_for_missing_protected_json_and_unknown_flow() {
+async fn trigger_routes_return_json_errors_for_missing_protected_json_and_unknown_chat() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    install_run_flow(&settings);
-    crate::install_flow(&settings, trigger_flow("trigger-other"));
     let project = project(&settings, "project");
     let definitions = TriggerRepositories::from_settings(&settings)
         .definitions(&project)
@@ -550,7 +606,7 @@ async fn trigger_routes_return_json_errors_for_missing_protected_json_and_unknow
                 "name": "bad",
                 "enabled": true,
                 "source_type": "webhook",
-                "action": {"flow_name": RUN_FLOW},
+                "action": {"mode":"conversation", "conversation_id":"chat"},
                 "source": {},
                 "extra": true
             })
@@ -566,26 +622,26 @@ async fn trigger_routes_return_json_errors_for_missing_protected_json_and_unknow
             .contains("unknown field")
     );
 
-    let unknown_flow = request_json(
+    let unknown_chat = request_json(
         app,
         "POST",
         "/workspace/api/triggers",
         Some(json!({
             "project_path": project,
-            "name": "Unknown flow",
+            "name": "Unknown chat",
             "enabled": true,
             "source_type": "webhook",
-            "action": {"flow_name": "missing"},
+            "action": {"mode":"conversation", "conversation_id":"missing"},
             "source": {}
         })),
     )
     .await;
     // Saved, but activation fails: inactive, with the reason reported.
-    assert_eq!(unknown_flow.0, StatusCode::OK);
-    assert_eq!(unknown_flow.1["enabled"], false);
+    assert_eq!(unknown_chat.0, StatusCode::OK);
+    assert_eq!(unknown_chat.1["enabled"], false);
     assert_eq!(
-        unknown_flow.1["state"]["activation_error"],
-        "Unknown flow: missing"
+        unknown_chat.1["state"]["activation_error"],
+        "Choose an existing conversation in this trigger's project."
     );
 
     assert!(definitions
@@ -598,7 +654,6 @@ async fn trigger_routes_return_json_errors_for_missing_protected_json_and_unknow
 async fn protected_trigger_delete_rejection_preserves_runtime_state_files() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    install_run_flow(&settings);
     let project = project(&settings, "project");
     let repositories = TriggerRepositories::from_settings(&settings);
     repositories
@@ -680,22 +735,15 @@ secret_hash = "hash""#,
         &project,
         "trigger-unknown-source",
         "unknown",
-        RUN_FLOW,
+        "old",
         r#"kind = "once"
 run_at = "2026-06-23T10:00:00Z""#,
     );
     write_persisted_trigger_toml(
         &project,
-        "trigger-bad-statuses",
-        "flow_event",
-        RUN_FLOW,
-        r#"statuses = ["running"]"#,
-    );
-    write_persisted_trigger_toml(
-        &project,
         "trigger-invalid-schedule",
         "schedule",
-        RUN_FLOW,
+        "old",
         r#"kind = "weekly"
 weekdays = ["mon", "noday"]
 hour = 9
@@ -733,21 +781,6 @@ minute = 0"#,
         json!({"detail": "Unsupported trigger source type: unknown"})
     );
 
-    let bad_statuses = request_json(
-        app.clone(),
-        "DELETE",
-        &format!(
-            "/workspace/api/triggers/trigger-bad-statuses?project_path={project}&expected_revision=invalid-document"
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(bad_statuses.0, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        bad_statuses.1,
-        json!({"detail": "Flow-event triggers require terminal statuses when statuses are provided."})
-    );
-
     let invalid_schedule = request_json(
         app,
         "GET",
@@ -766,8 +799,7 @@ minute = 0"#,
 async fn poll_trigger_headers_stay_private_on_create_and_update_contract() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    install_run_flow(&settings);
-    let project = project(&settings, "project");
+    let project = project_with_chat(&settings);
     let app = build_app(settings.clone()).expect("app");
 
     let created = request_json(
@@ -779,7 +811,7 @@ async fn poll_trigger_headers_stay_private_on_create_and_update_contract() {
             "name": "Compat poll",
             "enabled": true,
             "source_type": "poll",
-            "action": {"flow_name": RUN_FLOW},
+            "action": {"mode":"conversation", "conversation_id":"chat"},
             "source": {
                 "url": "https://example.test/items",
                 "interval_seconds": 60,
@@ -940,36 +972,17 @@ fn protected_definition(id: &str) -> TriggerDefinition {
         source_type: "webhook".to_string(),
         action: TriggerAction {
             mission_id: None,
+            conversation_id: None,
+            message: None,
             role: None,
-            mode: "static".to_string(),
-            flow_name: RUN_FLOW.to_string(),
+            mode: "conversation".to_string(),
+            flow_name: String::new(),
             static_context: Map::from_iter([("origin".to_string(), json!("compat"))]),
         },
         source: Map::new(),
         created_at: "2026-06-22T16:16:08Z".to_string(),
         updated_at: "2026-06-22T16:16:08Z".to_string(),
     }
-}
-
-const RUN_FLOW: &str = "tests/trigger-route";
-
-fn install_run_flow(settings: &SparkSettings) {
-    assert_eq!(
-        crate::install_flow(settings, trigger_flow("trigger_route")),
-        RUN_FLOW
-    );
-}
-
-fn trigger_flow(id: &str) -> Value {
-    json!({
-        "schema_version": "2",
-        "id": id,
-        "title": "Trigger Route",
-        "nodes": {
-            "start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "done", "description": "Enter the first workflow step."}}},
-            "done": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}
-        }
-    })
 }
 
 fn write_persisted_trigger_toml(
@@ -1010,6 +1023,14 @@ fn load_state(settings: &SparkSettings, project: &str, id: &str) -> TriggerState
         .expect("trigger state")
 }
 
+fn project_with_chat(settings: &SparkSettings) -> String {
+    let project = project(settings, "project");
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    repo.touch_conversation("chat", &project).unwrap();
+    repo.set_inbox_paused("chat", &project, true).unwrap();
+    project
+}
+
 /// A registered project.
 fn project(settings: &SparkSettings, name: &str) -> String {
     let project = settings.data_dir.parent().unwrap().join(name);
@@ -1044,155 +1065,10 @@ fn settings(root: &Path) -> SparkSettings {
 }
 
 #[tokio::test]
-async fn webhook_dispatch_returns_while_the_run_still_executes() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path_text = project(&settings, "slow-webhook-project");
-    // The flow's only work node blocks until the test creates the release
-    // file, so the run provably cannot complete before the test allows it —
-    // no wall-clock budget involved. The gate is bounded so a failing test
-    // that never releases it cannot leave the run spinning.
-    let release_path = temp.path().join("release-webhook-run");
-    let release_path_text = release_path.to_string_lossy().to_string();
-    let slow_flow = crate::install_flow(
-        &settings,
-        json!({
-            "schema_version": "2",
-            "id": "slow_hook",
-            "title": "Slow Hook",
-            "nodes": {
-                "start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "work", "description": "Enter the first workflow step."}}},
-                "work": {
-                    "kind": "tool",
-                    "config": {
-                        "kind": "tool",
-                        "command": format!(
-                            "for i in $(seq 1 600); do [ -f \"{release_path_text}\" ] && exit 0; sleep 0.1; done; exit 1"
-                        ),
-                        "exit_codes": {"0": "done"}
-                    },
-                    "routes": {"done": {"to": "done", "description": "The release file appeared."}}
-                },
-                "done": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}
-            }
-        }),
-    );
-
-    let app = crate::build_app(settings.clone()).expect("app");
-
-    let created = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/triggers",
-        Some(json!({
-            "project_path": project_path_text,
-            "name": "Slow webhook",
-            "source_type": "webhook",
-            "action": {
-                "flow_name": slow_flow,
-                "static_context": {"origin": "slow"}
-            },
-            "source": {}
-        })),
-    )
-    .await;
-    assert_eq!(created.0, StatusCode::OK);
-    let webhook_key = created.1["source"]["webhook_key"]
-        .as_str()
-        .expect("key")
-        .to_string();
-    let webhook_secret = created.1["webhook_secret"]
-        .as_str()
-        .expect("secret")
-        .to_string();
-
-    // The dispatch must return at launch, not at run completion. The run
-    // cannot finish until this test creates the release file, so a
-    // synchronous dispatch would deadlock here rather than merely be slow —
-    // any finite timeout catches it, independent of machine load.
-    let accepted = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        request_json_with_headers(
-            app,
-            "POST",
-            "/workspace/api/webhooks",
-            &[
-                ("X-Spark-Webhook-Key", webhook_key.as_str()),
-                ("X-Spark-Webhook-Secret", webhook_secret.as_str()),
-                ("X-Spark-Webhook-Request-Id", "slow-dispatch"),
-            ],
-            Some(json!({"payload": "slow"})),
-        ),
-    )
-    .await
-    .expect("webhook dispatch blocked on run execution: the run cannot complete until the test releases it");
-    assert_eq!(accepted.0, StatusCode::OK);
-
-    let trigger_id = accepted.1["trigger_id"].as_str().expect("trigger id");
-    let state = load_state(&settings, &project_path_text, trigger_id);
-    assert_eq!(
-        state.last_result.as_deref(),
-        Some("success"),
-        "activation success now means launched",
-    );
-    let run_id = state.recent_history[0]
-        .run_id
-        .as_deref()
-        .expect("run id")
-        .to_string();
-
-    // With the gate still closed the run cannot have completed; waiting for
-    // it to report running is a one-sided wait that only fails if the
-    // detached run never actually executes.
-    let store = RunStore::for_settings(&settings);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let status = store
-            .read_run_bundle(&run_id)
-            .expect("bundle")
-            .and_then(|bundle| bundle.record)
-            .map(|record| record.status);
-        if status.as_deref() == Some("running") {
-            break;
-        }
-        assert!(
-            status.as_deref() != Some("completed") && status.as_deref() != Some("failed"),
-            "run must stay in flight until the test releases it (last: {status:?})",
-        );
-        assert!(
-            std::time::Instant::now() < deadline,
-            "detached webhook run never started executing (last: {status:?})",
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-
-    // Release the gate; only now may the run finish.
-    fs::write(&release_path, b"go").expect("release run");
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let status = store
-            .read_run_bundle(&run_id)
-            .expect("bundle")
-            .and_then(|bundle| bundle.record)
-            .map(|record| record.status);
-        if status.as_deref() == Some("completed") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "detached webhook run never completed (last: {status:?})",
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-}
-
-#[tokio::test]
 async fn trigger_revisions_reject_missing_and_stale_http_writes() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
-    install_run_flow(&settings);
-    let project = project(&settings, "project");
+    let project = project_with_chat(&settings);
     let app = build_app(settings.clone()).expect("app");
     let created = request_json(
         app.clone(),
@@ -1201,7 +1077,7 @@ async fn trigger_revisions_reject_missing_and_stale_http_writes() {
         Some(json!({
             "project_path": project,
             "name": "Original", "source_type": "schedule",
-            "action": {"flow_name": RUN_FLOW},
+            "action": {"mode":"conversation", "conversation_id":"chat"},
             "source": {"kind": "interval", "interval_seconds": 60}
         })),
     )
@@ -1268,11 +1144,10 @@ async fn fire_webhook(app: axum::Router, key: &str, secret: &str) -> (StatusCode
 async fn an_operational_edit_disarms_until_activated_even_once_reverted() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(&temp.path().canonicalize().unwrap());
-    install_run_flow(&settings);
-    let project = project(&settings, "project");
+    let project = project_with_chat(&settings);
     let app = build_app(settings.clone()).expect("app");
     let action =
-        |origin: &str| json!({"flow_name": RUN_FLOW, "static_context": {"origin": origin}});
+        |message: &str| json!({"mode":"conversation","conversation_id":"chat","message":message});
     let created = request_json(
         app.clone(),
         "POST",
@@ -1304,10 +1179,6 @@ async fn an_operational_edit_disarms_until_activated_even_once_reverted() {
             .await;
     assert_eq!(edited.0, StatusCode::OK, "{}", edited.1);
     assert_eq!(edited.1["enabled"], false);
-    assert_eq!(
-        edited.1["state"]["activation_error"],
-        spark_storage::DEFINITION_CHANGED
-    );
 
     let reverted =
         patch(json!({"expected_revision": edited.1["revision"], "action": action("first")})).await;
@@ -1334,8 +1205,7 @@ async fn an_operational_edit_disarms_until_activated_even_once_reverted() {
 async fn trigger_creation_racing_project_removal_leaves_no_activation() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(&temp.path().canonicalize().unwrap());
-    install_run_flow(&settings);
-    let project = project(&settings, "project");
+    let project = project_with_chat(&settings);
     let app = build_app(settings.clone()).expect("app");
     let mut creates = (0..16)
         .map(|index| {
@@ -1348,7 +1218,7 @@ async fn trigger_creation_racing_project_removal_leaves_no_activation() {
                     Some(json!({
                         "project_path": project, "name": format!("Hook {index}"),
                         "enabled": true, "source_type": "webhook",
-                        "action": {"flow_name": RUN_FLOW}, "source": {}
+                        "action": {"mode":"conversation", "conversation_id":"chat"}, "source": {}
                     })),
                 )
                 .await
@@ -1419,8 +1289,7 @@ async fn trigger_creation_racing_project_removal_leaves_no_activation() {
 async fn definitions_broken_after_startup_are_reported_and_cannot_fire() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(&temp.path().canonicalize().unwrap());
-    install_run_flow(&settings);
-    let project = project(&settings, "project");
+    let project = project_with_chat(&settings);
     let app = crate::store_app_default(settings.clone());
     let created = request_json(
         app.clone(),
@@ -1428,7 +1297,7 @@ async fn definitions_broken_after_startup_are_reported_and_cannot_fire() {
         "/workspace/api/triggers",
         Some(json!({
             "project_path": project, "name": "Hook", "enabled": true,
-            "source_type": "webhook", "action": {"flow_name": RUN_FLOW}, "source": {}
+            "source_type": "webhook", "action": {"mode":"conversation", "conversation_id":"chat"}, "source": {}
         })),
     )
     .await;
@@ -1444,7 +1313,7 @@ async fn definitions_broken_after_startup_are_reported_and_cannot_fire() {
 
     let dir = spark_common::project::definitions_dir(Path::new(&project)).join("triggers");
     fs::write(dir.join(format!("{id}.toml")), "not = [toml").unwrap();
-    write_persisted_trigger_toml(&project, "trigger-added", "unknown", RUN_FLOW, "");
+    write_persisted_trigger_toml(&project, "trigger-added", "unknown", "old", "");
     let reported = issues().await;
     assert_eq!(reported.0, StatusCode::OK);
     let reported_ids = reported

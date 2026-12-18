@@ -13,18 +13,14 @@ use crate::{HttpAppState, WorkspaceApiError};
 mod attachments;
 mod conversations;
 mod extract;
-mod flows;
 mod live;
-mod missions;
 mod models;
 mod projects;
-mod roles;
-mod runs;
 mod settings;
 mod triggers;
 mod turns;
 
-pub(crate) use extract::{json_payload, optional_query_payload};
+pub(crate) use extract::json_payload;
 #[cfg(test)]
 pub(crate) use live::workspace_live_events;
 
@@ -39,13 +35,11 @@ pub(super) async fn blocking_json<T: serde::Serialize + Send + 'static>(
 pub(crate) fn conversation_service(
     settings: &SparkSettings,
     store: &Arc<ConversationStore>,
-    runtime_handler_runner_factory: &attractor_api::RuntimeHandlerRunnerFactory,
     agent_turn_backend: &Arc<dyn AgentTurnBackend>,
 ) -> WorkspaceConversationService {
-    WorkspaceConversationService::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
+    WorkspaceConversationService::new_with_agent_turn_backend(
         settings.clone(),
         store.clone(),
-        runtime_handler_runner_factory.clone(),
         agent_turn_backend.clone(),
     )
 }
@@ -55,14 +49,10 @@ pub fn router() -> Router<HttpAppState> {
         .nest("/claude", crate::claude_auth::router())
         .nest("/codex", crate::codex_auth::router())
         .merge(models::router())
-        .merge(missions::router())
-        .merge(roles::router())
-        .merge(flows::router())
         .merge(projects::router())
         .merge(conversations::router())
         .merge(attachments::router())
         .merge(turns::router())
-        .merge(runs::router())
         .merge(triggers::router())
         .merge(live::router())
         .merge(settings::router())
@@ -77,39 +67,11 @@ pub(crate) fn forbidden_caller() -> spark_workspace::WorkspaceError {
 }
 
 impl crate::Principal {
-    pub(crate) fn agent_id(&self) -> Option<String> {
-        match self {
-            Self::Conversation { conversation_id } => {
-                Some(format!("conversation:{conversation_id}"))
-            }
-            Self::Run { run_id } => Some(format!("run:{run_id}")),
-            Self::LocalOwner | Self::Peer { .. } => None,
-        }
-    }
-
     pub(crate) fn reject_agent(&self) -> spark_workspace::WorkspaceResult<()> {
-        if matches!(self, Self::Conversation { .. } | Self::Run { .. }) {
+        if matches!(self, Self::Conversation { .. }) {
             return Err(forbidden_caller());
         }
         Ok(())
-    }
-
-    pub(crate) fn require_run_owner(
-        &self,
-        settings: &SparkSettings,
-        run_id: &str,
-    ) -> spark_workspace::WorkspaceResult<()> {
-        match self {
-            Self::LocalOwner | Self::Peer { .. } => Ok(()),
-            Self::Conversation { conversation_id }
-                if spark_workspace::inbox::run_owner_conversation_id(settings, run_id)?
-                    .as_ref()
-                    == Some(conversation_id) =>
-            {
-                Ok(())
-            }
-            _ => Err(forbidden_caller()),
-        }
     }
 
     /// Resolve the session live. A supplied handle is an assertion, never authority.
@@ -120,7 +82,6 @@ impl crate::Principal {
     ) -> spark_workspace::WorkspaceResult<Option<String>> {
         match self {
             Self::LocalOwner | Self::Peer { .. } => Ok(claimed.map(str::to_owned)),
-            Self::Run { .. } => Err(forbidden_caller()),
             Self::Conversation { conversation_id } => {
                 let handle = spark_storage::ConversationRepository::new(store.clone())
                     .find_conversation_handle(conversation_id)?

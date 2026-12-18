@@ -1,3 +1,4 @@
+import { AgentGraph } from '@/features/overview/AgentGraph'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import { Check, ChevronDown, Hash, ListTodo, MessageSquare, Square } from 'lucide-react'
@@ -26,6 +27,8 @@ import { isModelComposerCommand } from '../hooks/useConversationComposer'
 import type { useScrollFollow } from '../hooks/useScrollFollow'
 import type { ComposerAttachment, ConversationTimelineEntry } from '../model/types'
 import { ChatPane } from './ChatPane'
+import { ConversationInstructionsPanel, ConversationInstructionsToggle } from './ConversationInstructionsEditor'
+import type { ConversationInstructionsController } from '../hooks/useConversationInstructions'
 import { ProjectPicker } from './ProjectPicker'
 import { ContextMeter, type ContextUsage } from './ContextMeter'
 
@@ -40,8 +43,10 @@ interface ProjectConversationSurfaceProps {
     /** The chat's transcript, for its subagent threads. */
     transcriptEntries?: ConversationTimelineEntry[]
     activeConversationTitle?: string | null
+    inboxPaused?: boolean
     activeConversationHandle?: string | null
     activeConversationUpdatedAt?: string | null
+    conversationInstructions?: ConversationInstructionsController | null
     activeChatMode: ConversationChatMode
     /** False when the active harness reports `plan_mode` unsupported; hides Plan unless the chat is already in it. */
     planModeSupported?: boolean
@@ -79,7 +84,7 @@ interface ProjectConversationSurfaceProps {
     onStopTurn?: () => void
     onChatComposerSubmit: () => void
     onChatDraftChange: (value: string) => void
-    modelSettingsSource?: 'workspace' | 'role' | 'conversation'
+    modelSettingsSource?: 'workspace' | 'conversation'
     modelPickerOpen?: boolean
     onModelPickerOpenChange?: (open: boolean) => void
 }
@@ -87,12 +92,11 @@ interface ProjectConversationSurfaceProps {
 // Where the chat's model comes from, named in the model button's tooltip/label, and where to change it.
 const MODEL_SOURCES = {
     conversation: { prefix: 'Default', title: 'Chosen for this chat with the model picker.' },
-    role: { prefix: 'Role default', title: "Set by this chat's role. Pick a model to use another one in this chat." },
     workspace: { prefix: 'Workspace default', title: 'Change it in Settings, or pick a model for this chat.' },
 } as const
 
 /** The chat sheet: header, scrolling transcript and the composer. ViewLayout supplies the sheet itself. */
-// The chat's ID is how flows and the spark command's --conversation option reach it: shown in the title line and copied with a click.
+// The chat's ID is how other chats and the spark CLI reach it: shown in the title line and copied with a click.
 function CopyChatId({ handle }: { handle: string }) {
     const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
     const reset = useRef<number | null>(null)
@@ -109,7 +113,7 @@ function CopyChatId({ handle }: { handle: string }) {
                 data-testid="chat-handle"
                 data-handle={handle}
                 aria-label={status === 'copied' ? 'Chat ID copied' : `Copy chat ID ${handle}`}
-                title={`Copy this chat’s ID (${handle}). Flows and the spark command’s --conversation option use it to reach this chat.`}
+                title={`Copy this chat’s ID (${handle}). Other chats and the spark CLI use it to reach this chat.`}
                 onClick={() => {
                     // A browser can refuse the clipboard; the ID stays on screen to copy by hand.
                     Promise.resolve()
@@ -137,8 +141,10 @@ export function ProjectConversationSurface({
     activeConversationId = null,
     transcriptEntries = [],
     activeConversationTitle = null,
+    inboxPaused,
     activeConversationHandle = null,
     activeConversationUpdatedAt = null,
+    conversationInstructions = null,
     activeChatMode,
     planModeSupported = true,
     contextUsage = null,
@@ -177,6 +183,8 @@ export function ProjectConversationSurface({
     const controlsDisabled = !activeProjectPath || isChatInputDisabled
     const hasProject = Boolean(activeProjectPath && activeProjectLabel)
     const [uncontrolledModelPickerOpen, setUncontrolledModelPickerOpen] = useState(false)
+    const [openInstructionsId, setOpenInstructionsId] = useState<string | null>(null)
+    const isInstructionsOpen = Boolean(conversationInstructions && openInstructionsId === conversationInstructions.conversationId)
     const isModelPickerOpen = modelPickerOpen ?? uncontrolledModelPickerOpen
     const setModelPickerOpen = (next: boolean) => {
         if (modelPickerOpen === undefined) setUncontrolledModelPickerOpen(next)
@@ -254,11 +262,30 @@ export function ProjectConversationSurface({
                                 </>
                             ) : null}
                             {activeConversationHandle ? <CopyChatId handle={activeConversationHandle} /> : null}
+                            {inboxPaused && <span className="text-xs text-warning" title="Resume delivery in Agent graph under Chat controls">Inbox paused</span>}
+                            {hasOpenChat && activeConversationId ? <AgentGraph conversationId={activeConversationId} /> : null}
                         </p>
                     ) : null}
                 </div>
-                {hasThinking ? <ShowThinkingToggle pressed={showThinking} onPressedChange={onShowThinkingChange} className="shrink-0" /> : null}
+                <div className="flex shrink-0 items-center gap-2">
+                    {conversationInstructions ? (
+                        <ConversationInstructionsToggle
+                            instructions={conversationInstructions}
+                            open={isInstructionsOpen}
+                            onToggle={() => setOpenInstructionsId((previous) => (
+                                previous === conversationInstructions.conversationId ? null : conversationInstructions.conversationId
+                            ))}
+                        />
+                    ) : null}
+                    {hasThinking ? <ShowThinkingToggle pressed={showThinking} onPressedChange={onShowThinkingChange} className="shrink-0" /> : null}
+                </div>
             </header>
+            {conversationInstructions && isInstructionsOpen ? (
+                <ConversationInstructionsPanel
+                    instructions={conversationInstructions}
+                    onClose={() => setOpenInstructionsId(null)}
+                />
+            ) : null}
             <div className="flex min-h-0 flex-1 flex-col">
                 {panelError ? (
                     <InlineError data-testid="project-panel-error" dense className="mx-6 mt-4">

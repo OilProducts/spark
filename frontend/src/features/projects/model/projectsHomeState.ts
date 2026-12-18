@@ -80,6 +80,7 @@ export type NormalizedConversationRecord = ConversationWindowState & {
     model_settings_view?: ConversationRowPayload['model_settings_view']
     conversation_id: string
     conversation_handle: string | null
+    instructions: string | null
     project_path: string
     chat_mode: ConversationRowPayload['chat_mode']
     provider?: string | null
@@ -402,6 +403,7 @@ function deriveConversationRecord(
         model_settings_view: payload?.model_settings_view,
         conversation_id: conversationId,
         conversation_handle: payload?.handle ?? null,
+        instructions: payload?.instructions ?? null,
         project_path: state.projectPath ?? payload?.project_path ?? previous?.project_path ?? '',
         chat_mode: payload?.chat_mode ?? 'chat',
         provider: payload?.provider ?? null,
@@ -879,6 +881,48 @@ export function applyTransientConversationEventToCache(
     event: ConversationStreamDeltaEventResponse,
 ): ApplyTransientConversationEventResult {
     return applyTransientConversationEventsToCache(current, [event])
+}
+
+export function applyConversationInstructionsToCache(
+    current: ProjectConversationCacheState,
+    conversationId: string,
+    instructions: string | null,
+    expectedRevision: string,
+): ProjectConversationCacheState {
+    const record = current.conversationsById[conversationId]
+    if (!record || record.deleted) return current
+    if (compareRevisions(record.revision, expectedRevision) > 0) return current
+    const key = conversationRowKey({ kind: 'conversation', conversation_id: conversationId, id: conversationId })
+    const row = record.rows[key]
+    if (!row || row.kind !== 'conversation' || !row.payload) {
+        return {
+            ...current,
+            conversationsById: {
+                ...current.conversationsById,
+                [conversationId]: { ...record, instructions },
+            },
+        }
+    }
+    const nextRows: ConversationRows = {
+        ...record.rows,
+        [key]: {
+            ...row,
+            payload: {
+                ...row.payload,
+                instructions,
+            },
+        },
+    }
+    return {
+        ...current,
+        conversationsById: {
+            ...current.conversationsById,
+            [conversationId]: deriveConversationRecord(conversationId, {
+                ...windowOf(record),
+                rows: nextRows,
+            }, record),
+        },
+    }
 }
 
 export function removeConversationFromCache(

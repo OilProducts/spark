@@ -27,23 +27,15 @@ import type {
  */
 export const initialWorkspaceState = (route: RouteState = DEFAULT_ROUTE_STATE) => ({
     viewMode: loadSessionViewMode(),
-    chatOriginProjectPath: null,
     projectPagePath: route.projectPagePath,
     projectPageSettingsRequest: null,
-    selectedMission: route.selectedMission,
-    pendingPeerMission: null,
-    selectedRole: null,
     settingsCategory: route.settingsCategory,
-    missionBoard: [],
-    missionBoardLoaded: false,
     activeProjectPath: route.activeProjectPath,
     projectRegistry: {},
     projectSessionsByPath: route.activeProjectPath
-        ? { [route.activeProjectPath]: resolveProjectSessionState({}, route.activeProjectPath) }
+        ? { [route.activeProjectPath]: resolveProjectSessionState({}) }
         : {},
     projectRegistrationError: null,
-    activeFlow: route.activeFlow,
-    flowLoadFailure: null,
 }) satisfies Partial<WorkspaceSlice>
 
 export { requestNavigation }
@@ -54,9 +46,8 @@ let hydratingProjectRegistryDepth = 0
 export const isHydratingProjectRegistry = () => hydratingProjectRegistryDepth > 0
 
 export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice> = (rawSet, get) => {
-    // Leaving Settings or a project page unmounts their editors, and opening another
-    // flow replaces the editor's, so those transitions ask first and unsaved edits can
-    // block them. Other views stay mounted and keep their drafts.
+    // Leaving Settings or a project page can discard unsaved changes, so these
+    // transitions ask first. Other views stay mounted and keep their drafts.
     const set = (
         update: Partial<AppState> | ((state: AppState) => Partial<AppState>),
         apply: (commit: () => void) => void = (commit) => commit(),
@@ -66,26 +57,17 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
         const current = get()
         const navigates = (next.projectPagePath !== undefined && next.projectPagePath !== current.projectPagePath)
             || (current.viewMode === 'settings' && next.viewMode !== undefined && next.viewMode !== current.viewMode)
-            || (next.activeFlow !== undefined && next.activeFlow !== current.activeFlow)
         if (navigates) requestNavigation(proceed)
         else proceed()
     }
     return ({
     ...initialWorkspaceState(loadRouteState()),
-    setViewMode: (mode) => {
-        // Leaving an open chat remembers its project, so a flow run can default to it.
-        set((state) => state.viewMode === 'home' && !state.projectPagePath && mode !== 'home'
-            ? { viewMode: mode, chatOriginProjectPath: state.activeProjectPath }
-            : { viewMode: mode })
-    },
+    setViewMode: (mode) => set({ viewMode: mode }),
     openProjectPage: (projectPath, section) => set({
         projectPagePath: projectPath,
         projectPageSettingsRequest: section === 'settings' ? {} : null,
     }),
-    setSelectedMission: (selection) => set({ selectedMission: selection, pendingPeerMission: null }),
-    setSelectedRole: (selection) => set({ selectedRole: selection }),
     setSettingsCategory: (category) => set({ settingsCategory: category }),
-    setMissionBoard: (update) => rawSet((state) => ({ missionBoard: update(state.missionBoard) })),
     hydrateProjectRegistry: (projects) =>
         set(
             (state) => buildHydrateProjectRegistryTransition(state, projects),
@@ -118,7 +100,6 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
                             ? project.activeConversationId
                             : state.projectSessionsByPath[normalizedPath]?.conversationId ?? null,
                     },
-                    normalizedPath,
                 ),
             }
             return {
@@ -205,9 +186,6 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
         }),
     setProjectRegistrationError: (error) => set({ projectRegistrationError: error }),
     clearProjectRegistrationError: () => set({ projectRegistrationError: null }),
-    setActiveFlow: (flow) =>
-        set({ activeFlow: flow }),
-    setFlowLoadFailure: (flowLoadFailure) => set({ flowLoadFailure }),
     updateProjectSessionState: (projectPath, patch) =>
         set((state) => {
             const normalizedProjectPath = normalizeProjectPath(projectPath)
@@ -215,7 +193,7 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
                 return {}
             }
             const nextProjectSessionStates = { ...state.projectSessionsByPath }
-            const scoped = resolveProjectSessionState(nextProjectSessionStates[normalizedProjectPath], normalizedProjectPath)
+            const scoped = resolveProjectSessionState(nextProjectSessionStates[normalizedProjectPath])
             const nextScopedWorkspace = {
                 ...scoped,
                 ...patch,
@@ -237,16 +215,8 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
                     },
                 }
                 : {}
-            const isActiveScope = state.activeProjectPath === normalizedProjectPath
-            if (!isActiveScope) {
-                return {
-                    projectSessionsByPath: nextProjectSessionStates,
-                    ...draftReset,
-                }
-            }
             return {
                 projectSessionsByPath: nextProjectSessionStates,
-                workingDir: nextScopedWorkspace.workingDir,
                 ...draftReset,
             }
         }),

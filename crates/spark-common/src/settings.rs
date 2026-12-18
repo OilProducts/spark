@@ -509,7 +509,7 @@ impl ModelSettings {
 #[serde(rename_all = "snake_case")]
 pub enum ModelSettingsSource {
     Workspace,
-    /// A standing role's file.
+    /// Historical source retained for parsing persisted settings records.
     Role,
     Conversation,
 }
@@ -523,17 +523,14 @@ pub struct SparkSettings {
     pub data_dir: PathBuf,
     pub config_dir: PathBuf,
     pub runtime_dir: PathBuf,
-    /// An explicitly configured external runs root; `None` keeps each
-    /// project's runs in its private storage. See [`Self::runs_root`].
+    /// Retained for round-tripping legacy runtime settings only.
     pub runs_dir: Option<PathBuf>,
     pub ui_dir: Option<PathBuf>,
     pub project_roots: Vec<PathBuf>,
 }
 
 impl SparkSettings {
-    /// The bundled flow, role and playbook library (`flows/`, `roles/`,
-    /// `playbooks/`), rewritten
-    /// from the packaged assets on every start.
+    /// Guides and skills published from the packaged assets on each start.
     pub fn bundled_dir(&self) -> PathBuf {
         self.data_dir.join("bundled")
     }
@@ -542,13 +539,6 @@ impl SparkSettings {
     /// across all projects and never rewritten or deleted on startup.
     pub fn user_definitions_dir(&self) -> PathBuf {
         self.data_dir.join("definitions")
-    }
-
-    pub fn runs_root(&self) -> crate::project::RunsRoot {
-        match &self.runs_dir {
-            Some(root) => crate::project::RunsRoot::External(root.clone()),
-            None => crate::project::RunsRoot::Home(self.data_dir.clone()),
-        }
     }
 }
 
@@ -647,9 +637,6 @@ pub fn resolve_settings_with_persisted(
 pub fn validate_settings(settings: &SparkSettings) -> Result<()> {
     ensure_directory(&settings.config_dir, "config")?;
     ensure_directory(&settings.runtime_dir, "runtime")?;
-    if let Some(runs_dir) = settings.runs_dir.as_deref() {
-        ensure_directory(runs_dir, "runs")?;
-    }
     if let Some(ui_dir) = settings.ui_dir.as_deref() {
         if !ui_dir.join("index.html").exists() {
             return Err(SparkCommonError::InvalidUiDirectory(ui_dir.to_path_buf()));

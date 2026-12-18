@@ -342,9 +342,6 @@ pub enum Principal {
     Conversation {
         conversation_id: String,
     },
-    Run {
-        run_id: String,
-    },
 }
 
 impl Principal {
@@ -353,10 +350,8 @@ impl Principal {
         secret: &str,
     ) -> Option<Self> {
         use spark_agent_adapter::AgentSession;
-        Some(match tokens.resolve(secret)? {
-            AgentSession::Conversation(conversation_id) => Self::Conversation { conversation_id },
-            AgentSession::Run(run_id) => Self::Run { run_id },
-        })
+        let AgentSession::Conversation(conversation_id) = tokens.resolve(secret)?;
+        Some(Self::Conversation { conversation_id })
     }
 
     fn peer_token_id(&self) -> Option<&str> {

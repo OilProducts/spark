@@ -1,5 +1,4 @@
 import { chooseModel, customModel, chooseEffort, openEffortPicker, openPicker } from '@/components/model-chooser/__tests__/picker'
-import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { HomeSessionController } from '@/app/AppSessionControllers'
 import { ProjectsPanel } from '@/features/projects/ProjectsPanel'
 import { useStore } from '@/store'
@@ -8,7 +7,6 @@ import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
 import { dispatchConversationLiveEnvelope, type LiveEnvelope } from '@/features/workspace/services/liveEvents'
 import {
-  artifactRow,
   conversationAcceptance,
   conversationBatch,
   conversationMutationAck,
@@ -22,7 +20,6 @@ import {
 } from '@/test/conversationWire'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const DEFAULT_WORKING_DIRECTORY = './test-app'
 const DEFAULT_VIEWPORT_WIDTH = 1280
 
 const setViewportWidth = (width: number) => {
@@ -266,8 +263,6 @@ const resetProjectScopeState = () => {
 useStore.setState({...useStore.getState(),
 viewMode: 'home',
 activeProjectPath: null,
-activeFlow: null,
-workingDir: DEFAULT_WORKING_DIRECTORY,
 projectRegistry: {},
 projectSessionsByPath: {},
 projectRegistrationError: null,
@@ -286,7 +281,6 @@ uiDefaults: {
       llm_provider: 'codex',
       reasoning_effort: '',
     }});
-useStore.getState().setRunsSelectedRunId(null);
 }
 }
 
@@ -1731,10 +1725,7 @@ describe('ProjectsPanel', () => {
     })
   })
 
-  it('renders flow run request cards, approves them, and opens the launched run', async () => {
-    const user = userEvent.setup()
-    const reviewCalls: Array<{ url: string; body: Record<string, unknown> }> = []
-
+  it('renders historical flow run request records inertly without review or run-open controls', async () => {
     const pendingSnapshot = conversationFixture({
       conversation_id: 'conversation-flow-run',
       conversation_handle: 'amber-otter',
@@ -1782,7 +1773,6 @@ describe('ProjectsPanel', () => {
           source: null,
         },
       ],
-
       flow_run_requests: [
         {
           id: 'flow-run-request-inline',
@@ -1801,22 +1791,6 @@ describe('ProjectsPanel', () => {
           run_id: null,
           launch_error: null,
           review_message: null,
-        },
-      ],
-    })
-
-    const launchedSnapshot = conversationFixture({
-      ...pendingSnapshot,
-      updated_at: '2026-03-09T21:00:05Z',
-      revision: testRevisionFromTimestamp('2026-03-09T21:00:05Z'),
-      flow_run_requests: [
-        {
-          ...pendingSnapshot.flow_run_requests[0],
-          updated_at: '2026-03-09T21:00:05Z',
-          revision: testRevisionFromTimestamp('2026-03-09T21:00:05Z'),
-          status: 'launched',
-          run_id: 'run-flow-123',
-          review_message: 'Approved for launch.',
         },
       ],
     })
@@ -1848,16 +1822,6 @@ describe('ProjectsPanel', () => {
             headers: { 'Content-Type': 'application/json' },
           })
         }
-        if (url.includes('/workspace/api/conversations/conversation-flow-run/flow-run-requests/flow-run-request-inline/review')) {
-          reviewCalls.push({
-            url,
-            body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
-          })
-          return new Response(JSON.stringify(conversationMutationAck(launchedSnapshot)), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
         if (url.includes('/workspace/api/conversations/conversation-flow-run') && !init?.method) {
           return new Response(JSON.stringify(conversationPage(pendingSnapshot)), {
             status: 200,
@@ -1876,29 +1840,11 @@ describe('ProjectsPanel', () => {
 
     renderProjectsPanel()
 
-    await waitFor(() => {
-      expect(screen.getByTestId('project-flow-run-request-approve-button')).toBeVisible()
-    })
-
-    await user.click(screen.getByTestId('project-flow-run-request-approve-button'))
-
-    await waitFor(() => {
-      expect(reviewCalls).toHaveLength(1)
-      expect(screen.getByTestId('project-flow-run-request-open-run-button')).toBeVisible()
-    })
-
-    expect(reviewCalls[0]?.body).toMatchObject({
-      project_path: '/tmp/chat-project',
-      disposition: 'approved',
-      message: 'Approved for launch.',
-    })
-
-    await user.click(screen.getByTestId('project-flow-run-request-open-run-button'))
-
-    await waitFor(() => {
-      expect(selectSelectedRunId(useStore.getState())).toBe('run-flow-123')
-      expect(useStore.getState().viewMode).toBe('runs')
-    })
+    const notice = await screen.findByTestId('project-historical-workflow-entry')
+    expect(notice).toHaveTextContent('Workflow request · Run implementation for the approved scope. (pending)')
+    expect(within(notice).queryAllByRole('button')).toHaveLength(0)
+    expect(screen.queryByTestId('project-flow-run-request-approve-button')).toBeNull()
+    expect(screen.queryByTestId('project-flow-run-request-open-run-button')).toBeNull()
   })
 
   it('renders a streamed plan segment as a plan card without review controls', async () => {
@@ -5986,7 +5932,7 @@ describe('ProjectsPanel', () => {
     expect(turnRequests[0]).toMatchObject({ message: 'Run with pinned project default' })
   })
 
-  it('tracks live workspace default changes in an open inherited chat while respecting role precedence', async () => {
+  it('tracks live workspace default changes in an open inherited chat', async () => {
     const user = userEvent.setup()
     let liveParent = {
       source: 'workspace' as const,
@@ -6018,32 +5964,6 @@ describe('ProjectsPanel', () => {
         },
       },
     })
-    const roleSnapshot = () => conversationFixture({
-      conversation_id: 'role-thread',
-      project_path: '/tmp/live-parent-project',
-      chat_mode: 'chat',
-      provider: 'codex',
-      model: 'gpt-5.4',
-      reasoning_effort: 'low',
-      title: 'Role thread',
-      created_at: '2026-04-16T18:02:00Z',
-      updated_at: '2026-04-16T18:03:00Z',
-      revision_override: 1,
-      turns: [],
-      segments: [],
-      flow_run_requests: [],
-      flow_launches: [],
-      settings: {
-        models: {
-          scope: 'conversation',
-          revision: '1',
-          stored: null,
-          effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'low' },
-          source: 'role',
-        },
-      },
-    })
-
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = resolveRequestUrl(input)
       if (url.includes('/workspace/api/settings')) {
@@ -6073,22 +5993,21 @@ describe('ProjectsPanel', () => {
         return new Response(JSON.stringify({ branch: 'main', commit: 'abc123' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
       if (url.includes('/workspace/api/projects/conversations')) {
-        return new Response(JSON.stringify(summarySnapshot([inheritedSnapshot(), roleSnapshot()], { project_path: projectPathParam(url) })), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify(summarySnapshot([inheritedSnapshot()], { project_path: projectPathParam(url) })), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
-      if (url.includes('/conversations/open-inherited') || url.includes('/conversations/role-thread')) {
-        const isRole = url.includes('role-thread')
+      if (url.includes('/conversations/open-inherited')) {
         if (init?.method === 'PUT') {
           const body = JSON.parse(String(init.body)) as Record<string, unknown>
           settingsWrites.push(body)
           const saved = body.model_settings as Record<string, unknown>
-          const base = isRole ? roleSnapshot() : inheritedSnapshot()
+          const base = inheritedSnapshot()
           return new Response(JSON.stringify(conversationMutationAck({
             ...base,
             revision: 2,
             settings: { models: { scope: 'conversation', revision: '2', stored: saved, effective: saved, source: 'conversation' } },
           })), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
-        return new Response(JSON.stringify(conversationPage(isRole ? roleSnapshot() : inheritedSnapshot())), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify(conversationPage(inheritedSnapshot())), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }))
@@ -6118,15 +6037,6 @@ describe('ProjectsPanel', () => {
     await waitFor(() => expect(settingsWrites).toHaveLength(1))
     expect(settingsWrites[0]).toMatchObject({
       model_settings: { provider: 'anthropic', model: 'claude-opus-4-6', reasoning_effort: 'high' },
-    })
-
-    // Switching to a role-inherited chat keeps role precedence even though the project default is Anthropic.
-    await user.click(screen.getByRole('button', { name: 'Role thread' }))
-    await screen.findByRole('button', { name: 'Model: GPT-5.4, Codex, Role default' })
-    await chooseEffort(user, 'High')
-    await waitFor(() => expect(settingsWrites).toHaveLength(2))
-    expect(settingsWrites[1]).toMatchObject({
-      model_settings: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high' },
     })
   })
 
@@ -6431,7 +6341,6 @@ describe('ProjectsPanel', () => {
       id: string
       fresh?: boolean
       view?: Record<string, unknown>
-      standingRole?: boolean
       inherited?: () => Response
       profiles?: unknown[]
       answer: (stored: Group | null, revision: number) => Record<string, unknown>
@@ -6443,7 +6352,6 @@ describe('ProjectsPanel', () => {
         title: 'Settings thread', created_at: '2026-04-16T18:00:00Z', updated_at: '2026-04-16T18:01:00Z', revision_override: state.revision,
         turns: [], segments: [], flow_run_requests: [], flow_launches: [],
         settings: { models: state.view },
-        ...(options.standingRole ? { standing_role: { name: 'reviewer', title: 'Reviewer', state: 'idle' } } : {}),
       })
       vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = resolveRequestUrl(input)
@@ -6662,30 +6570,6 @@ describe('ProjectsPanel', () => {
       expect(sendButton()).toBeDisabled()
       await release(saves, 0)
       await waitFor(() => expect(sendButton()).toBeEnabled())
-    })
-
-    it('treats a standing role chat\'s reset destination as unknown while its override hides the role default', async () => {
-      const user = userEvent.setup()
-      const anthropic = settingsGroup('claude-code', 'claude-opus-4-6')
-      const { saves } = mountChat({
-        id: 'role-thread', standingRole: true, view: conversationView(1, anthropic, anthropic),
-        inherited: () => json({ models: { ...projectDefaultView, stored: anthropic, effective: anthropic } }),
-        // The role's own default, which this chat's override hid, is Codex.
-        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, codexDefault, 'role'),
-      })
-      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
-      await waitFor(() => expect(sendButton()).toBeEnabled())
-
-      await openPicker(user)
-      const useDefault = screen.getByRole('button', { name: /^Use default/ })
-      expect(useDefault).toHaveTextContent('Use default · Role default')
-      await user.click(useDefault)
-      await waitFor(() => expect(saves).toHaveLength(1))
-      expect(sendButton()).toBeDisabled()
-      expect(screen.getByRole('button', { name: /^Model:/ })).not.toHaveTextContent(/claude-opus-4-6/i)
-      await release(saves, 0)
-      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/GPT-5\.4/))
-      expect(sendButton()).toBeEnabled()
     })
 
     it('names an empty reset destination in the Use default row of a chat with its own model', async () => {

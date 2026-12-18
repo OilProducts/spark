@@ -1,5 +1,5 @@
 //! Typed form questions: the restricted schema an agent may ask with (ACP v1
-//! form elicitation) and a person's reply. Chat, flow runs and the backends
+//! form elicitation) and a person's reply. Chat and the backends
 //! check both here, so every boundary accepts exactly the same forms.
 //!
 //! A form is a flat object of string, number, integer, boolean and

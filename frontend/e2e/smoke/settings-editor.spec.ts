@@ -5,17 +5,17 @@ import { mkdirSync } from 'node:fs'
 import { createServer } from 'node:net'
 import path from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { conversationRowOf, openActivity, pageTurns, settingsRevisionOf } from '../fixtures/smoke-helpers'
+import { conversationRowOf, openActivity, settingsRevisionOf } from '../fixtures/smoke-helpers'
 
 test.beforeEach(async ({ context }) => {
     // The picker lists only reachable providers, so the fixture reaches the ones these tests choose from.
     // On the context, so second pages a test opens get it too; a test's own page route still wins.
     await context.route('**/workspace/api/projects/chat-models**', route => route.fulfill({
         json: {
-            providers: { codex: { status: 'available', error: null }, openai: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
+            providers: { codex: { status: 'available', error: null }, 'claude-code': { status: 'available', error: null } },
             models: [
-                { provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
-                { provider: 'anthropic', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
+                { provider: 'codex', id: 'gpt-5.5', display: 'gpt-5.5', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
+                { provider: 'claude-code', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
             ],
         },
     }))
@@ -33,14 +33,14 @@ test('runtime settings Save, Discard, validation, navigation guard, live conflic
     await page.goto('/')
     await page.getByTestId('activity-settings').click()
         await page.getByRole('tab', { name: 'System', exact: true }).click()
-    const input = page.getByLabel('Runs directory', { exact: true })
+    const input = page.getByLabel('UI directory', { exact: true })
     await expect(input).toBeVisible()
     const second = await context.newPage()
     try {
         await second.goto('/')
         await second.getByTestId('activity-settings').click()
         await second.getByRole('tab', { name: 'System', exact: true }).click()
-        const otherInput = second.getByLabel('Runs directory', { exact: true })
+        const otherInput = second.getByLabel('UI directory', { exact: true })
         await expect(otherInput).toBeVisible()
         await input.fill('/tmp/spark-settings-draft')
         expect((await read()).runtime.stored).toEqual(original)
@@ -52,7 +52,7 @@ test('runtime settings Save, Discard, validation, navigation guard, live conflic
         await expect(roots).toHaveValue('relative')
         expect((await read()).runtime.stored).toEqual(original)
         await card(page, 'Runtime paths').getByRole('button', { name: /^Discard\b/ }).click()
-        await expect(input).toHaveValue(original.runs_dir ?? '')
+        await expect(input).toHaveValue(original.ui_dir ?? '')
         await expect(roots).toHaveValue(original.project_roots.join('\n'))
         await expect(card(page, 'Runtime paths').getByRole('alert')).toHaveCount(0)
         await input.fill('/tmp/spark-settings-first')
@@ -69,12 +69,12 @@ test('runtime settings Save, Discard, validation, navigation guard, live conflic
         await card(page, 'Runtime paths').getByRole('button', { name: /^Save\b/ }).click()
         await expect(page.getByText('Settings changed since this document was read. Reload before saving.', { exact: false })).toBeVisible()
         await expect(input).toHaveValue('/tmp/spark-settings-first')
-        expect((await read()).runtime.stored.runs_dir).toBe('/tmp/spark-settings-second')
+        expect((await read()).runtime.stored.ui_dir).toBe('/tmp/spark-settings-second')
         await card(page, 'Runtime paths').getByRole('button', { name: /^Discard\b/ }).click()
         await expect(input).toHaveValue('/tmp/spark-settings-second')
         await page.reload()
         await page.getByRole('tab', { name: 'System', exact: true }).click()
-        await expect(page.getByLabel('Runs directory', { exact: true })).toHaveValue('/tmp/spark-settings-second')
+        await expect(page.getByLabel('UI directory', { exact: true })).toHaveValue('/tmp/spark-settings-second')
     } finally {
         const current = await read()
         const restored = await page.request.patch('/workspace/api/settings', { data: {
@@ -94,7 +94,7 @@ test('workspace model defaults require Save and survive reload; dirty drafts sur
     await expect(provider).toBeEnabled()
     const other = await context.newPage()
     try {
-        await chooseModel(page, 'anthropic', 'claude-opus-4-6')
+        await chooseModel(page, 'claude-code', 'claude-opus-4-6')
         expect((await read()).models.effective).toEqual(original)
         await card(page, 'Model defaults').getByRole('button', { name: /^Save\b/ }).click()
         await expect(page.getByText('Saved. Applies to the next message.', { exact: true })).toBeVisible()
@@ -104,7 +104,7 @@ test('workspace model defaults require Save and survive reload; dirty drafts sur
         await other.goto('/')
         await other.getByTestId('activity-settings').click()
         await expect(other.getByRole('button', { name: /^Model:/ })).toBeEnabled()
-        await chooseModel(other, 'openai', 'gpt-5.5')
+        await chooseModel(other, 'codex', 'gpt-5.5')
         await card(other, 'Model defaults').getByRole('button', { name: /^Save\b/ }).click()
         await expect(other.getByText('Saved. Applies to the next message.', { exact: true })).toBeVisible()
         await expect(page.getByText('Settings changed elsewhere. Your draft is retained; Discard reloads the latest values.', { exact: true })).toBeVisible()
@@ -130,48 +130,29 @@ test('client preferences save explicitly, survive reload, and stay isolated betw
         await page.goto('/')
         await page.getByTestId('activity-settings').click()
         await page.getByRole('tab', { name: 'Preferences', exact: true }).click()
-        const mode = page.getByLabel('Editor mode', { exact: true })
-        const sort = page.getByLabel('Run sort order', { exact: true })
-        const toggles = ['Show advanced controls', 'Expand child flows', 'Open graph settings panel'] as const
-        await expect(mode).toBeEnabled()
+        const showThinking = page.getByRole('switch', { name: 'Show thinking', exact: true })
+        await expect(showThinking).toBeEnabled()
+        await expect(showThinking).toBeChecked()
         const clientId = await page.evaluate(() => localStorage.getItem('spark.client_id'))
         expect(clientId).toBeTruthy()
-        await mode.selectOption('files')
-        for (const label of toggles) {
-            await page.getByRole('switch', { name: label, exact: true }).click()
-        }
+        await showThinking.click()
+        await expect(showThinking).not.toBeChecked()
         await card(page, 'Appearance').getByRole('button', { name: /^Save\b/ }).click()
         await expect(card(page, 'Appearance').getByText('Saved.', { exact: true })).toBeVisible()
         await page.reload()
         await page.getByRole('tab', { name: 'Preferences', exact: true }).click()
-        await expect(mode).toHaveValue('files')
-        await expect(sort).toHaveValue('newest')
-        for (const label of toggles) {
-            await expect(page.getByRole('switch', { name: label, exact: true })).toBeChecked()
-        }
+        await expect(showThinking).not.toBeChecked()
         expect(await page.evaluate(() => localStorage.getItem('spark.client_id'))).toBe(clientId)
         await other.goto(page.url())
         await other.getByTestId('activity-settings').click()
         await other.getByRole('tab', { name: 'Preferences', exact: true }).click()
-        const otherMode = other.getByLabel('Editor mode', { exact: true })
-        const otherSort = other.getByLabel('Run sort order', { exact: true })
-        await expect(otherMode).toBeEnabled()
-        await expect(otherMode).toHaveValue('structured')
-        await expect(otherSort).toHaveValue('newest')
-        for (const label of toggles) {
-            await expect(other.getByRole('switch', { name: label, exact: true })).not.toBeChecked()
-        }
+        const otherThinking = other.getByRole('switch', { name: 'Show thinking', exact: true })
+        await expect(otherThinking).toBeEnabled()
+        await expect(otherThinking).toBeChecked()
         expect(await other.evaluate(() => localStorage.getItem('spark.client_id'))).not.toBe(clientId)
-        await otherSort.selectOption('oldest')
-        await card(other, 'Appearance').getByRole('button', { name: /^Save\b/ }).click()
-        await expect(card(other, 'Appearance').getByText('Saved.', { exact: true })).toBeVisible()
         await page.reload()
         await page.getByRole('tab', { name: 'Preferences', exact: true }).click()
-        await expect(mode).toHaveValue('files')
-        await expect(sort).toHaveValue('newest')
-        for (const label of toggles) {
-            await expect(page.getByRole('switch', { name: label, exact: true })).toBeChecked()
-        }
+        await expect(showThinking).not.toBeChecked()
     } finally { await otherContext.close() }
 })
 
@@ -279,7 +260,7 @@ test('saved core and Desktop-identity preferences survive a real server restart 
         ports.add(port)
         const url = `http://127.0.0.1:${port}`
         child = spawn(path.join(repo, 'target/debug/spark-server'), ['serve', '--host', '127.0.0.1', '--port', String(port), '--data-dir', home, '--ui-dir', path.join(repo, 'frontend/dist')], {
-            cwd: repo, stdio: 'ignore', env: { ...process.env, HOME: userHome, SPARK_HOME: home, SPARK_UI_DIR: path.join(repo, 'frontend/dist'), SPARK_FLOWS_DIR: '', ATTRACTOR_CODEX_RUNTIME_ROOT: '' },
+            cwd: repo, stdio: 'ignore', env: { ...process.env, HOME: userHome, SPARK_HOME: home, SPARK_UI_DIR: path.join(repo, 'frontend/dist') },
         })
         await expect.poll(async () => { try { return (await fetch(`${url}/environment`)).status } catch { return 0 } }, { timeout: 20000 }).toBe(200)
         await page.context().addCookies((await ownerSession(url, home)).cookies)
@@ -298,10 +279,10 @@ test('saved core and Desktop-identity preferences survive a real server restart 
         await page.goto(first)
         await page.getByTestId('activity-settings').click()
         await page.getByRole('tab', { name: 'Preferences', exact: true }).click()
-        const mode = page.getByLabel('Editor mode', { exact: true })
-        await expect(mode).toBeEnabled()
-        await mode.selectOption('files')
-        await page.getByRole('switch', { name: 'Show advanced controls', exact: true }).click()
+        const showThinking = page.getByRole('switch', { name: 'Show thinking', exact: true })
+        await expect(showThinking).toBeEnabled()
+        await expect(showThinking).toBeChecked()
+        await showThinking.click()
         await card(page, 'Appearance').getByRole('button', { name: /^Save\b/ }).click()
         await expect(card(page, 'Appearance').getByText('Saved.', { exact: true })).toBeVisible()
         const nativeHome = path.join(home, 'saved-agent-home')
@@ -319,8 +300,7 @@ test('saved core and Desktop-identity preferences survive a real server restart 
         await page.goto(second)
         await page.getByTestId('activity-settings').click()
         await page.getByRole('tab', { name: 'Preferences', exact: true }).click()
-        await expect(page.getByLabel('Editor mode', { exact: true })).toHaveValue('files')
-        await expect(page.getByRole('switch', { name: 'Show advanced controls', exact: true })).toBeChecked()
+        await expect(page.getByRole('switch', { name: 'Show thinking', exact: true })).not.toBeChecked()
         await page.getByRole('tab', { name: 'Models & accounts', exact: true }).click()
         await openDetails(codex.locator('summary').filter({ hasText: /^Settings and sign-in$/ }))
         await openDetails(codex.locator('summary').filter({ hasText: /^Paths and diagnostics$/ }))
@@ -360,17 +340,18 @@ for (const width of [1440, 390]) {
         const preferences = page.getByRole('tab', { name: 'Preferences', exact: true })
         await expect(preferences).toBeFocused()
         await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible()
-        const toggle = page.getByRole('switch', { name: 'Show advanced controls', exact: true })
+        const toggle = page.getByRole('switch', { name: 'Show thinking', exact: true })
         await expect(toggle).toBeEnabled()
+        await expect(toggle).toBeChecked()
         await toggle.click()
         await page.getByRole('tab', { name: 'System', exact: true }).click()
         await expect(toggle).toBeHidden()
         await page.getByTestId('activity-chats').click()
         await page.getByRole('button', { name: 'Keep editing', exact: true }).click()
         await preferences.click()
-        await expect(toggle).toBeChecked()
-        await card(page, 'Appearance').getByRole('button', { name: /^Discard\b/ }).click()
         await expect(toggle).not.toBeChecked()
+        await card(page, 'Appearance').getByRole('button', { name: /^Discard\b/ }).click()
+        await expect(toggle).toBeChecked()
         for (const category of ['Models & accounts', 'Preferences', 'Execution', 'System']) {
             // Each category opens at its top, wherever the last one was left.
             await panel.evaluate((element) => { element.scrollTop = element.scrollHeight })
@@ -479,16 +460,16 @@ test('chat coalesces rapid custom model edits against real backend revisions', a
     await expect(model).toHaveAttribute('title', 'Chosen for this chat with the model picker. (Ctrl+/ or ⌘/)')
     await expect(model).toBeEnabled()
 
-    await chooseModel(page, 'anthropic', 'claude-opus-4-6')
-    await customModel(page, 'final-model')
+    await chooseModel(page, 'claude-code', 'claude-opus-4-6')
     await chooseEffort(page, 'High')
+    await customModel(page, 'final-model')
     expect(requests).toHaveLength(2)
     await release()
     await expect.poll(() => requests.length).toBe(3)
     await release()
     await expect(model).toHaveAttribute('title', 'Chosen for this chat with the model picker. (Ctrl+/ or ⌘/)')
     await expect(model).toBeEnabled()
-    const final = { provider: 'anthropic', model: 'final-model', reasoning_effort: 'high' }
+    const final = { provider: 'claude-code', model: 'final-model', reasoning_effort: 'high' }
     await expect.poll(async () => (await read())?.settings?.models.stored).toMatchObject(final)
     expect(statuses).toEqual([200, 200, 200])
     expect(requests.map((request) => request.expected_revision)).toEqual([settingsRevisionOf(createdRow), ...acked.slice(0, 2)])
@@ -501,14 +482,14 @@ test('picker default persists workspace resets', async ({ page }) => {
     const read = async () => (await page.request.get('/workspace/api/settings')).json()
     const original = (await read()).models
     await page.route('**/workspace/api/projects/chat-models**', route => route.fulfill({ json: {
-        providers: { codex: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
-        models: [{ provider: 'codex', id: 'discovery-default', display: 'Discovery default', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }, { provider: 'anthropic', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }],
+        providers: { codex: { status: 'available', error: null }, 'claude-code': { status: 'available', error: null } },
+        models: [{ provider: 'codex', id: 'discovery-default', display: 'Discovery default', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }, { provider: 'claude-code', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }],
     } }))
     try {
         await page.goto('/')
         await page.getByTestId('activity-settings').click()
         const scope = card(page, 'Model defaults')
-        await chooseModel(page, 'anthropic', 'claude-opus-4-6', scope)
+        await chooseModel(page, 'claude-code', 'claude-opus-4-6', scope)
         await chooseEffort(page, 'High', scope)
         await customModel(page, 'picker-reset-custom', scope)
         await scope.getByRole('button', { name: /^Save/ }).click()
@@ -529,56 +510,5 @@ test('picker default persists workspace resets', async ({ page }) => {
         await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
     } finally {
         await page.request.patch('/workspace/api/settings', { data: { section: 'models', expected_revision: (await read()).models.revision, value: original.stored ?? original.effective } })
-    }
-})
-
-test('mission picker default persists through the real conversation backend', async ({ page }, testInfo) => {
-    const project = testInfo.outputPath('mission-picker-reset')
-    mkdirSync(project, { recursive: true })
-    expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
-    const readSettings = async () => (await page.request.get('/workspace/api/settings')).json()
-    const original = (await readSettings()).models
-    const parent = { provider: 'anthropic', model: 'workspace-parent', reasoning_effort: 'low' }
-    expect((await page.request.patch('/workspace/api/settings', { data: { section: 'models', expected_revision: original.revision, value: parent } })).ok()).toBeTruthy()
-    try {
-        const response = await page.request.post(`/workspace/api/missions?project_path=${encodeURIComponent(project)}`, { data: { fields: { title: 'Picker reset mission', description: 'Reset model', archived: false }, actor: 'human' } })
-        expect(response.ok(), await response.text()).toBeTruthy()
-        const mission = await response.json()
-        const readPage = async () => (await page.request.get(`/workspace/api/conversations/${mission.id}?project_path=${encodeURIComponent(project)}`)).json()
-        // Until the save commits, the conversation is not found and polls keep polling.
-        const read = async () => conversationRowOf(await readPage())?.payload
-        await page.goto('/')
-        await page.getByTestId('activity-missions').click()
-        await page.getByRole('button', { name: 'Picker reset mission', exact: true }).click()
-        const detail = page.getByRole('region', { name: 'Mission details' })
-        const openModel = async () => {
-            await detail.getByRole('button', { name: 'Mission actions' }).click()
-            await page.getByRole('menuitem', { name: 'Model', exact: true }).click()
-        }
-        await openModel()
-        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('workspace-parent')
-        await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
-        await customModel(page, 'mission-custom', detail)
-        await chooseEffort(page, 'High', detail)
-        await detail.getByRole('button', { name: 'Save model', exact: true }).click()
-        await expect.poll(async () => (await read())?.settings?.models.stored?.model).toBe('mission-custom')
-        await openModel()
-        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('mission-custom')
-        await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
-        await openPicker(page, detail)
-        await expect(page.getByRole('button', { name: /^Use default ·/ })).toHaveText('Use default · workspace-parent · Low')
-        await page.getByRole('button', { name: /^Use default ·/ }).click()
-        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('workspace-parent')
-        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('Default')
-        await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
-        await detail.getByRole('button', { name: 'Save model', exact: true }).click()
-        await expect.poll(async () => (await read())?.settings?.models.stored).toBeNull()
-        await expect(detail.getByRole('button', { name: 'Save model', exact: true })).toHaveCount(0)
-        await openModel()
-        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('workspace-parent')
-        await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
-        expect(pageTurns(await readPage())).toEqual([])
-    } finally {
-        await page.request.patch('/workspace/api/settings', { data: { section: 'models', expected_revision: (await readSettings()).models.revision, value: original.stored ?? original.effective } })
     }
 })

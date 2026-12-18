@@ -1,21 +1,10 @@
-import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import App from '@/App'
-import { useRunJournalStore } from '@/features/runs/state/runJournalStore'
 import { useStore } from '@/store'
 import { createEmptyTriggerForm } from '@/features/triggers/model/triggerForm'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { conversationPage, summarySnapshot } from '@/test/conversationWire'
-
-// The Flows panel asks the definition list for its badges.
-const EMPTY_DEFINITION_LIST = { items: [] }
-
-const DEFAULT_WORKING_DIRECTORY = './test-app'
-const DEFAULT_EDITOR_SIDEBAR_WIDTH = 336
-const LINEAR_FLOW_NAME = 'test-linear.dot'
-const REVIEW_FLOW_NAME = 'test-review-loop.dot'
-const NESTED_LINEAR_FLOW_NAME = 'team/review/test-linear.dot'
 
 class MockEventSource {
   static readonly CONNECTING = 0
@@ -51,12 +40,6 @@ const resetMockEventSources = () => {
   MockEventSource.instances.length = 0
 }
 
-const stableTimelineEvent = <T extends Record<string, unknown>>(sequence: number, payload: T) => ({
-  ...payload,
-  sequence,
-  emitted_at: `2026-04-06T12:00:${String(sequence).padStart(2, '0')}Z`,
-})
-
 const setViewportWidth = (width: number) => {
   Object.defineProperty(window, 'innerWidth', {
     configurable: true,
@@ -69,19 +52,10 @@ const setViewportWidth = (width: number) => {
 const resetAppShellState = () => {
   // The app records each view in the URL; start every test from a clean location.
   window.history.replaceState(null, '', window.location.pathname + window.location.search)
-  useRunJournalStore.setState({ byRunId: {} })
   {
 useStore.setState({...useStore.getState(),
 viewMode: 'home',
 activeProjectPath: null,
-activeFlow: null,
-workingDir: DEFAULT_WORKING_DIRECTORY,
-diagnostics: [],
-nodeDiagnostics: {},
-edgeDiagnostics: {},
-hasValidationErrors: false,
-selectedNodeId: null,
-selectedEdgeId: null,
 projectRegistry: {},
 projectSessionsByPath: {},
 projectRegistrationError: null,
@@ -95,26 +69,6 @@ homeProjectSessionsByPath: {},
 preferredHomeSidebarPrimarySplitRatio: null,
 homeConversationSessionsById: {},
 homeProjectGitMetadataByPath: {},
-editorSidebarWidth: DEFAULT_EDITOR_SIDEBAR_WIDTH,
-editorMode: 'structured',
-preferredGraphSettingsOpen: false,
-editorGraphSettingsPanelOpenByFlow: {},
-editorLaunchInputDraftsByFlow: {},
-editorLaunchInputDraftErrorByFlow: {},
-editorNodeInspectorSessionsByNodeId: {},
-saveState: 'idle',
-saveStateVersion: 0,
-saveErrorMessage: null,
-saveErrorKind: null,
-runsListSession: {
-      selectedRunId: null,
-      projectFilter: null,
-      status: 'idle',
-      error: null,
-      runs: [],
-    },
-runDetailSessionsByRunId: {},
-clientRunPresentation: {},
 triggersSession: {
       status: 'idle',
       error: null,
@@ -127,7 +81,6 @@ triggersSession: {
       },
       editTriggerDraftsByTriggerId: {},
     }});
-useStore.getState().setRunsSelectedRunId(null);
 }
 }
 
@@ -227,38 +180,8 @@ const buildConversationSnapshot = ({
     updated_at: updatedAt,
     turns,
     segments,
-    flow_run_requests: [],
-    flow_launches: [],
   }
 }
-
-const buildRunRecord = ({
-  flowName,
-  projectPath,
-  runId,
-}: {
-  flowName: string
-  projectPath: string
-  runId: string
-}) => ({
-  run_id: runId,
-  flow_name: flowName,
-  status: 'completed',
-  outcome: 'success',
-  outcome_reason_code: null,
-  outcome_reason_message: null,
-  working_directory: projectPath,
-  project_path: projectPath,
-  git_branch: 'main',
-  git_commit: 'abcdef0',
-  spec_id: null,
-  plan_id: null,
-  model: 'gpt-5.3-codex-spark',
-  started_at: '2026-03-25T12:00:00Z',
-  ended_at: '2026-03-25T12:05:00Z',
-  last_error: null,
-  token_usage: 1234,
-})
 
 const buildTriggerRecord = ({
   id,
@@ -281,8 +204,7 @@ const buildTriggerRecord = ({
   created_at: '2026-03-22T00:00:00Z',
   updated_at: '2026-03-22T00:00:00Z',
   action: {
-    flow_name: 'test-planning.dot',
-    static_context: {},
+    mode: 'conversation', conversation_id: 'chat-1', message: 'Check the forecast',
   },
   source: { kind: 'interval', interval_seconds: 300 },
   state: {
@@ -294,134 +216,6 @@ const buildTriggerRecord = ({
   },
   webhook_secret: null,
 })
-
-const installCanvasWorkspaceFetchMock = () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = resolveRequestUrl(input)
-      if (url.includes(`/attractor/api/flows/${LINEAR_FLOW_NAME}`)) {
-        return new Response(JSON.stringify({
-          name: LINEAR_FLOW_NAME,
-          files: [{ name: 'flow.md', content: '---\nid: simple_linear\n---\n' }],
-          flow: { id: 'simple_linear' },
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (url.includes(`/attractor/api/flows/${REVIEW_FLOW_NAME}`)) {
-        return new Response(JSON.stringify({
-          name: REVIEW_FLOW_NAME,
-          files: [{ name: 'flow.md', content: '---\nid: implement_review_loop\n---\n' }],
-          flow: { id: 'implement_review_loop' },
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (String(url).includes('/workspace/api/definitions?')) {
-        return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.includes('/attractor/api/flows')) {
-        return new Response(JSON.stringify([LINEAR_FLOW_NAME, REVIEW_FLOW_NAME]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (url.includes('/attractor/preview') && init?.method === 'POST') {
-        const body = typeof init.body === 'string' ? init.body : ''
-        if (body.includes(REVIEW_FLOW_NAME)) {
-          return new Response(JSON.stringify({
-            status: 'ok',
-            flow: {
-              inputs: [
-                {
-                  key: 'context.request.summary',
-                  label: 'Request Summary',
-                  type: 'string',
-                  required: true,
-                },
-              ],
-            },
-            graph: {
-              metadata: {
-                label: 'Implementation Review Loop',
-                goal: null,
-              },
-              nodes: [
-                { id: 'start', label: 'Start', shape: 'Mdiamond' },
-                { id: 'request', label: 'Request', shape: 'box', prompt: 'Review request.' },
-                { id: 'done', label: 'Done', shape: 'Msquare' },
-              ],
-              edges: [
-                { from: 'start', to: 'request', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-                { from: 'request', to: 'done', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-              ],
-            },
-            diagnostics: [],
-            errors: [],
-          }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        return new Response(JSON.stringify({
-          status: 'ok',
-          graph: {
-            metadata: {
-              label: 'Simple Linear Workflow',
-              goal: 'Inspect the repo.',
-              'spark.title': 'Simple Linear Workflow',
-            },
-            nodes: [
-              { id: 'start', label: 'Start', shape: 'Mdiamond' },
-              { id: 'plan', label: 'Plan', shape: 'box', prompt: 'Plan the work.' },
-              { id: 'done', label: 'Done', shape: 'Msquare' },
-            ],
-            edges: [
-              { from: 'start', to: 'plan', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-              { from: 'plan', to: 'done', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-            ],
-          },
-          diagnostics: [],
-          errors: [],
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (url.includes('/workspace/api/projects')) {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (url.includes('/workspace/api/projects/metadata')) {
-        return new Response(JSON.stringify({ branch: 'main' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (url.includes('/attractor/status')) {
-        return new Response(JSON.stringify({ status: 'idle' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (url.includes('/attractor/runs')) {
-        return new Response(JSON.stringify({ runs: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      return new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }),
-  )
-}
 
 const openChat = async (user: ReturnType<typeof userEvent.setup>, projectPath: string, title: string) => {
   const group = screen.getAllByTestId('chats-project-group').find((entry) => entry.dataset.projectPath === projectPath)!
@@ -449,29 +243,8 @@ describe('App shell behavior', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = resolveRequestUrl(input)
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/status')) {
-          return new Response(JSON.stringify({ status: 'idle' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
         if (url.includes('/workspace/api/projects')) {
           return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/runs')) {
-          return new Response(JSON.stringify({ runs: [] }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           })
@@ -490,13 +263,16 @@ describe('App shell behavior', () => {
     vi.unstubAllGlobals()
   })
 
-  it('renders shell regions and switches among projects/triggers/settings/runs modes', async () => {
+  it('renders shell regions and switches among projects/triggers/settings modes', async () => {
     const user = userEvent.setup()
     render(<App />)
 
     expect(screen.getByTestId('app-shell')).toBeVisible()
     expect(screen.getByTestId('app-main')).toBeVisible()
     expect(screen.getByTestId('activity-bar')).toBeVisible()
+    expect(within(screen.getByTestId('activity-bar')).getAllByRole('button').map(button => button.textContent)).toEqual([
+      'Overview', 'Chats', 'Triggers', 'Usage', 'Inbox', 'Settings', 'More',
+    ])
     expect(screen.getByTestId('projects-panel')).toBeVisible()
     expect(screen.getByTestId('add-project-button')).toBeVisible()
     // No top tabs, project selector or project settings button remain.
@@ -514,41 +290,30 @@ describe('App shell behavior', () => {
     expect(useStore.getState().viewMode).toBe('settings')
     expect(await screen.findByTestId('settings-panel')).toBeVisible()
 
-    await user.click(screen.getByTestId('activity-runs'))
-    expect(useStore.getState().viewMode).toBe('runs')
-    expect(screen.getByTestId('runs-panel')).toBeVisible()
-
     await user.click(screen.getByTestId('activity-chats'))
     expect(useStore.getState().viewMode).toBe('home')
     expect(screen.getByTestId('projects-panel')).toBeVisible()
   })
 
-  it('opens Missions and Flows from the activity bar; arrow keys move focus and Enter opens the view', async () => {
+  it('opens Triggers from the activity bar; arrow keys move focus and Enter opens the view', async () => {
     const user = userEvent.setup()
     render(<App />)
 
-    await user.click(screen.getByTestId('activity-missions'))
-    expect(useStore.getState().viewMode).toBe('missions')
-    expect(screen.getByTestId('missions-view')).toBeVisible()
-    expect(screen.getByTestId('activity-missions')).toHaveAttribute('aria-current', 'page')
-
-    await user.click(screen.getByTestId('activity-flows'))
-    expect(useStore.getState().viewMode).toBe('editor')
-    expect(screen.getByTestId('flows-view')).toBeVisible()
+    await user.click(screen.getByTestId('activity-triggers'))
+    expect(useStore.getState().viewMode).toBe('triggers')
+    expect(screen.getByTestId('triggers-panel')).toBeVisible()
 
     // The Inbox is on the way, as it is in the bar.
-    screen.getByTestId('activity-flows').focus()
-    await user.keyboard('{ArrowDown}')
-    expect(screen.getByTestId('activity-roles')).toHaveFocus()
+    screen.getByTestId('activity-triggers').focus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByTestId('usage-meter')).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByTestId('attention-bell')).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByTestId('activity-settings')).toHaveFocus()
-    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}')
+    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}')
     expect(screen.getByTestId('activity-overview')).toHaveFocus()
-    expect(useStore.getState().viewMode).toBe('editor')
+    expect(useStore.getState().viewMode).toBe('triggers')
     await user.keyboard('{Enter}')
     expect(useStore.getState().viewMode).toBe('overview')
   })
@@ -567,18 +332,6 @@ describe('App shell behavior', () => {
       if (url.includes('/workspace/api/projects')) {
         return jsonResponse([])
       }
-      if (url.includes('/attractor/status')) {
-        return jsonResponse({ status: 'idle' })
-      }
-      if (String(url).includes('/workspace/api/definitions?')) {
-        return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.includes('/attractor/api/flows')) {
-        return jsonResponse([])
-      }
-      if (url.includes('/attractor/runs')) {
-        return jsonResponse({ runs: [] })
-      }
       return jsonResponse({})
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -589,17 +342,6 @@ describe('App shell behavior', () => {
     expect(screen.getByTestId('project-page-title')).toHaveTextContent('project-shell')
     expect(screen.getByTestId('project-page-path')).toHaveTextContent('/tmp/project-shell')
     expect(screen.getByTestId('project-page-remove')).toBeEnabled()
-  })
-
-  it('opens the Flows view without a chat project and keeps the empty state visible', async () => {
-    const user = userEvent.setup()
-    render(<App />)
-
-    await user.click(screen.getByTestId('activity-flows'))
-    expect(useStore.getState().viewMode).toBe('editor')
-    expect(screen.getByTestId('canvas-workspace-primary')).toBeVisible()
-    expect(screen.getByTestId('editor-flow-tree')).toBeInTheDocument()
-    expect(screen.getByTestId('editor-no-flow-state')).toHaveTextContent('Pick a flow from the list to edit it or run it.')
   })
 
   it('adds a project from the Chats panel and opens a chat in it', async () => {
@@ -641,27 +383,6 @@ describe('App shell behavior', () => {
         }
         if (url.includes('/workspace/api/projects')) {
           return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/status')) {
-          return new Response(JSON.stringify({ status: 'idle' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/runs')) {
-          return new Response(JSON.stringify({ runs: [] }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           })
@@ -747,18 +468,6 @@ describe('App shell behavior', () => {
         if (url.pathname === '/workspace/api/projects') {
           return jsonResponse([])
         }
-        if (url.pathname === '/attractor/status') {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.pathname === '/attractor/api/flows') {
-          return jsonResponse([])
-        }
-        if (url.pathname === '/attractor/runs') {
-          return jsonResponse({ runs: [] })
-        }
         return jsonResponse({})
       }),
     )
@@ -812,7 +521,7 @@ describe('App shell behavior', () => {
     })
   })
 
-  it('lists every project\'s chats, runs and triggers whichever chat is open', async () => {
+  it('lists every project\'s chats and triggers whichever chat is open', async () => {
     const user = userEvent.setup()
     act(() => {
       useStore.getState().registerProject('/tmp/project-one')
@@ -865,23 +574,6 @@ describe('App shell behavior', () => {
       if (url.includes('/workspace/api/projects')) {
         return jsonResponse([])
       }
-      if (url.includes('/attractor/status')) {
-        return jsonResponse({ status: 'idle' })
-      }
-      if (String(url).includes('/workspace/api/definitions?')) {
-        return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.includes('/attractor/api/flows')) {
-        return jsonResponse([])
-      }
-      if (url.includes('/attractor/runs')) {
-        return jsonResponse({
-          runs: [
-            buildRunRecord({ flowName: 'review-one.dot', projectPath: '/tmp/project-one', runId: 'run-one' }),
-            buildRunRecord({ flowName: 'review-two.dot', projectPath: '/tmp/project-two', runId: 'run-two' }),
-          ],
-        })
-      }
       return jsonResponse({})
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -906,14 +598,6 @@ describe('App shell behavior', () => {
     expect(await screen.findByTestId('trigger-row-trigger-one')).toHaveTextContent('project-one')
     expect(screen.getByTestId('trigger-row-trigger-gone')).toHaveAttribute('data-unregistered-target', 'true')
 
-    await user.click(screen.getByTestId('activity-runs'))
-    // The run list; the run the view opens repeats its title in its header.
-    const runList = within(await screen.findByTestId('run-list-panel'))
-    expect(await runList.findByText('Review One')).toBeVisible()
-    expect(runList.getByText('Review Two')).toBeVisible()
-    const runListRequests = fetchMock.mock.calls.map(([request]) => resolveRequestUrl(request as RequestInfo | URL)).filter((url) => url.includes('/attractor/runs'))
-    expect(runListRequests.length).toBeGreaterThan(0)
-    expect(runListRequests.some((url) => url.includes('project_path='))).toBe(false)
   })
 
   it('preserves the Home thread session across tab switches', async () => {
@@ -970,18 +654,6 @@ describe('App shell behavior', () => {
             },
           ])
         }
-        if (url.includes('/attractor/status')) {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return jsonResponse([])
-        }
-        if (url.includes('/attractor/runs')) {
-          return jsonResponse({ runs: [] })
-        }
         return jsonResponse({})
       }),
     )
@@ -995,7 +667,7 @@ describe('App shell behavior', () => {
 
     await user.type(screen.getByTestId('project-ai-conversation-input'), 'Need follow-up')
 
-    await user.click(screen.getByTestId('activity-runs'))
+    await user.click(screen.getByTestId('activity-settings'))
     await user.click(screen.getByTestId('activity-chats'))
 
     await waitFor(() => {
@@ -1104,18 +776,6 @@ describe('App shell behavior', () => {
             },
           ])
         }
-        if (url.includes('/attractor/status')) {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return jsonResponse([])
-        }
-        if (url.includes('/attractor/runs')) {
-          return jsonResponse({ runs: [] })
-        }
         return jsonResponse({})
       }),
     )
@@ -1160,7 +820,7 @@ describe('App shell behavior', () => {
     })
     expect(useStore.getState().homeConversationSessionsById['conversation-home-restore']?.scrollTop).toBe(120)
 
-    await user.click(screen.getByTestId('activity-runs'))
+    await user.click(screen.getByTestId('activity-settings'))
     await user.click(screen.getByTestId('activity-chats'))
 
     await waitFor(() => {
@@ -1224,18 +884,6 @@ describe('App shell behavior', () => {
             },
           ])
         }
-        if (url.includes('/attractor/status')) {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return jsonResponse([])
-        }
-        if (url.includes('/attractor/runs')) {
-          return jsonResponse({ runs: [] })
-        }
         return jsonResponse({})
       }),
     )
@@ -1255,7 +903,7 @@ describe('App shell behavior', () => {
 
     // One live stream covers every view, so leaving Chats keeps it open; the
     // hidden chat ignores updates and resyncs when shown again.
-    await user.click(screen.getByTestId('activity-runs'))
+    await user.click(screen.getByTestId('activity-settings'))
     expect(conversationEventSource?.readyState).toBe(MockEventSource.OPEN)
 
     act(() => {
@@ -1394,18 +1042,6 @@ describe('App shell behavior', () => {
             },
           ])
         }
-        if (url.includes('/attractor/status')) {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return jsonResponse([])
-        }
-        if (url.includes('/attractor/runs')) {
-          return jsonResponse({ runs: [] })
-        }
         return jsonResponse({})
       }),
     )
@@ -1512,21 +1148,6 @@ describe('App shell behavior', () => {
             headers: { 'Content-Type': 'application/json' },
           })
         }
-        if (url.includes('/attractor/status')) {
-          return new Response(JSON.stringify({ status: 'idle' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
         return new Response(JSON.stringify({}), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1597,18 +1218,6 @@ describe('App shell behavior', () => {
         if (url.includes('/workspace/api/projects')) {
           return jsonResponse([buildProjectRecord('/tmp/project-trigger')])
         }
-        if (url.includes('/attractor/status')) {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return jsonResponse([])
-        }
-        if (url.includes('/attractor/runs')) {
-          return jsonResponse({ runs: [] })
-        }
         return jsonResponse({})
       }),
     )
@@ -1667,18 +1276,6 @@ describe('App shell behavior', () => {
             buildProjectRecord('/tmp/project-trigger-two'),
           ])
         }
-        if (url.includes('/attractor/status')) {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return jsonResponse([])
-        }
-        if (url.includes('/attractor/runs')) {
-          return jsonResponse({ runs: [] })
-        }
         return jsonResponse({})
       }),
     )
@@ -1702,10 +1299,9 @@ describe('App shell behavior', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Shared route edited')
   })
 
-  it('renders loading states before authoritative empty states for Home, Runs, and Triggers', async () => {
+  it('renders loading states before authoritative empty states for Home and Triggers', async () => {
     const user = userEvent.setup()
     const homeThreadsDeferred = createDeferred<Response>()
-    const runsDeferred = createDeferred<Response>()
     const triggersDeferred = createDeferred<Response>()
 
     act(() => {
@@ -1732,23 +1328,8 @@ describe('App shell behavior', () => {
             },
           ])
         }
-        if (url.includes('/attractor/status')) {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return jsonResponse([])
-        }
-        if (url.endsWith('/attractor/runs')) {
-          return runsDeferred.promise
-        }
         if (url.endsWith('/workspace/api/triggers')) {
           return triggersDeferred.promise
-        }
-        if (url.includes('/attractor/runs')) {
-          return jsonResponse({ runs: [] })
         }
         return jsonResponse({})
       }),
@@ -1762,13 +1343,6 @@ describe('App shell behavior', () => {
       expect(screen.getByText('No chats yet.')).toBeVisible()
     })
 
-    await user.click(screen.getByTestId('activity-runs'))
-    expect(await screen.findByTestId('run-list-loading')).toBeVisible()
-    runsDeferred.resolve(jsonResponse({ runs: [] }))
-    await waitFor(() => {
-      expect(screen.getByText('No runs yet.')).toBeVisible()
-    })
-
     await user.click(screen.getByTestId('activity-triggers'))
     expect(await screen.findByTestId('triggers-custom-list-loading')).toBeVisible()
     triggersDeferred.resolve(jsonResponse([]))
@@ -1780,941 +1354,5 @@ describe('App shell behavior', () => {
     // With no protected triggers there is no System section, and so no Custom heading either.
     expect(screen.queryByRole('heading', { name: 'System' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Custom' })).not.toBeInTheDocument()
-  })
-
-  it('preserves the run project filter and selected run across view switches', async () => {
-    const user = userEvent.setup()
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = resolveRequestUrl(input)
-      if (url.includes('/attractor/status')) {
-        return jsonResponse({ status: 'idle' })
-      }
-      if (String(url).includes('/workspace/api/definitions?')) {
-        return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.includes('/attractor/api/flows')) {
-        return jsonResponse([])
-      }
-      if (url.endsWith('/attractor/runs')) {
-        return jsonResponse({
-          runs: [
-            buildRunRecord({ flowName: 'review-one.dot', projectPath: '/tmp/project-one', runId: 'run-one' }),
-            buildRunRecord({ flowName: 'review-two.dot', projectPath: '/tmp/project-two', runId: 'run-two' }),
-          ],
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-two/checkpoint')) {
-        return jsonResponse({
-          pipeline_id: 'run-two',
-          checkpoint: {
-            completed_nodes: ['prepare'],
-            current_node: 'review',
-          },
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-two/context')) {
-        return jsonResponse({
-          pipeline_id: 'run-two',
-          context: {},
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-two/artifacts')) {
-        return jsonResponse({
-          pipeline_id: 'run-two',
-          artifacts: [],
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-two/graph-preview')) {
-        return jsonResponse({
-          status: 'ok',
-          graph: {
-            graph_attrs: {},
-            nodes: [
-              { id: 'start', label: 'Start', shape: 'Mdiamond' },
-              { id: 'done', label: 'Done', shape: 'Msquare' },
-            ],
-            edges: [
-              { from: 'start', to: 'done', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-            ],
-          },
-          diagnostics: [],
-          errors: [],
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-two/questions')) {
-        return jsonResponse({
-          pipeline_id: 'run-two',
-          questions: [],
-        })
-      }
-      return jsonResponse({})
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    act(() => {
-      useStore.getState().registerProject('/tmp/project-one')
-      useStore.getState().registerProject('/tmp/project-two')
-      useStore.getState().setActiveProjectPath('/tmp/project-one')
-      useStore.getState().setViewMode('runs')
-    })
-
-    render(<App />)
-
-    // The run list; the run the view opens repeats its title in its header.
-    const runList = () => within(screen.getByTestId('run-list-panel'))
-    await waitFor(() => {
-      expect(runList().getByText('Review One')).toBeVisible()
-    })
-
-    await user.selectOptions(screen.getByTestId('runs-project-filter'), '/tmp/project-two')
-    await waitFor(() => {
-      expect(runList().getByText('Review Two')).toBeVisible()
-    })
-    expect(runList().queryByText('Review One')).not.toBeInTheDocument()
-    const runTwoCard = within(screen.getByTestId('run-list-scroll-region'))
-      .getByText('Review Two')
-      .closest('[data-testid="run-history-row"]')
-    expect(runTwoCard).not.toBeNull()
-    await user.click(runTwoCard!)
-
-    await waitFor(() => {
-      expect(useStore.getState().viewMode).toBe('runs')
-    })
-    expect(selectSelectedRunId(useStore.getState())).toBe('run-two')
-
-    await user.click(screen.getByTestId('activity-chats'))
-    await user.click(screen.getByTestId('activity-runs'))
-    await waitFor(() => {
-      expect(screen.getByTestId('run-header-title')).toHaveTextContent('Review Two')
-    })
-    expect(screen.getByTestId('runs-project-filter')).toHaveValue('/tmp/project-two')
-    expect(screen.getByTestId('run-header-title')).toHaveTextContent('Review Two')
-    expect(selectSelectedRunId(useStore.getState())).toBe('run-two')
-  })
-
-  it('preserves run-local inspection session state across tab switches', async () => {
-    const user = userEvent.setup()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = resolveRequestUrl(input)
-        if (url.includes('/attractor/status')) {
-          return jsonResponse({ status: 'idle' })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return jsonResponse([])
-        }
-        if (url.endsWith('/attractor/runs')) {
-          return jsonResponse({
-            runs: [
-              // Waiting on its question: an ended run takes no answer.
-              {
-                ...buildRunRecord({
-                  flowName: 'review-session.dot',
-                  projectPath: '/tmp/project-runs-session',
-                  runId: 'run-session',
-                }),
-                status: 'waiting',
-                outcome: null,
-                ended_at: null,
-              },
-            ],
-          })
-        }
-        if (url.endsWith('/attractor/pipelines/run-session')) {
-          return jsonResponse({
-            pipeline_id: 'run-session',
-            run_id: 'run-session',
-            status: 'waiting',
-            outcome: null,
-            outcome_reason_code: null,
-            outcome_reason_message: null,
-            flow_name: 'review-session.dot',
-            working_directory: '/tmp/project-runs-session',
-            project_path: '/tmp/project-runs-session',
-            git_branch: 'main',
-            git_commit: 'abcdef0',
-            spec_id: null,
-            plan_id: null,
-            model: 'gpt-5.3-codex-spark',
-            started_at: '2026-03-25T12:00:00Z',
-            ended_at: '2026-03-25T12:05:00Z',
-            last_error: '',
-            token_usage: 1234,
-            completed_nodes: ['prepare', 'review'],
-            progress: {
-              current_node: 'review',
-              completed_count: 2,
-            },
-            continued_from_run_id: null,
-            continued_from_node: null,
-            continued_from_flow_mode: null,
-            continued_from_flow_name: null,
-          })
-        }
-        if (url.includes('/attractor/pipelines/run-session/checkpoint')) {
-          return jsonResponse({
-          pipeline_id: 'run-session',
-          checkpoint: {
-            completed_nodes: ['prepare'],
-            current_node: 'review',
-          },
-        })
-        }
-        if (url.includes('/attractor/pipelines/run-session/context')) {
-          return jsonResponse({
-            pipeline_id: 'run-session',
-            context: {
-              'context.alpha': 'first',
-              'context.beta': 'second',
-            },
-          })
-        }
-        if (url.includes('/attractor/pipelines/run-session/artifacts/logs/review/executions/2-0/response.md')) {
-          return new Response('artifact preview contents', {
-            status: 200,
-            headers: { 'Content-Type': 'text/plain' },
-          })
-        }
-        if (url.includes('/attractor/pipelines/run-session/artifacts')) {
-          return jsonResponse({
-            pipeline_id: 'run-session',
-            artifacts: [
-              {
-                path: 'logs/review/executions/2-0/response.md',
-                size_bytes: 42,
-                media_type: 'text/plain',
-                viewable: true,
-              },
-            ],
-          })
-        }
-        if (url.includes('/attractor/pipelines/run-session/graph-preview')) {
-          return jsonResponse({
-            status: 'ok',
-            graph: {
-              graph_attrs: {},
-              nodes: [
-                { id: 'start', label: 'Start', shape: 'Mdiamond' },
-                { id: 'review', label: 'Review', shape: 'box' },
-                { id: 'done', label: 'Done', shape: 'Msquare' },
-              ],
-              edges: [
-                { from: 'start', to: 'review', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-                { from: 'review', to: 'done', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-              ],
-            },
-            diagnostics: [],
-            errors: [],
-          })
-        }
-        if (url.includes('/attractor/pipelines/run-session/questions')) {
-          return jsonResponse({
-            pipeline_id: 'run-session',
-            questions: [
-              {
-                question_id: 'gate-freeform',
-                question_type: 'FREEFORM',
-                node_id: 'review_gate',
-                prompt: 'Need another review pass?',
-              },
-            ],
-          })
-        }
-        if (url.includes('/attractor/pipelines/run-session/journal')) {
-          return jsonResponse({
-            pipeline_id: 'run-session',
-            entries: [],
-            oldest_sequence: null,
-            newest_sequence: null,
-            has_older: false,
-          })
-        }
-        return jsonResponse({})
-      }),
-    )
-
-    act(() => {
-      useStore.getState().registerProject('/tmp/project-runs-session')
-      useStore.getState().setActiveProjectPath('/tmp/project-runs-session')
-      useStore.getState().setViewMode('runs')
-    })
-
-    render(<App />)
-
-    await waitFor(() => {
-      expect(within(screen.getByTestId('run-list-scroll-region')).getByText('Review Session')).toBeVisible()
-    })
-
-    const runRow = within(screen.getByTestId('run-list-scroll-region'))
-      .getByText('Review Session')
-      .closest('[data-testid="run-history-row"]')
-    expect(runRow).not.toBeNull()
-    await user.click(runRow!)
-
-    // The pending question is answered in place, on the status item.
-    await waitFor(() => {
-      expect(screen.getByTestId('run-status-item')).toBeVisible()
-      expect(screen.getByTestId('run-pending-human-gate-freeform-input-gate-freeform')).toBeVisible()
-    })
-    expect(screen.queryByTestId('run-context-search-input')).not.toBeInTheDocument()
-    await user.type(
-      screen.getByTestId('run-pending-human-gate-freeform-input-gate-freeform'),
-      'Need another pass',
-    )
-
-    await user.click(screen.getByTestId('run-visit-item-context'))
-    await waitFor(() => {
-      expect(screen.getByTestId('run-context-search-input')).toBeVisible()
-    })
-    await user.clear(screen.getByTestId('run-context-search-input'))
-    await user.type(screen.getByTestId('run-context-search-input'), 'alpha')
-
-    await waitFor(() => {
-      expect(
-        MockEventSource.instances.some((source) => (
-          source.url.includes('/workspace/api/live/events')
-            && source.url.includes('run_id=run-session')
-        )),
-      ).toBe(true)
-    })
-    act(() => {
-      MockEventSource.instances
-        .filter((source) => (
-          source.url.includes('/workspace/api/live/events')
-            && source.url.includes('run_id=run-session')
-        ))
-        .forEach((source) => source.emitMessage({
-          type: 'run.journal_entry',
-          resource: { kind: 'run', id: 'run-session' },
-          payload: stableTimelineEvent(1, {
-            type: 'StageStarted',
-            node_id: 'review',
-            index: 2,
-          }),
-        }))
-    })
-
-    // Focus the review node, as a graph-node click would.
-    act(() => {
-      useStore.getState().updateRunDetailSession('run-session', {
-        selectedNodeId: 'review',
-      })
-    })
-    await waitFor(() => {
-      expect(screen.getByTestId('run-visit-view-title')).toHaveTextContent('Review')
-    })
-    // A visit's files open in the artifact viewer.
-    await user.click(await screen.findByTestId('run-visit-file'))
-    await waitFor(() => {
-      expect(screen.getByTestId('run-artifact-viewer-payload')).toHaveTextContent('artifact preview contents')
-    })
-    await user.keyboard('{Escape}')
-
-    expect(useStore.getState().runDetailSessionsByRunId['run-session']).toMatchObject({
-      selectedNodeId: 'review',
-      contextSearchQuery: 'alpha',
-      selectedArtifactPath: 'logs/review/executions/2-0/response.md',
-      freeformAnswersByGateId: {
-        'gate-freeform': 'Need another pass',
-      },
-    })
-
-    await user.click(screen.getByTestId('activity-chats'))
-    await user.click(screen.getByTestId('activity-runs'))
-
-    await waitFor(() => {
-      expect(screen.getByTestId('run-header-title')).toHaveTextContent('Review Session')
-    })
-    // The selected node's visit survives the switch, as do the context search and draft answer.
-    expect(screen.getByTestId('run-visit-view-title')).toHaveTextContent('Review')
-    await user.click(screen.getByTestId('run-visit-item-context'))
-    expect(screen.getByTestId('run-context-search-input')).toHaveValue('alpha')
-    await user.click(screen.getByTestId('run-visit-item-status'))
-    expect(screen.getByTestId('run-pending-human-gate-freeform-input-gate-freeform')).toHaveValue('Need another pass')
-  })
-
-  it('keeps selected run timeline sync live while Runs is hidden', async () => {
-    const user = userEvent.setup()
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = resolveRequestUrl(input)
-      if (url.includes('/workspace/api/projects')) {
-        return jsonResponse([buildProjectRecord('/tmp/project-hidden-runs')])
-      }
-      if (url.includes('/workspace/api/projects/conversations')) {
-        return threadListResponse(url, [])
-      }
-      if (url.includes('/workspace/api/projects/metadata')) {
-        return jsonResponse({ branch: 'main', commit: 'abcdef0' })
-      }
-      if (url.includes('/attractor/status')) {
-        return jsonResponse({ status: 'idle' })
-      }
-      if (String(url).includes('/workspace/api/definitions?')) {
-        return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.includes('/attractor/api/flows')) {
-        return jsonResponse([])
-      }
-      if (url.endsWith('/attractor/runs')) {
-        return jsonResponse({
-          runs: [
-            buildRunRecord({
-              flowName: 'review-hidden.dot',
-              projectPath: '/tmp/project-hidden-runs',
-              runId: 'run-hidden',
-            }),
-          ],
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-hidden/checkpoint')) {
-        return jsonResponse({
-          pipeline_id: 'run-hidden',
-          checkpoint: {
-            completed_nodes: ['prepare'],
-            current_node: 'review',
-          },
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-hidden/context')) {
-        return jsonResponse({
-          pipeline_id: 'run-hidden',
-          context: { summary: 'alpha' },
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-hidden/artifacts')) {
-        return jsonResponse({
-          pipeline_id: 'run-hidden',
-          artifacts: [],
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-hidden/graph-preview')) {
-        return jsonResponse({
-          status: 'ok',
-          graph: {
-            graph_attrs: {},
-            nodes: [
-              { id: 'start', label: 'Start', shape: 'Mdiamond' },
-              { id: 'done', label: 'Done', shape: 'Msquare' },
-            ],
-            edges: [
-              { from: 'start', to: 'done', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-            ],
-          },
-          diagnostics: [],
-          errors: [],
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-hidden/questions')) {
-        return jsonResponse({
-          pipeline_id: 'run-hidden',
-          questions: [],
-        })
-      }
-      if (url.includes('/attractor/pipelines/run-hidden/journal')) {
-        return jsonResponse({
-          pipeline_id: 'run-hidden',
-          entries: [],
-          oldest_sequence: null,
-          newest_sequence: null,
-          has_older: false,
-        })
-      }
-      return jsonResponse({})
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    act(() => {
-      useStore.getState().registerProject('/tmp/project-hidden-runs')
-      useStore.getState().setActiveProjectPath('/tmp/project-hidden-runs')
-      useStore.getState().setViewMode('runs')
-    })
-
-    render(<App />)
-
-    await waitFor(() => {
-      expect(within(screen.getByTestId('run-list-scroll-region')).getByText('Review Hidden')).toBeVisible()
-    })
-
-    const selectedRunRow = within(screen.getByTestId('run-list-scroll-region'))
-      .getByText('Review Hidden')
-      .closest('[data-testid="run-history-row"]')
-    expect(selectedRunRow).not.toBeNull()
-    await user.click(selectedRunRow!)
-
-    const runEventSource = await waitFor(() => {
-      const source = MockEventSource.instances.find((eventSource) => (
-        eventSource.url.includes('/workspace/api/live/events')
-          && eventSource.url.includes('run_id=run-hidden')
-      )) ?? null
-      expect(source).not.toBeNull()
-      return source
-    })
-
-    await user.click(screen.getByTestId('activity-chats'))
-
-    act(() => {
-      runEventSource?.emitMessage({
-        type: 'run.journal_entry',
-        resource: { kind: 'run', id: 'run-hidden' },
-        payload: stableTimelineEvent(1, {
-          type: 'StageStarted',
-          node_id: 'review',
-          index: 2,
-        }),
-      })
-    })
-
-    await user.click(screen.getByTestId('activity-runs'))
-
-    await waitFor(() => {
-      expect(within(screen.getByTestId('run-visit-list')).getByText('Review')).toBeVisible()
-    })
-  })
-
-  it('on a phone, All flows above the open flow goes back up to the flow list, onto the flow\'s row', async () => {
-    const user = userEvent.setup()
-    setViewportWidth(390)
-    try {
-      installCanvasWorkspaceFetchMock()
-      render(<App />)
-      await user.click(screen.getByTestId('activity-flows'))
-      const flowsView = screen.getByTestId('flows-view')
-      expect(flowsView).toHaveAttribute('data-responsive-layout', 'stacked')
-      // With no flow open there is nothing to go back from.
-      expect(within(flowsView).queryByRole('button', { name: 'All flows' })).not.toBeInTheDocument()
-      const row = within(await screen.findByTestId('editor-flow-tree')).getByRole('button', { name: LINEAR_FLOW_NAME })
-      await user.click(row)
-      const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
-      await user.click(await within(flowsView).findByRole('button', { name: 'All flows' }))
-      expect(scrolled.mock.contexts).toContain(within(flowsView).getByTestId('side-panel'))
-      expect(row).toHaveAttribute('aria-current', 'true')
-      expect(row).toHaveFocus()
-
-      // A desktop window shows the list beside the flow: no way back is needed.
-      act(() => setViewportWidth(1366))
-      expect(within(flowsView).queryByRole('button', { name: 'All flows' })).not.toBeInTheDocument()
-    } finally {
-      setViewportWidth(1024)
-    }
-  })
-
-  it('lets the operator resize the editor sidebar and keeps the width across tab switches', async () => {
-    const user = userEvent.setup()
-    setViewportWidth(1366)
-    installCanvasWorkspaceFetchMock()
-    render(<App />)
-
-    await user.click(screen.getByTestId('activity-flows'))
-    await user.click(within(await screen.findByTestId('editor-flow-tree')).getByRole('button', { name: LINEAR_FLOW_NAME }))
-    // With the flow's settings closed, selecting a step still opens the inspector on it, and Flow settings turns it to the flow.
-    await waitFor(() => expect(document.querySelector('.react-flow__node[data-id="plan"]')).not.toBeNull())
-    fireEvent.click(document.querySelector('.react-flow__node[data-id="plan"]') as HTMLElement)
-    const inspectorPanel = await screen.findByTestId('inspector-panel') as HTMLElement
-    expect(inspectorPanel).toHaveAttribute('data-inspector-active-scope', 'node')
-    await user.click(screen.getByRole('button', { name: 'Flow settings' }))
-    expect(inspectorPanel).toHaveAttribute('data-inspector-active-scope', 'graph')
-    expect(screen.getByRole('button', { name: 'Flow settings' })).toHaveAttribute('aria-pressed', 'true')
-    const resizeHandle = screen.getByTestId('editor-sidebar-resize-handle')
-    const editorWorkspaceLayout = within(screen.getByTestId('editor-workspace')).getByTestId('view-main').firstElementChild as HTMLDivElement
-
-    vi.spyOn(editorWorkspaceLayout, 'getBoundingClientRect').mockReturnValue({
-      x: 0,
-      y: 0,
-      top: 0,
-      right: 1200,
-      bottom: 720,
-      left: 0,
-      width: 1200,
-      height: 720,
-      toJSON: () => ({}),
-    } as DOMRect)
-
-    expect(inspectorPanel.style.width).toBe(`${DEFAULT_EDITOR_SIDEBAR_WIDTH}px`)
-
-    // The inspector sits right of the canvas, so dragging the handle left widens it.
-    fireEvent.pointerDown(resizeHandle, { clientX: 1200 - DEFAULT_EDITOR_SIDEBAR_WIDTH })
-    fireEvent.pointerMove(window, { clientX: 1200 - 360 })
-    fireEvent.pointerUp(window)
-
-    expect(useStore.getState().editorSidebarWidth).toBe(360)
-    expect(inspectorPanel.style.width).toBe('360px')
-
-    // A narrow window shows a narrower sidebar, so the canvas keeps its room, and keeps the chosen width.
-    const resizeWorkspace = (width: number) => {
-      vi.mocked(editorWorkspaceLayout.getBoundingClientRect).mockReturnValue({ x: 0, y: 0, top: 0, left: 0, right: width, bottom: 720, width, height: 720, toJSON: () => ({}) } as DOMRect)
-      act(() => (ResizeObserver as unknown as { notify: (target: Element) => void }).notify(editorWorkspaceLayout))
-    }
-    resizeWorkspace(700)
-    expect(inspectorPanel.style.width).toBe('256px')
-    expect(useStore.getState().editorSidebarWidth).toBe(360)
-    resizeWorkspace(1200)
-    expect(inspectorPanel.style.width).toBe('360px')
-
-    await user.click(screen.getByTestId('activity-runs'))
-    expect(screen.getByTestId('runs-panel')).toBeVisible()
-
-    await user.click(screen.getByTestId('activity-flows'))
-    expect(useStore.getState().editorSidebarWidth).toBe(360)
-    expect(screen.getByTestId('inspector-panel').style.width).toBe('360px')
-  })
-
-  it('keeps the shell mounted when selecting a flow in editor mode', async () => {
-    const user = userEvent.setup()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = resolveRequestUrl(input)
-        if (url.includes(`/attractor/api/flows/${LINEAR_FLOW_NAME}`)) {
-          return new Response(JSON.stringify({
-            name: LINEAR_FLOW_NAME,
-            files: [{ name: 'flow.md', content: '---\nid: simple_linear\n---\n' }],
-            flow: { id: 'simple_linear' },
-          }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return new Response(JSON.stringify([LINEAR_FLOW_NAME]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/preview')) {
-          return new Response(JSON.stringify({
-            status: 'ok',
-            graph: {
-              graph_attrs: {
-                label: 'Simple Linear Workflow',
-                goal: 'Inspect the repo.',
-                model_stylesheet: null,
-                default_max_retries: null,
-                retry_target: null,
-                fallback_retry_target: null,
-                'stack.child_dotfile': null,
-                'stack.child_workdir': null,
-                'tool.hooks.pre': null,
-                'tool.hooks.post': null,
-                ui_default_llm_model: 'gpt-5.3-codex-spark',
-                ui_default_llm_provider: 'openai',
-                ui_default_reasoning_effort: null,
-                'spark.description': 'A minimal starter flow.',
-                'spark.title': 'Simple Linear Workflow',
-              },
-              nodes: [
-                {
-                  id: 'start',
-                  label: 'Start',
-                  shape: 'Mdiamond',
-                  prompt: null,
-                  'tool.command': null,
-                  'tool.hooks.pre': null,
-                  'tool.hooks.post': null,
-                  'tool.artifacts.paths': null,
-                  'tool.artifacts.stdout': null,
-                  'tool.artifacts.stderr': null,
-                  join_policy: 'wait_all',
-                  error_policy: 'continue',
-                  max_parallel: 4,
-                  type: null,
-                  max_retries: null,
-                  goal_gate: false,
-                  retry_target: null,
-                  fallback_retry_target: null,
-                  class: null,
-                  timeout: null,
-                  llm_model: '',
-                  llm_provider: '',
-                  reasoning_effort: 'high',
-                  auto_status: false,
-                  allow_partial: false,
-                  'manager.poll_interval': null,
-                  'manager.max_cycles': null,
-                  'manager.stop_condition': null,
-                  'manager.actions': null,
-                },
-                {
-                  id: 'plan',
-                  label: 'Plan',
-                  shape: 'box',
-                  prompt: 'Plan the work.',
-                  'tool.command': null,
-                  'tool.hooks.pre': null,
-                  'tool.hooks.post': null,
-                  'tool.artifacts.paths': null,
-                  'tool.artifacts.stdout': null,
-                  'tool.artifacts.stderr': null,
-                  join_policy: 'wait_all',
-                  error_policy: 'continue',
-                  max_parallel: 4,
-                  type: null,
-                  max_retries: null,
-                  goal_gate: false,
-                  retry_target: null,
-                  fallback_retry_target: null,
-                  class: null,
-                  timeout: null,
-                  llm_model: '',
-                  llm_provider: '',
-                  reasoning_effort: 'high',
-                  auto_status: false,
-                  allow_partial: false,
-                  'manager.poll_interval': null,
-                  'manager.max_cycles': null,
-                  'manager.stop_condition': null,
-                  'manager.actions': null,
-                },
-                {
-                  id: 'done',
-                  label: 'Done',
-                  shape: 'Msquare',
-                  prompt: null,
-                  'tool.command': null,
-                  'tool.hooks.pre': null,
-                  'tool.hooks.post': null,
-                  'tool.artifacts.paths': null,
-                  'tool.artifacts.stdout': null,
-                  'tool.artifacts.stderr': null,
-                  join_policy: 'wait_all',
-                  error_policy: 'continue',
-                  max_parallel: 4,
-                  type: null,
-                  max_retries: null,
-                  goal_gate: false,
-                  retry_target: null,
-                  fallback_retry_target: null,
-                  class: null,
-                  timeout: null,
-                  llm_model: '',
-                  llm_provider: '',
-                  reasoning_effort: 'high',
-                  auto_status: false,
-                  allow_partial: false,
-                  'manager.poll_interval': null,
-                  'manager.max_cycles': null,
-                  'manager.stop_condition': null,
-                  'manager.actions': null,
-                },
-              ],
-              edges: [
-                { from: 'start', to: 'plan', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-                { from: 'plan', to: 'done', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-              ],
-            },
-            diagnostics: [],
-            errors: [],
-          }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/status')) {
-          return new Response(JSON.stringify({ status: 'idle' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/workspace/api/projects')) {
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/runs')) {
-          return new Response(JSON.stringify({ runs: [] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        return new Response(JSON.stringify({}), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }),
-    )
-
-    render(<App />)
-    await user.click(screen.getByTestId('activity-flows'))
-    const editorFlowTree = await screen.findByTestId('editor-flow-tree')
-    await user.click(within(editorFlowTree).getByRole('button', { name: LINEAR_FLOW_NAME }))
-
-    await waitFor(() => {
-      expect(screen.getByTestId('app-shell')).toBeVisible()
-      expect(screen.getByTestId('activity-bar')).toBeVisible()
-      expect(screen.getByTestId('flow-browser-panel')).toBeVisible()
-      expect(screen.getByRole('button', { name: 'Flow settings' })).toHaveAttribute('aria-pressed', 'false')
-    })
-    // "Open graph settings panel" is off by default: the flow opens on its canvas alone until its settings are asked for.
-    expect(screen.queryByTestId('inspector-panel')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Flow settings' }))
-    expect(screen.getByTestId('graph-inspector-panel')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Flow settings' })).toHaveAttribute('aria-pressed', 'true')
-    await user.click(screen.getByRole('button', { name: 'Flow settings' }))
-    expect(screen.queryByTestId('inspector-panel')).not.toBeInTheDocument()
-  })
-
-  it('renders the flow selector as a directory tree and opens nested editor flows', async () => {
-    const user = userEvent.setup()
-    let sawNestedAttractorFlowRequest = false
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = resolveRequestUrl(input)
-        if (url.includes(`/attractor/api/flows/${NESTED_LINEAR_FLOW_NAME}`)) {
-          sawNestedAttractorFlowRequest = true
-          return new Response(JSON.stringify({
-            name: NESTED_LINEAR_FLOW_NAME,
-            files: [{ name: 'flow.md', content: '---\nid: simple_linear\n---\n' }],
-            flow: { id: 'simple_linear' },
-          }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (String(url).includes('/workspace/api/definitions?')) {
-          return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        }
-        if (url.includes('/attractor/api/flows')) {
-          return new Response(JSON.stringify([NESTED_LINEAR_FLOW_NAME]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/preview')) {
-          return new Response(JSON.stringify({
-            status: 'ok',
-            graph: {
-              graph_attrs: {
-                label: 'Team Review Flow',
-                goal: 'Inspect nested flow loading.',
-                'spark.title': 'Team Review Flow',
-              },
-              nodes: [
-                { id: 'start', label: 'Start', shape: 'Mdiamond' },
-                { id: 'plan', label: 'Plan', shape: 'box', prompt: 'Plan the work.' },
-                { id: 'done', label: 'Done', shape: 'Msquare' },
-              ],
-              edges: [
-                { from: 'start', to: 'plan', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-                { from: 'plan', to: 'done', kind: 'route', decision: 'next', description: 'Continue.', label: '' },
-              ],
-            },
-            diagnostics: [],
-            errors: [],
-          }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/status')) {
-          return new Response(JSON.stringify({ status: 'idle' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/workspace/api/projects')) {
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.includes('/attractor/runs')) {
-          return new Response(JSON.stringify({ runs: [] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        return new Response(JSON.stringify({}), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }),
-    )
-
-    render(<App />)
-    await user.click(screen.getByTestId('activity-flows'))
-    const editorFlowTree = await screen.findByTestId('editor-flow-tree')
-
-    expect(within(editorFlowTree).getByText('Team')).toBeVisible()
-    expect(within(editorFlowTree).getByText('Review')).toBeVisible()
-
-    await user.click(editorFlowTree.querySelector<HTMLElement>(`[data-flow-name="${NESTED_LINEAR_FLOW_NAME}"]`)!)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('editor-mode-toggle')).toBeVisible()
-      expect(sawNestedAttractorFlowRequest).toBe(true)
-    })
-  })
-
-  it('keeps the editor session intact across runs and triggers tab switches', async () => {
-    const user = userEvent.setup()
-    installCanvasWorkspaceFetchMock()
-
-    render(<App />)
-
-    await user.click(screen.getByTestId('activity-flows'))
-    expect(screen.getByTestId('editor-no-flow-state')).toHaveTextContent('Pick a flow from the list to edit it or run it.')
-    expect(screen.getByTestId('canvas-workspace-primary')).toHaveAttribute('data-canvas-active', 'true')
-
-    const editorFlowTree = await screen.findByTestId('editor-flow-tree')
-    await user.click(within(editorFlowTree).getByRole('button', { name: LINEAR_FLOW_NAME }))
-    await waitFor(() => {
-      expect(screen.getByTestId('editor-mode-toggle')).toBeVisible()
-    })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Files' })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: 'Files' }))
-    const fileEditor = await screen.findByTestId('flow-file-editor')
-    await user.type(fileEditor, '\nAn editor draft note.')
-
-    await user.click(screen.getByTestId('activity-runs'))
-    expect(screen.getByTestId('runs-panel')).toBeVisible()
-
-    await user.click(screen.getByTestId('activity-triggers'))
-    expect(screen.getByTestId('triggers-panel')).toBeVisible()
-
-    await user.click(screen.getByTestId('activity-flows'))
-    expect(await screen.findByTestId('flow-file-editor')).toHaveValue('---\nid: simple_linear\n---\n\nAn editor draft note.')
-  })
-
-  it('keeps the editor as the launch surface with the primary action inside the launch panel', async () => {
-    const user = userEvent.setup()
-    installCanvasWorkspaceFetchMock()
-    act(() => {
-      useStore.getState().registerProject('/tmp/project-shell')
-      useStore.getState().setActiveProjectPath('/tmp/project-shell')
-    })
-
-    render(<App />)
-
-    expect(screen.queryByTestId('nav-mode-execution')).not.toBeInTheDocument()
-
-    await user.click(screen.getByTestId('activity-flows'))
-    const editorFlowTree = await screen.findByTestId('editor-flow-tree')
-    await user.click(within(editorFlowTree).getByRole('button', { name: REVIEW_FLOW_NAME }))
-    await waitFor(() => {
-      expect(screen.getByTestId('editor-mode-toggle')).toBeVisible()
-    })
-
-    const runButton = screen.getByTestId('editor-run-button')
-    await waitFor(() => expect(runButton).toBeEnabled())
-    await user.click(runButton)
-    // Running asks which project, suggesting the chat's project first.
-    const projectChoices = await screen.findAllByTestId('project-picker-item')
-    expect(projectChoices[0]).toHaveAttribute('data-project-path', '/tmp/project-shell')
-    await user.click(projectChoices[0])
-
-    const editorRunPanel = await screen.findByTestId('editor-run-panel')
-    expect(within(editorRunPanel).getByTestId('launch-panel-start-button')).toHaveTextContent('Run in project-shell')
-    expect(editorRunPanel).toContainElement(screen.getByTestId('launch-panel'))
-    expect(editorRunPanel).toContainElement(screen.getByTestId('launch-panel-start-button'))
-    expect(await screen.findByTestId('execution-launch-input-context.request.summary')).toBeVisible()
   })
 })

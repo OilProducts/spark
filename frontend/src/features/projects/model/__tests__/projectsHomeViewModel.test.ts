@@ -106,10 +106,14 @@ describe('buildProjectsHomeViewModel', () => {
       branch: 'main',
       commit: 'abc123',
     })
-    expect(viewModel.latestFlowRunRequestId).toBe('request-1')
-    expect(viewModel.latestFlowLaunchId).toBe('launch-1')
-    expect(viewModel.activeFlowRunRequestsById.get('request-1')?.run_id).toBe('run-7')
-    expect(viewModel.activeFlowLaunchesById.get('launch-1')?.status).toBe('launched')
+    expect(viewModel.historicalWorkflowNoticesById.get('request-1')).toEqual({
+      title: 'Workflow request · Launch the implementation flow. (approved)',
+      detail: 'implement-spec.dot · run-7',
+    })
+    expect(viewModel.historicalWorkflowNoticesById.get('launch-1')).toEqual({
+      title: 'Workflow launch · Launch created a run. (launched)',
+      detail: 'implement-spec.dot · run-7',
+    })
     // Settings stay locked mid-turn; sending does not.
     expect(viewModel.isChatInputDisabled).toBe(true)
     expect(viewModel.isConversationTurnStarting).toBe(false)

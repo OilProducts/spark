@@ -25,11 +25,11 @@ const SIDEBAR_THREADS = [
   {
     conversation_id: 'conversation-thread-c',
     project_path: SIDEBAR_PROJECT_PATH,
-    title: 'Can you run the implement-change-request flow with the latest sidebar layout fix applied',
+    title: 'Can you review the exhibition checklist with the latest sidebar layout fix applied',
     created_at: '2026-04-16T09:00:00Z',
     updated_at: '2026-04-16T12:00:00Z',
     revision: 1,
-    last_message_preview: 'Implementation flow check.',
+    last_message_preview: 'Sidebar layout check.',
   },
 ]
 
@@ -38,9 +38,8 @@ const seedSidebarRouteState = async (page: Page) => {
     window.localStorage.setItem(
       'spark.ui_route_state',
       JSON.stringify({
-        viewMode: 'projects',
+        viewMode: 'home',
         activeProjectPath: projectPath,
-        activeFlow: null,
       }),
     )
     window.localStorage.setItem(
@@ -62,19 +61,6 @@ const stubSidebarApis = async (page: Page) => {
     const requestMethod = route.request().method()
     const url = new URL(requestUrl)
     const pathname = url.pathname
-
-    if (pathname === '/attractor/status') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          status: 'idle',
-          last_working_directory: SIDEBAR_PROJECT_PATH,
-          last_flow_name: null,
-        }),
-      })
-      return
-    }
 
     if (pathname === '/workspace/api/projects' && requestMethod === 'GET') {
       await route.fulfill({
@@ -140,15 +126,6 @@ const stubSidebarApis = async (page: Page) => {
           revision: 2,
           turns: [],
         })),
-      })
-      return
-    }
-
-    if (pathname === '/attractor/runs' && requestMethod === 'GET') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ runs: [] }),
       })
       return
     }

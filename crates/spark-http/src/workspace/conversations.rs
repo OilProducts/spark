@@ -35,6 +35,12 @@ pub(super) fn router() -> Router<HttpAppState> {
         .route("/projects/conversations", get(list_project_conversations))
         .route("/attention", get(pending_attention))
         .route("/conversations", post(create_conversation))
+        .route("/conversation-peer-links", get(peer_links))
+        .route(
+            "/conversation-requests",
+            get(peer_requests).post(post_peer_request),
+        )
+        .route("/conversation-requests/{id}", post(post_peer_request))
         .route("/conversations/remote", post(remote_create))
         .route(
             "/conversations/by-handle/{conversation_handle}/messages/remote",
@@ -55,6 +61,11 @@ pub(super) fn router() -> Router<HttpAppState> {
         .route(
             "/conversations/{conversation_id}/settings",
             put(update_conversation_settings),
+        )
+        .route("/conversations/{conversation_id}/inbox", put(update_inbox))
+        .route(
+            "/conversations/{conversation_id}/instructions",
+            put(update_instructions),
         )
         .route(
             "/conversations/{conversation_id}",
@@ -104,6 +115,46 @@ async fn list_project_conversations(
     .map_err(|error| WorkspaceError::Internal(format!("conversation list task failed: {error}")))?
     .map(Json)
     .map_err(Into::into)
+}
+
+async fn peer_links(State(store): State<Arc<ConversationStore>>) -> ApiResult<Value> {
+    blocking_json(move || {
+        let links = spark_storage::ConversationRepository::new(store).peer_links()?;
+        Ok(serde_json::json!({ "links": links }))
+    })
+    .await
+}
+
+async fn peer_requests(
+    State(store): State<Arc<ConversationStore>>,
+    payload: Result<Query<spark_workspace::inbox::RequestQuery>, QueryRejection>,
+) -> ApiResult<Value> {
+    let query = query_payload(payload)?;
+    blocking_json(move || spark_workspace::inbox::list_requests(&store, query)).await
+}
+
+async fn post_peer_request(
+    Extension(principal): Extension<Principal>,
+    State(state): State<HttpAppState>,
+    id: Option<AxumPath<String>>,
+    payload: Result<Json<spark_workspace::inbox::RequestPost>, JsonRejection>,
+) -> ApiResult<Value> {
+    let post = json_payload(payload)?;
+    blocking_json(move || {
+        let actor = match &principal {
+            Principal::Conversation { conversation_id } => Some(conversation_id.as_str()),
+            Principal::LocalOwner => None,
+            Principal::Peer { .. } => return Err(super::forbidden_caller()),
+        };
+        spark_workspace::inbox::post_request(
+            &state.settings,
+            &state.conversation_store,
+            actor,
+            id.map(|AxumPath(id)| id),
+            post,
+        )
+    })
+    .await
 }
 
 /// A conversation read's rows, or the 409 `Reset` that invalidates the
@@ -271,33 +322,21 @@ async fn create_conversation(
     let service = WorkspaceConversationService::new((*settings).clone(), store.clone());
     let created = tokio::task::spawn_blocking(move || {
         let mut request = request;
-        match &principal {
-            Principal::Conversation { conversation_id } => {
-                check_chat_mode(
-                    &store,
-                    conversation_id,
-                    request.chat_mode.as_deref().unwrap_or("chat"),
-                )?;
-                if request.detached {
-                    return Err(super::forbidden_caller());
-                }
-                let sender =
-                    principal.caller_handle(&store, request.from_conversation_handle.as_deref())?;
-                if request.message.is_some() {
-                    request.from_conversation_handle = sender;
-                }
-                request.created_by_conversation_id = Some(conversation_id.clone());
+        if let Principal::Conversation { conversation_id } = &principal {
+            check_chat_mode(
+                &store,
+                conversation_id,
+                request.chat_mode.as_deref().unwrap_or("chat"),
+            )?;
+            if request.detached {
+                return Err(super::forbidden_caller());
             }
-            Principal::Run { run_id } => {
-                if request.detached
-                    || request.message.is_some()
-                    || request.from_conversation_handle.is_some()
-                {
-                    return Err(super::forbidden_caller());
-                }
-                request.created_by_run_id = Some(run_id.clone());
+            let sender =
+                principal.caller_handle(&store, request.from_conversation_handle.as_deref())?;
+            if request.message.is_some() {
+                request.from_conversation_handle = sender;
             }
-            _ => {}
+            request.created_by_conversation_id = Some(conversation_id.clone());
         }
         service.create_conversation(request)
     })
@@ -316,6 +355,56 @@ async fn create_conversation(
     Ok(Json(created))
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct InboxState {
+    paused: bool,
+}
+
+async fn update_inbox(
+    Extension(principal): Extension<Principal>,
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Json<InboxState>, JsonRejection>,
+) -> ApiResult<InboxState> {
+    if !matches!(principal, Principal::LocalOwner) {
+        return Err(super::forbidden_caller().into());
+    }
+    let state = json_payload(payload)?;
+    blocking_json(move || {
+        WorkspaceConversationService::new((*settings).clone(), store)
+            .set_inbox_paused(&conversation_id, state.paused)?;
+        Ok(state)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationInstructions {
+    instructions: String,
+}
+
+async fn update_instructions(
+    Extension(principal): Extension<Principal>,
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Json<ConversationInstructions>, JsonRejection>,
+) -> ApiResult<Value> {
+    if !matches!(principal, Principal::LocalOwner) {
+        return Err(super::forbidden_caller().into());
+    }
+    let request = json_payload(payload)?;
+    blocking_json(move || {
+        WorkspaceConversationService::new((*settings).clone(), store)
+            .set_conversation_instructions(&conversation_id, &request.instructions)?;
+        Ok(serde_json::json!({"ok": true}))
+    })
+    .await
+}
+
 async fn update_conversation_settings(
     Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
@@ -325,7 +414,6 @@ async fn update_conversation_settings(
     payload: Result<Json<ConversationSettingsUpdate>, JsonRejection>,
 ) -> ApiResult<Value> {
     match &principal {
-        Principal::Run { .. } => return Err(super::forbidden_caller().into()),
         Principal::Conversation {
             conversation_id: id,
         } if id != &conversation_id => return Err(super::forbidden_caller().into()),
@@ -415,9 +503,12 @@ async fn send_conversation_message(
                     &conversation_handle,
                     sender,
                     &request.message,
+                    request.request_id.as_deref(),
                 )
             }
-            Principal::Run { .. } => Err(super::forbidden_caller()),
+            Principal::Peer { .. } if request.request_id.is_some() => {
+                Err(super::forbidden_caller())
+            }
             _ => inbox::send_message(&settings, &store, &conversation_handle, request),
         }
     })
@@ -457,18 +548,12 @@ async fn get_conversation_segment_tool_output(
 async fn pending_attention(
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
-    State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
 ) -> ApiResult<Value> {
     blocking_json(move || {
-        conversation_service(
-            &settings,
-            &store,
-            &runtime_handler_runner_factory,
-            &agent_turn_backend,
-        )
-        .pending_attention()
-        .map(|items| serde_json::json!({ "items": items }))
+        conversation_service(&settings, &store, &agent_turn_backend)
+            .pending_attention()
+            .map(|items| serde_json::json!({ "items": items }))
     })
     .await
 }

@@ -4,9 +4,8 @@ use std::path::Path;
 use spark_common::project::sha256_hex;
 use spark_storage::environment::{
     ensure_environment_id, ensure_environment_tls_identity, environment_tls_dns_name,
-    normalize_cert_sha256, EnvironmentLink, EnvironmentRepository, RemoteOwner,
-    ENVIRONMENT_ID_FILE_NAME, ENVIRONMENT_TLS_CERT_FILE_NAME, ENVIRONMENT_TLS_KEY_FILE_NAME,
-    PAIRING_CODE_TTL,
+    normalize_cert_sha256, EnvironmentLink, EnvironmentRepository, ENVIRONMENT_ID_FILE_NAME,
+    ENVIRONMENT_TLS_CERT_FILE_NAME, ENVIRONMENT_TLS_KEY_FILE_NAME, PAIRING_CODE_TTL,
 };
 use spark_storage::ConversationStore;
 
@@ -217,41 +216,10 @@ fn revoked_token_no_longer_authenticates() {
 }
 
 #[test]
-fn remote_reports_survive_relink_without_replaying_finished_work() {
-    let temp = tempfile::tempdir().unwrap();
-    let repo = EnvironmentRepository::new(temp.path());
-    let link = EnvironmentLink {
-        environment_id: "mac".into(),
-        origin: "http://localhost".into(),
-        label: "Mac".into(),
-        cert_sha256: None,
-        created_at: spark_storage::environment::now(),
-    };
-    let work = RemoteOwner {
-        environment_id: "mac".into(),
-        kind: "mission".into(),
-        target_id: "m".into(),
-        project_path: "/repo".into(),
-        caller: "conversation:c".into(),
-        owner_conversation_id: Some("c".into()),
-    };
-    repo.save_link(&link, "token").unwrap();
-    repo.record_remote_owner(&work).unwrap();
-    repo.remove_link("mac").unwrap();
-    assert!(repo.pending_reports().unwrap().is_empty());
-    repo.save_link(&link, "new token").unwrap();
-    assert_eq!(repo.pending_reports().unwrap(), [work.clone()]);
-    let db = state_database(temp.path());
-    assert!(work.update(&db, "completed", None, true).unwrap());
-    assert!(!work.update(&db, "completed", None, true).unwrap());
-    assert!(repo.pending_reports().unwrap().is_empty());
-}
-
-#[test]
 fn agent_tokens_expire_with_the_store_and_never_authenticate_as_peers() {
     use spark_storage::environment::AgentSession;
     let home = tempfile::tempdir().unwrap();
-    let session = AgentSession::Run("run-one".into());
+    let session = AgentSession::Conversation("chat-one".into());
     let store = ConversationStore::open(home.path()).unwrap();
     let token = store.agent_tokens.token(session.clone()).unwrap();
     assert_eq!(store.agent_tokens.resolve(&token), Some(session.clone()));

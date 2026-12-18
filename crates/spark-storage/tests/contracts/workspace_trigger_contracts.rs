@@ -85,7 +85,7 @@ fn webhook_definitions_keep_credentials_out_of_the_definition_file() {
 }
 
 #[test]
-fn schedule_poll_and_flow_event_sources_round_trip_source_shapes() {
+fn schedule_and_poll_sources_round_trip_source_shapes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let (repositories, project) = fixture(temp.path());
     let repository = repositories.definitions(&project).expect("repository");
@@ -110,14 +110,6 @@ fn schedule_poll_and_flow_event_sources_round_trip_source_shapes() {
                 ("items_path".to_string(), json!("items")),
                 ("item_id_path".to_string(), json!("id")),
                 ("headers".to_string(), json!({"x-test": "1"})),
-            ]),
-        ),
-        definition_with_source(
-            "trigger-flow-event",
-            "flow_event",
-            Map::from_iter([
-                ("flow_name".to_string(), json!("upstream.dot")),
-                ("statuses".to_string(), json!(["completed", "failed"])),
             ]),
         ),
     ] {
@@ -502,10 +494,7 @@ fn persisted_trigger_definitions_are_validated_and_malformed_files_are_skipped_b
     draft.action.mode = "workspace_draft".to_string();
     match repository.put(&draft) {
         Err(StorageError::InvalidRepositoryPath { reason, .. }) => {
-            assert_eq!(
-                reason,
-                "Trigger action mode must be static, mission, or role."
-            )
+            assert_eq!(reason, "Trigger action mode must be conversation.")
         }
         other => panic!("expected workspace_draft creation to be rejected, got {other:?}"),
     }
@@ -570,7 +559,7 @@ secret_hash = "hash""#,
 statuses = ["completed"]"#,
             )
             .replace("[action]\n", "[action]\nmode = \"workspace_draft\"\n"),
-            "Trigger action mode must be static, mission, or role.",
+            "Trigger action mode must be conversation.",
         ),
         (
             "trigger-unknown-source",
@@ -744,9 +733,11 @@ fn definition_with_source(
         source_type: source_type.to_string(),
         action: TriggerAction {
             mission_id: None,
+            conversation_id: None,
+            message: None,
             role: None,
-            mode: "static".to_string(),
-            flow_name: "ops/run.dot".to_string(),
+            mode: "conversation".to_string(),
+            flow_name: String::new(),
             static_context: Map::from_iter([("origin".to_string(), json!("compat"))]),
         },
         source,
@@ -813,7 +804,14 @@ fn trigger_reconcile_skips_writes_and_double_reads_when_unchanged() {
         .ensure_project_paths(&project)
         .expect("register project");
     let defs = repositories.definitions(&project).expect("defs");
-    let mut def = webhook_definition("trigger-steady");
+    let mut def = definition_with_source(
+        "trigger-steady",
+        "schedule",
+        Map::from_iter([
+            ("kind".into(), json!("interval")),
+            ("interval_seconds".into(), json!(60)),
+        ]),
+    );
     def.revision = defs.put(&def).expect("put def");
     let loaded = defs.get("trigger-steady").unwrap().unwrap();
     let states = repositories.runtime_state(&project).expect("states");
@@ -864,7 +862,7 @@ fn trigger_reconcile_skips_writes_and_double_reads_when_unchanged() {
     let path = defs.definition_path("trigger-steady").unwrap();
     let edited = std::fs::read_to_string(&path)
         .unwrap()
-        .replace("ops/run.dot", "ops/other.dot");
+        .replace("interval_seconds = 60", "interval_seconds = 120");
     std::fs::write(&path, edited).unwrap();
 
     spark_storage::workspace_triggers::reset_definition_read_count();

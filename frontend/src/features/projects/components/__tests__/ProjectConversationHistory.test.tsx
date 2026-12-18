@@ -5,24 +5,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ProjectConversationHistory } from '@/features/projects/components/ProjectConversationHistory'
 import { ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
-import { useStore } from '@/store'
 import { applyConversationPage, getConversationTimelineEntries } from '@/features/projects/model/projectsHomeState'
-import { buildProjectsHomeViewModel } from '@/features/projects/model/projectsHomeViewModel'
+import { buildProjectsHomeViewModel, type HistoricalWorkflowNotice } from '@/features/projects/model/projectsHomeViewModel'
 import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
 import { conversationPage } from '@/test/conversationWire'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import { TranscriptCopyButton } from '@/components/app/transcript/TranscriptCopyButton'
 import type { FormReply } from '@/lib/forms'
-import type { PeerMessageSender } from '@/features/missions/model/missionModel'
 import type {
+    ConversationPeerIdentity,
     ConversationTimelineEntry,
-    ProjectFlowLaunch,
-    ProjectFlowRunRequest,
-    ProjectRunRecovery,
 } from '@/features/projects/model/types'
 
 const markdownRenderSpy = vi.hoisted(() => vi.fn())
-const flowRunRequestEntryRenderSpy = vi.hoisted(() => vi.fn())
 
 vi.mock('@/features/projects/components/ProjectConversationMarkdown', async () => {
     const actual = await vi.importActual<typeof import('@/features/projects/components/ProjectConversationMarkdown')>(
@@ -34,21 +29,6 @@ vi.mock('@/features/projects/components/ProjectConversationMarkdown', async () =
             markdownRenderSpy(props.content)
             return React.createElement(actual.ProjectConversationMarkdown, props)
         },
-    }
-})
-
-vi.mock('@/features/projects/components/ProjectArtifactEntries', async () => {
-    const actual = await vi.importActual<typeof import('@/features/projects/components/ProjectArtifactEntries')>(
-        '@/features/projects/components/ProjectArtifactEntries',
-    )
-    const React = await import('react')
-    return {
-        ProjectFlowRunRequestEntry: (props: Parameters<typeof actual.ProjectFlowRunRequestEntry>[0]) => {
-            flowRunRequestEntryRenderSpy(props.flowRunRequest?.id ?? null)
-            return React.createElement(actual.ProjectFlowRunRequestEntry, props)
-        },
-        ProjectFlowLaunchEntry: actual.ProjectFlowLaunchEntry,
-        ProjectRunRecoveryEntry: actual.ProjectRunRecoveryEntry,
     }
 })
 
@@ -65,16 +45,9 @@ type FlowLaunchTimelineEntry = Extract<
 const makeHistoryElement = (
     activeConversationHistory: ConversationTimelineEntry[],
     overrides: {
-        activeFlowRunRequestsById?: Map<string, ProjectFlowRunRequest>
-        activeFlowLaunchesById?: Map<string, ProjectFlowLaunch>
-        activeRunRecoveriesById?: Map<string, ProjectRunRecovery>
-        latestFlowRunRequestId?: string | null
-        latestFlowLaunchId?: string | null
-        onOpenFlowRun?: (request: { run_id?: string | null; flow_name: string }) => void
-        onOpenPeerConversation?: (sender: PeerMessageSender) => void
-        onReviewFlowRunRequest?: (flowRunRequest: ProjectFlowRunRequest, disposition: 'approved' | 'rejected') => void | Promise<void>
+        historicalWorkflowNoticesById?: ReadonlyMap<string, HistoricalWorkflowNotice>
+        onOpenPeerConversation?: (sender: ConversationPeerIdentity) => void
         onSubmitRequestUserInput?: (requestId: string, answers: Record<string, string>, form?: FormReply) => void | Promise<void>
-        pendingFlowRunRequestId?: string | null
         requestUserInputActionError?: string | null
         submittingRequestUserInputIds?: Record<string, boolean>
         onRetryTurn?: (turnId: string) => void
@@ -91,23 +64,16 @@ const makeHistoryElement = (
         isConversationHistoryLoading={false}
         hasRenderableConversationHistory={activeConversationHistory.length > 0}
         activeConversationHistory={activeConversationHistory}
-        activeFlowRunRequestsById={overrides.activeFlowRunRequestsById ?? new Map()}
-        activeFlowLaunchesById={overrides.activeFlowLaunchesById ?? new Map()}
-        activeRunRecoveriesById={overrides.activeRunRecoveriesById ?? new Map()}
-        latestFlowRunRequestId={overrides.latestFlowRunRequestId ?? null}
-        latestFlowLaunchId={overrides.latestFlowLaunchId ?? null}
+        historicalWorkflowNoticesById={overrides.historicalWorkflowNoticesById}
         expandedToolCalls={{}}
         expandedThinkingEntries={{}}
         showThinking={false}
-        pendingFlowRunRequestId={overrides.pendingFlowRunRequestId ?? null}
         requestUserInputActionError={overrides.requestUserInputActionError ?? null}
         submittingRequestUserInputIds={overrides.submittingRequestUserInputIds ?? {}}
         formatConversationTimestamp={formatConversationTimestamp}
         onSubmitRequestUserInput={overrides.onSubmitRequestUserInput ?? vi.fn()}
         onToggleToolCallExpanded={vi.fn()}
         onToggleThinkingEntryExpanded={vi.fn()}
-        onReviewFlowRunRequest={overrides.onReviewFlowRunRequest ?? vi.fn()}
-        onOpenFlowRun={overrides.onOpenFlowRun ?? vi.fn()}
         onOpenPeerConversation={overrides.onOpenPeerConversation}
         onRetryTurn={overrides.onRetryTurn}
         isConversationUnavailable={overrides.isConversationUnavailable}
@@ -125,7 +91,6 @@ const renderHistory = (
 afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
-    useStore.setState((state) => ({ runsListSession: { ...state.runsListSession, runs: [] } }))
 })
 
 const InteractiveHistory = ({
@@ -147,14 +112,9 @@ const InteractiveHistory = ({
             isConversationHistoryLoading={false}
             hasRenderableConversationHistory
             activeConversationHistory={activeConversationHistory}
-            activeFlowRunRequestsById={new Map()}
-            activeFlowLaunchesById={new Map()}
-            latestFlowRunRequestId={null}
-            latestFlowLaunchId={null}
             expandedToolCalls={expandedToolCalls}
             expandedThinkingEntries={expandedThinkingEntries}
             showThinking={showThinking}
-            pendingFlowRunRequestId={null}
             requestUserInputActionError={null}
             submittingRequestUserInputIds={{}}
             formatConversationTimestamp={formatConversationTimestamp}
@@ -171,8 +131,6 @@ const InteractiveHistory = ({
                     [entryId]: current[entryId] === false,
                 }))
             }
-            onReviewFlowRunRequest={vi.fn()}
-            onOpenFlowRun={vi.fn()}
         />
         </>
     )
@@ -309,51 +267,6 @@ const makeFlowLaunchEntry = (
     timestamp: overrides.timestamp ?? '2026-04-16T15:28:00Z',
 })
 
-const makeFlowRunRequest = (
-    overrides: Partial<ProjectFlowRunRequest> = {},
-): ProjectFlowRunRequest => ({
-    id: overrides.id ?? 'flow-run-request-1',
-    created_at: overrides.created_at ?? '2026-04-16T15:27:47Z',
-    updated_at: overrides.updated_at ?? '2026-04-16T15:28:00Z',
-    flow_name: overrides.flow_name ?? 'software-development/implement-change-request.dot',
-    summary: overrides.summary ?? 'Implement approved change request',
-    project_path: overrides.project_path ?? '/tmp/project',
-    conversation_id: overrides.conversation_id ?? 'conversation-1',
-    source_turn_id: overrides.source_turn_id ?? 'turn-assistant-1',
-    status: overrides.status ?? 'pending',
-    source_segment_id: overrides.source_segment_id ?? 'segment-flow-run-request-1',
-    goal: overrides.goal ?? null,
-    launch_context: overrides.launch_context ?? null,
-    model: overrides.model ?? null,
-    llm_provider: overrides.llm_provider ?? null,
-    reasoning_effort: overrides.reasoning_effort ?? null,
-    run_id: overrides.run_id ?? null,
-    launch_error: overrides.launch_error ?? null,
-    review_message: overrides.review_message ?? null,
-})
-
-const makeFlowLaunch = (
-    overrides: Partial<ProjectFlowLaunch> = {},
-): ProjectFlowLaunch => ({
-    id: overrides.id ?? 'flow-launch-1',
-    created_at: overrides.created_at ?? '2026-04-16T15:27:47Z',
-    updated_at: overrides.updated_at ?? '2026-04-16T15:28:00Z',
-    flow_name: overrides.flow_name ?? 'software-development/implement-change-request.dot',
-    summary: overrides.summary ?? 'Implement approved change request',
-    project_path: overrides.project_path ?? '/tmp/project',
-    conversation_id: overrides.conversation_id ?? 'conversation-1',
-    source_turn_id: overrides.source_turn_id ?? 'turn-assistant-1',
-    status: overrides.status ?? 'launched',
-    source_segment_id: overrides.source_segment_id ?? 'segment-flow-launch-1',
-    goal: overrides.goal ?? null,
-    launch_context: overrides.launch_context ?? null,
-    model: overrides.model ?? null,
-    llm_provider: overrides.llm_provider ?? null,
-    reasoning_effort: overrides.reasoning_effort ?? null,
-    run_id: overrides.run_id ?? null,
-    launch_error: overrides.launch_error ?? null,
-})
-
 describe('ProjectConversationHistory', () => {
     describe('older messages', () => {
         const entries: ConversationTimelineEntry[] = [{ id: 'turn-1', kind: 'message', role: 'user', content: 'Newest page.', timestamp: '2026-03-10T10:00:00Z', status: 'complete' }]
@@ -393,8 +306,7 @@ describe('ProjectConversationHistory', () => {
         expect(screen.getByText('This chat is no longer available.')).toBeInTheDocument()
     })
 
-    it('shows what Spark delivered to the agent as events, not as a message you sent', async () => {
-        const onOpenFlowRun = vi.fn()
+    it('shows what Spark delivered to the agent as inert events, not as a message you sent', () => {
         const timestamp = '2020-10-01T12:00:00Z'
         const eventDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
             .format(new Date(timestamp))
@@ -410,24 +322,21 @@ describe('ProjectConversationHistory', () => {
                 '[event evt-3 from run-8]\nRun run-8 (release-check, "Ship 3.1.1") ended canceled: aborted_by_user.',
                 '[event evt-4 from run-9]\nRun run-9 (release-check, "Ship 3.1.2") ended failed: tool exited with code 2; stderr: lint failed in src/a.ts.',
             ].join('\n\n'),
-        })], { onOpenFlowRun })
+        })])
 
         const events = screen.getAllByTestId('project-inbox-event')
         expect(events).toHaveLength(4)
-        expect(events[0]).toHaveTextContent('Ship 3.1.0 ended · Completed')
+        expect(events[0]).toHaveTextContent('Ship 3.1.0 ended · completed')
         expect(within(events[0]).getByText(eventDate)).toBeVisible()
+        expect(within(events[0]).queryAllByRole('button')).toHaveLength(0)
         expect(events[1]).toHaveTextContent('Message from conversation thread-9 (Planner), project /tmp/project:')
         expect(events[1]).toHaveTextContent('Please rebase first.')
-        // A cancel needs no reason; a failure's reads in plain words, in full under its line.
-        expect(events[2]).toHaveTextContent('Ship 3.1.1 ended · Canceled')
-        expect(events[2]).not.toHaveTextContent('aborted_by_user')
-        expect(events[3]).toHaveTextContent('Ship 3.1.2 ended · Failed')
-        expect(events[3]).toHaveTextContent('The command failed (exit code 2).')
+        expect(events[2]).toHaveTextContent('Ship 3.1.1 ended · canceled')
+        expect(events[3]).toHaveTextContent('Ship 3.1.2 ended · failed')
+        expect(events[3]).toHaveTextContent('tool exited with code 2')
         expect(screen.queryByText(/\[Inbox:|evt-1/)).toBeNull()
         expect(screen.queryByText('You:')).toBeNull()
         expect(screen.getByTestId('message-delivery')).toHaveTextContent('Sent into the running turn')
-        await userEvent.click(within(events[0]).getByRole('button', { name: 'Ship 3.1.0' }))
-        expect(onOpenFlowRun).toHaveBeenCalledWith({ run_id: 'run-7', flow_name: 'release-check' })
     })
 
     it.each(['reasoning', 'plan'] as const)('offers Retry on a failed chat turn with only a %s segment', async (kind) => {
@@ -613,7 +522,7 @@ describe('ProjectConversationHistory', () => {
         expect(markdownRenderSpy).toHaveBeenCalledWith('Streaming **second** chunk.')
     })
 
-    it('does not rerender unchanged plan or artifact rows when sibling streaming markdown changes', () => {
+    it('does not rerender unchanged plan rows when sibling streaming markdown changes', () => {
         const planEntry = makePlanEntry({
             id: 'plan-stable',
             content: '## Stable plan\n\nKeep **this plan** parsed once.',
@@ -630,14 +539,10 @@ describe('ProjectConversationHistory', () => {
             timestamp: '2026-04-16T15:28:47Z',
             status: 'streaming',
         })
-        const activeFlowRunRequestsById = new Map([
-            ['flow-run-request-1', makeFlowRunRequest()],
-        ])
         const stableOverrides = {
-            activeFlowRunRequestsById,
-            latestFlowRunRequestId: 'flow-run-request-1',
-            onOpenFlowRun: vi.fn(),
-            onReviewFlowRunRequest: vi.fn(),
+            historicalWorkflowNoticesById: new Map([
+                ['flow-run-request-1', { title: 'Workflow request · Ship it (launched)', detail: 'release.dot · run-1' }],
+            ]),
         }
 
         const { rerender } = renderHistory([
@@ -646,7 +551,6 @@ describe('ProjectConversationHistory', () => {
             latestAssistantMessage,
         ], stableOverrides)
         markdownRenderSpy.mockClear()
-        flowRunRequestEntryRenderSpy.mockClear()
 
         rerender(makeHistoryElement([
             planEntry,
@@ -660,94 +564,6 @@ describe('ProjectConversationHistory', () => {
         expect(markdownRenderSpy).toHaveBeenCalledTimes(1)
         expect(markdownRenderSpy).toHaveBeenCalledWith('Streaming **second** chunk.')
         expect(markdownRenderSpy).not.toHaveBeenCalledWith('## Stable plan\n\nKeep **this plan** parsed once.')
-        expect(flowRunRequestEntryRenderSpy).not.toHaveBeenCalled()
-    })
-
-    it('loads a launched flow-run request result from the shared pipeline result endpoint', async () => {
-        const user = userEvent.setup()
-        const fetchSpy = vi.fn(async () => new Response(
-            JSON.stringify({
-                run_id: 'run-request-123',
-                status: 'completed',
-                state: 'ready',
-                source_node_id: 'summarize',
-                source_artifact_path: 'summarize/response.md',
-                display_mode: 'summary',
-                body_markdown: '## Shared request result\n\nFetched from the pipeline endpoint.',
-                summary_enabled: true,
-                summary_prompt: null,
-                summary_error: null,
-                error: null,
-            }),
-            {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            },
-        ))
-        vi.stubGlobal('fetch', fetchSpy)
-
-        renderHistory([
-            makeFlowRunRequestEntry(),
-        ], {
-            activeFlowRunRequestsById: new Map([
-                ['flow-run-request-1', makeFlowRunRequest({
-                    status: 'launched',
-                    run_id: 'run-request-123',
-                })],
-            ]),
-            latestFlowRunRequestId: 'flow-run-request-1',
-        })
-
-        await user.click(screen.getByRole('button', { name: 'View result' }))
-
-        await waitFor(() => {
-            expect(screen.getByRole('heading', { level: 2, name: 'Shared request result' })).toBeVisible()
-        })
-        expect(screen.getByText('Fetched from the pipeline endpoint.')).toBeVisible()
-        expect(fetchSpy).toHaveBeenCalledWith('/attractor/pipelines/run-request-123/result', undefined)
-    })
-
-    it('loads a flow-launch result from the shared pipeline result endpoint', async () => {
-        const user = userEvent.setup()
-        const fetchSpy = vi.fn(async () => new Response(
-            JSON.stringify({
-                run_id: 'run-launch-456',
-                status: 'completed',
-                state: 'ready',
-                source_node_id: 'finish',
-                source_artifact_path: 'finish/response.md',
-                display_mode: 'raw',
-                body_markdown: '## Shared launch result\n\nRendered from endpoint data.',
-                summary_enabled: false,
-                summary_prompt: null,
-                summary_error: null,
-                error: null,
-            }),
-            {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            },
-        ))
-        vi.stubGlobal('fetch', fetchSpy)
-
-        renderHistory([
-            makeFlowLaunchEntry(),
-        ], {
-            activeFlowLaunchesById: new Map([
-                ['flow-launch-1', makeFlowLaunch({
-                    run_id: 'run-launch-456',
-                })],
-            ]),
-            latestFlowLaunchId: 'flow-launch-1',
-        })
-
-        await user.click(screen.getByRole('button', { name: 'View result' }))
-
-        await waitFor(() => {
-            expect(screen.getByRole('heading', { level: 2, name: 'Shared launch result' })).toBeVisible()
-        })
-        expect(screen.getByText('Rendered from endpoint data.')).toBeVisible()
-        expect(fetchSpy).toHaveBeenCalledWith('/attractor/pipelines/run-launch-456/result', undefined)
     })
 
     it('keeps rendering markdown semantics for the latest streaming assistant row as it updates', () => {
@@ -1076,66 +892,10 @@ describe('ProjectConversationHistory', () => {
         expect(screen.queryByText('Spark')).not.toBeInTheDocument()
     })
 
-    it("renders a flow launch as a run card with the flow's title and the run's live status", async () => {
-        const user = userEvent.setup()
-        const onOpenFlowRun = vi.fn()
-        useStore.setState((state) => ({
-            runsListSession: {
-                ...state.runsListSession,
-                runs: [{
-                    run_id: 'run-launch-456',
-                    flow_name: 'software-development/implement-change-request.dot',
-                    status: 'completed',
-                    working_directory: '/tmp/project',
-                    model: 'gpt-5.4',
-                    started_at: '2026-04-16T15:28:00Z',
-                    ended_at: '2026-04-16T15:30:00Z',
-                }],
-            },
-        }))
-
-        renderHistory([
-            makeFlowLaunchEntry(),
-        ], {
-            activeFlowLaunchesById: new Map([
-                ['flow-launch-1', makeFlowLaunch({ run_id: 'run-launch-456' })],
-            ]),
-            latestFlowLaunchId: 'flow-launch-1',
-            onOpenFlowRun,
-        })
-
-        const card = screen.getByTestId('project-flow-launch-surface')
-        expect(card).toHaveTextContent('Launched run · Implement Change Request')
-        expect(card).toHaveTextContent('Implement approved change request')
-        expect(card).toHaveTextContent('Completed · 2m')
-        expect(card).toHaveTextContent('software-development/implement-change-request.dot')
-
-        // The run title is the link; there is no separate "Open run" command.
-        const openRun = screen.getByTestId('project-flow-launch-open-run-button')
-        expect(openRun).toHaveTextContent('Implement approved change request')
-        expect(card).not.toHaveTextContent('Open run')
-        await user.click(openRun)
-        expect(onOpenFlowRun).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'run-launch-456' }))
-        expect(screen.getByTestId('project-flow-launch-view-result-button')).toBeVisible()
-
-        // A run still going has no result to view yet.
-        act(() => useStore.setState((state) => ({
-            runsListSession: { ...state.runsListSession, runs: state.runsListSession.runs.map((run) => ({ ...run, status: 'running', ended_at: null })) },
-        })))
-        expect(screen.queryByTestId('project-flow-launch-view-result-button')).not.toBeInTheDocument()
-    })
-
-    it('renders run recoveries from a conversation page as cards that open the resulting run and show a failure', async () => {
-        const user = userEvent.setup()
-        const onOpenFlowRun = vi.fn()
+    it('renders historical workflow requests, launches, and run recoveries as inert notices without active controls', () => {
         const at = '2026-11-10T02:54:49Z'
         const segment = (id: string, order: number, kind: string, extra: Record<string, unknown> = {}) => ({
             id, turn_id: 'turn-assistant', order, kind, role: 'system', status: 'complete', timestamp: at, updated_at: at, content: '', ...extra,
-        })
-        const recovery = (id: string, overrides: Record<string, unknown>) => ({
-            id, created_at: at, updated_at: at, status: 'started', source_run_id: 'run-source', result_run_id: 'run-result',
-            project_path: '/tmp/project', conversation_id: 'conversation-1', source_turn_id: 'turn-assistant',
-            source_segment_id: `segment-artifact-${id}`, ...overrides,
         })
         const record = applyConversationPage(undefined, parseConversationPageResponse(conversationPage({
             revision: 0, conversation_id: 'conversation-1', conversation_handle: 'thread-1', project_path: '/tmp/project',
@@ -1146,56 +906,47 @@ describe('ProjectConversationHistory', () => {
             ],
             segments: [
                 segment('answer', 1, 'assistant_message', { role: 'assistant', content: 'Done.' }),
-                segment('segment-artifact-run-recovery-1', 2, 'run_recovery', { artifact_id: 'run-recovery-1' }),
-                segment('segment-artifact-run-recovery-2', 3, 'run_recovery', { artifact_id: 'run-recovery-2' }),
-                segment('segment-artifact-run-recovery-3', 4, 'run_recovery', { artifact_id: 'run-recovery-3' }),
-                segment('segment-artifact-run-recovery-4', 5, 'run_recovery', { artifact_id: 'run-recovery-4' }),
+                segment('segment-artifact-request-1', 2, 'flow_run_request', { artifact_id: 'req-1' }),
+                segment('segment-artifact-launch-1', 3, 'flow_launch', { artifact_id: 'launch-1' }),
+                segment('segment-artifact-run-recovery-1', 4, 'run_recovery', { artifact_id: 'run-recovery-1' }),
             ],
-            run_recoveries: [
-                recovery('run-recovery-1', { operation: 'continue', start_node: 'verify_findings' }),
-                recovery('run-recovery-2', { operation: 'retry', status: 'failed', result_run_id: 'run-source', recovery_error: 'Run is still active.' }),
-                recovery('run-recovery-3', { operation: 'continue', status: 'pending', result_run_id: '', start_node: 'review' }),
-                // The backend's pending retry names its source run as the result from the start.
-                recovery('run-recovery-4', { operation: 'retry', status: 'pending', result_run_id: 'run-source' }),
-            ],
+            flow_run_requests: [{
+                id: 'req-1', created_at: at, updated_at: at, flow_name: 'work/build.dot',
+                summary: 'Approve build', project_path: '/tmp/project', conversation_id: 'conversation-1',
+                source_turn_id: 'turn-assistant', status: 'pending', run_id: null,
+            }],
+            flow_launches: [{
+                id: 'launch-1', created_at: at, updated_at: at, flow_name: 'work/build.dot',
+                summary: 'Launched build', project_path: '/tmp/project', conversation_id: 'conversation-1',
+                source_turn_id: 'turn-assistant', status: 'launched', run_id: 'run-launch-456',
+            }],
+            run_recoveries: [{
+                id: 'run-recovery-1', created_at: at, updated_at: at, operation: 'continue', start_node: 'verify',
+                status: 'started', source_run_id: 'run-source', result_run_id: 'run-result',
+                project_path: '/tmp/project', conversation_id: 'conversation-1', source_turn_id: 'turn-assistant',
+            }],
         })), 'window') ?? null
         const viewModel = buildProjectsHomeViewModel({
             activeConversationId: 'conversation-1', activeConversationRecord: record, activeProjectPath: '/tmp/project',
             pendingConversationTurn: null, pendingMessages: [], projectGitMetadata: {},
             uiDefaults: { llm_model: '', llm_provider: '', reasoning_effort: '' },
         })
-        const runRecord = (run_id: string, status: string) => ({
-            run_id, flow_name: 'work/build.yaml', status, working_directory: '/tmp/project', model: 'gpt-5.4',
-            started_at: '2026-11-10T02:50:00Z', ended_at: status === 'running' ? null : '2026-11-10T02:52:00Z',
-        })
-        useStore.setState((state) => ({
-            runsListSession: { ...state.runsListSession, runs: [runRecord('run-source', 'failed'), runRecord('run-result', 'running')] },
-        }))
-        renderHistory(viewModel.activeConversationHistory, { activeRunRecoveriesById: viewModel.activeRunRecoveriesById, onOpenFlowRun })
+        renderHistory(viewModel.activeConversationHistory, { historicalWorkflowNoticesById: viewModel.historicalWorkflowNoticesById })
 
         expect(screen.getByText('Done.')).toBeInTheDocument()
-        const [continued, retried, pending, pendingRetry] = screen.getAllByTestId('project-run-recovery-surface')
-        expect(continued).toHaveTextContent('Continue run-source from verify_findings')
-        // A started recovery shows its run's live status.
-        expect(continued).toHaveTextContent('Running')
-        expect(continued).toHaveTextContent('Source run: run-source')
-        await user.click(within(continued).getByRole('button', { name: 'Continue run-source from verify_findings' }))
-        expect(onOpenFlowRun).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'run-result' }))
+        const notices = screen.getAllByTestId('project-historical-workflow-entry')
+        expect(notices).toHaveLength(3)
+        expect(notices[0]).toHaveTextContent('Workflow request · Approve build (pending)')
+        expect(notices[1]).toHaveTextContent('Workflow launch · Launched build (launched)')
+        expect(notices[1]).toHaveTextContent('run-launch-456')
+        expect(notices[2]).toHaveTextContent('Run recovery · Continue run-source from verify (started)')
+        for (const notice of notices) {
+            expect(within(notice).queryAllByRole('button')).toHaveLength(0)
+        }
 
-        expect(retried).toHaveTextContent('Retry run-source')
-        expect(retried).toHaveTextContent('Failed')
-        expect(retried).toHaveTextContent('Recovery error: Run is still active.')
-
-        // No run yet: nothing to open.
-        expect(pending).toHaveTextContent('Continue run-source from review')
-        expect(pending).toHaveTextContent('Starting')
-        expect(within(pending).queryAllByRole('button')).toHaveLength(0)
-
-        // A pending retry stays pending although the run it names has already failed, and still opens it.
-        expect(pendingRetry).toHaveTextContent('Starting')
-        expect(pendingRetry).not.toHaveTextContent('Failed')
-        await user.click(within(pendingRetry).getByRole('button', { name: 'Retry run-source' }))
-        expect(onOpenFlowRun).toHaveBeenLastCalledWith(expect.objectContaining({ run_id: 'run-source' }))
+        // Missing artifact rows still fall back cleanly to an inert label.
+        renderHistory([makeFlowLaunchEntry({ artifactId: 'missing-launch' })])
+        expect(screen.getByText('Historical workflow launch')).toBeVisible()
     })
 
     it('keeps tool command and output rows literal and unchanged', async () => {
@@ -1263,7 +1014,6 @@ describe('ProjectConversationHistory', () => {
         const writeText = vi.fn(async () => undefined)
         vi.stubGlobal('navigator', { clipboard: { writeText } })
         const onOpenPeerConversation = vi.fn()
-        const onOpenFlowRun = vi.fn()
         const at = '2026-04-16T15:27:47Z'
         const peerAt = '2026-04-16T15:27:40Z'
         const peerBody = [
@@ -1319,6 +1069,7 @@ describe('ProjectConversationHistory', () => {
                                     model: 'claude-sonnet-4-6',
                                 },
                                 message: peerBody,
+                                request: { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', status: 'question', version: 2 },
                             },
                         },
                         {
@@ -1387,15 +1138,18 @@ describe('ProjectConversationHistory', () => {
             flow_launches: [],
         })), 'window') ?? null)
 
-        renderHistory(entries, { onOpenFlowRun, onOpenPeerConversation })
+        renderHistory(entries, { onOpenPeerConversation })
 
         const peerMessages = screen.getAllByTestId('project-peer-message')
         expect(peerMessages).toHaveLength(2)
 
         const first = peerMessages[0]
+        await userEvent.click(within(first).getByText('Question about request'))
+        expect(within(first).getByText('request-f8de461e-6271-4ef4-a1f8-51aa55253430')).toBeVisible()
+        expect(first).toHaveTextContent('Version 2')
         expect(within(first).getByRole('button', { name: 'Code Reviewer' })).toBeVisible()
         expect(within(first).getByText('reviewer')).toBeVisible()
-        expect(within(first).getByText('Role')).toBeVisible()
+        expect(within(first).getByText('Chat')).toBeVisible()
         expect(within(first).getByText('anthropic/claude-sonnet-4-6')).toBeVisible()
         expect(within(first).getByRole('heading', { name: 'Findings' })).toBeVisible()
         expect(within(first).getByText('Slice 3').tagName).toBe('STRONG')
@@ -1406,7 +1160,8 @@ describe('ProjectConversationHistory', () => {
         // Companion run event stays a quiet inbox event line; no spurious human bubble was split out.
         const inboxEvents = screen.getAllByTestId('project-inbox-event')
         expect(inboxEvents).toHaveLength(1)
-        expect(inboxEvents[0]).toHaveTextContent('Ship 3.1.0 ended · Completed')
+        expect(inboxEvents[0]).toHaveTextContent('Ship 3.1.0 ended · completed')
+        expect(within(inboxEvents[0]).queryAllByRole('button')).toHaveLength(0)
         expect(screen.queryByText('You:')).toBeNull()
 
         await userEvent.click(within(first).getByRole('button', { name: 'Code Reviewer' }))
@@ -1414,7 +1169,6 @@ describe('ProjectConversationHistory', () => {
             conversationId: 'conv-reviewer',
             conversationHandle: 'reviewer',
             projectPath: '/tmp/project',
-            conversationKind: 'role',
             title: 'Code Reviewer',
             label: 'standing role reviewer',
             provider: 'anthropic',
@@ -1426,13 +1180,14 @@ describe('ProjectConversationHistory', () => {
 
         // Live-delivered peer message on a busy turn shows handle without duplication and delivery notice.
         const second = peerMessages[1]
+        expect(second.querySelector('details')).toBeNull()
         expect(within(second).getAllByText('calm-lantern')).toHaveLength(1)
         expect(within(second).getByText('Chat')).toBeVisible()
         expect(within(second).getByText('Quick follow-up while you work.')).toBeVisible()
         expect(screen.getByTestId('message-delivery')).toHaveTextContent('Sent into the running turn')
     })
 
-    it('renders peer sender name as non-interactive text when no navigation handler is provided', () => {
+    it('shows a related request without a status or sender navigation when no handler is provided', async () => {
         const at = '2026-04-16T15:27:47Z'
         renderHistory([makeMessageEntry({
             role: 'user',
@@ -1453,11 +1208,15 @@ describe('ProjectConversationHistory', () => {
                         title: 'Design Notes',
                     },
                     message: 'Read-only check.',
+                    request_id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430',
                 },
             }],
         })])
 
         const card = screen.getByTestId('project-peer-message')
+        await userEvent.click(within(card).getByText('Related request'))
+        expect(within(card).getByText('request-f8de461e-6271-4ef4-a1f8-51aa55253430')).toBeVisible()
+        expect(card).not.toHaveTextContent('Version')
         expect(within(card).getByText('Design Notes')).toBeVisible()
         expect(within(card).queryByRole('button', { name: 'Design Notes' })).toBeNull()
     })
@@ -1499,6 +1258,7 @@ describe('ProjectConversationHistory', () => {
                     updated_at: at,
                     completed_at: at,
                     content: body,
+                    request: { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', status: 'resolved', version: 4 },
                     artifact_id: null,
                     error: null,
                     source: null,
@@ -1538,10 +1298,13 @@ describe('ProjectConversationHistory', () => {
         const { rerender } = renderHistory(entries, { onOpenPeerConversation })
         const card = screen.getByTestId('project-outgoing-peer-message')
         expect(card).toHaveAttribute('aria-label', 'Message sent to Code Reviewer')
+        await userEvent.click(within(card).getByText('Request resolved'))
+        expect(within(card).getByText('request-f8de461e-6271-4ef4-a1f8-51aa55253430')).toBeVisible()
+        expect(card).toHaveTextContent('Version 4')
         expect(within(card).getByText('Sent to')).toBeVisible()
         expect(within(card).getByRole('button', { name: 'Code Reviewer' })).toBeVisible()
         expect(within(card).getByText('reviewer')).toBeVisible()
-        expect(within(card).getByText('Role')).toBeVisible()
+        expect(within(card).getByText('Chat')).toBeVisible()
         expect(within(card).getByText('anthropic/claude-sonnet-4-6')).toBeVisible()
         expect(within(card).getByRole('heading', { name: 'Handoff' })).toBeVisible()
         expect(within(card).getByText('Slice 4').tagName).toBe('STRONG')
@@ -1552,7 +1315,6 @@ describe('ProjectConversationHistory', () => {
             conversationId: 'conv-reviewer',
             conversationHandle: 'reviewer',
             projectPath: '/tmp/project',
-            conversationKind: 'role',
             title: 'Code Reviewer',
             label: 'standing role reviewer',
             provider: 'anthropic',
@@ -1570,23 +1332,15 @@ describe('ProjectConversationHistory', () => {
                 isConversationHistoryLoading={false}
                 hasRenderableConversationHistory
                 activeConversationHistory={entries}
-                activeFlowRunRequestsById={new Map()}
-                activeFlowLaunchesById={new Map()}
-                activeRunRecoveriesById={new Map()}
-                latestFlowRunRequestId={null}
-                latestFlowLaunchId={null}
                 expandedToolCalls={{}}
                 expandedThinkingEntries={{}}
                 showThinking={false}
-                pendingFlowRunRequestId={null}
                 requestUserInputActionError={null}
                 submittingRequestUserInputIds={{}}
                 formatConversationTimestamp={(value) => value}
                 onSubmitRequestUserInput={vi.fn()}
                 onToggleToolCallExpanded={vi.fn()}
                 onToggleThinkingEntryExpanded={vi.fn()}
-                onReviewFlowRunRequest={vi.fn()}
-                onOpenFlowRun={vi.fn()}
             />,
         )
         const readOnlyCard = screen.getByTestId('project-outgoing-peer-message')

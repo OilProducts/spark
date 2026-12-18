@@ -71,6 +71,70 @@ fn create_list_webhook_generates_credentials_and_hides_secret_hash() {
 }
 
 #[test]
+fn conversation_trigger_keeps_private_bindings_out_of_shared_definitions_and_rechecks_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    let service = TriggerService::new(settings.clone());
+    let mut create = webhook_create_request(&project);
+    create.action = Map::from_iter([
+        ("mode".into(), json!("conversation")),
+        ("conversation_id".into(), json!("chat-local")),
+        ("message".into(), json!(" private note ")),
+    ]);
+    let created = service.create_trigger(create).unwrap();
+    let definitions = TriggerRepositories::from_settings(&settings)
+        .definitions(&project)
+        .unwrap();
+    let path = definitions.definition_path(&created.id).unwrap();
+    let shared = std::fs::read_to_string(&path).unwrap();
+    assert!(shared.contains("mode = \"conversation\""));
+    assert!(!shared.contains("chat-local") && !shared.contains("private note"));
+    let loaded = service.get_trigger(&project, &created.id).unwrap().unwrap();
+    assert_eq!(loaded.action.conversation_id.as_deref(), Some("chat-local"));
+    assert_eq!(loaded.action.message.as_deref(), Some("private note"));
+    let patch = |action: Value| {
+        service.update_trigger(
+            &project,
+            &created.id,
+            TriggerUpdateRequest {
+                expected_revision: created.revision.clone(),
+                action: action.as_object().cloned(),
+                ..Default::default()
+            },
+        )
+    };
+    let cleared = patch(json!({"message":""})).unwrap();
+    assert!(!cleared.enabled);
+    assert!(cleared.action.message.is_none());
+    assert_eq!(
+        cleared.action.conversation_id,
+        loaded.action.conversation_id
+    );
+    assert!(patch(json!({"message":42})).is_err());
+    // A private edit during validation must not arm a different recipient.
+    let raced = service
+        .activate_trigger_with(&project, &created.id, |_| {
+            patch(json!({"conversation_id":"chat-next"}))?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!raced.enabled);
+    assert!(raced.state.activation_error.is_some());
+    assert_eq!(raced.action.conversation_id.as_deref(), Some("chat-next"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), shared);
+    // A hand-edited definition cannot supply a binding on another installation.
+    let imported = shared.replace(
+        "[action]",
+        "[action]\nconversation_id = \"chat-injected\"\nmessage = \"injected\"",
+    );
+    std::fs::write(definitions.definition_path("imported").unwrap(), imported).unwrap();
+    let unbound = service.activate_trigger(&project, "imported").unwrap();
+    assert!(!unbound.enabled);
+    assert!(unbound.action.conversation_id.is_none() && unbound.action.message.is_none());
+}
+
+#[test]
 fn schedule_create_computes_next_run_at() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
@@ -391,7 +455,7 @@ fn validation_errors_cover_source_action_and_static_context_contracts() {
             action: Map::new(),
             ..webhook_create_request(&project)
         }),
-        "Trigger action requires a flow_name.",
+        "Trigger action mode must be conversation.",
     );
     assert_validation(
         service.create_trigger(TriggerCreateRequest {
@@ -417,7 +481,7 @@ fn validation_errors_cover_source_action_and_static_context_contracts() {
             source: Map::from_iter([("statuses".to_string(), json!(["running"]))]),
             ..webhook_create_request(&project)
         }),
-        "Flow-event triggers require terminal statuses when statuses are provided.",
+        "Flow events have been retired. Delete this trigger and create a schedule, poll or webhook instead.",
     );
 }
 
@@ -489,6 +553,7 @@ fn a_webhook_definition_without_state_credentials_has_no_key_until_regenerated()
             "trigger-copied",
             TriggerUpdateRequest {
                 expected_revision: copied.revision.clone(),
+                action: Some(action()),
                 regenerate_webhook_secret: true,
                 ..TriggerUpdateRequest::default()
             },
@@ -512,7 +577,7 @@ fn a_webhook_definition_without_state_credentials_has_no_key_until_regenerated()
 }
 
 #[test]
-fn protected_triggers_reject_forbidden_edits_and_delete_but_allow_flow_name() {
+fn protected_triggers_reject_forbidden_edits_and_delete() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project = project(&settings, "project");
@@ -608,26 +673,66 @@ fn protected_triggers_reject_forbidden_edits_and_delete_but_allow_flow_name() {
             .expect("read protected state"),
         original_state
     );
+}
 
+#[test]
+fn retired_webhook_rejects_delivery_and_keeps_history_on_rebind() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    let repos = TriggerRepositories::from_settings(&settings);
+    let definitions = repos.definitions(&project).unwrap();
+    write_persisted_trigger_toml(&project, "legacy", "webhook", "old", "");
+    let definition = definitions.get("legacy").unwrap().unwrap();
+    let (key, secret, hash) = spark_triggers::generate_webhook_credentials(None);
+    let states = repos.runtime_state(&project).unwrap();
+    states
+        .update("legacy", |state| {
+            state.enabled = true;
+            state.fingerprint = Some(spark_storage::definition_fingerprint(&definition));
+            state.webhook_key = Some(key.clone());
+            state.secret_hash = Some(hash);
+            state
+                .recent_history
+                .push(spark_storage::TriggerStateHistoryEntry {
+                    timestamp: "2026-01-01T00:00:00Z".into(),
+                    status: "success".into(),
+                    message: "previous delivery".into(),
+                    run_id: Some("previous".into()),
+                });
+        })
+        .unwrap();
+    let fire = || webhook(&settings, webhook_request(&key, &secret, json!({})));
+    assert_validation(fire(), "Webhook trigger is disabled.");
+    let saved = states.load("legacy").unwrap();
+    assert!(!saved.enabled && saved.activation_error.unwrap().contains("retired"));
+    let service = TriggerService::new(settings.clone());
     let updated = service
         .update_trigger(
             &project,
-            "trigger-protected",
+            "legacy",
             TriggerUpdateRequest {
-                expected_revision: service
-                    .get_trigger(&project, "trigger-protected")
-                    .unwrap()
-                    .unwrap()
-                    .revision,
-                action: Some(Map::from_iter([(
-                    "flow_name".to_string(),
-                    json!("ops/other.dot"),
-                )])),
-                ..TriggerUpdateRequest::default()
+                expected_revision: definition.revision,
+                action: Some(action()),
+                ..Default::default()
             },
         )
-        .expect("allowed flow update");
-    assert_eq!(updated.action.flow_name, "ops/other.dot");
+        .unwrap();
+    assert!(!updated.enabled);
+    assert_validation(fire(), "Webhook trigger is disabled.");
+    assert!(
+        service
+            .activate_trigger(&project, "legacy")
+            .unwrap()
+            .enabled
+    );
+    let delivered = fire().unwrap();
+    assert_eq!(
+        delivered.activation.trigger.state.recent_history[1]
+            .run_id
+            .as_deref(),
+        Some("previous")
+    );
 }
 
 #[test]
@@ -642,13 +747,6 @@ fn service_rejects_malformed_persisted_definitions_and_list_skips_them() {
         "",
         r#"webhook_key = "key"
 secret_hash = "hash""#,
-    );
-    write_persisted_trigger_toml(
-        &project,
-        "trigger-bad-statuses",
-        "flow_event",
-        "ops/run.dot",
-        r#"statuses = ["running"]"#,
     );
     write_persisted_trigger_toml(
         &project,
@@ -688,10 +786,6 @@ run_at = "2026-06-23T10:00:00Z""#,
         "Unsupported trigger source type: unknown",
     );
     assert_validation(
-        service.delete_trigger(&project, "trigger-bad-statuses", "invalid-document"),
-        "Flow-event triggers require terminal statuses when statuses are provided.",
-    );
-    assert_validation(
         service.get_trigger(&project, "trigger-invalid-poll"),
         "Poll triggers require an http(s) url.",
     );
@@ -712,8 +806,7 @@ fn state_helpers_record_outcomes_and_bound_recent_history() {
         state::record_success(
             &mut trigger_state,
             format!("2026-06-23T10:{index:02}:00Z"),
-            format!("run {index}"),
-            Some(format!("run-{index}")),
+            format!("delivery {index}"),
         );
     }
     assert_eq!(
@@ -729,9 +822,8 @@ fn state_helpers_record_outcomes_and_bound_recent_history() {
             .recent_history
             .first()
             .expect("newest history")
-            .run_id
-            .as_deref(),
-        Some("run-24")
+            .message,
+        "delivery 24"
     );
     assert_eq!(
         trigger_state.recent_history[19].timestamp,
@@ -767,10 +859,7 @@ fn state_helpers_record_outcomes_and_bound_recent_history() {
             .as_deref(),
         None
     );
-    assert_eq!(
-        persisted.recent_history[1].run_id.as_deref(),
-        Some("run-24")
-    );
+    assert_eq!(persisted.recent_history[1].message, "delivery 24");
     assert_eq!(
         persisted.recent_history[19].timestamp,
         "2026-06-23T10:06:00Z"
@@ -815,8 +904,8 @@ fn webhook_create_request(project: &str) -> TriggerCreateRequest {
 
 fn action() -> Map<String, Value> {
     Map::from_iter([
-        ("flow_name".to_string(), json!("ops/run.dot")),
-        ("static_context".to_string(), json!({"origin": "test"})),
+        ("mode".into(), json!("conversation")),
+        ("conversation_id".into(), json!("chat")),
     ])
 }
 
@@ -830,9 +919,11 @@ fn protected_definition(id: &str) -> TriggerDefinition {
         source_type: "webhook".to_string(),
         action: TriggerAction {
             mission_id: None,
+            conversation_id: None,
+            message: None,
             role: None,
-            mode: "static".to_string(),
-            flow_name: "ops/run.dot".to_string(),
+            mode: "conversation".to_string(),
+            flow_name: String::new(),
             static_context: Map::from_iter([("origin".to_string(), json!("test"))]),
         },
         source: Map::new(),
@@ -909,7 +1000,7 @@ async fn trigger_idle_due_sources_tick_performs_zero_sqlite_writes() {
             name: "Future once".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),
-            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            action: action(),
             source: Map::from_iter([
                 ("kind".to_string(), json!("once")),
                 ("run_at".to_string(), json!("2035-01-01T00:00:00Z")),
@@ -922,7 +1013,7 @@ async fn trigger_idle_due_sources_tick_performs_zero_sqlite_writes() {
             name: "Future weekly".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),
-            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            action: action(),
             source: Map::from_iter([
                 ("kind".to_string(), json!("weekly")),
                 ("weekdays".to_string(), json!(["mon"])),
@@ -937,7 +1028,7 @@ async fn trigger_idle_due_sources_tick_performs_zero_sqlite_writes() {
             name: "Future poll".to_string(),
             enabled: true,
             source_type: "poll".to_string(),
-            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            action: action(),
             source: Map::from_iter([
                 ("url".to_string(), json!("http://127.0.0.1:9/items")),
                 ("interval_seconds".to_string(), json!(3600)),
@@ -953,19 +1044,6 @@ async fn trigger_idle_due_sources_tick_performs_zero_sqlite_writes() {
             state.next_run_at = Some("2035-01-01T00:00:00Z".to_string());
         })
         .expect("set poll next_run_at");
-    service
-        .create_trigger(TriggerCreateRequest {
-            project_path: project.clone(),
-            name: "Flow event".to_string(),
-            enabled: true,
-            source_type: "flow_event".to_string(),
-            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
-            source: Map::from_iter([
-                ("flow_name".to_string(), json!("ops/upstream.dot")),
-                ("statuses".to_string(), json!(["completed"])),
-            ]),
-        })
-        .expect("create flow_event");
 
     let runtime =
         spark_triggers::TriggerSourceRuntime::new(TriggerRepositories::from_settings(&settings));
@@ -999,8 +1077,8 @@ async fn trigger_idle_due_sources_tick_performs_zero_sqlite_writes() {
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(
             spark_storage::workspace_triggers::definition_read_count(),
-            4,
-            "each of the 4 trigger TOML files must be read only once per tick"
+            3,
+            "each of the 3 trigger TOML files must be read only once per tick"
         );
     }
 
@@ -1013,103 +1091,6 @@ async fn trigger_idle_due_sources_tick_performs_zero_sqlite_writes() {
         version_before,
         "PRAGMA data_version must not advance on idle trigger ticks"
     );
-}
-
-#[test]
-fn trigger_emit_flow_event_reconciles_only_target_project_and_skips_duplicate_writes() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_a = project(&settings, "project-a");
-    let project_b = project(&settings, "project-b");
-    let service = TriggerService::new(settings.clone());
-
-    let trigger_a = service
-        .create_trigger(TriggerCreateRequest {
-            project_path: project_a.clone(),
-            name: "Project A flow event".to_string(),
-            enabled: true,
-            source_type: "flow_event".to_string(),
-            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
-            source: Map::from_iter([
-                ("flow_name".to_string(), json!("ops/upstream.dot")),
-                ("statuses".to_string(), json!(["completed"])),
-            ]),
-        })
-        .expect("create trigger_a");
-    let trigger_b = service
-        .create_trigger(TriggerCreateRequest {
-            project_path: project_b.clone(),
-            name: "Project B trigger".to_string(),
-            enabled: true,
-            source_type: "schedule".to_string(),
-            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
-            source: Map::from_iter([
-                ("kind".to_string(), json!("once")),
-                ("run_at".to_string(), json!("2035-01-01T00:00:00Z")),
-            ]),
-        })
-        .expect("create trigger_b");
-
-    // Remove project_b's definition file on disk. If emit_flow_event reconciled
-    // all registered projects, project_b's activation row would be deleted.
-    let repos = TriggerRepositories::from_settings(&settings);
-    let path_b = repos
-        .definitions(&project_b)
-        .unwrap()
-        .definition_path(&trigger_b.id)
-        .unwrap();
-    std::fs::remove_file(&path_b).expect("remove trigger_b toml");
-
-    let runtime = spark_triggers::TriggerSourceRuntime::new(repos.clone());
-    let event = Map::from_iter([
-        ("run_id".to_string(), json!("run-target-only")),
-        ("flow_name".to_string(), json!("ops/upstream.dot")),
-        ("project_path".to_string(), json!(project_a)),
-        ("status".to_string(), json!("completed")),
-    ]);
-
-    let first = runtime.emit_flow_event(event.clone()).expect("first emit");
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].trigger_id, trigger_a.id);
-
-    // project_b was NOT reconciled by project_a's flow event.
-    let state_b = repos
-        .runtime_state(&project_b)
-        .unwrap()
-        .get(&trigger_b.id)
-        .expect("get state_b");
-    assert!(
-        state_b.as_ref().is_some_and(|state| state.enabled),
-        "emit_flow_event for project_a must not reconcile project_b"
-    );
-
-    // Re-emitting the same delivery and emitting a non-matching event must
-    // perform zero SQLite writes.
-    let db = spark_storage::StateDatabase::open_shared(&settings.data_dir).expect("db");
-    db.checkpoint_if_written().expect("checkpoint");
-    let data_version = || -> i64 {
-        db.read_connection(|conn| {
-            Ok(conn.pragma_query_value(None, "data_version", |row| row.get(0))?)
-        })
-        .expect("data_version")
-    };
-    let version_before = data_version();
-
-    assert!(runtime.emit_flow_event(event).unwrap().is_empty());
-    assert!(runtime
-        .emit_flow_event(Map::from_iter([
-            ("run_id".to_string(), json!("run-other-flow")),
-            ("flow_name".to_string(), json!("ops/other.dot")),
-            ("project_path".to_string(), json!(project_a)),
-            ("status".to_string(), json!("completed")),
-        ]))
-        .unwrap()
-        .is_empty());
-    assert!(
-        !db.checkpoint_pending(),
-        "duplicate and non-matching flow events must perform zero SQLite writes"
-    );
-    assert_eq!(data_version(), version_before);
 }
 
 #[tokio::test]
@@ -1140,7 +1121,7 @@ async fn trigger_poll_source_enforces_response_byte_cap() {
             name: "Oversized poll".to_string(),
             enabled: true,
             source_type: "poll".to_string(),
-            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            action: action(),
             source: Map::from_iter([
                 ("url".to_string(), json!(format!("http://{addr}/items"))),
                 ("interval_seconds".to_string(), json!(60)),

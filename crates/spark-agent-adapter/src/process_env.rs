@@ -23,6 +23,11 @@ static AGENT_API: OnceLock<AgentApi> = OnceLock::new();
 
 pub use spark_storage::environment::{AgentSession, AgentTokens};
 
+const RETIRED_SESSION_KEYS: [&str; 2] = [
+    spark_common::project::MISSION_ID_ENV,
+    spark_common::project::RUN_ID_ENV,
+];
+
 pub const MANAGED_AGENT_API_KEYS: [&str; 5] = [
     "SPARK_AGENT_API_TOKEN",
     "SPARK_AGENT_API_ORIGIN",
@@ -62,6 +67,7 @@ pub(crate) fn drop_managed_key_aliases<V>(env: &mut BTreeMap<String, V>) {
         env.retain(|key, _| {
             !MANAGED_AGENT_API_KEYS
                 .iter()
+                .chain(&RETIRED_SESSION_KEYS)
                 .any(|managed| key != managed && key.to_uppercase() == *managed)
         });
     }
@@ -116,7 +122,7 @@ impl Environment for AgentEnvironment<'_> {
 
 /// What every agent shell needs for the `spark` CLI to reach this Spark: its
 /// home, its API, and the app's own binaries (the CLI among them) first on
-/// PATH. Codex and Claude Code sessions get the same, as do flow tool commands.
+/// PATH. Codex and Claude Code sessions get the same.
 pub fn spark_agent_environment(path: Option<&str>) -> Vec<(String, OsString)> {
     session_environment(path, None)
 }
@@ -139,6 +145,8 @@ pub fn session_environment(
     ]) {
         vars.push((key.to_string(), value.unwrap_or_default().into()));
     }
+    // Clear retired bindings even on discovery and utility calls without a turn.
+    vars.extend(RETIRED_SESSION_KEYS.map(|key| (key.to_string(), OsString::new())));
     // Each tool directory is one entry, quoted on Windows when its name holds
     // `;`, and is left off when no entry can name it. `path` follows as given,
     // so an empty entry still names the launch's own directory on Unix.

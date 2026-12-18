@@ -1,23 +1,28 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+    conversationSummaryFromRow,
     createTriggerValidated,
     deleteTriggerValidated,
+    fetchProjectConversationListValidated,
     triggerKey,
     updateTriggerValidated,
+    type ConversationRow,
+    type ConversationRowPayload,
+    type ConversationSummaryResponse,
     type TriggerResponse,
 } from '@/lib/api/workspaceApi'
+import { normalizeProjectPath } from '@/lib/projectPaths'
 import { useStore } from '@/store'
 import {
     buildTriggerActionPayload,
     buildTriggerSourcePayload,
     createEmptyTriggerForm,
+    isLegacyActionMode,
     type TriggerFormState,
     triggerToFormState,
     validateTriggerForm,
 } from '../model/triggerForm'
 import { useSettingsNavigationProtection } from '@/features/settings/hooks/useSettingsNavigationProtection'
-import { useFlowLaunchMetadata } from '@/features/launch'
-import type { LaunchInputDefinition } from '@/lib/flowContracts'
 import { useDialogController } from '@/components/app/dialog-controller'
 type UseTriggerEditorArgs = {
     refreshTriggers: () => Promise<void>
@@ -30,25 +35,48 @@ type UseTriggerEditorArgs = {
 const buildProtectedTriggerUpdatePayload = (form: TriggerFormState) => ({
     name: form.name,
     enabled: form.enabled,
-    action: {
-        flow_name: form.flowName.trim(),
-    },
 })
 
-const NO_INPUTS: LaunchInputDefinition[] = []
+/** A project's ordinary workspace chats (including migrated chats with legacy id prefixes). */
+export type ProjectConversations = {
+    status: 'idle' | 'loading' | 'ready' | 'error'
+    chats: ConversationSummaryResponse[]
+    error: string
+}
 
-/**
- * The launch inputs of the flow a form starts: none when it starts no flow (or its flow can't be
- * read, which the server then judges), null while they load or after the request for them failed,
- * which `retry` asks again.
- */
-function useFlowInputs(form: Pick<TriggerFormState, 'actionMode' | 'flowName' | 'projectPath'> | null | undefined): { inputs: LaunchInputDefinition[] | null; retry?: () => void } {
-    const flowName = form?.actionMode === 'static' ? form.flowName.trim() : ''
-    const flow = useFlowLaunchMetadata(flowName || null, form?.projectPath || null)
-    if (!flowName) return { inputs: NO_INPUTS }
-    if (!flow || flow.name !== flowName) return { inputs: null }
-    // Without the inputs, a required one can't be checked, so saving waits for them.
-    return flow.retry ? { inputs: null, retry: flow.retry } : { inputs: flow.inputs ?? NO_INPUTS }
+/** Ordinary workspace chats in `projectPath`, loaded only while a conversation target is active. */
+export function useProjectConversations(active: boolean, projectPath: string): ProjectConversations {
+    const [state, setState] = useState<ProjectConversations>({ status: 'idle', chats: [], error: '' })
+    useEffect(() => {
+        let disposed = false
+        if (!active || !projectPath) {
+            setState({ status: 'idle', chats: [], error: '' })
+            return () => { disposed = true }
+        }
+        setState({ status: 'loading', chats: [], error: '' })
+        const normalizedProject = normalizeProjectPath(projectPath)
+        void fetchProjectConversationListValidated(projectPath)
+            .then((snapshot) => {
+                if (disposed) return
+                const chats = snapshot.rows
+                    .filter((row): row is Extract<ConversationRow, { kind: 'conversation' }> & { payload: ConversationRowPayload } => (
+                        row.kind === 'conversation'
+                        && !row.deleted
+                        && row.payload !== null
+                        && row.payload.scope === 'workspace'
+                        && normalizeProjectPath(row.payload.project_path) === normalizedProject
+                    ))
+                    .map(conversationSummaryFromRow)
+                    .sort((left, right) => right.updated_at.localeCompare(left.updated_at))
+                setState({ status: 'ready', chats, error: '' })
+            })
+            .catch((error) => {
+                if (disposed) return
+                setState({ status: 'error', chats: [], error: error instanceof Error ? error.message : 'Unable to load chats.' })
+            })
+        return () => { disposed = true }
+    }, [active, projectPath])
+    return state
 }
 
 export function useTriggerEditor({
@@ -67,26 +95,20 @@ export function useTriggerEditor({
     const setTriggersSessionEditDraft = useStore((state) => state.setTriggersSessionEditDraft)
     const updateTriggersSession = useStore((state) => state.updateTriggersSession)
 
-    const savedFlowInputs = useFlowInputs(selectedTrigger ? {
-        actionMode: selectedTrigger.action.mode ?? 'static',
-        flowName: selectedTrigger.action.flow_name,
-        projectPath: selectedTrigger.project_path,
-    } : null).inputs
     const selectedTriggerForm = useMemo(
-        () => (selectedTrigger ? triggerToFormState(selectedTrigger, savedFlowInputs ?? []) : null),
-        [selectedTrigger, savedFlowInputs],
+        () => (selectedTrigger ? triggerToFormState(selectedTrigger) : null),
+        [selectedTrigger],
     )
     const newTriggerForm = newTriggerDraft.form
     const currentEditDraft = selectedTrigger ? editTriggerDraftsByTriggerId[triggerKey(selectedTrigger)] ?? null : null
     const resolvedEditTriggerForm = currentEditDraft?.form ?? selectedTriggerForm
     const dirty = Boolean(currentEditDraft?.form)
-    const { inputs: newFlowInputs, retry: retryNewFlowInputs } = useFlowInputs(newTriggerForm)
-    const { inputs: editFlowInputs, retry: retryEditFlowInputs } = useFlowInputs(resolvedEditTriggerForm)
     // Field errors show once a save is refused ('new' or the trigger's key), then follow the edits.
     const [errorsShownFor, setErrorsShownFor] = useState<string | null>(null)
-    const newTriggerErrors = errorsShownFor === 'new' ? validateTriggerForm(newTriggerForm, false, newFlowInputs ?? []) : {}
+    const rebindingLegacy = Boolean(selectedTrigger && isLegacyActionMode(selectedTrigger.action.mode ?? 'static'))
+    const newTriggerErrors = errorsShownFor === 'new' ? validateTriggerForm(newTriggerForm) : {}
     const editTriggerErrors = selectedTrigger && resolvedEditTriggerForm && errorsShownFor === triggerKey(selectedTrigger)
-        ? validateTriggerForm(resolvedEditTriggerForm, selectedTrigger.protected, editFlowInputs ?? [])
+        ? validateTriggerForm(resolvedEditTriggerForm, selectedTrigger.protected, rebindingLegacy)
         : {}
     const externalChange = dirty && currentEditDraft?.expectedRevision !== selectedTrigger?.revision
     useSettingsNavigationProtection(dirty, pending)
@@ -96,9 +118,8 @@ export function useTriggerEditor({
 
     /** Resolves true once the trigger is created and selected. */
     const onCreateTrigger = async () => {
-        // Until the flow's inputs are known, its required ones can't be checked.
-        if (pendingRef.current || newFlowInputs === null) return false
-        if (Object.keys(validateTriggerForm(newTriggerForm, false, newFlowInputs)).length) {
+        if (pendingRef.current) return false
+        if (Object.keys(validateTriggerForm(newTriggerForm)).length) {
             setErrorsShownFor('new')
             return false
         }
@@ -110,7 +131,7 @@ export function useTriggerEditor({
                 name: newTriggerForm.name,
                 enabled: newTriggerForm.enabled,
                 source_type: newTriggerForm.sourceType,
-                action: buildTriggerActionPayload(newTriggerForm, newFlowInputs ?? []),
+                action: buildTriggerActionPayload(newTriggerForm),
                 source: buildTriggerSourcePayload(newTriggerForm),
             })
             if (created.webhook_secret) {
@@ -134,10 +155,10 @@ export function useTriggerEditor({
     }
 
     const onSaveSelectedTrigger = async () => {
-        if (pendingRef.current || !selectedTrigger || !resolvedEditTriggerForm || editFlowInputs === null) {
+        if (pendingRef.current || !selectedTrigger || !resolvedEditTriggerForm) {
             return
         }
-        if (Object.keys(validateTriggerForm(resolvedEditTriggerForm, selectedTrigger.protected, editFlowInputs ?? [])).length) {
+        if (Object.keys(validateTriggerForm(resolvedEditTriggerForm, selectedTrigger.protected, rebindingLegacy)).length) {
             setErrorsShownFor(triggerKey(selectedTrigger))
             return
         }
@@ -149,7 +170,7 @@ export function useTriggerEditor({
                 : {
                     name: resolvedEditTriggerForm.name,
                     enabled: resolvedEditTriggerForm.enabled,
-                    action: { ...buildTriggerActionPayload(resolvedEditTriggerForm, editFlowInputs ?? []), mode: resolvedEditTriggerForm.actionMode },
+                    action: buildTriggerActionPayload(resolvedEditTriggerForm),
                     source: buildTriggerSourcePayload(resolvedEditTriggerForm),
                 }
             const updated = await updateTriggerValidated(selectedTrigger.project_path, selectedTrigger.id, { ...payload, expected_revision: currentEditDraft?.form ? currentEditDraft.expectedRevision ?? '' : selectedTrigger.revision })
@@ -211,12 +232,8 @@ export function useTriggerEditor({
         },
         editTriggerForm: resolvedEditTriggerForm,
         editTriggerErrors,
-        editFlowInputs,
-        retryEditFlowInputs,
         newTriggerForm,
         newTriggerErrors,
-        newFlowInputs,
-        retryNewFlowInputs,
         onCreateTrigger,
         onDeleteSelectedTrigger,
         onSaveSelectedTrigger,

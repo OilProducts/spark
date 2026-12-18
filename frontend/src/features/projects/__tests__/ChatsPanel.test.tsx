@@ -413,7 +413,7 @@ it.each([
     const user = userEvent.setup()
     vi.mocked(fetch).mockImplementation(((original) => async (input: RequestInfo | URL, init?: RequestInit) => {
         if (String(input).includes('/attention')) {
-            return json({ items: [{ kind: 'flow_run_request', id: 'request', title: 'Request', project_path: '/work/busy', conversation_id: notifiedChat }] })
+            return json({ items: [{ kind: 'chat_question', id: 'question-1', title: 'Question', project_path: '/work/busy', conversation_id: notifiedChat }] })
         }
         return original(input, init)
     })(vi.mocked(fetch).getMockImplementation()!))

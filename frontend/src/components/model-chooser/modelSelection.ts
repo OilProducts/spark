@@ -107,10 +107,10 @@ export function providerIdentity(provider: string | null | undefined): string | 
 }
 
 /**
- * Whether a selection has a model to run, as a launch decides it (`check_models` in the runtime). A scope
+ * Whether a selection has a model. A scope
  * that sets no harness takes one from below. One that sets a harness runs its own model, else its
  * harness's default: an ACP harness that offers no choice of model; the `harness default` marker names no model.
- * It is `missing` when a launch would refuse it, since layers below cannot complete it, and `pending` while
+ * It is `missing` when layers below cannot complete it, and `pending` while
  * discovery has yet to show what its ACP harness needs.
  */
 export function modelRequirement(
@@ -176,7 +176,7 @@ export function resolveModelSettings(
     const statuses = discovery?.payload?.providers
     const provider = settings.provider || null
     const model = settings.model || null
-    // With no model of its own, a harness runs its default only where a launch would find one.
+    // With no model of its own, a harness runs its default only if it has one.
     const runsDefault = Boolean(settings.model) || modelRequirement(settings, statuses) === 'met'
     const meta = runsDefault ? findModelMetadata(discovery, provider, model) : undefined
     const efforts = meta?.supported_reasoning_efforts ?? []
