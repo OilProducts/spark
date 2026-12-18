@@ -137,7 +137,7 @@ export function UserRequestReply({ item, autoFocus = false, onCancel, onAnswered
                 </InlineError>
             ) : null}
             <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-muted-foreground">Ctrl/⌘+Enter to send</span>
+                <span className="text-xs text-muted-foreground">Ctrl/⌘+Enter to send</span>
                 <div className="flex items-center gap-1">
                     {onCancel ? (
                         <Button

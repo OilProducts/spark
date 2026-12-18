@@ -438,7 +438,7 @@ function AttentionBell({
                                 className="flex w-full items-center justify-between rounded-sm px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                                 <span>{showSnoozed ? `Hide snoozed (${snoozedCount})` : `Show snoozed (${snoozedCount})`}</span>
-                                <span className="text-[11px]">Still waiting</span>
+                                <span className="text-xs">Still waiting</span>
                             </button>
                             {showSnoozed ? (
                                 <div data-testid="attention-bell-snoozed-list" className="mt-0.5 flex flex-col gap-0.5">
