@@ -2,7 +2,7 @@ import { AgentGraph, OpenRequests, openAgent } from './AgentGraph'
 import { cn } from '@/lib/utils'
 import { useNow } from '@/lib/useNow'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Activity, ArrowRight, Check, ChevronRight, FolderPlus, History, Inbox, MessageSquare, Plus, UsersRound } from 'lucide-react'
+import { Activity, ArrowDown, ArrowRight, Check, ChevronRight, FolderPlus, History, Inbox, MessageSquare, Plus, UsersRound } from 'lucide-react'
 
 import { SectionHeading } from '@/components/app/section-heading'
 import { StatusDot } from '@/components/app/status'
@@ -25,7 +25,7 @@ function Section({ heading, icon, count, testId, children }: {
 }) {
     return (
         <section data-testid={testId} className="flex min-w-0 flex-col gap-3">
-            <SectionHeading className="flex items-center gap-2 text-base [&_svg]:size-4.5">
+            <SectionHeading id={testId} tabIndex={-1} className="flex scroll-mt-5 items-center gap-2 rounded text-base focus-visible:outline-ring [&_svg]:size-4.5">
                 {icon}{heading}{' '}
                 {!!count && <span className="rounded-md bg-muted px-1.5 text-sm font-medium text-muted-foreground">{count}</span>}
             </SectionHeading>
@@ -36,9 +36,15 @@ function Section({ heading, icon, count, testId, children }: {
 
 const listPanelClass = 'divide-y divide-border overflow-hidden rounded-xl border border-border'
 const rowClass = 'flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4'
-const NEEDS_YOU_LIMIT = 6
+const NEEDS_YOU_LIMIT = 3
 
-function ChatRow({ chat, now, first = false }: { chat: Chat; now: number; first?: boolean }) {
+function jumpToRunning() {
+    const heading = document.getElementById('overview-running')
+    heading?.focus({ preventScroll: true })
+    heading?.scrollIntoView({ block: 'start' })
+}
+
+function ChatRow({ chat, now, first = false, compact = false }: { chat: Chat; now: number; first?: boolean; compact?: boolean }) {
     const project = useStore(state => projectLabel(state.projectRegistry, chat.project_path))
     return (
         <li data-testid={chat.running ? 'overview-running-item' : undefined}>
@@ -51,12 +57,12 @@ function ChatRow({ chat, now, first = false }: { chat: Chat; now: number; first?
                             className="min-w-0 flex-1 truncate text-sm font-medium">{chat.title}</span>
                         <span className="shrink-0 text-xs text-muted-foreground">{formatDate(chat.updated_at, now)}</span>
                     </span>
-                    {chat.last_message_preview && <span className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">
+                    {!compact && chat.last_message_preview && <span className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">
                         {chat.last_message_role === 'user' && 'You · '}{chat.last_message_preview}
                     </span>}
                     <span className="flex items-center gap-2 text-xs">
                         <span className="min-w-0 flex-1 truncate text-muted-foreground">{project}{chat.inbox_paused && ' · Inbox paused'}</span>
-                        {first && <span className="flex shrink-0 items-center gap-1 font-medium text-primary">Continue <ArrowRight aria-hidden className="size-3.5" /></span>}
+                        {!chat.running && <span className="flex shrink-0 items-center gap-1 font-medium text-primary">Continue <ArrowRight aria-hidden className="size-3.5" /></span>}
                     </span>
                 </span>
             </button>
@@ -94,14 +100,17 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
                     </span>
                 </span>
             </button>
-            {expanded && <div className="max-h-[45dvh] overflow-y-auto border-t bg-muted/20 px-4 text-sm">
-                <ul className="divide-y [&:not(:last-child)]:mb-3">
+            {expanded && <div className="max-h-[45dvh] overflow-y-auto border-t bg-muted/20 px-4 py-1 text-sm">
+                {openRequests.length > 0 && <div className="pt-2">
+                    <OpenRequests requests={openRequests} agents={data.network.agents} open={openAgent} />
+                </div>}
+                <ul className="divide-y">
                     {(allPeers ? peers : peers.slice(0, 8)).map(peer => (
                         <li key={peer.id} className="flex items-center gap-2">
                             <div className="min-w-0 flex-1 py-2">
                                 <button type="button" className="block min-h-11 w-full cursor-pointer rounded text-left hover:text-primary focus-visible:outline-ring" onClick={() => openAgent(peer)}>
                                     <span className="block truncate font-medium">{peer.title}</span>
-                                    <span className="block truncate text-xs text-muted-foreground">{peer.handle || peer.project} · {peer.userRequest && peer.state === 'Idle' ? 'Needs you' : peer.state}{peer.inboxPaused && ' · Inbox paused'}</span>
+                                    <span className="block truncate text-xs text-muted-foreground">{peer.handle || peer.project} · {peer.userRequest && peer.state === 'Idle' ? 'Waiting for reply' : peer.state}{peer.inboxPaused && ' · Inbox paused'}</span>
                                 </button>
                                 {peer.userRequest && <button type="button" className="line-clamp-2 min-h-9 cursor-pointer text-left text-sm wrap-anywhere text-warning hover:underline"
                                     onClick={() => openAttentionItem(peer.userRequest!)}>
@@ -115,7 +124,6 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
                 {peers.length > 8 && <Button type="button" variant="ghost" size="sm" aria-expanded={allPeers} onClick={() => setAllPeers(!allPeers)}>
                     {allPeers ? 'Show fewer' : `Show ${peers.length - 8} more conversations`}
                 </Button>}
-                <OpenRequests requests={openRequests} agents={data.network.agents} open={openAgent} />
             </div>}
         </li>
     )
@@ -153,8 +161,8 @@ export function OverviewPanel() {
     const { chats, loaded, failed: chatsFailed, retry: retryChats } = data
     const [showAllNeedsYou, setShowAllNeedsYou] = useState(false)
     useEffect(() => { markAttentionSeen(attention) }, [attention])
-    const running = chats.filter((chat) => chat.running && !chat.needs_attention)
-        .sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
+    const running = useMemo(() => chats.filter(chat => chat.running && !chat.needs_attention)
+        .sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at)), [chats])
     const now = useNow(running.length > 0)
     const attentionTime = attentionTimes(attention, now)
     // A trigger that can't run, or whose firings fail, quietly starts nothing: it needs you too.
@@ -166,15 +174,16 @@ export function OverviewPanel() {
 
     const fresh = loaded && !chatsFailed && !chats.length && loadedAttention?.length === 0 && !attentionFailed && !failingTriggers.length
     const total = attention.length + failingTriggers.length
+    const visibleLimit = showAllNeedsYou ? total : NEEDS_YOU_LIMIT
+    const visibleTriggers = failingTriggers.slice(0, Math.max(0, visibleLimit - attention.length))
     const busy = !!(data.network.groups.length || running.length)
     const recent = useMemo(() => {
         const waiting = new Set(attention.map(item => item.conversation_id))
         const available = chats.filter(chat => !chat.running && !waiting.has(chat.conversation_id))
         const first = available.find(chat => chat.conversation_id === selectedId) ?? lastChat(available)
         if (!first) return []
-        if (busy) return [first]
         const others = available.filter(chat => chat !== first).sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
-        return [first, ...others.slice(0, 2)]
+        return [first, ...others.slice(0, busy ? 1 : 2)]
     }, [attention, busy, chats, selectedId])
 
     const newChat = (
@@ -189,9 +198,15 @@ export function OverviewPanel() {
         <div data-testid="overview-view" className="h-full overflow-y-auto">
             <div className={cn('mx-auto flex w-full flex-col gap-6 px-4 pt-5 pb-12 sm:gap-8 sm:px-8 sm:pt-8', busy ? 'max-w-6xl' : 'max-w-3xl')}>
                 <header className="flex flex-wrap items-center justify-between gap-3 border-b pb-4 sm:pb-6">
-                    <div>
-                        <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
-                        <p className="mt-0.5 text-sm text-muted-foreground">Across all projects</p>
+                    <div className="flex items-center justify-between gap-4 max-sm:w-full">
+                        <div>
+                            <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
+                            <p className="mt-0.5 text-sm text-muted-foreground">Across all projects</p>
+                        </div>
+                        {running.length > 0 && <Button type="button" variant="ghost" onClick={jumpToRunning} aria-controls="overview-running"
+                            className="rounded-full bg-accent text-accent-foreground hover:bg-primary/15 max-sm:h-11">
+                            <Activity aria-hidden />{running.length} running<ArrowDown aria-hidden className="size-3.5" />
+                        </Button>}
                     </div>
                     {!fresh && <div data-testid="overview-start" className="flex flex-wrap gap-2">
                         <AgentGraph data={data} />
@@ -223,13 +238,13 @@ export function OverviewPanel() {
                                 <Button type="button" size="sm" variant="outline" onClick={refreshAttention}>Try again</Button>
                             </Well>
                         ) : null}
-                        {!loadedAttention ? (
-                            attentionFailed ? null : <Well className="py-3.5 text-sm text-muted-foreground">Checking what is waiting on you…</Well>
-                        ) : attention.length === 0 && failingTriggers.length === 0 ? (
-                            attentionFailed ? null : <Well className="flex items-center gap-2 py-3 text-sm" data-testid="overview-needs-you-empty"><Check aria-hidden className="size-4 text-success" />Nothing is waiting on you.</Well>
-                        ) : (
+                        {!loadedAttention && !attentionFailed && <Well className="py-3.5 text-sm text-muted-foreground">Checking what is waiting on you…</Well>}
+                        {loadedAttention && !attentionFailed && !total && (
+                            <Well className="flex items-center gap-2 py-3 text-sm" data-testid="overview-needs-you-empty"><Check aria-hidden className="size-4 text-success" />Nothing is waiting on you.</Well>
+                        )}
+                        {total > 0 && (
                             <ul className={listPanelClass}>
-                                {(showAllNeedsYou ? attention : attention.slice(0, NEEDS_YOU_LIMIT)).map((item) => (
+                                {attention.slice(0, visibleLimit).map((item) => (
                                     <li key={`${item.kind}:${item.id}`}>
                                         <button
                                             type="button"
@@ -246,14 +261,14 @@ export function OverviewPanel() {
                                                 <span className="flex items-center gap-2 text-xs">
                                                     <span className="min-w-0 flex-1 truncate text-muted-foreground">{projectLabel(registry, item.project_path)}</span>{' '}
                                                     <span className="flex shrink-0 items-center gap-1 font-medium text-primary">
-                                                        {item.kind === 'user_request' ? canAnswer ? 'Reply in Inbox' : 'View in Inbox' : 'Open chat'}<ArrowRight aria-hidden className="size-3.5" />
+                                                        {item.kind === 'user_request' ? canAnswer ? 'Reply in Inbox' : 'View in Inbox' : canAnswer ? 'Answer in chat' : 'Open chat'}<ArrowRight aria-hidden className="size-3.5" />
                                                     </span>
                                                 </span>
                                             </span>
                                         </button>
                                     </li>
                                 ))}
-                                {failingTriggers.map(({ trigger, problem }) => (
+                                {visibleTriggers.map(({ trigger, problem }) => (
                                     <li key={`trigger:${triggerKey(trigger)}`}>
                                         <button
                                             type="button"
@@ -280,9 +295,9 @@ export function OverviewPanel() {
                                 ))}
                             </ul>
                         )}
-                        {attention.length > NEEDS_YOU_LIMIT ? (
-                            <Button type="button" variant="ghost" size="sm" data-testid="overview-needs-you-show-all" aria-expanded={showAllNeedsYou} onClick={() => setShowAllNeedsYou((value) => !value)} className="self-start">
-                                {showAllNeedsYou ? 'Show fewer' : `Show ${attention.length - NEEDS_YOU_LIMIT} more`}
+                        {total > NEEDS_YOU_LIMIT ? (
+                            <Button type="button" variant="ghost" size="sm" data-testid="overview-needs-you-show-all" aria-expanded={showAllNeedsYou} onClick={() => setShowAllNeedsYou((value) => !value)} className="self-start max-sm:h-11">
+                                {showAllNeedsYou ? 'Show fewer' : `Show ${total - NEEDS_YOU_LIMIT} more`}
                             </Button>
                         ) : null}
                     </Section>}
@@ -297,7 +312,7 @@ export function OverviewPanel() {
                             <Well className="py-3.5 text-sm text-muted-foreground">Loading chats…</Well>
                         ) : null}
                         {recent.length > 0 && <ul className={listPanelClass}>
-                            {recent.map((chat, index) => <ChatRow key={chat.conversation_id} chat={chat} now={now} first={index === 0} />)}
+                            {recent.map((chat, index) => <ChatRow key={chat.conversation_id} chat={chat} now={now} first={index === 0} compact={busy && index > 0} />)}
                         </ul>}
                     </Section>}
 

@@ -71,8 +71,8 @@ describe('Overview needs you', () => {
         render(<OverviewPanel />)
         await waitFor(() => expect(rows()).toEqual(['chat-a', 'chat-b']))
         const [asked, plain] = screen.getAllByTestId('overview-needs-you-item')
-        expect(asked).toHaveAccessibleName(/Ship v1.2.0\? app Open chat/)
-        expect(plain).toHaveAccessibleName(/Chat waiting for your answer app Open chat/)
+        expect(asked).toHaveAccessibleName(/Ship v1.2.0\? app Answer in chat/)
+        expect(plain).toHaveAccessibleName(/Chat waiting for your answer app Answer in chat/)
         expect(screen.getAllByTestId('overview-needs-you-time')[0]).toHaveTextContent(/^Oct 2/)
     })
 })
@@ -100,7 +100,13 @@ describe('Overview needs you, for triggers', () => {
         expect(row).toHaveTextContent('Nightly release')
         expect(row).toHaveTextContent('Trigger · Last firing failed: Release version is required.')
         expect(screen.queryByTestId('overview-needs-you-empty')).toBeNull()
-        fireEvent.click(row)
+        // A long queue must still make every question and the trigger reachable.
+        await poll([1, 2, 3, 4].map(n => question('chat-' + n, 'q')), ['chat-1', 'chat-2', 'chat-3'])
+        expect(screen.queryByTestId('overview-needs-you-trigger')).toBeNull()
+        fireEvent.click(screen.getByTestId('overview-needs-you-show-all'))
+        expect(rows()).toEqual(['chat-1', 'chat-2', 'chat-3', 'chat-4'])
+        pending = []
+        fireEvent.click(screen.getByTestId('overview-needs-you-trigger'))
         expect(useStore.getState().viewMode).toBe('triggers')
         expect(useStore.getState().triggersSession.selectedTriggerId).toContain('nightly')
     })
@@ -171,6 +177,27 @@ it('shares the collaboration feeds with an expanded member’s focused graph', a
 })
 
 describe('Overview last chat', () => {
+    it('keeps the selected chat first after newer background updates and separates running chats', async () => {
+        reset()
+        const previous = useStore.getState()
+        onTestFinished(() => { chats = []; useStore.setState(previous) })
+        const path = '/work/notes'
+        useStore.getState().hydrateProjectRegistry([{ directoryPath: path, displayName: 'Notes', isDefault: false, isFavorite: false, lastAccessedAt: null }])
+        useStore.getState().setActiveProjectPath(path)
+        useStore.getState().updateProjectSessionState(path, { conversationId: 'selected' })
+        chats = ['selected', 'older', 'newer', 'running'].map((id, i) => ({
+            conversation_id: id, title: id, project_path: path, created_at: '', updated_at: new Date(i * 60000).toISOString(),
+            last_message_preview: 'Preview of ' + id, running: id === 'running', revision: '1',
+        }))
+        render(<OverviewPanel />)
+        const recent = within(await screen.findByTestId('overview-last-chat'))
+        expect(await recent.findByTestId('overview-last-chat-title')).toHaveTextContent('selected')
+        expect(recent.getByTestId('overview-continue')).toHaveTextContent('Preview of selected')
+        expect(recent.getByText('newer')).toBeVisible()
+        expect(recent.queryByText('running')).toBeNull()
+        expect(screen.getByTestId('overview-running-item')).toHaveTextContent('Preview of running')
+    })
+
     it('says the chats could not load instead of "No chats yet", and loads them on Try again', async () => {
         reset()
         const initialCache = useStore.getState().homeConversationCache
