@@ -42,7 +42,8 @@ test('Spark opens on the Overview: last chat, what needs you, what finished and 
         run(waitingRun, project, 'waiting', null, 'Waiting for approval'),
     ] } }))
     // The chat launched the completed run; the mission's roster holds the failed one.
-    // The live summary feed waits for this list: its snapshot rows, at the same revisions, then leave it as is.
+    // The live snapshot has the same revisions but no mocked launch. Wait for the
+    // UI to apply the HTTP rows, since route.fulfill can finish before the cache update.
     let listed = () => {}
     const summariesListed = new Promise<void>((resolve) => { listed = resolve })
     await page.route((url) => url.pathname === '/workspace/api/live/events', async (route) => {
@@ -53,7 +54,6 @@ test('Spark opens on the Overview: last chat, what needs you, what finished and 
         const response = await route.fetch()
         const snapshot = (await response.json()) as { rows: { id: string; payload: Record<string, unknown> }[] }
         await route.fulfill({ response, json: { ...snapshot, rows: snapshot.rows.map((row) => row.id === lastChat ? { ...row, payload: { ...row.payload, launched_run_ids: [doneRun] } } : row) } })
-        listed()
     })
     await page.route('**/workspace/api/missions', async (route) => {
         const response = await route.fetch()
@@ -81,6 +81,7 @@ test('Spark opens on the Overview: last chat, what needs you, what finished and 
     await expect(done.locator('[data-mark="completed"]')).toBeVisible()
     await expect(failed.locator('[data-mark="failed"]')).toBeVisible()
     await expect(done.getByTestId('overview-source-link')).toBeVisible()
+    listed()
     await expect(failed.getByTestId('overview-source-link')).toHaveText(`Overview mission ${stamp}`)
     await expect(page.getByTestId('overview-failure-count')).toContainText('1 failed')
     const doneIndex = await finished.getByTestId('overview-finished-item').evaluateAll((rows, id) => rows.findIndex((row) => row.getAttribute('data-item-id') === id), doneRun)
