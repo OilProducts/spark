@@ -1,11 +1,18 @@
 import { memo } from 'react'
 import { Flag, MessageSquare, Monitor, Network, Send } from 'lucide-react'
+import type { PeerRequestStamp } from '@/lib/api/conversationsApi'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
 import { peerEnvironment } from '@/lib/peerEnvironment'
 import { Badge } from '@/components/ui/badge'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import type { ConversationPeerIdentity } from '@/features/projects/model/types'
 import { TranscriptCopyButton } from './TranscriptCopyButton'
+
+const requestLabels = {
+    requested: 'New request', accepted: 'Request accepted', progress: 'Request in progress',
+    question: 'Question about request', answer: 'Request question answered', completed: 'Request completed',
+    failed: 'Request failed', canceled: 'Request canceled',
+}
 
 function peerKindMeta(kind: string) {
     switch (kind) {
@@ -35,6 +42,7 @@ function formatModelPill(provider: string | null, model: string | null): string 
 export const PeerMessageRow = memo(function PeerMessageRow({
     direction = 'incoming',
     peer,
+    request,
     message,
     timestamp,
     formatTimestamp,
@@ -43,6 +51,7 @@ export const PeerMessageRow = memo(function PeerMessageRow({
 }: {
     direction?: 'incoming' | 'outgoing'
     peer: ConversationPeerIdentity
+    request?: PeerRequestStamp
     message: string
     timestamp: string
     formatTimestamp: (value: string) => string
@@ -133,6 +142,12 @@ export const PeerMessageRow = memo(function PeerMessageRow({
                         ) : null}
                     </span>
                 </header>
+                {request && (
+                    <details className="mt-1 text-xs text-muted-foreground">
+                        <summary className="w-fit cursor-pointer font-medium text-primary">{requestLabels[request.status]}</summary>
+                        <code className="select-all break-all">{request.id}</code> · Version {request.version}
+                    </details>
+                )}
                 <div className="mt-2 min-w-0 text-sm text-foreground">
                     <ProjectConversationMarkdown content={message} enableCodeCopy />
                 </div>

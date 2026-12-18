@@ -20,9 +20,17 @@ import type { agentGraph, Agent } from './model/agentGraph'
 
 type Graph = ReturnType<typeof agentGraph>
 type Open = (agent: Agent) => void
-type Card = Node<{ agent: Agent; focus: boolean; open: Open }, 'agent'>
+type Card = Node<{ agent: Agent; focus: boolean; open: Open; due?: number }, 'agent'>
 
-function AgentCard({ data: { agent, focus, open } }: NodeProps<Card>) {
+const requestStatus = {
+    requested: 'Requested', accepted: 'Accepted', progress: 'In progress', question: 'Question', answer: 'Answered',
+}
+
+function RequestCount({ count }: { count: number }) {
+    return <span className="text-xs font-medium text-primary">{count} {count === 1 ? 'request' : 'requests'} to handle</span>
+}
+
+function AgentCard({ data: { agent, focus, open, due } }: NodeProps<Card>) {
     const project = useStore(state => projectLabel(state.projectRegistry, agent.project))
     const tone = agent.state === 'Working' ? 'info' : agent.state === 'Needs you' ? 'warning' : 'muted'
     return (
@@ -36,7 +44,7 @@ function AgentCard({ data: { agent, focus, open } }: NodeProps<Card>) {
                     <span className="truncate text-muted-foreground">{agent.handle || (agent.missionId ? 'Mission' : project)}</span>
                 </span>
                 <strong className="line-clamp-2 w-full break-words text-sm">{agent.title}</strong>
-                <span className="line-clamp-2 w-full break-words text-xs leading-4 text-muted-foreground">{agent.preview}</span>
+                {due ? <RequestCount count={due} /> : <span className="line-clamp-2 w-full break-words text-xs leading-4 text-muted-foreground">{agent.preview}</span>}
                 <span className="mt-auto flex w-full gap-2 text-xs text-muted-foreground">
                     <span className="flex-1 truncate">{project}</span>
                     <time title={formatConversationTimestamp(agent.updated)}>{formatConversationAgeShort(agent.updated)}</time>
@@ -74,7 +82,7 @@ function Canvas({ graph, agents, open }: { graph: Graph; agents: Map<string, Age
     if (failed) return <p role="alert" className="p-4 text-destructive">Couldn’t lay out the graph.</p>
     if (!placed) return <p role="status" className="p-4">Drawing graph…</p>
     const nodes: Card[] = placed.map(box => ({
-        ...box, data: { agent: agents.get(box.id)!, focus: box.id === graph.focus, open },
+        ...box, data: { agent: agents.get(box.id)!, focus: box.id === graph.focus, open, due: graph.due.get(box.id) },
     }))
     return (
         <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.12 }}
@@ -88,8 +96,8 @@ function Canvas({ graph, agents, open }: { graph: Graph; agents: Map<string, Age
 
 function AgentNetwork({ initial, open }: { initial?: string; open: Open }) {
     const registry = useStore(state => state.projectRegistry)
-    const { graph, agents, links, error, setSelected, selected, loaded, failed, retry } = useAgentGraph(initial)
-    const { choices, members, focus, connections, messages } = graph
+    const { graph, agents, links, error, requestsLoading, requestsFailed, setSelected, selected, loaded, failed, retry } = useAgentGraph(initial)
+    const { choices, members, focus, connections, messages, openRequests, due } = graph
     const narrow = useNarrowViewport()
     const [view, setView] = useState<'graph' | 'list'>()
     const list = view ? view === 'list' : narrow
@@ -125,6 +133,7 @@ function AgentNetwork({ initial, open }: { initial?: string; open: Open }) {
                                     <button type="button" className="flex w-full cursor-pointer flex-col gap-1 px-5 py-3 text-left text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => open(agent)}>
                                         <strong className="break-words">{agent.title}</strong>
                                         <span className="text-xs text-muted-foreground">{agent.state} · {name(id)}{agent.parent && members.has(agent.parent) && ` · Created by ${name(agent.parent)}`}</span>
+                                        {due.has(id) && <RequestCount count={due.get(id)!} />}
                                         <span className="line-clamp-2 break-words">{agent.preview}</span>
                                     </button>
                                 </li>
@@ -133,7 +142,25 @@ function AgentNetwork({ initial, open }: { initial?: string; open: Open }) {
                     </ul>
                 ) : <Canvas key={JSON.stringify([connections, connections.length ? null : focus])} graph={graph} agents={agents} open={open} />}
             </div>
-            <div className="max-h-[23vh] overflow-auto px-5 py-3 text-sm">
+            <div className="max-h-[34dvh] overflow-auto px-5 py-3 text-sm">
+                {requestsLoading && <p className="mb-2 text-muted-foreground">Loading requests…</p>}
+                {requestsFailed && <p role="alert" className="mb-2 text-destructive">Open requests are unavailable.</p>}
+                {openRequests.length > 0 && (
+                    <section aria-label="Open requests" className="mb-3">
+                        <h3 className="font-medium">Open requests ({openRequests.length})</h3>
+                        {openRequests.map(request => (
+                            <button type="button" key={request.id} onClick={() => open(agents.get(request.next)!)}
+                                className="flex w-full cursor-pointer flex-col gap-1 border-b py-2 text-left wrap-anywhere hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                                <span className="flex w-full flex-wrap justify-between gap-x-3 text-xs">
+                                    <span>{name(request.requester)} asked {name(request.assignee)} · {requestStatus[request.status]}</span>
+                                    <strong className="text-primary">Open {name(request.next)} to {request.status === 'question' ? 'answer' : request.status === 'requested' ? 'review' : 'continue'}</strong>
+                                </span>
+                                {request.update && <span className="whitespace-pre-wrap">{request.update}</span>}
+                                <span className={request.update ? 'line-clamp-2 text-xs text-muted-foreground' : 'line-clamp-3'}>{request.message}</span>
+                            </button>
+                        ))}
+                    </section>
+                )}
                 <h3 className="mb-1 font-medium">Peer messages</h3>
                 {!messages.length && !error && <p className="text-muted-foreground">{links ? 'No messages between these agents yet.' : 'Loading messages…'}</p>}
                 {messages.map(link => (

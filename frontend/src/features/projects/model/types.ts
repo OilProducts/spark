@@ -159,4 +159,5 @@ export type ConversationTimelineEntry =
         timestamp: string
         content: string
         recipient: ConversationPeerIdentity
+        request?: ConversationSegmentResponse['request']
     }

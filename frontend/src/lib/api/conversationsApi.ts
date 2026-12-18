@@ -163,6 +163,7 @@ export interface ConversationSegmentResponse {
     inbox_events?: ConversationInboxEventResponse[]
     /** Recipient provenance persisted on outgoing `peer_message` segments. */
     recipient?: ConversationPeerIdentityResponse | null
+    request?: PeerRequestStamp
 }
 
 /** One file a tool call changed; `diff` is unified-diff-style text. */
@@ -728,7 +729,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
             }
             : null,
         ...(inboxEvents.length > 0 ? { inbox_events: inboxEvents } : {}),
-        ...(recipient ? { recipient } : {}),
+        ...(recipient ? { recipient, request: parsePeerRequestStamp(record.request) } : {}),
     }
 }
 
@@ -1526,6 +1527,60 @@ export function fetchPeerLinks(signal: AbortSignal): Promise<PeerLink[]> {
                 target: expectString(link.target, endpoint, 'target'),
                 count: link.count,
                 last_at: expectString(link.last_at, endpoint, 'last_at'),
+            }
+        })
+    })
+}
+
+export type PeerRequest = {
+    id: string
+    requester: string
+    assignee: string
+    message: string
+    status: 'requested' | 'accepted' | 'progress' | 'question' | 'answer'
+    update: string | null
+    updated_at: string
+    version: number
+}
+
+function isOpenRequestStatus(status: unknown): status is PeerRequest['status'] {
+    return status === 'requested' || status === 'accepted' || status === 'progress' || status === 'question' || status === 'answer'
+}
+
+export type PeerRequestStamp = {
+    id: string
+    status: PeerRequest['status'] | 'completed' | 'failed' | 'canceled'
+    version: number
+}
+
+export function parsePeerRequestStamp(value: unknown): PeerRequestStamp | undefined {
+    const { id, status, version } = asUnknownRecord(value) ?? {}
+    if (typeof id !== 'string' || !/^request-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)
+        || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1
+        || (!isOpenRequestStatus(status) && status !== 'completed' && status !== 'failed' && status !== 'canceled')) return
+    return { id, status, version }
+}
+
+export function fetchPeerRequests(signal: AbortSignal): Promise<PeerRequest[]> {
+    return fetchWorkspaceJsonValidated('/conversation-requests', { signal }, '/workspace/api/conversation-requests', (value, endpoint) => {
+        const { requests } = expectObjectRecord(value, endpoint)
+        if (!Array.isArray(requests)) throw new ApiSchemaError(endpoint, 'Expected peer requests.')
+        return requests.map((entry): PeerRequest => {
+            const request = expectObjectRecord(entry, endpoint)
+            const { status, version } = request
+            if (!isOpenRequestStatus(status)) {
+                throw new ApiSchemaError(endpoint, 'Invalid open request status.')
+            }
+            if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) throw new ApiSchemaError(endpoint, 'Invalid request version.')
+            const updated_at = expectString(request.updated_at, endpoint, 'updated_at')
+            if (!Number.isFinite(Date.parse(updated_at))) throw new ApiSchemaError(endpoint, 'Invalid request timestamp.')
+            return {
+                id: expectString(request.id, endpoint, 'id'),
+                requester: expectString(request.requester, endpoint, 'requester'),
+                assignee: expectString(request.assignee, endpoint, 'assignee'),
+                message: expectString(request.message, endpoint, 'message'),
+                update: request.update === null ? null : expectString(request.update, endpoint, 'update'),
+                status, updated_at, version,
             }
         })
     })

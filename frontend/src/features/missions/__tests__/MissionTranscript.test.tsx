@@ -76,6 +76,28 @@ it('shows a message delivered into the running turn where it was sent, and one q
     expect(text.indexOf('Read your note.')).toBeLessThan(text.indexOf('Then write the summary.'))
 })
 
+it('distinguishes a request outcome from failed delivery into the mission', () => {
+    const live: ConversationSnapshotResponse = {
+        ...snapshot('reasoning'),
+        turns: [
+            { id: 'start', role: 'user', content: 'Begin work.', timestamp: at, kind: 'message', status: 'complete', artifact_id: null },
+            { id: 'running', role: 'assistant', content: '', timestamp: at, kind: 'message', status: 'streaming', artifact_id: null },
+        ],
+        segments: [{
+            id: 'segment-user-message-result', turn_id: 'running', order: 1, kind: 'user_message', role: 'user',
+            status: 'failed', timestamp: at, updated_at: at, completed_at: at,
+            content: '[event e1 from archive]\nPeer request', error: 'Agent stopped before reading this message.',
+            artifact_id: null, source: null, tool_call: null,
+            inbox_events: [{ id: 'e1', seq: 1, at, kind: 'thread.message', source: 'archive', payload: {
+                message: 'Rights cleared.', request: { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', status: 'completed', version: 2 },
+            } }],
+        }],
+    }
+    render(<MissionTranscript conversation={{ conversationId: 'mission-1', record: record(live), loading: false, error: '', reload: vi.fn() }} project="/project" runs={new Map()} />)
+    expect(screen.getByText('Request completed')).toBeVisible()
+    expect(screen.getByText('Agent stopped before reading this message.')).toBeVisible()
+})
+
 it('shows a message whose delivery into the running turn is unresolved as still sending, never as sent', () => {
     const live: ConversationSnapshotResponse = {
         ...snapshot('reasoning'),

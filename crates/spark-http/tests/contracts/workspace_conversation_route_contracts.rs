@@ -1416,3 +1416,144 @@ async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_
         .expect("outgoing peer_message segment in sender changes");
     assert_eq!(change_segment["payload"], page_segment["payload"]);
 }
+
+#[tokio::test]
+async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_participant() {
+    use super::environment_auth_route_contracts::agent_request;
+    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
+    use spark_agent_adapter::{AgentSession, AgentTurnOutput};
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    std::fs::create_dir_all(&settings.project_root).unwrap();
+    let app = crate::store_app(
+        settings.clone(),
+        std::sync::Arc::new(ScriptedAgentTurnBackend::new(vec![
+            AgentTurnOutput::default(
+            );
+            12
+        ])),
+    );
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    let [(editor, a), (archivist, b), (outsider, c)] = ["editor", "archivist", "other"].map(|id| {
+        repo.touch_conversation(id, settings.project_root.to_str().unwrap())
+            .unwrap();
+        (
+            repo.find_conversation_handle(id).unwrap().unwrap(),
+            store
+                .agent_tokens
+                .token(AgentSession::Conversation(id.into()))
+                .unwrap(),
+        )
+    });
+    let run = store
+        .agent_tokens
+        .token(AgentSession::Run("run-tests".into()))
+        .unwrap();
+    let path = "/workspace/api/conversation-requests";
+    let open =
+        json!({"conversation_handle":editor, "to":archivist, "message":"Check the catalogue"});
+    for token in [&run, &b] {
+        agent_request(
+            &app,
+            token,
+            "POST",
+            path,
+            open.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    for body in [
+        json!({"conversation_handle":editor,"to":editor,"message":"self"}),
+        json!({"conversation_handle":editor,"to":format!("{archivist}@away"),"message":"remote"}),
+        json!({"conversation_handle":editor,"to":archivist,"message":" "}),
+        json!({"conversation_handle":editor,"to":archivist,"status":"completed","message":"skip"}),
+    ] {
+        agent_request(&app, &a, "POST", path, body, StatusCode::BAD_REQUEST).await;
+    }
+    assert!(repo.inbox_events("archivist").unwrap().is_empty());
+    let first = agent_request(&app, &a, "POST", path, open, StatusCode::OK).await;
+    assert_eq!(first["status"], "requested");
+    assert_eq!(first["version"], 1);
+    assert_eq!(first["assignee"], "archivist");
+    assert_eq!(first["requester_handle"], editor);
+    let id = first["id"].as_str().unwrap();
+    let update = format!("{path}/{id}");
+    let change = |handle: &str, status: &str| json!({"conversation_handle":handle, "status":status,"message":format!("Report {status}")});
+    for (from, token, status, expected) in [
+        (&outsider, &c, "accepted", StatusCode::FORBIDDEN),
+        (&editor, &a, "completed", StatusCode::FORBIDDEN),
+        (&archivist, &b, "canceled", StatusCode::FORBIDDEN),
+        (&editor, &a, "answer", StatusCode::CONFLICT),
+        (&archivist, &b, "invented", StatusCode::BAD_REQUEST),
+        (&archivist, &b, "accepted", StatusCode::OK),
+        (&archivist, &b, "accepted", StatusCode::CONFLICT),
+        (&archivist, &b, "progress", StatusCode::OK),
+        (&archivist, &b, "question", StatusCode::OK),
+        (&archivist, &b, "progress", StatusCode::CONFLICT),
+    ] {
+        agent_request(&app, token, "POST", &update, change(from, status), expected).await;
+    }
+    let list = format!("{path}?conversation_handle={editor}");
+    let waiting = agent_request(&app, &a, "GET", &list, Value::Null, StatusCode::OK).await;
+    let request = &waiting["requests"][0];
+    assert_eq!(request["id"], id);
+    assert_eq!(request["version"], 4);
+    assert_eq!(request["message"], "Check the catalogue");
+    assert_eq!(request["update"], "Report question");
+    assert_eq!(request["status"], "question");
+    let unrelated = request_json(
+        app.clone(),
+        "GET",
+        &format!("{path}?conversation_handle={outsider}"),
+        None,
+    )
+    .await;
+    assert_eq!(unrelated.1, json!({"requests":[]}));
+    agent_request(
+        &app,
+        &a,
+        "POST",
+        &update,
+        change(&editor, "answer"),
+        StatusCode::OK,
+    )
+    .await;
+    let done = agent_request(
+        &app,
+        &b,
+        "POST",
+        &update,
+        change(&archivist, "completed"),
+        StatusCode::OK,
+    )
+    .await;
+    agent_request(
+        &app,
+        &b,
+        "POST",
+        &update,
+        change(&archivist, "progress"),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        request_json(app.clone(), "GET", path, None).await.1,
+        json!({"requests":[]})
+    );
+    assert_eq!(
+        request_json(app, "GET", &format!("{list}&all=true"), None)
+            .await
+            .1,
+        json!({"requests":[done]})
+    );
+    let events = repo.inbox_events("archivist").unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[1].payload["request"],
+        json!({"id":id,"status":"answer","version":5})
+    );
+    assert_eq!(repo.inbox_events("editor").unwrap().len(), 4);
+}

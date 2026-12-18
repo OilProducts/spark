@@ -587,6 +587,84 @@ data: \"type\":\"run.journal_entry\",\"payload\":{\"sequence\":8,\"type\":\"log\
 }
 
 #[test]
+fn conversation_requests_use_local_handles_and_json() {
+    let mut env = BTreeMap::from([("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into())]);
+    let path = "/workspace/api/conversation-requests";
+    let create = "spark request create --to blue-fox --message -";
+    let list = "spark request list";
+    let unfiltered =
+        request_plan_with_args_env_and_stdin(list.split_whitespace(), &env, "").unwrap();
+    assert_eq!(unfiltered.path, path);
+    let missing =
+        request_plan_with_args_env_and_stdin(create.split_whitespace(), &env, "Hi").unwrap_err();
+    assert_eq!(missing.exit_code, 2);
+
+    env.insert("SPARK_CONVERSATION_HANDLE".into(), "amber-owl".into());
+    let plan = |args: &str| {
+        request_plan_with_args_env_and_stdin(args.split_whitespace(), &env, "One\nTwo\n").unwrap()
+    };
+    let created = plan(create);
+    assert_eq!(created.method, HttpMethod::Post);
+    assert_eq!(created.path, path);
+    assert_eq!(created.view, View::Json);
+    assert_eq!(
+        created.body.unwrap(),
+        serde_json::json!({
+            "conversation_handle": "amber-owl", "to": "blue-fox", "message": "One\nTwo"
+        })
+    );
+    for status in "accepted progress question answer completed failed canceled".split_whitespace() {
+        let updated = plan(&format!(
+            "spark request update req/1 --from blue-fox --status {status} --message Hi"
+        ));
+        assert_eq!(updated.method, HttpMethod::Post);
+        assert_eq!(updated.path, format!("{path}/req%2F1"));
+        assert_eq!(
+            updated.body.unwrap(),
+            serde_json::json!({
+                "conversation_handle": "blue-fox", "status": status, "message": "Hi"
+            })
+        );
+    }
+    assert_eq!(
+        plan(list).path,
+        format!("{path}?conversation_handle=amber-owl")
+    );
+    let all = plan("spark request list --conversation blue-fox --all");
+    assert_eq!(all.method, HttpMethod::Get);
+    assert_eq!(
+        all.path,
+        format!("{path}?conversation_handle=blue-fox&all=true")
+    );
+    assert_eq!(all.body, None);
+}
+
+#[test]
+fn conversation_requests_reject_remote_targets_and_invalid_input() {
+    let mut env = BTreeMap::from([
+        ("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into()),
+        ("SPARK_CONVERSATION_HANDLE".into(), "amber-owl".into()),
+    ]);
+    for args in [
+        "spark request create --to blue-fox@Desk --message Hi",
+        "spark request create --to blue-fox --from red-fox@Desk --message Hi",
+        "spark request create --to blue-fox --message -",
+        "spark request update req@Desk --status progress --message Hi",
+        "spark request update req --status done --message Hi",
+        "spark request list --conversation blue-fox@Desk",
+        "spark request list --environment Desk",
+    ] {
+        let err =
+            request_plan_with_args_env_and_stdin(args.split_whitespace(), &env, "  ").unwrap_err();
+        assert_eq!(err.exit_code, 2, "{args}");
+    }
+    env.insert("SPARK_CONVERSATION_HANDLE".into(), "amber-owl@Desk".into());
+    let err =
+        request_plan_with_args_env_and_stdin(["spark", "request", "list"], &env, "").unwrap_err();
+    assert_eq!(err.exit_code, 2);
+}
+
+#[test]
 fn send_messages_a_conversation_by_handle_and_replaces_the_role_and_mission_sends() {
     let env = BTreeMap::new();
     let plan = spark_cli::request_plan_with_args_env_and_stdin(

@@ -2135,6 +2135,157 @@ fn inbox_event(id: &str) -> spark_storage::conversation::NewInboxEvent {
     }
 }
 
+fn request_event(
+    source: &str,
+    version: i64,
+    status: &str,
+    message: &str,
+) -> spark_storage::conversation::NewInboxEvent {
+    spark_storage::conversation::NewInboxEvent {
+        id: format!("event-{version}-{status}"),
+        kind: "thread.message".into(),
+        source: source.into(),
+        payload: json!({
+            "sender": {"conversation_id": source}, "message": message,
+            "request": {"id": "request-1", "status": status, "version": version}
+        }),
+    }
+}
+
+#[test]
+fn peer_request_reads_the_opening_and_latest_version_across_inboxes_after_reopen() {
+    let project = "/projects/request";
+    let (temp, repo) = setup(project);
+    for id in ["a", "b", "other"] {
+        repo.touch_conversation(id, project).unwrap();
+    }
+    let opening = request_event("a", 1, "requested", "Book a table");
+    let first = repo
+        .append_peer_request("b", opening.clone(), 0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.update, None);
+    assert_eq!(
+        first.requester_handle,
+        repo.find_conversation_handle("a").unwrap()
+    );
+    assert_eq!(
+        first.assignee_handle,
+        repo.find_conversation_handle("b").unwrap()
+    );
+    assert_eq!(repo.inbox_events("b").unwrap()[0].payload, opening.payload);
+    assert_eq!(json!(first), json!(repo.peer_request("request-1").unwrap()));
+
+    let question = request_event("b", 2, "question", "How many?");
+    repo.append_peer_request("a", question, 1).unwrap().unwrap();
+    let stale = request_event("a", 2, "canceled", "Old version");
+    assert!(repo.append_peer_request("b", stale, 1).unwrap().is_none());
+    let answer = request_event("a", 3, "answer", "Four");
+    let saved = repo.append_peer_request("b", answer, 2).unwrap().unwrap();
+    assert_eq!(json!(saved), json!(repo.peer_request("request-1").unwrap()));
+    assert_eq!(saved.updated_at, repo.inbox_events("b").unwrap()[1].at);
+    let mut remote = request_event("b", 4, "completed", "Ignore");
+    remote.payload["sender"]["environment_id"] = json!("remote");
+    repo.append_inbox_event("a", remote).unwrap();
+    let mut plain = request_event("a", 5, "progress", "Unrelated");
+    plain.payload.as_object_mut().unwrap().remove("request");
+    repo.append_inbox_event("b", plain).unwrap();
+    // Force a tie, including a delivered opening, without depending on clock speed.
+    write_rows(repo.store(), |tx, _| {
+        tx.execute_batch("UPDATE inbox_events SET at = '2026-01-01T00:00:00Z', delivered_at = '2026-01-01T00:00:01Z'")
+    });
+    drop(repo);
+    let repo = ConversationRepository::new(
+        ConversationStore::open(temp.path().join("spark-home")).unwrap(),
+    );
+    for participant in [None, Some("a"), Some("b")] {
+        let requests = repo.peer_requests(participant, false).unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.requester, "a");
+        assert_eq!(request.assignee, "b");
+        assert_eq!(request.message, "Book a table");
+        assert_eq!(request.version, 3);
+        assert_eq!(request.status, "answer");
+        assert_eq!(request.update.as_deref(), Some("Four"));
+    }
+    assert!(repo.peer_requests(Some("other"), true).unwrap().is_empty());
+    assert!(repo.peer_request("missing").unwrap().is_none());
+    repo.delete_conversation("a", project).unwrap();
+    assert!(repo.peer_requests(None, true).unwrap().is_empty());
+    assert!(repo.peer_request("request-1").unwrap().is_none());
+    for (source, recipient) in [("a", "b"), ("b", "a")] {
+        let event = request_event(source, 1, "requested", "Late");
+        assert!(repo
+            .append_peer_request(recipient, event, 0)
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
+fn peer_request_only_one_terminal_reply_can_win_across_both_inboxes() {
+    let project = "/projects/request-race";
+    let (_temp, repo) = setup(project);
+    for id in ["a", "b", "other"] {
+        repo.touch_conversation(id, project).unwrap();
+    }
+    let opening = request_event("a", 1, "requested", "Book a table");
+    repo.append_peer_request("b", opening.clone(), 0)
+        .unwrap()
+        .unwrap();
+    let mut duplicate = opening.clone();
+    duplicate.id = "different-event".into();
+    assert!(repo
+        .append_peer_request("b", duplicate, 0)
+        .unwrap()
+        .is_none());
+    let mut reused_id = request_event("a", 2, "canceled", "Duplicate");
+    reused_id.id = opening.id;
+    assert!(repo
+        .append_peer_request("b", reused_id, 1)
+        .unwrap()
+        .is_none());
+    let outsider = request_event("other", 2, "failed", "Unrelated");
+    assert!(repo
+        .append_peer_request("a", outsider, 1)
+        .unwrap()
+        .is_none());
+    let barrier = std::sync::Barrier::new(2);
+    let (cancel, complete) = std::thread::scope(|scope| {
+        let cancel = scope.spawn(|| {
+            barrier.wait();
+            repo.append_peer_request("b", request_event("a", 2, "canceled", "Stop"), 1)
+                .unwrap()
+        });
+        barrier.wait();
+        let complete = repo
+            .append_peer_request("a", request_event("b", 2, "completed", "Booked"), 1)
+            .unwrap();
+        (cancel.join().unwrap(), complete)
+    });
+    assert_ne!(cancel.is_some(), complete.is_some());
+    let winner = cancel.or(complete).unwrap();
+    assert_eq!(
+        json!(repo.peer_requests(None, true).unwrap()),
+        json!([winner])
+    );
+    assert!(repo.peer_requests(None, false).unwrap().is_empty());
+    assert_eq!(
+        json!(repo.peer_request("request-1").unwrap()),
+        json!(winner)
+    );
+    let mut reopen = request_event("a", 1, "requested", "Reopen");
+    reopen.id = "event-reopen".into();
+    assert!(repo.append_peer_request("b", reopen, 0).unwrap().is_none());
+    let late = request_event("b", 3, "progress", "Too late");
+    assert!(repo.append_peer_request("a", late, 2).unwrap().is_none());
+    assert_eq!(
+        pending_ids(&repo, "a").len() + pending_ids(&repo, "b").len(),
+        2
+    );
+}
+
 fn pending_ids(repo: &ConversationRepository, conversation_id: &str) -> Vec<String> {
     repo.pending_inbox_events(conversation_id)
         .expect("pending")

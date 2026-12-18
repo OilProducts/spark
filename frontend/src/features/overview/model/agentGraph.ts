@@ -1,4 +1,4 @@
-import type { PeerLink } from '@/lib/api/conversationsApi'
+import type { PeerLink, PeerRequest } from '@/lib/api/conversationsApi'
 import type { Mission } from '@/features/missions/model/missionApi'
 import { missionTime, shortLine } from '@/features/missions/model/missionModel'
 import { timeOf, type Chat } from './overviewModel'
@@ -42,7 +42,7 @@ export function agentsById(chats: Chat[], missions: Mission[]) {
 }
 
 // Keep one connector per pair. A reply never changes who created whom.
-export function agentGraph(agents: Map<string, Agent>, links: PeerLink[], selected?: string) {
+export function agentGraph(agents: Map<string, Agent>, links: PeerLink[], selected?: string, requests: PeerRequest[] = []) {
     const neighbors = new Map<string, Set<string>>()
     const edges: { source: string; target: string; created: boolean }[] = []
     function connect(source: string, target: string, created: boolean) {
@@ -56,6 +56,9 @@ export function agentGraph(agents: Map<string, Agent>, links: PeerLink[], select
     for (const agent of agents.values()) if (agent.parent) connect(agent.parent, agent.id, true)
     for (const { source, target } of links) connect(source, target, false)
 
+    // The two feeds refresh independently. A request itself proves the connection.
+    for (const { requester, assignee } of requests) connect(requester, assignee, false)
+
     const priority = (agent: Agent) => Number(neighbors.has(agent.id)) * 4
         + (agent.state === 'Needs you' ? 2 : agent.state === 'Working' ? 1 : 0)
     const choices = [...agents.values()].sort((a, b) => priority(b) - priority(a) || timeOf(b.updated) - timeOf(a.updated))
@@ -67,5 +70,10 @@ export function agentGraph(agents: Map<string, Agent>, links: PeerLink[], select
         .sort((a, b) => timeOf(b.last_at) - timeOf(a.last_at))
     const connections = edges.filter(edge => members.has(edge.source))
         .sort((a, b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target))
-    return { choices, focus, members, connections, messages }
+    const openRequests = requests.filter(r => members.has(r.requester) && members.has(r.assignee))
+        .sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
+        .map(request => ({ ...request, next: request.status === 'question' ? request.requester : request.assignee }))
+    const due = new Map<string, number>()
+    for (const { next } of openRequests) due.set(next, (due.get(next) ?? 0) + 1)
+    return { choices, focus, members, connections, messages, openRequests, due }
 }

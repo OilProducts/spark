@@ -408,7 +408,7 @@ impl ConversationRepository {
                 op.meta.created_by_environment_id = patch.created_by_environment_id.take();
                 op.apply_settings(patch)?;
                 if let Some(event) = event {
-                    insert_inbox_event(op.connection(), conversation_id, event)?
+                    insert_inbox_event(op.connection(), conversation_id, &event, &iso_now())?
                         .ok_or_else(|| invalid("Opening message was not stored."))?;
                 }
                 Ok(())
@@ -987,6 +987,7 @@ impl ConversationRepository {
         project_path: &str,
         recipient: Value,
         message: &str,
+        request: Option<Value>,
     ) -> Result<Option<ConversationCommit>> {
         Ok(self
             .operate(
@@ -997,7 +998,7 @@ impl ConversationRepository {
                     let Some(owner) = op.artifact_owner()? else {
                         return Ok(());
                     };
-                    op.put_segment(json!({
+                    let mut segment = json!({
                         "id": format!("segment-peer-message-{}", uuid::Uuid::new_v4().simple()),
                         "turn_id": owner,
                         "order": super::records::ORDER_UNASSIGNED,
@@ -1009,7 +1010,11 @@ impl ConversationRepository {
                         "completed_at": op.now.clone(),
                         "content": message,
                         "recipient": recipient,
-                    }))?;
+                    });
+                    if let Some(request) = request {
+                        segment["request"] = request;
+                    }
+                    op.put_segment(segment)?;
                     Ok(())
                 },
             )?
@@ -2607,7 +2612,7 @@ impl ConversationRepository {
             if !with(connection)? {
                 return Ok(None);
             }
-            insert_inbox_event(connection, conversation_id, event)
+            insert_inbox_event(connection, conversation_id, &event, &iso_now())
         })
     }
 
@@ -2981,10 +2986,11 @@ const INBOX_EVENTS_RECENT_SQL: &str =
     "SELECT seq, event_id, at, kind, source, payload, delivered_at FROM inbox_events \
      WHERE conversation_id = ?1 ORDER BY seq DESC LIMIT ?2";
 
-fn insert_inbox_event(
+pub(super) fn insert_inbox_event(
     connection: &Connection,
     conversation_id: &str,
-    event: NewInboxEvent,
+    event: &NewInboxEvent,
+    at: &str,
 ) -> Result<Option<i64>> {
     Ok(connection
         .query_row(
@@ -2995,7 +3001,7 @@ fn insert_inbox_event(
             params![
                 conversation_id,
                 event.id,
-                iso_now(),
+                at,
                 event.kind,
                 event.source,
                 event.payload.to_string()
@@ -3097,9 +3103,10 @@ fn inbox_message(begin: Option<&str>, events: &[InboxEvent], runs: &[InboxRun]) 
         let has_other = events.iter().any(|event| event.kind != "thread.message");
         let reply = if events.iter().any(|event| {
             event.kind == "thread.message"
-                && event.payload["sender"].get("environment_id").is_some()
+                && (event.payload["sender"].get("environment_id").is_some()
+                    || event.payload.get("request").is_some())
         }) {
-            "check each message for its reply address and availability"
+            "check each message for how to reply"
         } else {
             "reply via `spark send --to <handle> --message -`"
         };
@@ -3249,6 +3256,25 @@ fn render_inbox_event(event: &InboxEvent, runs: &[InboxRun]) -> String {
                 let id = id.unwrap_or_default();
                 return format!(
                     "Peer message from {handle}@{id}{detail} on {label} ({id}), remote project {project}:\n{}\n[{reply}]",
+                    text(&payload["message"])
+                );
+            }
+            if let Some(request) = payload.get("request") {
+                let id = text(&request["id"]);
+                let status = text(&request["status"]);
+                let hint = match status.as_str() {
+                    "requested" | "answer" => format!(
+                        "Report the outcome with `spark request update {id} --status completed --message -`. Use failed if unsuccessful, question to ask the requester, or progress for an update."
+                    ),
+                    "question" => format!(
+                        "Answer with `spark request update {id} --status answer --message -`."
+                    ),
+                    "canceled" => "Stop work on this request only.".into(),
+                    "completed" | "failed" => "The request is closed. Check the reported outcome.".into(),
+                    _ => "The other conversation still owns the work.".into(),
+                };
+                return format!(
+                    "Peer request {id} ({status}) from {handle}{detail}, project {project}:\n{}\n[{hint} Check `spark request list --all` for current status.]",
                     text(&payload["message"])
                 );
             }

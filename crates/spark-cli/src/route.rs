@@ -652,6 +652,44 @@ pub(crate) fn route(
                 )
             }
         }
+        ["request", action] => {
+            let mut path = "/workspace/api/conversation-requests".to_string();
+            let list = *action == "list";
+            let handle = value_of(m, if list { "conversation" } else { "from" })
+                .or_else(|| env_conversation_handle(env));
+            let to = value_of(m, "to");
+            if id.contains('@')
+                || handle.as_ref().is_some_and(|h| h.contains('@'))
+                || to.as_ref().is_some_and(|h| h.contains('@'))
+            {
+                return Err(usage_error("Requests support only local conversations."));
+            }
+            if list {
+                path.push_str(&query(&[
+                    ("conversation_handle", handle),
+                    ("all", switch_of(m, "all").then(|| "true".to_string())),
+                ]));
+                request(Get, path)
+            } else {
+                let Some(from) = handle else {
+                    return Err(usage_error(format!(
+                        "spark request {action} requires --from <HANDLE> (or SPARK_CONVERSATION_HANDLE)."
+                    )));
+                };
+                if *action == "update" {
+                    path.push_str(&format!("/{enc_id}"));
+                }
+                let mut fields = Map::new();
+                put(&mut fields, "conversation_handle", Some(from));
+                put(&mut fields, "to", to);
+                put(&mut fields, "status", value_of(m, "status"));
+                put(&mut fields, "message", message_input(m, stdin)?);
+                ApiRequestPlan {
+                    body: body(fields),
+                    ..request(Post, path)
+                }
+            }
+        }
         ["mission", leaf] => {
             let mut path = "/workspace/api/missions".to_string();
             if !matches!(*leaf, "list" | "create") {

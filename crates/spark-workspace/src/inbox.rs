@@ -17,8 +17,10 @@ use std::sync::Arc;
 
 pub use spark_storage::conversation::{InboxEvent, InboxRun as RosterEntry, TERMINAL_RUN_STATUSES};
 mod remote;
+mod requests;
 pub(crate) use remote::post_remote;
 pub use remote::{RemoteCreate, RemoteMessage, RemotePeer};
+pub use requests::{post_request, RequestPost};
 
 pub const OWNER_CONTEXT_KEY: &str = "context.spark_owner";
 
@@ -379,28 +381,55 @@ pub fn send_message_from(
         .ok_or_else(|| {
             WorkspaceError::NotFound(format!("Unknown conversation handle: {handle}"))
         })?;
+    send_local(settings, store, sender, recipient, message, None)
+}
+
+fn send_local(
+    settings: &SparkSettings,
+    store: &Arc<ConversationStore>,
+    sender: ConversationHandleMatch,
+    recipient: ConversationHandleMatch,
+    message: &str,
+    request: Option<requests::RequestStamp>,
+) -> WorkspaceResult<Value> {
+    let repository = ConversationRepository::new(store.clone());
     let sender_identity = peer_identity(settings, store, &sender)?;
     let recipient_identity = if recipient.conversation_id == sender.conversation_id {
         sender_identity.clone()
     } else {
         peer_identity(settings, store, &recipient)?
     };
-    let post = InboxPost {
-        id: None,
+    let mut event = NewInboxEvent {
+        id: format!("event-{}", uuid::Uuid::new_v4()),
         kind: "thread.message".into(),
-        source: Some(sender.conversation_id.clone()),
+        source: sender.conversation_id.clone(),
         payload: json!({"sender": sender_identity, "message": message}),
     };
-    if !append(
-        store,
-        &recipient.conversation_id,
-        post,
-        &sender.conversation_id,
-    )? {
-        return Err(WorkspaceError::Internal(
-            "The message was not stored".into(),
-        ));
-    }
+    let response = if let Some(stamp) = &request {
+        event.payload["request"] = json!(stamp);
+        let saved = repository
+            .append_peer_request(&recipient.conversation_id, event, stamp.version - 1)?
+            .ok_or_else(|| {
+                WorkspaceError::Conflict(
+                    "The request or a participant changed. Check spark request list --all.".into(),
+                )
+            })?;
+        json!(saved)
+    } else {
+        if repository
+            .append_inbox_event(&recipient.conversation_id, event)?
+            .is_none()
+        {
+            return Err(WorkspaceError::Internal(
+                "The message was not stored".into(),
+            ));
+        }
+        json!({
+            "ok": true,
+            "conversation_id": recipient.conversation_id,
+            "conversation_handle": recipient.conversation_handle,
+        })
+    };
     // Stored is accepted; record the outgoing segment before delivering so
     // self-sends stay chronologically ordered and lock-free.
     if let Err(error) = repository.record_outgoing_peer_message(
@@ -408,6 +437,7 @@ pub fn send_message_from(
         &sender.project_path,
         recipient_identity,
         message,
+        request.map(|stamp| json!(stamp)),
     ) {
         eprintln!(
             "Could not record outgoing peer message on conversation {}: {error}",
@@ -416,11 +446,7 @@ pub fn send_message_from(
     }
     // Stored is accepted; a delivery failure is the recipient's to show.
     let _ = process_conversation(settings, store, &recipient.conversation_id);
-    Ok(json!({
-        "ok": true,
-        "conversation_id": recipient.conversation_id,
-        "conversation_handle": recipient.conversation_handle,
-    }))
+    Ok(response)
 }
 
 /// The event a trigger delivery appends.

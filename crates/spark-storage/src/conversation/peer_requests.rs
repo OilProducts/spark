@@ -1,0 +1,173 @@
+//! A request is the opening message and the highest version across both inboxes.
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use spark_common::iso_now;
+
+use super::{operations::insert_inbox_event, NewInboxEvent};
+use crate::{ConversationRepository, Result, StorageError};
+
+#[derive(Debug, Serialize)]
+pub struct PeerRequest {
+    pub id: String,
+    pub requester: String,
+    pub requester_handle: Option<String>,
+    pub assignee: String,
+    pub assignee_handle: Option<String>,
+    pub message: String,
+    pub status: String,
+    pub update: Option<String>,
+    pub updated_at: String,
+    pub version: i64,
+}
+
+impl ConversationRepository {
+    pub fn peer_requests(
+        &self,
+        conversation_id: Option<&str>,
+        include_closed: bool,
+    ) -> Result<Vec<PeerRequest>> {
+        self.store()
+            .database()
+            .read(|read| requests(read.connection(), conversation_id, None, include_closed))
+    }
+
+    pub fn peer_request(&self, id: &str) -> Result<Option<PeerRequest>> {
+        self.store()
+            .database()
+            .read(|read| Ok(requests(read.connection(), None, Some(id), true)?.pop()))
+    }
+
+    /// Compare and append under the inbox writer lock. Return exactly the version
+    /// stored, or None if the request or either endpoint is no longer available.
+    pub fn append_peer_request(
+        &self,
+        recipient: &str,
+        event: NewInboxEvent,
+        expected_version: i64,
+    ) -> Result<Option<PeerRequest>> {
+        let meta = &event.payload["request"];
+        let (Some(id), Some(status), Some(version), Some(message)) = (
+            meta["id"].as_str(),
+            meta["status"].as_str(),
+            meta["version"].as_i64(),
+            event.payload["message"].as_str(),
+        ) else {
+            return Err(StorageError::InvalidConversationInput {
+                reason: "Missing peer request fields.".into(),
+            });
+        };
+        if event.kind != "thread.message"
+            || !event.payload["sender"]["environment_id"].is_null()
+            || event.source == recipient
+            || id.is_empty()
+            || version < 1
+            || version - 1 != expected_version
+            || (version == 1 && status != "requested")
+        {
+            return Ok(None);
+        }
+        let result = self.write_inbox(recipient, |connection| {
+            // Creation must also reject a reused closed ID. Updates require an open request.
+            let current = requests(connection, None, Some(id), expected_version == 0)?.pop();
+            let request = match current {
+                None if expected_version == 0 => {
+                    let handles = connection
+                        .query_row(
+                            "SELECT s.handle, r.handle FROM conversations s, conversations r
+                             WHERE s.id = ?1 AND s.deleted = 0 AND s.scope = 'workspace' AND r.id = ?2",
+                            params![event.source, recipient],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    let Some((requester_handle, assignee_handle)) = handles else {
+                        return Ok(None);
+                    };
+                    PeerRequest {
+                        id: id.into(),
+                        requester: event.source.clone(),
+                        requester_handle,
+                        assignee: recipient.into(),
+                        assignee_handle,
+                        message: message.into(),
+                        status: status.into(),
+                        update: None,
+                        updated_at: iso_now(),
+                        version,
+                    }
+                }
+                Some(mut current) if current.version == expected_version => {
+                    if !(current.requester == event.source && current.assignee == recipient
+                        || current.assignee == event.source && current.requester == recipient)
+                    {
+                        return Ok(None);
+                    }
+                    current.status = status.into();
+                    current.update = Some(message.into());
+                    current.version = version;
+                    current.updated_at = iso_now();
+                    current
+                }
+                _ => return Ok(None),
+            };
+            let seq = insert_inbox_event(connection, recipient, &event, &request.updated_at)?;
+            Ok(seq.map(|_| request))
+        });
+        match result {
+            Err(StorageError::ConversationCommitRejected {
+                conversation_id, ..
+            }) if conversation_id == recipient => Ok(None),
+            other => other,
+        }
+    }
+}
+
+// Materialize just the request keys. Read message bodies only at the two ends.
+fn requests(
+    connection: &Connection,
+    conversation_id: Option<&str>,
+    id: Option<&str>,
+    include_closed: bool,
+) -> Result<Vec<PeerRequest>> {
+    let mut statement = connection.prepare_cached(
+        r#"WITH events AS MATERIALIZED (
+               SELECT e.conversation_id, e.seq, json_extract(e.payload, '$.request.id') AS id,
+                      json_extract(e.payload, '$.request.version') AS version
+               FROM inbox_events e
+               WHERE e.kind = 'thread.message' AND e.source <> e.conversation_id
+                 AND (?1 IS NULL OR e.source = ?1 OR e.conversation_id = ?1)
+                 AND instr(e.payload, '"request"') > 0
+                 AND (?2 IS NULL OR json_extract(e.payload, '$.request.id') = ?2)
+                 AND json_extract(e.payload, '$.sender.environment_id') IS NULL
+           ), latest AS (
+               SELECT id, max(version) AS version FROM events GROUP BY id
+           )
+           SELECT l.id, s.id, s.handle, r.id, r.handle, json_extract(o.payload, '$.message'),
+                  json_extract(u.payload, '$.request.status'),
+                  CASE WHEN l.version > 1 THEN json_extract(u.payload, '$.message') END,
+                  u.at, l.version
+           FROM latest l
+           JOIN events first ON first.id = l.id AND first.version = 1
+           JOIN events last ON last.id = l.id AND last.version = l.version
+           JOIN inbox_events o ON o.conversation_id = first.conversation_id AND o.seq = first.seq
+           JOIN inbox_events u ON u.conversation_id = last.conversation_id AND u.seq = last.seq
+           JOIN conversations s ON s.id = o.source AND s.deleted = 0 AND s.scope = 'workspace'
+           JOIN conversations r ON r.id = o.conversation_id AND r.deleted = 0 AND r.scope = 'workspace'
+           WHERE ?3 OR json_extract(u.payload, '$.request.status') NOT IN ('completed', 'failed', 'canceled')
+           ORDER BY u.at DESC, l.id"#,
+    )?;
+    let rows = statement.query_map(params![conversation_id, id, include_closed], |row| {
+        Ok(PeerRequest {
+            id: row.get(0)?,
+            requester: row.get(1)?,
+            requester_handle: row.get(2)?,
+            assignee: row.get(3)?,
+            assignee_handle: row.get(4)?,
+            message: row.get(5)?,
+            status: row.get(6)?,
+            update: row.get(7)?,
+            updated_at: row.get(8)?,
+            version: row.get(9)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}

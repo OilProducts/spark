@@ -1319,6 +1319,7 @@ describe('ProjectConversationHistory', () => {
                                     model: 'claude-sonnet-4-6',
                                 },
                                 message: peerBody,
+                                request: { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', status: 'question', version: 2 },
                             },
                         },
                         {
@@ -1393,6 +1394,9 @@ describe('ProjectConversationHistory', () => {
         expect(peerMessages).toHaveLength(2)
 
         const first = peerMessages[0]
+        await userEvent.click(within(first).getByText('Question about request'))
+        expect(within(first).getByText('request-f8de461e-6271-4ef4-a1f8-51aa55253430')).toBeVisible()
+        expect(first).toHaveTextContent('Version 2')
         expect(within(first).getByRole('button', { name: 'Code Reviewer' })).toBeVisible()
         expect(within(first).getByText('reviewer')).toBeVisible()
         expect(within(first).getByText('Role')).toBeVisible()
@@ -1426,6 +1430,7 @@ describe('ProjectConversationHistory', () => {
 
         // Live-delivered peer message on a busy turn shows handle without duplication and delivery notice.
         const second = peerMessages[1]
+        expect(second.querySelector('details')).toBeNull()
         expect(within(second).getAllByText('calm-lantern')).toHaveLength(1)
         expect(within(second).getByText('Chat')).toBeVisible()
         expect(within(second).getByText('Quick follow-up while you work.')).toBeVisible()
@@ -1499,6 +1504,7 @@ describe('ProjectConversationHistory', () => {
                     updated_at: at,
                     completed_at: at,
                     content: body,
+                    request: { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', status: 'completed', version: 4 },
                     artifact_id: null,
                     error: null,
                     source: null,
@@ -1538,6 +1544,9 @@ describe('ProjectConversationHistory', () => {
         const { rerender } = renderHistory(entries, { onOpenPeerConversation })
         const card = screen.getByTestId('project-outgoing-peer-message')
         expect(card).toHaveAttribute('aria-label', 'Message sent to Code Reviewer')
+        await userEvent.click(within(card).getByText('Request completed'))
+        expect(within(card).getByText('request-f8de461e-6271-4ef4-a1f8-51aa55253430')).toBeVisible()
+        expect(card).toHaveTextContent('Version 4')
         expect(within(card).getByText('Sent to')).toBeVisible()
         expect(within(card).getByRole('button', { name: 'Code Reviewer' })).toBeVisible()
         expect(within(card).getByText('reviewer')).toBeVisible()

@@ -11,6 +11,7 @@ const TREE: &[(&str, &[&str])] = &[
             "run",
             "conversation",
             "send",
+            "request",
             "inbox",
             "models",
             "usage",
@@ -60,6 +61,7 @@ const TREE: &[(&str, &[&str])] = &[
             "answer",
         ],
     ),
+    ("request", &["create", "update", "list"]),
     (
         "project",
         &["list", "register", "delete", "metadata", "state"],

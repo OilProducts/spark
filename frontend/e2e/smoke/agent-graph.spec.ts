@@ -28,6 +28,12 @@ test('the agent graph follows creators and messages and opens the selected conve
     } }))
     await page.route('**/workspace/api/live/events**', route => route.fulfill({ contentType: 'text/event-stream', body: ': smoke\n\n' }))
     await page.route('**/workspace/api/conversations/research?**', route => route.fulfill({ json: conversationPage(chats[1]) }))
+    await page.route('**/workspace/api/conversations/photos?**', route => route.fulfill({ json: conversationPage(chats[2]) }))
+    const question = 'Will this photograph appear in the printed catalog?'
+    await page.route('**/workspace/api/conversation-requests', route => route.fulfill({ json: { requests: [{
+        id: 'permission', requester: 'photos', assignee: 'rights', message: 'Clear the harbor photograph for display.',
+        status: 'question', update: question, updated_at: now, version: 2,
+    }] } }))
     await page.route('**/workspace/api/conversation-peer-links', route => route.fulfill({ json: { links: [
         { source: 'editor', target: 'research', count: 2, last_at: now },
         { source: 'research', target: 'editor', count: 1, last_at: now },
@@ -41,12 +47,19 @@ test('the agent graph follows creators and messages and opens the selected conve
     await expect(graph.locator('.react-flow__edge')).toHaveCount(3)
     await expect(graph.getByText('2 messages')).toBeVisible()
     await expect(graph.getByTitle('Select photographs')).toContainText('Needs you')
+    await expect(graph.getByTitle('Select photographs')).toContainText('1 request to handle')
+    await expect(graph.getByTitle('Select photographs')).not.toContainText(question)
+    const requests = graph.getByRole('region', { name: 'Open requests' })
+    await expect(requests).toContainText('photos asked rights')
+    await expect(requests).toContainText(question)
     await graph.getByLabel('Focus conversation').selectOption('editor')
     ensureScreenshotDir()
     await page.screenshot({ path: screenshotPath('agent-graph.png') })
     await page.setViewportSize({ width: 375, height: 812 })
     await expect(graph.getByRole('button', { name: 'List', exact: true })).toHaveAttribute('aria-pressed', 'true')
     await expect(graph.getByText('Idle · research · Created by editor')).toBeVisible()
+    await expect(graph.getByText('1 request to handle')).toBeVisible()
+    await expect(requests.getByText(question)).toBeVisible()
     await graph.getByRole('button', { name: 'Graph', exact: true }).click()
     await graph.getByTitle('Verify dates').click()
     await page.setViewportSize({ width: 1440, height: 900 })
@@ -56,4 +69,14 @@ test('the agent graph follows creators and messages and opens the selected conve
     await graph.getByLabel('Focus conversation').selectOption('other')
     await expect(graph.locator('.react-flow__node')).toHaveCount(1)
     await expect(graph.getByText('No messages between these agents yet.')).toBeVisible()
+    await expect(requests).toHaveCount(0)
+    await graph.getByLabel('Focus conversation').selectOption('rights')
+    await requests.getByRole('button', { name: /Open photos to answer/ }).click()
+    await expect(page.getByTestId('chat-title')).toHaveText('Select photographs')
+
+    await page.route('**/workspace/api/conversation-requests', route => route.fulfill({ status: 404 }))
+    await page.getByTestId('chat-project').getByRole('button', { name: 'Agent graph' }).click()
+    await expect(graph.getByText('Open requests are unavailable.')).toBeVisible()
+    await expect(graph.getByText('2 messages')).toBeVisible()
+    await expect(graph.locator('.react-flow__node')).toHaveCount(4)
 })

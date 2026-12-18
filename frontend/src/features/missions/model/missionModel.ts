@@ -1,4 +1,4 @@
-import type { RemoteWork } from '@/lib/api/conversationsApi'
+import { parsePeerRequestStamp, type PeerRequestStamp, type RemoteWork } from '@/lib/api/conversationsApi'
 import type { StatusTone } from '@/components/app/status'
 import type { ConversationInboxEventResponse } from '@/lib/api/workspaceApi'
 import type { ConversationPeerIdentity } from '@/features/projects/model/types'
@@ -69,7 +69,7 @@ export type TurnEvent =
     | { kind: 'remote_work'; work: RemoteWork; status: string; detail: string }
     | { kind: 'result'; runId: string; flowName: string; summary: string; status: string; error: string }
     | ({ kind: 'question' } & MissionQuestion)
-    | { kind: 'peer_message'; id: string; at: string; sender: PeerMessageSender; message: string }
+    | { kind: 'peer_message'; id: string; at: string; sender: PeerMessageSender; message: string; request?: PeerRequestStamp }
     | { kind: 'reply'; text: string }
     /** Something the runtime told the agent happened: a trigger fired, the mission was edited. */
     | { kind: 'event'; text: string }
@@ -137,6 +137,7 @@ function parsePeerMessage(event: ConversationInboxEventResponse): Extract<TurnEv
             model: readOptionalString(sender, 'model'),
         },
         message: readString(payload, 'message'),
+        request: parsePeerRequestStamp(payload?.request),
     }
 }
 

@@ -87,6 +87,7 @@ function InboxEventRows({
                 <PeerMessageRow
                     key={key}
                     peer={event.sender}
+                    request={event.request}
                     message={event.message}
                     timestamp={event.at || entry.timestamp}
                     formatTimestamp={formatCardTime}
@@ -396,6 +397,7 @@ export function ProjectConversationHistory({
                 <PeerMessageRow
                     direction="outgoing"
                     peer={entry.recipient}
+                    request={entry.request}
                     message={entry.content}
                     timestamp={entry.timestamp}
                     formatTimestamp={formatCardTime}

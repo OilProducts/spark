@@ -28,6 +28,7 @@ fn cli() -> Command {
             run_command(),
             conversation_command(),
             send_command(),
+            request_command(),
             inbox_command(),
             models_command(),
             provider_command("usage", "Print providers' usage windows.", USAGE_PROVIDERS),
@@ -534,18 +535,54 @@ fn project_command() -> Command {
     ])
 }
 
+fn message_args() -> [Arg; 2] {
+    [
+        value(
+            "from",
+            "HANDLE",
+            "Your own conversation's handle; defaults to SPARK_CONVERSATION_HANDLE",
+        ),
+        text_value("message", "TEXT", "Message text; - reads it from stdin").required(true),
+    ]
+}
+
 fn send_command() -> Command {
     leaf("send", "Message another conversation by handle.")
         .arg_required_else_help(true)
-        .args([
-            value("to", "HANDLE[@ENV]", "Conversation to message").required(true),
+        .arg(value("to", "HANDLE[@ENV]", "Conversation to message").required(true))
+        .args(message_args())
+}
+
+fn request_command() -> Command {
+    domain("request", "Track requests between local conversations.").subcommands([
+        leaf("create", "Send a tracked request to a local conversation.")
+            .arg(value("to", "HANDLE", "Local conversation to ask").required(true))
+            .args(message_args()),
+        leaf("update", "Update a tracked request.")
+            .arg(primary("ID", "Request id, from spark request list"))
+            .arg(
+                value("status", "STATUS", "Request update")
+                    .value_parser([
+                        "accepted",
+                        "progress",
+                        "question",
+                        "answer",
+                        "completed",
+                        "failed",
+                        "canceled",
+                    ])
+                    .required(true),
+            )
+            .args(message_args()),
+        leaf("list", "List open requests between local conversations.").args([
             value(
-                "from",
+                "conversation",
                 "HANDLE",
-                "Your own conversation's handle; defaults to SPARK_CONVERSATION_HANDLE",
+                "Filter by conversation (defaults to SPARK_CONVERSATION_HANDLE)",
             ),
-            text_value("message", "TEXT", "Message text; - reads it from stdin").required(true),
-        ])
+            switch("all", "Include completed, failed and canceled requests"),
+        ]),
+    ])
 }
 
 fn mission_command() -> Command {

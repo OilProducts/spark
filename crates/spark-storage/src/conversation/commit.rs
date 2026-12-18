@@ -968,7 +968,11 @@ pub(crate) fn summary(connection: &Connection, conversation_id: &str) -> Result<
 pub(crate) fn derived_title(connection: &Connection, conversation_id: &str) -> Result<String> {
     let first: Option<Option<String>> = connection
         .query_row(
-            "SELECT json_extract(payload, '$.content') FROM turns INDEXED BY turns_kind \
+            "SELECT CASE WHEN json_extract(payload, '$.inbox_events[0].kind') = 'thread.message' \
+                   AND json_extract(payload, '$.inbox_events[0].payload.request.id') IS NOT NULL \
+                   AND json_extract(payload, '$.content') LIKE '[Inbox:%' \
+                 THEN json_extract(payload, '$.inbox_events[0].payload.message') \
+                 ELSE json_extract(payload, '$.content') END FROM turns INDEXED BY turns_kind \
              WHERE conversation_id = ?1 AND kind = 'message' AND role = 'user' AND deleted = 0 \
              ORDER BY position LIMIT 1",
             [conversation_id],

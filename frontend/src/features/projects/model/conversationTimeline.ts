@@ -191,6 +191,7 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             role: 'system',
             timestamp: segment.timestamp,
             content: segment.content,
+            request: segment.request,
             recipient: {
                 conversationId: segment.recipient.conversation_id.trim(),
                 conversationHandle: segment.recipient.conversation_handle.trim(),

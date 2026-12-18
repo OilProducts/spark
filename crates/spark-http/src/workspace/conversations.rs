@@ -36,6 +36,11 @@ pub(super) fn router() -> Router<HttpAppState> {
         .route("/attention", get(pending_attention))
         .route("/conversations", post(create_conversation))
         .route("/conversation-peer-links", get(peer_links))
+        .route(
+            "/conversation-requests",
+            get(peer_requests).post(post_peer_request),
+        )
+        .route("/conversation-requests/{id}", post(post_peer_request))
         .route("/conversations/remote", post(remote_create))
         .route(
             "/conversations/by-handle/{conversation_handle}/messages/remote",
@@ -111,6 +116,59 @@ async fn peer_links(State(store): State<Arc<ConversationStore>>) -> ApiResult<Va
     blocking_json(move || {
         let links = spark_storage::ConversationRepository::new(store).peer_links()?;
         Ok(serde_json::json!({ "links": links }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestQuery {
+    conversation_handle: Option<String>,
+    #[serde(default)]
+    all: bool,
+}
+
+async fn peer_requests(
+    State(store): State<Arc<ConversationStore>>,
+    payload: Result<Query<RequestQuery>, QueryRejection>,
+) -> ApiResult<Value> {
+    let query = query_payload(payload)?;
+    blocking_json(move || {
+        let conversation = query
+            .conversation_handle
+            .map(|handle| spark_workspace::inbox::resolve_sender(&store, &handle, None))
+            .transpose()?;
+        let requests = spark_storage::ConversationRepository::new(store).peer_requests(
+            conversation
+                .as_ref()
+                .map(|peer| peer.conversation_id.as_str()),
+            query.all,
+        )?;
+        Ok(serde_json::json!({ "requests": requests }))
+    })
+    .await
+}
+
+async fn post_peer_request(
+    Extension(principal): Extension<Principal>,
+    State(state): State<HttpAppState>,
+    id: Option<AxumPath<String>>,
+    payload: Result<Json<spark_workspace::inbox::RequestPost>, JsonRejection>,
+) -> ApiResult<Value> {
+    let post = json_payload(payload)?;
+    blocking_json(move || {
+        let actor = match &principal {
+            Principal::Conversation { conversation_id } => Some(conversation_id.as_str()),
+            Principal::LocalOwner => None,
+            Principal::Peer { .. } | Principal::Run { .. } => return Err(super::forbidden_caller()),
+        };
+        spark_workspace::inbox::post_request(
+            &state.settings,
+            &state.conversation_store,
+            actor,
+            id.map(|AxumPath(id)| id),
+            post,
+        )
     })
     .await
 }

@@ -479,6 +479,29 @@ spark send --to <recipient handle> --message -
 
 Pass `--message -` to read multi-line message text from stdin (empty or whitespace-only stdin is rejected). The same request is `POST /workspace/api/conversations/by-handle/{recipient handle}/messages` with `{"conversation_handle": "<your handle>", "message": "<text>"}`; it answers 202 once the message is stored, not once the recipient replies. Each call is a new message, so a repeated send arrives twice. The recipient sees your handle, your project and, for a mission or standing role, its label; it replies the same way, to your handle. Handles work across projects, and a conversation can message itself. Find a standing role's handle with `spark role list`, a mission's with `spark mission get <mission_id>`, a chat's with `spark conversation list`, and your own in your instructions.
 
+### Track a request between local conversations
+
+Use `spark send` for an informal message. When you need a result, create a request against an existing conversation in the same Spark environment. Each request has its own ID, even when two conversations work together many times.
+
+```sh
+spark request create --to amber-owl --message "Check the exhibition dates against the archive."
+spark request list
+spark request list --conversation amber-owl --all
+```
+
+The assignee can accept, report progress, ask a question, or return an outcome. The requester answers questions and can cancel the request. Use the ID from the opening message or list.
+
+```sh
+spark request update <id> --status accepted --message "I'll check the archive."
+spark request update <id> --status question --message "Do we include the preview?"
+spark request update <id> --status answer --message "Use the public dates only."
+spark request update <id> --status completed --message "The public dates are 2–18 May."
+```
+
+Each update reaches the other conversation through its inbox. Only the assignee can use `accepted` (optional, first update only), `progress`, `question`, `completed` or `failed`. A question waits for an `answer` before work continues. Either party can still end a waiting request in its own way, with `failed` from the assignee or `canceled` from the requester. Cancellation informs the assignee and leaves the conversation running.
+
+List defaults to open requests involving this conversation. Outside a conversation, it shows all open requests and writes require `--from <handle>`. Add `--all` to include closed requests. A normal reply, idle conversation or inbox delivery leaves the status unchanged. Open the Agent graph to see who owes the next response. The history lasts while both conversations exist. For multiline text use `--message -`.
+
 ## Work on a linked environment
 
 Choose a conversation to talk with another agent, a run for a specific flow, or a mission to give the agent an objective. Use the remote project path. With `--environment`, specifying the project keeps the current conversation as the source of a run or mission. A remote conversation uses normal peer messaging and can stay idle indefinitely.

@@ -7,7 +7,7 @@ import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { InlineError } from '@/components/app/inline-error'
 import { SectionHeading } from '@/components/app/section-heading'
 import { statusTextClassName } from '@/components/app/status'
-import { EventDetail, EventLine, MessageRow, RunCard, ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
+import { EventDetail, EventLine, messageDelivery, MessageRow, RunCard, ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
 import { PeerMessageRow } from '@/components/app/transcript/PeerMessageRow'
 import { Transcript } from '@/components/app/transcript/Transcript'
 import { OlderMessagesControl } from '@/features/projects/components/ProjectConversationHistory'
@@ -146,6 +146,7 @@ export function MissionTranscript({
                 <PeerMessageRow
                     direction="outgoing"
                     peer={entry.recipient}
+                    request={entry.request}
                     message={entry.content}
                     timestamp={entry.timestamp}
                     formatTimestamp={formatTime}
@@ -158,7 +159,9 @@ export function MissionTranscript({
     }
 
     function userTurn(entry: Extract<Entry, { kind: 'message' }>) {
-        return parseTurn(entry.content, entry.id === firstTurnId, entry.inboxEvents).map((event, index) => {
+        const events = parseTurn(entry.content, entry.id === firstTurnId, entry.inboxEvents)
+        const delivery = events.some(event => event.kind === 'peer_message') && messageDelivery(entry)
+        return <>{events.map((event, index) => {
             const key = `${entry.id}:${index}`
             const at = when(entry.timestamp)
             switch (event.kind) {
@@ -180,6 +183,7 @@ export function MissionTranscript({
                     <PeerMessageRow
                         key={key}
                         peer={event.sender}
+                        request={event.request}
                         message={event.message}
                         timestamp={event.at || entry.timestamp}
                         formatTimestamp={formatTime}
@@ -191,7 +195,9 @@ export function MissionTranscript({
                 case 'event': return <li key={key}><EventLine data-testid="mission-event" icon={event.text.startsWith('Trigger fired') ? <Zap /> : <Pencil />} at={at} title={event.text}>{event.text.split('\n')[0]}</EventLine></li>
                 default: return <MessageRow key={key} entry={{ ...entry, id: key, content: event.text }} enableCopy formatConversationTimestamp={formatTime} />
             }
-        })
+        })}{delivery && (
+            <li className={entry.status === 'failed' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{delivery}</li>
+        )}</>
     }
 
     return <>

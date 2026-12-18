@@ -15,6 +15,7 @@ mod database;
 mod database_tests;
 mod execution;
 pub mod operations;
+mod peer_requests;
 mod projection;
 mod records;
 mod runtime_session;
@@ -44,6 +45,7 @@ pub use operations::{
     InboxAdmission, InboxEvent, InboxRun, MessageInput, NewInboxEvent, Settlement,
     TERMINAL_RUN_STATUSES,
 };
+pub use peer_requests::PeerRequest;
 pub use projection::{record_from_snapshot, snapshot_from_record};
 pub use records::{
     ArtifactCollection, BoundaryMeta, ConversationArtifacts, ConversationMeta, ConversationRecord,

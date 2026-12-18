@@ -1477,3 +1477,105 @@ fn remote_sessions_respect_stopped_roles_and_wake_missions() {
         "{prompt}"
     );
 }
+
+#[test]
+fn peer_requests_give_the_agent_the_right_reply_command_and_survive_an_ordinary_message() {
+    let h = Harness::new();
+    h.agent.gated.release(10);
+    let editor = h.chat("editor", &h.project);
+    let archive = h.chat("archive", &h.project);
+    let post = |id, actor: &str, body| {
+        spark_workspace::inbox::post_request(
+            &h.settings,
+            &crate::shared_store(&h.settings.data_dir),
+            Some(actor),
+            id,
+            serde_json::from_value(body).unwrap(),
+        )
+        .unwrap()
+    };
+    let created = post(
+        None,
+        "editor",
+        json!({"conversation_handle":editor,"to":archive,"message":"Check provenance"}),
+    );
+    let id = created["id"].as_str().unwrap();
+    let opening = h.wait_prompt("archive", "Check provenance");
+    let head = h.repository().read_head("archive", None).unwrap().unwrap();
+    assert_eq!(head["title"], "Check provenance");
+    assert!(opening
+        .prompt
+        .contains(&format!("spark request update {id} --status completed")));
+    assert!(!opening.prompt.contains("spark send --to"));
+    post(
+        Some(id.into()),
+        "archive",
+        json!({"conversation_handle":archive,"status":"question","message":"Which edition?"}),
+    );
+    let question = h.wait_prompt("editor", "Which edition?");
+    assert!(question
+        .prompt
+        .contains(&format!("spark request update {id} --status answer")));
+    h.send(&editor, &archive, "Thanks for checking").unwrap();
+    h.wait_prompt("archive", "Thanks for checking");
+    assert_eq!(
+        h.repository().peer_request(id).unwrap().unwrap().status,
+        "question"
+    );
+    post(
+        Some(id.into()),
+        "editor",
+        json!({"conversation_handle":editor,"status":"canceled","message":"Loan withdrawn"}),
+    );
+    assert!(h
+        .wait_prompt("archive", "Loan withdrawn")
+        .prompt
+        .contains("Stop work on this request only"));
+    assert!(h
+        .repository()
+        .peer_requests(None, false)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn closed_missions_cannot_take_new_requests_but_existing_ones_can_be_canceled() {
+    let h = Harness::new();
+    let chat = h.chat("editor", &h.project);
+    let missions = crate::missions(h.settings.clone());
+    let mission = missions
+        .create(
+            &h.project,
+            serde_json::from_value(json!({"fields":{"title":"Archive"}})).unwrap(),
+        )
+        .unwrap();
+    let handle = h.handle(&mission.id);
+    let send = |id, body| {
+        spark_workspace::inbox::post_request(
+            &h.settings,
+            &crate::shared_store(&h.settings.data_dir),
+            Some("editor"),
+            id,
+            serde_json::from_value(body).unwrap(),
+        )
+    };
+    let create = json!({"conversation_handle":chat,"to":handle,"message":"Check catalogue"});
+    let first = send(None, create.clone()).unwrap();
+    missions
+        .close(
+            &h.project,
+            &mission.id,
+            serde_json::from_value(json!({"reason":"Closed early"})).unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(
+        send(None, create),
+        Err(WorkspaceError::Conflict(_))
+    ));
+    send(
+        Some(first["id"].as_str().unwrap().into()),
+        json!({"conversation_handle":chat,"status":"canceled","message":"No longer needed"}),
+    )
+    .unwrap();
+    assert_eq!(h.repository().peer_requests(None, true).unwrap().len(), 1);
+}
