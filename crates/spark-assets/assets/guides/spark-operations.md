@@ -532,7 +532,7 @@ spark request create --to user --message "May we include the donor's name in the
 spark request list --from self --to user
 ```
 
-Only the local owner can answer, in Inbox or from the owner CLI with `spark request resolve <id> --from user --message -`. The reply goes back to the asking conversation with the question and ID. A requester can withdraw an obsolete question. Snooze hides the current item from active alerts in this browser and environment until restored or updated. Snoozing leaves the request open and visible under **Show snoozed**.
+Only the local owner can answer, in Inbox or from the owner CLI with `spark request resolve <id> --from user --message -`. The reply goes back to the asking conversation with the question and ID. If a turn is running, the answer waits in the inbox for the next turn. A requester can withdraw an obsolete question. Snooze hides the current item from active alerts in this browser and environment until restored or updated. Snoozing leaves the request open and visible under **Show snoozed**.
 
 ## Work on a linked environment
 

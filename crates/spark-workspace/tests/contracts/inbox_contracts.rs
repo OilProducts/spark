@@ -323,7 +323,7 @@ fn inbox_pause_holds_automatic_turns_but_allows_user_input_and_drains_on_resume(
 }
 
 #[test]
-fn inbox_pause_survives_recovery_and_resumes_into_a_live_turn() {
+fn inbox_pause_survives_recovery_and_resumes_owner_replies_in_the_next_turn() {
     let h = Harness::new();
     let chat = "recover";
     h.chat(chat, &h.project);
@@ -366,18 +366,22 @@ fn inbox_pause_survives_recovery_and_resumes_into_a_live_turn() {
     h.agent.live.store(true, Ordering::SeqCst);
     service.set_inbox_paused(chat, false).unwrap();
     service.set_inbox_paused(chat, false).unwrap();
-    let messages = h.agent.taken.lock().unwrap().clone();
-    assert_eq!(messages.len(), 1);
-    assert!(messages[0].contains("daily") && messages[0].contains("Friday"));
+    // The provider takes live messages but may drop them before reading.
+    // Keep the reply and preceding trigger in order until the active turn ends.
+    assert!(h.agent.taken.lock().unwrap().is_empty());
+    assert_eq!(h.repository().pending_inbox_events(chat).unwrap().len(), 2);
+    h.agent.gated.release(2);
+    service
+        .complete_started_turn_with_progress_payloads(prepared, |_| {})
+        .unwrap();
+    let batch = h.wait_prompt(chat, "Friday");
+    assert!(batch.prompt.contains("daily"));
+    assert_eq!(h.requests().len(), 2);
     assert!(h
         .repository()
         .pending_inbox_events(chat)
         .unwrap()
         .is_empty());
-    h.agent.gated.release(1);
-    service
-        .complete_started_turn_with_progress_payloads(prepared, |_| {})
-        .unwrap();
 }
 
 #[test]

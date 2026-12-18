@@ -1161,7 +1161,12 @@ impl Op<'_> {
         let running = active
             .filter(|turn| matches!(turn["status"].as_str(), Some("pending" | "streaming")))
             .and_then(|turn| text(&turn, "id"));
+        // A provider can accept a live message and later report it unread. Keep
+        // the owner's one-time answer in the inbox until it can start a turn.
         let joins = input.admission == Admission::Deliver
+            && !inbox_events
+                .iter()
+                .any(|event| event.kind == "user.response")
             && running.is_some()
             && !input.held
             && queued_ahead.is_none();
