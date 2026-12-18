@@ -29,10 +29,15 @@ pub(crate) fn inbox_text(inbox: &Value) -> String {
     let mut text = String::new();
     for item in items {
         let kind = field(item, "kind");
-        let _ = write!(text, "[{kind}] {}", field(item, "title"));
+        let title = field(item, "title");
         let question = field(item, "question");
+        let _ = write!(text, "[{kind}]");
+        if !title.is_empty() {
+            let _ = write!(text, " {title}");
+        }
         if !question.is_empty() {
-            let _ = write!(text, ": {question}");
+            let separator = if title.is_empty() { " " } else { ": " };
+            let _ = write!(text, "{separator}{question}");
         }
         let ids = match kind.as_str() {
             "run_gate" => {
@@ -56,6 +61,19 @@ pub(crate) fn inbox_text(inbox: &Value) -> String {
                 field(item, "conversation_handle"),
                 field(item, "id")
             ),
+            "user_request" => {
+                let mut parts = Vec::new();
+                let mission_id = field(item, "mission_id");
+                if !mission_id.is_empty() {
+                    parts.push(format!("mission {mission_id}"));
+                }
+                let handle = field(item, "conversation_handle");
+                if !handle.is_empty() {
+                    parts.push(format!("conversation {handle}"));
+                }
+                parts.push(format!("request {}", field(item, "id")));
+                parts.join(", ")
+            }
             _ => format!("id {}", field(item, "id")),
         };
         let _ = writeln!(

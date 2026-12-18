@@ -13,6 +13,90 @@ use spark_storage::{
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn conversation_trigger_mutations_require_the_owner_or_the_bound_chat() {
+    use spark_agent_adapter::AgentSession;
+    use spark_storage::environment::EnvironmentRepository;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    let app = crate::store_app_default(settings.clone());
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    for id in ["mine", "other"] {
+        repo.touch_conversation(id, &project).unwrap();
+    }
+    let token = |session| format!("Bearer {}", store.agent_tokens.token(session).unwrap());
+    let mine = token(AgentSession::Conversation("mine".into()));
+    let other = token(AgentSession::Conversation("other".into()));
+    let run = token(AgentSession::Run("run".into()));
+    let environment = EnvironmentRepository::new(&settings.data_dir);
+    let (code, _) = environment.create_pairing_code("peer").unwrap();
+    let (_, secret) = environment.pair(&code, "peer").unwrap().unwrap();
+    let peer = format!("Bearer {secret}");
+    let create = json!({
+        "project_path": project, "name": "Reminder", "source_type": "webhook", "source": {},
+        "action": {"mode":" Conversation ", "conversation_id":" mine ", "message":"Check the booking"}
+    });
+    let url = "/workspace/api/triggers";
+    let (status, created) = request_json_with_headers(
+        app.clone(),
+        "POST",
+        url,
+        &[("authorization", &mine)],
+        Some(create.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["enabled"], true);
+    assert_eq!(created["action"]["conversation_id"], "mine");
+    let id = created["id"].as_str().unwrap();
+    let revision = created["revision"].as_str().unwrap();
+    let edit = format!("{url}/{id}?project_path={project}");
+    let delete = format!("{edit}&expected_revision={revision}");
+    let disable = json!({"enabled":false, "expected_revision":revision});
+    let rebind = json!({"action":{"conversation_id":"other"}, "expected_revision":revision});
+    for denied in [&other, &peer, &run] {
+        for (method, uri, body) in [
+            ("POST", url, Some(create.clone())),
+            ("PATCH", &edit, Some(disable.clone())),
+            ("PATCH", &edit, Some(rebind.clone())),
+            ("DELETE", &delete, None),
+        ] {
+            let (status, body) = request_json_with_headers(
+                app.clone(),
+                method,
+                uri,
+                &[("authorization", denied)],
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+        }
+    }
+    let auth = [("authorization", mine.as_str())];
+    let patch = |body| request_json_with_headers(app.clone(), "PATCH", &edit, &auth, Some(body));
+    assert_eq!(patch(rebind.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(patch(disable).await.0, StatusCode::OK);
+    let (status, changed) = request_json(app.clone(), "PATCH", &edit, Some(rebind)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["action"]["conversation_id"], "other");
+    assert_eq!(changed["revision"], revision);
+    assert_eq!(
+        request_json_with_headers(app.clone(), "DELETE", &delete, &auth, None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request_json_with_headers(app, "DELETE", &delete, &[("authorization", &other)], None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn trigger_crud_routes_persist_definition_and_state_contracts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
@@ -940,6 +1024,8 @@ fn protected_definition(id: &str) -> TriggerDefinition {
         source_type: "webhook".to_string(),
         action: TriggerAction {
             mission_id: None,
+            conversation_id: None,
+            message: None,
             role: None,
             mode: "static".to_string(),
             flow_name: RUN_FLOW.to_string(),

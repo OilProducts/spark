@@ -44,6 +44,60 @@ describe('trigger form role actions', () => {
     })
 })
 
+describe('trigger form conversation actions', () => {
+    it('builds a conversation action with trimmed string bindings and no flow or static context', () => {
+        const form = {
+            ...createEmptyTriggerForm('/project'),
+            name: 'Reminder',
+            actionMode: 'conversation',
+            conversationId: ' conv-1 ',
+            conversationMessage: ' Follow up ',
+            scheduleKind: 'once' as const,
+            scheduleRunAt: '2030-01-01T10:00',
+        }
+        expect(validateTriggerForm(form)).toEqual({})
+        expect(buildTriggerActionPayload(form)).toEqual({
+            mode: 'conversation',
+            conversation_id: 'conv-1',
+            message: 'Follow up',
+        })
+        expect(buildTriggerActionPayload({ ...form, conversationId: '', conversationMessage: '   ' })).toEqual({
+            mode: 'conversation',
+            conversation_id: '',
+            message: '',
+        })
+    })
+
+    it('loads bound and unbound conversation triggers back into the form and allows saving unbound inactive', () => {
+        const bound = triggerToFormState(trigger(
+            { kind: 'once', run_at: '2030-01-01T10:00:00Z' },
+            { mode: 'conversation', conversation_id: 'conv-1', message: 'Check in', static_context: {} },
+        ))
+        expect(bound.actionMode).toBe('conversation')
+        expect(bound.conversationId).toBe('conv-1')
+        expect(bound.conversationMessage).toBe('Check in')
+        expect(buildTriggerActionPayload(bound)).toEqual({
+            mode: 'conversation',
+            conversation_id: 'conv-1',
+            message: 'Check in',
+        })
+
+        const unbound = triggerToFormState(parseTriggerResponse({
+            id: 't', project_path: '/project', name: 'Imported', enabled: false, protected: false, revision: 'r', source_type: 'schedule',
+            created_at: '', updated_at: '',
+            action: { mode: 'conversation', static_context: {} },
+            source: { kind: 'interval', interval_seconds: 300 },
+            state: { recent_history: [] },
+        }))
+        expect(unbound.conversationId).toBe('')
+        expect(unbound.conversationMessage).toBe('')
+        expect(validateTriggerForm(unbound)).toEqual({})
+        expect(validateTriggerForm({ ...unbound, enabled: true })).toEqual({
+            conversationId: 'Choose a chat to send to.',
+        })
+    })
+})
+
 describe('trigger form intervals', () => {
     it('shows seconds in the largest unit that divides them, and saves them back as seconds', () => {
         expect(splitInterval(300)).toEqual({ value: '5', unit: 60 })

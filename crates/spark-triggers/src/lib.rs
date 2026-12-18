@@ -94,7 +94,7 @@ impl TriggerService {
         self.serialize_current(definition).map(Some)
     }
 
-    /// Saves the definition, then its private state (mission binding, poll
+    /// Saves the definition, then its private state (target binding, poll
     /// headers and webhook credentials), inactive. `enabled` then activates it; a
     /// failed activation leaves the definition available but inactive, with
     /// the reason in `state.activation_error`.
@@ -106,7 +106,9 @@ impl TriggerService {
         let enabled = request.enabled;
         let mut definition = normalize_trigger_create(request)?;
         definition.project_path = repository.project_path().to_string();
-        let mission_id = definition.action.mission_id.clone();
+        let mission_id = definition.action.mission_id.take();
+        let conversation_id = definition.action.conversation_id.take();
+        let conversation_message = definition.action.message.take();
         let poll_headers = take_poll_headers(&mut definition);
         definition.revision = repository.put(&definition)?;
         let mut webhook_secret = None;
@@ -116,6 +118,8 @@ impl TriggerService {
                 // Whatever a removed namesake left is never restored.
                 *state = TriggerState {
                     mission_id,
+                    conversation_id,
+                    conversation_message,
                     poll_headers,
                     ..TriggerState::default()
                 };
@@ -132,7 +136,7 @@ impl TriggerService {
         Ok(trigger)
     }
 
-    /// Commits the definition only when its file content changed: a mission
+    /// Commits the definition only when its file content changed: a target
     /// binding or poll headers, switching `enabled` or regenerating a webhook
     /// secret writes private state alone. `enabled: true` revalidates and activates;
     /// `false` deactivates; a changed binding or operational content
@@ -160,12 +164,19 @@ impl TriggerService {
             .into());
         }
         let current = states.get(trigger_id)?.unwrap_or_default();
-        let existing_binding = (current.mission_id.clone(), current.poll_headers.clone());
         let enabled = request.enabled;
         let regenerate = request.regenerate_webhook_secret;
         let mut definition = normalize_trigger_update(current.bind(existing.clone()), request)?;
+        let existing_binding = (
+            current.mission_id,
+            current.conversation_id,
+            current.conversation_message,
+            current.poll_headers,
+        );
         let binding = (
             definition.action.mission_id.take(),
+            definition.action.conversation_id.take(),
+            definition.action.message.take(),
             take_poll_headers(&mut definition),
         );
         let unchanged = TriggerDefinition {
@@ -194,7 +205,12 @@ impl TriggerService {
         if rebound || regenerate || enabled == Some(false) {
             states.update(trigger_id, |state| {
                 if rebound {
-                    (state.mission_id, state.poll_headers) = binding;
+                    (
+                        state.mission_id,
+                        state.conversation_id,
+                        state.conversation_message,
+                        state.poll_headers,
+                    ) = binding;
                     state.enabled = false;
                 }
                 if enabled == Some(false) {
@@ -249,12 +265,26 @@ impl TriggerService {
             Err(TriggerError::Validation(
                 "Choose the mission this trigger delivers to before activating it.".into(),
             ))
+        } else if bound.action.mode == "conversation" && bound.action.conversation_id.is_none() {
+            Err(TriggerError::Validation(
+                "Choose the conversation this trigger delivers to before activating it.".into(),
+            ))
         } else {
             validate(&bound)
         };
         let fingerprint = spark_storage::definition_fingerprint(&definition);
         let mut webhook_secret = None;
         let state = states.update(trigger_id, |state| match &validation {
+            // A concurrent edit disarmed or revalidated a different private target.
+            _ if bound.action.mode == "conversation"
+                && (bound.action.conversation_id != state.conversation_id
+                    || bound.action.message != state.conversation_message) =>
+            {
+                if !state.enabled {
+                    state.activation_error =
+                        Some("Conversation binding changed. Activate again.".into());
+                }
+            }
             Ok(()) => {
                 state.enabled = true;
                 state.fingerprint = Some(fingerprint);
@@ -386,7 +416,7 @@ pub(crate) fn authenticate_webhook_request(
 }
 
 /// The API's trigger: `enabled` is whether the activation matches the
-/// definition, the mission binding, poll headers and webhook key come from
+/// definition, the target binding, poll headers and webhook key come from
 /// private state; the secret hash never leaves it.
 pub fn serialize_trigger(
     definition: TriggerDefinition,
@@ -400,6 +430,8 @@ pub fn serialize_trigger(
     state.fingerprint = None;
     state.flow_event_deliveries.clear();
     state.poll_headers.clear();
+    state.conversation_id = None;
+    state.conversation_message = None;
     if let Some(key) = state.webhook_key.take() {
         source.insert("webhook_key".to_string(), Value::String(key));
     }

@@ -115,6 +115,9 @@ pub enum ConversationAction {
         request_id: Option<String>,
         value: Option<String>,
     },
+    /// Creates an enabled one-shot schedule trigger delivering a message back
+    /// to this ordinary local conversation.
+    ScheduleSelfMessage,
 }
 
 /// What a failed request adds to its error to name the next step.

@@ -4,10 +4,11 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-/// The action field naming a trigger's target: its mission, role, or flow.
+/// The action field naming a trigger's target: its mission, conversation, role, or flow.
 fn action_target_key(action: &serde_json::Map<String, Value>) -> &'static str {
     match action.get("mode").and_then(Value::as_str) {
         Some("mission") => "mission_id",
+        Some("conversation") => "conversation_id",
         Some("role") => "role",
         _ => "flow_name",
     }
@@ -135,6 +136,7 @@ pub(crate) fn trigger_text(payload: &Value) -> String {
         "{} Target: {}",
         match action.and_then(|a| a.get("mode")).and_then(Value::as_str) {
             Some("mission") => "Mission",
+            Some("conversation") => "Conversation",
             Some("role") => "Role",
             _ => "Flow",
         },

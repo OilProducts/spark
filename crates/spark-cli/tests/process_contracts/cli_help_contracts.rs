@@ -233,12 +233,21 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["send", "--help"][..],
             &[
                 "--to",
+                "--at",
                 "--from",
                 "--request",
                 "--message",
                 "SPARK_CONVERSATION_HANDLE",
                 "stdin",
             ][..],
+        ),
+        (
+            &["request", "create", "--help"][..],
+            &["--to", "user", "--from", "--message"][..],
+        ),
+        (
+            &["request", "list", "--help"][..],
+            &["--to", "user", "self"][..],
         ),
         (
             &["conversation", "retry", "--help"][..],

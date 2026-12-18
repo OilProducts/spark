@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha1::{Digest, Sha1};
 use spark_common::project::definitions_dir;
+use spark_common::segments::non_empty_string;
 use spark_common::settings::SparkSettings;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -45,10 +46,27 @@ pub struct TriggerAction {
     pub flow_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     /// The standing role a `role` action delivers to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub static_context: Map<String, Value>,
+}
+
+impl TriggerAction {
+    /// The effective action payload for both authorization and update validation.
+    pub fn merged_payload(&self, patch: Option<&Map<String, Value>>) -> Map<String, Value> {
+        let Value::Object(mut fields) = serde_json::json!(self) else {
+            unreachable!("TriggerAction serializes as an object")
+        };
+        if let Some(patch) = patch {
+            fields.extend(patch.clone());
+        }
+        fields
+    }
 }
 
 fn default_trigger_action_mode() -> String {
@@ -92,6 +110,11 @@ pub struct TriggerState {
     /// binding, never written to the shared definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission_id: Option<String>,
+    /// A chat and its optional reminder are local to this installation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_message: Option<String>,
     /// Why the last activation attempt left the trigger inactive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_error: Option<String>,
@@ -130,6 +153,9 @@ impl TriggerState {
     pub fn bind(&self, mut definition: TriggerDefinition) -> TriggerDefinition {
         if definition.action.mode == "mission" {
             definition.action.mission_id = self.mission_id.clone();
+        } else if definition.action.mode == "conversation" {
+            definition.action.conversation_id = self.conversation_id.clone();
+            definition.action.message = self.conversation_message.clone();
         }
         if definition.source_type == SOURCE_POLL {
             definition.source.insert(
@@ -151,6 +177,8 @@ pub const DEFINITION_CHANGED: &str =
 pub fn definition_fingerprint(definition: &TriggerDefinition) -> String {
     let action = TriggerAction {
         mission_id: None,
+        conversation_id: None,
+        message: None,
         ..definition.action.clone()
     };
     let mut source = definition.source.clone();
@@ -792,8 +820,10 @@ fn parse_trigger_definition(
         })?;
     let mut action =
         normalize_trigger_action_payload_at(&parse_action_payload(action_payload), path)?;
-    // The shared file never binds a mission; the activation row does.
+    // Only the activation row can bind a private target or reminder.
     action.mission_id = None;
+    action.conversation_id = None;
+    action.message = None;
     let source_type = toml_scalar_to_string(payload.get("source_type"))
         .trim()
         .to_string();
@@ -860,10 +890,13 @@ fn normalize_trigger_action_payload_at(
         .unwrap_or(ACTION_MODE_STATIC)
         .trim()
         .to_ascii_lowercase();
-    if !matches!(mode.as_str(), ACTION_MODE_STATIC | "mission" | "role") {
+    if !matches!(
+        mode.as_str(),
+        ACTION_MODE_STATIC | "mission" | "role" | "conversation"
+    ) {
         return Err(invalid_trigger(
             path,
-            "Trigger action mode must be static, mission, or role.",
+            "Trigger action mode must be static, mission, role, or conversation.",
         ));
     }
     let flow_name = payload
@@ -894,6 +927,17 @@ fn normalize_trigger_action_payload_at(
         .map(str::to_string)
         .filter(|_| mode == "role");
     let mission_id = mission_id.filter(|_| mode == "mission");
+    let chat_field = |key: &str| match payload.get(key) {
+        _ if mode != "conversation" => Ok(None),
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(non_empty_string(text)),
+        _ => Err(invalid_trigger(
+            path,
+            format!("Trigger action {key} must be a string."),
+        )),
+    };
+    let conversation_id = chat_field("conversation_id")?;
+    let message = chat_field("message")?;
     if mode == "role" && role.is_none() {
         return Err(invalid_trigger(path, "Role actions require role."));
     }
@@ -929,6 +973,8 @@ fn normalize_trigger_action_payload_at(
     Ok(TriggerAction {
         mode,
         mission_id,
+        conversation_id,
+        message,
         role,
         flow_name,
         static_context,
@@ -1374,6 +1420,8 @@ mod tests {
                 mode: ACTION_MODE_STATIC.to_string(),
                 flow_name: "ops/v1.dot".to_string(),
                 mission_id: None,
+                conversation_id: None,
+                message: None,
                 role: None,
                 static_context: Map::new(),
             },

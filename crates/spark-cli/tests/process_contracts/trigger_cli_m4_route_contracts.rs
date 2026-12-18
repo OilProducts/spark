@@ -576,6 +576,8 @@ fn protected_definition(id: &str) -> TriggerDefinition {
         source_type: "webhook".to_string(),
         action: TriggerAction {
             mission_id: None,
+            conversation_id: None,
+            message: None,
             role: None,
             mode: "static".to_string(),
             flow_name: "ops/run".to_string(),
@@ -2286,5 +2288,169 @@ async fn connection_and_usage_cli_read_claude_and_codex_through_the_real_routes(
          - 5-hour: 41% used, resets 2026-11-27T13:04:25Z\n  \
          - Weekly: 1% used\n\
          antigravity: not registered\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_to_self_at_creates_armed_once_conversation_trigger_through_real_routes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_dir = registered_project(&settings, &temp.path().join("project"));
+    let project = project_dir.as_str();
+    let server = spawn_server(settings.clone()).await;
+
+    // Create an ordinary local conversation in the registered project.
+    let created_chat = run_spark(
+        temp.path(),
+        [
+            "conversation",
+            "create",
+            "--project",
+            project,
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(
+        created_chat.status.code(),
+        Some(0),
+        "{}",
+        stderr(&created_chat)
+    );
+    let chat: Value = serde_json::from_slice(&created_chat.stdout).expect("chat json");
+    let conversation_id = chat["conversation_id"].as_str().expect("conversation_id");
+    let handle = chat["conversation_handle"]
+        .as_str()
+        .expect("conversation_handle");
+
+    // Schedule a one-shot self-message via `spark send --to self --at ...`.
+    let scheduled = Command::new(spark_bin())
+        .args([
+            "send",
+            "--to",
+            "self",
+            "--at",
+            "2030-01-01T10:00:00Z",
+            "--message",
+            "Check deployment status",
+            "--base-url",
+            server.base_url.as_str(),
+        ])
+        .env_clear()
+        .env("HOME", temp.path())
+        .env("SPARK_HOME", temp.path().join("spark-home"))
+        .env("SPARK_API_TOKEN", owner_token(temp.path()))
+        .env("SPARK_CONVERSATION_HANDLE", handle)
+        .output()
+        .expect("run spark send --at");
+    assert_eq!(scheduled.status.code(), Some(0), "{}", stderr(&scheduled));
+    let trigger: Value = serde_json::from_slice(&scheduled.stdout).expect("trigger json");
+    let trigger_id = trigger["id"].as_str().expect("trigger id");
+    assert_eq!(trigger["enabled"], true, "{trigger}");
+    assert_eq!(trigger["project_path"], project);
+    assert_eq!(trigger["source_type"], "schedule");
+    assert_eq!(
+        trigger["source"],
+        json!({"kind": "once", "run_at": "2030-01-01T10:00:00Z"})
+    );
+    assert_eq!(trigger["action"]["mode"], "conversation");
+    assert_eq!(trigger["action"]["conversation_id"], conversation_id);
+    assert_eq!(trigger["action"]["message"], "Check deployment status");
+    assert_eq!(trigger["state"]["next_run_at"], "2030-01-01T10:00:00Z");
+    let name = trigger["name"].as_str().expect("trigger name");
+    assert!(!name.contains("Check deployment status"));
+    assert!(!name.contains(handle));
+
+    // Trigger text views render the conversation target.
+    let listed = run_spark(
+        temp.path(),
+        [
+            "trigger",
+            "list",
+            "--project",
+            project,
+            "--text",
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
+    assert!(
+        stdout(&listed).contains(&format!(
+            "{trigger_id}: {name} [schedule] -> {conversation_id}"
+        )),
+        "{}",
+        stdout(&listed)
+    );
+
+    let described = run_spark(
+        temp.path(),
+        [
+            "trigger",
+            "get",
+            trigger_id,
+            "--project",
+            project,
+            "--text",
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(described.status.code(), Some(0), "{}", stderr(&described));
+    assert!(
+        stdout(&described).contains(&format!("Conversation Target: {conversation_id}\n")),
+        "{}",
+        stdout(&described)
+    );
+
+    // A mission conversation cannot use `spark send --to self --at`.
+    let created_mission = run_spark(
+        temp.path(),
+        [
+            "mission",
+            "create",
+            "--project",
+            project,
+            "--title",
+            "Release",
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(
+        created_mission.status.code(),
+        Some(0),
+        "{}",
+        stderr(&created_mission)
+    );
+    let mission: Value = serde_json::from_slice(&created_mission.stdout).expect("mission json");
+    let mission_handle = mission["conversation_handle"]
+        .as_str()
+        .expect("mission handle");
+    let mission_send = Command::new(spark_bin())
+        .args([
+            "send",
+            "--to",
+            "self",
+            "--at",
+            "2030-01-01T10:00:00Z",
+            "--message",
+            "Ping",
+            "--base-url",
+            server.base_url.as_str(),
+        ])
+        .env_clear()
+        .env("HOME", temp.path())
+        .env("SPARK_HOME", temp.path().join("spark-home"))
+        .env("SPARK_API_TOKEN", owner_token(temp.path()))
+        .env("SPARK_CONVERSATION_HANDLE", mission_handle)
+        .output()
+        .expect("run spark send --at for mission");
+    assert_eq!(mission_send.status.code(), Some(1));
+    assert!(mission_send.stdout.is_empty());
+    assert!(
+        stderr(&mission_send).contains("ordinary local conversation"),
+        "{}",
+        stderr(&mission_send)
     );
 }

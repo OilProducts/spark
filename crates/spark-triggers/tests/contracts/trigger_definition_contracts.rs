@@ -71,6 +71,70 @@ fn create_list_webhook_generates_credentials_and_hides_secret_hash() {
 }
 
 #[test]
+fn conversation_trigger_keeps_private_bindings_out_of_shared_definitions_and_rechecks_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    let service = TriggerService::new(settings.clone());
+    let mut create = webhook_create_request(&project);
+    create.action = Map::from_iter([
+        ("mode".into(), json!("conversation")),
+        ("conversation_id".into(), json!("chat-local")),
+        ("message".into(), json!(" private note ")),
+    ]);
+    let created = service.create_trigger(create).unwrap();
+    let definitions = TriggerRepositories::from_settings(&settings)
+        .definitions(&project)
+        .unwrap();
+    let path = definitions.definition_path(&created.id).unwrap();
+    let shared = std::fs::read_to_string(&path).unwrap();
+    assert!(shared.contains("mode = \"conversation\""));
+    assert!(!shared.contains("chat-local") && !shared.contains("private note"));
+    let loaded = service.get_trigger(&project, &created.id).unwrap().unwrap();
+    assert_eq!(loaded.action.conversation_id.as_deref(), Some("chat-local"));
+    assert_eq!(loaded.action.message.as_deref(), Some("private note"));
+    let patch = |action: Value| {
+        service.update_trigger(
+            &project,
+            &created.id,
+            TriggerUpdateRequest {
+                expected_revision: created.revision.clone(),
+                action: action.as_object().cloned(),
+                ..Default::default()
+            },
+        )
+    };
+    let cleared = patch(json!({"message":""})).unwrap();
+    assert!(!cleared.enabled);
+    assert!(cleared.action.message.is_none());
+    assert_eq!(
+        cleared.action.conversation_id,
+        loaded.action.conversation_id
+    );
+    assert!(patch(json!({"message":42})).is_err());
+    // A private edit during validation must not arm a different recipient.
+    let raced = service
+        .activate_trigger_with(&project, &created.id, |_| {
+            patch(json!({"conversation_id":"chat-next"}))?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!raced.enabled);
+    assert!(raced.state.activation_error.is_some());
+    assert_eq!(raced.action.conversation_id.as_deref(), Some("chat-next"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), shared);
+    // A hand-edited definition cannot supply a binding on another installation.
+    let imported = shared.replace(
+        "[action]",
+        "[action]\nconversation_id = \"chat-injected\"\nmessage = \"injected\"",
+    );
+    std::fs::write(definitions.definition_path("imported").unwrap(), imported).unwrap();
+    let unbound = service.activate_trigger(&project, "imported").unwrap();
+    assert!(!unbound.enabled);
+    assert!(unbound.action.conversation_id.is_none() && unbound.action.message.is_none());
+}
+
+#[test]
 fn schedule_create_computes_next_run_at() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
@@ -830,6 +894,8 @@ fn protected_definition(id: &str) -> TriggerDefinition {
         source_type: "webhook".to_string(),
         action: TriggerAction {
             mission_id: None,
+            conversation_id: None,
+            message: None,
             role: None,
             mode: "static".to_string(),
             flow_name: "ops/run.dot".to_string(),

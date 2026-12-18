@@ -2,8 +2,7 @@ use rand::RngCore;
 use serde_json::{Map, Value};
 use spark_common::iso_now;
 use spark_storage::{
-    normalize_trigger_action_payload, normalize_trigger_source_payload, TriggerAction,
-    TriggerDefinition,
+    normalize_trigger_action_payload, normalize_trigger_source_payload, TriggerDefinition,
 };
 
 use crate::error::{TriggerError, TriggerResult};
@@ -35,14 +34,15 @@ pub fn normalize_trigger_update(
     existing: TriggerDefinition,
     request: TriggerUpdateRequest,
 ) -> TriggerResult<TriggerDefinition> {
+    let next_action = existing.action.merged_payload(request.action.as_ref());
     if existing.protected {
         if request.source.is_some() {
             return Err(validation(
                 "Protected triggers do not allow source changes.",
             ));
         }
-        if let Some(action_update) = request.action.as_ref() {
-            let next_action = normalize_action(merge_action(&existing.action, action_update)?)?;
+        if request.action.is_some() {
+            let next_action = normalize_trigger_action_payload(&next_action)?;
             if next_action.mode != existing.action.mode {
                 return Err(validation(
                     "Protected triggers do not allow action mode changes.",
@@ -51,6 +51,13 @@ pub fn normalize_trigger_update(
             if next_action.mission_id != existing.action.mission_id {
                 return Err(validation(
                     "Protected triggers do not allow mission target changes.",
+                ));
+            }
+            if next_action.conversation_id != existing.action.conversation_id
+                || next_action.message != existing.action.message
+            {
+                return Err(validation(
+                    "Protected triggers do not allow conversation target or message changes.",
                 ));
             }
             if next_action.role != existing.action.role {
@@ -81,11 +88,6 @@ pub fn normalize_trigger_update(
         None => existing.source.clone(),
     };
 
-    let next_action = if let Some(action_update) = request.action {
-        merge_action(&existing.action, &action_update)?
-    } else {
-        action_to_map(&existing.action)
-    };
     let mut definition = validate_trigger_definition_payload(
         Some(existing.id),
         request.name.unwrap_or(existing.name),
@@ -130,7 +132,7 @@ fn validate_trigger_definition_payload(
             source_type
         )));
     }
-    let action = normalize_action(action)?;
+    let action = normalize_trigger_action_payload(&action)?;
     let source = normalize_source(&source_type, &source)?;
     let now = iso_now();
     Ok(TriggerDefinition {
@@ -147,42 +149,11 @@ fn validate_trigger_definition_payload(
     })
 }
 
-fn normalize_action(payload: Map<String, Value>) -> TriggerResult<TriggerAction> {
-    normalize_trigger_action_payload(&payload).map_err(Into::into)
-}
-
 fn normalize_source(
     source_type: &str,
     payload: &Map<String, Value>,
 ) -> TriggerResult<Map<String, Value>> {
     normalize_trigger_source_payload(source_type, payload).map_err(Into::into)
-}
-
-fn merge_action(
-    existing: &TriggerAction,
-    update: &Map<String, Value>,
-) -> TriggerResult<Map<String, Value>> {
-    let mut merged = action_to_map(existing);
-    for (key, value) in update {
-        merged.insert(key.clone(), value.clone());
-    }
-    Ok(merged)
-}
-
-fn action_to_map(action: &TriggerAction) -> Map<String, Value> {
-    let mut payload = Map::new();
-    payload.insert("mission_id".into(), serde_json::json!(action.mission_id));
-    payload.insert("role".into(), serde_json::json!(action.role));
-    payload.insert("mode".to_string(), Value::String(action.mode.clone()));
-    payload.insert(
-        "flow_name".to_string(),
-        Value::String(action.flow_name.clone()),
-    );
-    payload.insert(
-        "static_context".to_string(),
-        Value::Object(action.static_context.clone()),
-    );
-    payload
 }
 
 fn generate_trigger_id() -> String {

@@ -462,6 +462,52 @@ fn sends_need_live_handles_and_text_and_each_one_is_a_new_message() {
 }
 
 #[test]
+fn conversation_trigger_delivers_a_retried_webhook_once_to_the_bound_chat() {
+    let h = Harness::new();
+    h.agent.gated.release(1);
+    let chat = "chat-subscription";
+    h.chat(chat, &h.project);
+    let service = crate::triggers(h.settings.clone());
+    let created = service.create_trigger(serde_json::from_value(json!({
+        "project_path": h.project, "name": "Reservation", "source_type": "webhook",
+        "action": {"mode": "conversation", "conversation_id": chat, "message": "Check the booking"},
+        "source": {}
+    })).unwrap()).unwrap();
+    assert!(created.enabled, "{created:?}");
+    let fire = || {
+        service
+            .dispatch_webhook(spark_triggers::WebhookHandleRequest {
+                webhook_key: created.source["webhook_key"].as_str().unwrap().into(),
+                webhook_secret: created.webhook_secret.clone().unwrap(),
+                request_id: Some("receipt".into()),
+                payload: json!({"booking": "confirmed", "message": "external"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            })
+            .unwrap()
+            .activation
+    };
+    for _ in 0..2 {
+        let outcome = fire();
+        assert_eq!(outcome.status, "success", "{outcome:?}");
+        assert!(outcome.run_id.is_none());
+    }
+    let prompt = h.wait_prompt(chat, "confirmed").prompt;
+    assert!(prompt.contains(&created.id) && prompt.contains("Check the booking"));
+    let events = h.repository().inbox_events(chat).unwrap();
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert!(event.delivered_at.is_some());
+    assert_eq!(event.kind, "trigger.fired");
+    assert_eq!(event.source, created.id);
+    assert_eq!(event.id, format!("trigger:{}:receipt", created.id));
+    assert_eq!(event.payload["trigger_id"], created.id);
+    assert_eq!(event.payload["message"], "Check the booking");
+    assert_eq!(event.payload["source_payload"]["message"], "external");
+}
+
+#[test]
 fn a_new_mission_holds_messages_and_triggers_in_its_conversation_until_it_starts() {
     let h = Harness::new();
     let chat = h.chat("chat-a", &h.project);

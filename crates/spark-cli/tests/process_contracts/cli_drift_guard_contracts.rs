@@ -106,6 +106,35 @@ fn the_drift_guard_rejects_a_command_that_does_not_parse() {
             .expect_err("invalid command must fail");
         assert_eq!(output.exit_code, EXIT_USAGE_ERROR, "{}", command.text);
     }
+
+    let session_env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::CONVERSATION_HANDLE_ENV.to_string(),
+            "amber-owl".to_string(),
+        ),
+    ]);
+    let valid_at = taught_commands(
+        "Schedule with `spark send --to self --at <RFC3339 timestamp> --message -`.",
+    );
+    assert!(request_plan_with_args_env_and_stdin(
+        sample_arguments(&valid_at[0]),
+        &session_env,
+        "Ping",
+    )
+    .is_ok());
+    let invalid_at =
+        taught_commands("Schedule with `spark send --to self --at tomorrow --message -`.");
+    let err = request_plan_with_args_env_and_stdin(
+        sample_arguments(&invalid_at[0]),
+        &session_env,
+        "Ping",
+    )
+    .expect_err("literal bad timestamp must fail");
+    assert_eq!(err.exit_code, EXIT_USAGE_ERROR);
 }
 
 #[test]
@@ -232,16 +261,28 @@ fn sample_arguments(command: &TaughtCommand) -> Vec<String> {
     let command = command.text.replace("spark <domain>", "spark run");
     let mut sample = String::new();
     let mut closing = None;
+    let mut placeholder = String::new();
     for ch in command.chars() {
         match (closing, ch) {
-            (None, '<') => closing = Some('>'),
-            (None, '{') => closing = Some('}'),
+            (None, '<') => {
+                closing = Some('>');
+                placeholder.clear();
+            }
+            (None, '{') => {
+                closing = Some('}');
+                placeholder.clear();
+            }
             (None, ch) => sample.push(ch),
             (Some(close), ch) if ch == close => {
                 closing = None;
-                sample.push('x');
+                let lower = placeholder.to_ascii_lowercase();
+                if lower.contains("timestamp") || lower.contains("rfc3339") {
+                    sample.push_str("2030-01-01T10:00:00Z");
+                } else {
+                    sample.push('x');
+                }
             }
-            (Some(_), _) => {}
+            (Some(_), ch) => placeholder.push(ch),
         }
     }
     shell_words(&sample)

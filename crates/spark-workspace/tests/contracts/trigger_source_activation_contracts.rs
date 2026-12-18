@@ -8,6 +8,87 @@ use spark_triggers::{state, TriggerCreateRequest, TriggerService, WebhookHandleR
 use time::OffsetDateTime;
 
 #[tokio::test]
+async fn conversation_trigger_checks_the_project_at_activation_and_the_target_at_delivery() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let here = project(&settings, "here");
+    let other = project(&settings, "other");
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    repo.touch_conversation("elsewhere", &other).unwrap();
+    repo.touch_conversation("local", &here).unwrap();
+    let mission = crate::missions(settings.clone())
+        .create(
+            &here,
+            serde_json::from_value(json!({"fields": {"title": "Draft"}})).unwrap(),
+        )
+        .unwrap();
+    super::role_contracts::seed_bundled_roles(&settings);
+    let role = crate::roles(settings.clone())
+        .start(&here, "coordinator")
+        .unwrap();
+    let service = crate::triggers(settings.clone());
+    let create = |id: &str| {
+        service
+            .create_trigger(
+                serde_json::from_value(json!({
+                    "project_path": here, "name": "Reminder", "source_type": "schedule",
+                    "action": {"mode": "conversation", "conversation_id": id},
+                    "source": {"kind":"once","run_at":"2026-06-24T09:00:00Z"}
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+    };
+    for invalid in [
+        "",
+        "absent",
+        "elsewhere",
+        &mission.id,
+        &role.conversation_id,
+    ] {
+        let trigger = create(invalid);
+        assert!(!trigger.enabled, "{trigger:?}");
+        assert!(trigger.state.activation_error.is_some());
+    }
+    let first = create("local");
+    let second = create("local");
+    assert!(first.enabled && second.enabled);
+    repo.touch_conversation("deleted", &here).unwrap();
+    let deleted = create("deleted");
+    assert!(deleted.enabled);
+    repo.delete_conversation("deleted", &here).unwrap();
+    let now = at("2026-06-24T10:00:00Z");
+    let outcomes = service.process_due_trigger_sources_at(now).await.unwrap();
+    assert_eq!(outcomes.len(), 3);
+    let failure = outcomes
+        .iter()
+        .find(|o| o.trigger_id == deleted.id)
+        .unwrap();
+    assert_eq!(failure.status, "failed");
+    assert!(failure.message.contains("conversation"));
+    assert!(repo.conversation_project_path("deleted").unwrap().is_none());
+    assert!(
+        !service
+            .activate_trigger(&here, &deleted.id)
+            .unwrap()
+            .enabled
+    );
+    assert!(service
+        .process_due_trigger_sources_at(now)
+        .await
+        .unwrap()
+        .is_empty());
+    let events = repo.pending_inbox_events("local").unwrap();
+    assert_eq!(events.len(), 2);
+    for trigger in [first, second] {
+        assert!(events.iter().any(|e| e.id
+            == format!("trigger:{}:2026-06-24T09:00:00Z", trigger.id)
+            && e.payload["trigger_id"] == trigger.id
+            && e.payload.get("message").is_none()));
+    }
+}
+
+#[tokio::test]
 async fn workspace_source_activation_records_missing_flow_failures_without_launching_runs() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
@@ -484,6 +565,42 @@ fn flow_event_triggers_ignore_other_projects_runs_and_role_triggers_skip_the_rol
         .get(&project, "coordinator")
         .expect("role");
     assert_eq!(role.inbox.event_seq, 1);
+
+    // An ordinary chat also already gets the outcome of its own runs.
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    repo.touch_conversation("chat", &project).unwrap();
+    let chat = service
+        .create_trigger(
+            serde_json::from_value(json!({
+                "project_path": project, "name": "Outcomes", "source_type": "flow_event",
+                "action": {"mode":"conversation","conversation_id":"chat"},
+                "source": {"statuses":["failed"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(chat.enabled);
+    let mut record = attractor_core::RunRecord::new("chat-owned", &project);
+    record.launch_context = Some(
+        [(
+            "context.spark_owner".to_string(),
+            json!({"conversation_id":"chat"}),
+        )]
+        .into(),
+    );
+    RunStore::for_settings(&settings)
+        .create_run(attractor_runtime::CreateRunRequest {
+            record,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(emit("chat-owned", &project)
+        .iter()
+        .any(|m| m.contains("launched by this conversation")));
+    assert!(repo.inbox_events("chat").unwrap().is_empty());
+    emit("chat-unowned", &project);
+    assert!(emit("chat-unowned", &project).is_empty());
+    assert_eq!(repo.inbox_events("chat").unwrap().len(), 1);
 }
 
 #[test]
@@ -672,6 +789,8 @@ fn flow_event_definition(
         source_type: "flow_event".to_string(),
         action: spark_storage::TriggerAction {
             mission_id: None,
+            conversation_id: None,
+            message: None,
             role: None,
             mode: "static".to_string(),
             flow_name: "ops/run".to_string(),

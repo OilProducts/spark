@@ -467,7 +467,7 @@ fn models_command() -> Command {
 fn inbox_command() -> Command {
     leaf(
         "inbox",
-        "List what waits on a human: run gates, missions, chat questions and flow-run requests.",
+        "List what waits on a human: run gates, missions, chat questions, flow-run requests and user requests.",
     )
     .args([
         project("Only items in this project, by its path exactly as spark project list shows it; every project's when omitted"),
@@ -547,22 +547,37 @@ fn message_args() -> [Arg; 2] {
 }
 
 fn send_command() -> Command {
-    leaf("send", "Message another conversation by handle.")
-        .arg_required_else_help(true)
-        .arg(value("to", "HANDLE[@ENV]", "Conversation to message").required(true))
-        .arg(value(
-            "request",
-            "ID",
-            "Attach this message to a local request",
-        ))
-        .args(message_args())
+    leaf(
+        "send",
+        "Message another conversation by handle, or schedule a one-shot reminder to self.",
+    )
+    .arg_required_else_help(true)
+    .arg(
+        value(
+            "to",
+            "HANDLE[@ENV]",
+            "Conversation to message, or self with --at",
+        )
+        .required(true),
+    )
+    .arg(value(
+        "at",
+        "TIMESTAMP",
+        "Schedule a one-shot reminder to self at an RFC 3339 timestamp with offset or Z",
+    ))
+    .arg(value(
+        "request",
+        "ID",
+        "Attach this message to a local request",
+    ))
+    .args(message_args())
 }
 
 fn request_command() -> Command {
     let request_id = || primary("ID", "Request id, from spark request list");
     domain("request", "Track requests between local conversations.").subcommands([
-        leaf("create", "Send a tracked request to a local conversation.")
-            .arg(value("to", "HANDLE", "Local conversation to ask").required(true))
+        leaf("create", "Send a tracked request to a local conversation or user.")
+            .arg(value("to", "HANDLE", "Local conversation to ask, or user").required(true))
             .args(message_args()),
         leaf("resolve", "Resolve a request with a result.")
             .arg(request_id())
@@ -579,12 +594,12 @@ fn request_command() -> Command {
         )
         .args([
             value("from", "HANDLE", "Filter by requester"),
-            value("to", "HANDLE", "Filter by recipient"),
+            value("to", "HANDLE", "Filter by recipient (handle, self, or user)"),
             project("Filter by project"),
             value("conversation", "HANDLE", "Filter by either participant"),
             switch("all", "Include resolved and withdrawn requests"),
         ])
-        .after_help("Filters combine. Use self for the current conversation's handle."),
+        .after_help("Filters combine. Use self for the current conversation's handle, or user for human requests."),
     ])
 }
 

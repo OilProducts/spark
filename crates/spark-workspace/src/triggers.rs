@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 use crate::conversations::WorkspaceConversationService;
 use crate::errors::{WorkspaceError, WorkspaceResult};
 use crate::flows::WorkspaceFlowService;
+use crate::inbox;
 
 #[derive(Clone)]
 pub struct WorkspaceTriggerService {
@@ -255,6 +256,8 @@ impl WorkspaceTriggerService {
             if mission.closed.is_some() {
                 return Err(WorkspaceError::Validation("Mission is closed".into()));
             }
+        } else if action.mode == "conversation" {
+            conversation_target(&self.store, project_path, action.conversation_id.as_deref())?;
         } else if action.mode == "role" {
             crate::roles::role_file(
                 &self.settings,
@@ -297,10 +300,92 @@ impl WorkspaceTriggerService {
     }
 }
 
+/// Check at activation and again at delivery. Missions and roles have their
+/// own action modes and gates, and run nodes cannot receive inbox events.
+fn conversation_target<'a>(
+    store: &ConversationStore,
+    project_path: &str,
+    target: Option<&'a str>,
+) -> WorkspaceResult<&'a str> {
+    let id = target.unwrap_or_default();
+    let row = store.database().read(|read| read.conversation_row(id))?;
+    if !row.and_then(|row| row.payload).is_some_and(|chat| {
+        chat["scope"] == "workspace"
+            && chat["project_path"] == project_path
+            && chat["metadata"]["revision"].as_i64().unwrap_or(0) > 0
+    }) {
+        return Err(WorkspaceError::Validation(
+            "Choose an existing conversation in this trigger's project.".into(),
+        ));
+    }
+    let home = store.home_dir();
+    let project = spark_storage::ProjectRegistry::new(home).project_paths(project_path)?;
+    if (id.starts_with("mission-")
+        && RecordRepository::missions(home, &project.project_id)
+            .read(id)?
+            .is_some())
+        || (id.starts_with("role-")
+            && crate::roles::WorkspaceRoleService::load_for_conversation(
+                &RecordRepository::roles(home, &project.project_id),
+                id,
+            )?
+            .is_some())
+    {
+        return Err(WorkspaceError::Validation(
+            "Use the mission or role action for this target.".into(),
+        ));
+    }
+    Ok(id)
+}
+
 #[derive(Clone)]
 struct WorkspaceTriggerActivationSink {
     settings: SparkSettings,
     store: Arc<ConversationStore>,
+}
+
+impl WorkspaceTriggerActivationSink {
+    fn deliver_conversation(
+        &self,
+        mut request: TriggerActivationRequest,
+    ) -> WorkspaceResult<TriggerActivationSinkOutcome> {
+        let id = conversation_target(
+            &self.store,
+            &request.project_path,
+            request.action.conversation_id.as_deref(),
+        )?;
+        if let (spark_triggers::SOURCE_FLOW_EVENT, Some(run_id)) = (
+            request.source_type.as_str(),
+            request.source_payload["run_id"].as_str(),
+        ) {
+            if inbox::run_owner_conversation_id(&self.settings, run_id)?.as_deref() == Some(id) {
+                return Ok(TriggerActivationSinkOutcome {
+                    no_op: true,
+                    message: Some(
+                        "Delivery skipped for a run launched by this conversation.".into(),
+                    ),
+                    ..Default::default()
+                });
+            }
+        }
+        if request.source_type == spark_triggers::SOURCE_SCHEDULE {
+            request.delivery_id = request.source_payload["scheduled_at"]
+                .as_str()
+                .map(str::to_owned);
+        }
+        let mut post = inbox::trigger_post(&request);
+        if let Some(message) = request.action.message {
+            post.payload["message"] = Value::String(message);
+        }
+        let inserted = inbox::append(&self.store, id, post, "trigger")?;
+        if inserted {
+            inbox::process_conversation(&self.settings, &self.store, id)?;
+        }
+        Ok(TriggerActivationSinkOutcome {
+            message: Some("Trigger delivered to conversation.".into()),
+            ..Default::default()
+        })
+    }
 }
 
 impl TriggerActivationSink for WorkspaceTriggerActivationSink {
@@ -308,6 +393,11 @@ impl TriggerActivationSink for WorkspaceTriggerActivationSink {
         &self,
         request: TriggerActivationRequest,
     ) -> spark_triggers::TriggerResult<TriggerActivationSinkOutcome> {
+        if request.action.mode == "conversation" {
+            return self
+                .deliver_conversation(request)
+                .map_err(|error| TriggerError::Validation(error.detail()));
+        }
         if request.action.mode == "mission" {
             return crate::missions::WorkspaceMissionService::new(
                 self.settings.clone(),

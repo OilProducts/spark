@@ -13,6 +13,8 @@ export type TriggerFormState = {
     actionMode: string
     missionId: string
     roleName: string
+    conversationId: string
+    conversationMessage: string
     flowName: string
     /** The project the trigger belongs to; chosen only on create. */
     projectPath: string
@@ -48,6 +50,8 @@ const BASE_TRIGGER_FORM: Omit<TriggerFormState, 'projectPath' | 'scheduleTimezon
     actionMode: 'static',
     missionId: '',
     roleName: '',
+    conversationId: '',
+    conversationMessage: '',
     flowName: '',
     staticContextText: '',
     launchInputValues: {},
@@ -237,6 +241,9 @@ export function validateTriggerForm(form: TriggerFormState, protectedTrigger = f
     if (form.actionMode === 'static' && !form.flowName.trim()) errors.flowName = 'Choose the flow to start.'
     if (protectedTrigger) return errors
     if (form.actionMode === 'role' && !form.roleName.trim()) errors.roleName = 'Enter the standing role to send to.'
+    if (form.actionMode === 'conversation' && form.enabled && !form.conversationId.trim()) {
+        errors.conversationId = 'Choose a chat to send to.'
+    }
     if (form.actionMode === 'static') json('staticContextText', '{"branch": "main"}')
     if (form.actionMode === 'static' && Object.keys(triggerLaunchInputErrors(form, inputs)).length) {
         errors.launchInputValues = 'Fill in what each run needs.'
@@ -306,6 +313,13 @@ export function buildTriggerSourcePayload(form: TriggerFormState): Record<string
 export function buildTriggerActionPayload(form: TriggerFormState, inputs: LaunchInputDefinition[] = []): Record<string, unknown> {
     if (form.actionMode === 'mission') return { mode: 'mission', mission_id: form.missionId }
     if (form.actionMode === 'role') return { mode: 'role', role: form.roleName.trim() }
+    if (form.actionMode === 'conversation') {
+        return {
+            mode: 'conversation',
+            conversation_id: form.conversationId.trim(),
+            message: form.conversationMessage.trim(),
+        }
+    }
 
     return {
         flow_name: form.flowName.trim(),
@@ -337,7 +351,9 @@ export function triggerToFormState(trigger: TriggerResponse, inputs: LaunchInput
         actionMode: trigger.action.mode ?? 'static',
         missionId: trigger.action.mission_id ?? '',
         roleName: trigger.action.role ?? '',
-        flowName: trigger.action.flow_name,
+        conversationId: trigger.action.conversation_id ?? '',
+        conversationMessage: trigger.action.message ?? '',
+        flowName: trigger.action.flow_name ?? '',
         projectPath: trigger.project_path,
         staticContextText: jsonText(staticContext),
         launchInputValues,

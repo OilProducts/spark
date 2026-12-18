@@ -676,6 +676,62 @@ pub(crate) fn route(
                 format!("/workspace/api/conversation-requests{filters}"),
             )
         }
+        ["send"] if value_of(m, "at").is_some() => {
+            let run_at = value_of(m, "at").unwrap_or_default();
+            if value_of(m, "request").is_some() {
+                return Err(usage_error(
+                    "spark send --at cannot be used with --request.",
+                ));
+            }
+            if value_of(m, "from").is_some() {
+                return Err(usage_error(
+                    "spark send --at cannot be used with --from; it schedules only for the current conversation.",
+                ));
+            }
+            let to = value_of(m, "to").unwrap_or_default();
+            if to.contains('@') {
+                return Err(usage_error(
+                    "spark send --at supports only the current local conversation (--to self).",
+                ));
+            }
+            if to != "self" {
+                return Err(usage_error("spark send --at requires --to self."));
+            }
+            let source = json!({"kind": "once", "run_at": run_at});
+            let source = spark_storage::normalize_trigger_source_payload(
+                "schedule",
+                source.as_object().unwrap(),
+            )
+            .map_err(|error| usage_error(format!("Invalid --at timestamp: {error}")))?;
+            let Some(handle) = env_conversation_handle(env) else {
+                return Err(usage_error(format!(
+                    "spark send --at requires {}.",
+                    spark_common::project::CONVERSATION_HANDLE_ENV
+                )));
+            };
+            if handle.contains('@') {
+                return Err(usage_error(
+                    "spark send --at supports only a local conversation.",
+                ));
+            }
+            let Some(message) = message_input(m, stdin)? else {
+                return Err(usage_error("spark send --at requires --message."));
+            };
+            ApiRequestPlan {
+                body: Some(json!({
+                    "name": "Scheduled self-message",
+                    "enabled": true,
+                    "source_type": "schedule",
+                    "source": source,
+                    "action": {
+                        "mode": "conversation",
+                        "message": message,
+                    },
+                })),
+                view: View::Conversation(ConversationAction::ScheduleSelfMessage),
+                ..request(Post, by_handle(&handle))
+            }
+        }
         ["send"] | ["request", "create" | "resolve" | "withdraw"] => {
             let Some(from) = value_of(m, "from").or_else(|| env_conversation_handle(env)) else {
                 return Err(usage_error(format!(

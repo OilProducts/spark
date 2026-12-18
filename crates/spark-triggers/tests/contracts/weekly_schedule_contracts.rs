@@ -188,6 +188,8 @@ fn weekly_definition(created_at: &str) -> TriggerDefinition {
         source_type: "schedule".to_string(),
         action: TriggerAction {
             mission_id: None,
+            conversation_id: None,
+            message: None,
             role: None,
             mode: "static".to_string(),
             flow_name: "ops/run.dot".to_string(),

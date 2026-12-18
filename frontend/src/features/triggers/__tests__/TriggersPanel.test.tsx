@@ -3,6 +3,7 @@ import { TriggersPanel } from '@/features/triggers/TriggersPanel'
 import { browserTimeZone, createEmptyTriggerForm } from '@/features/triggers/model/triggerForm'
 import { refreshLocalEnvironments } from '@/lib/activeEnvironment'
 import { triggerKey } from '@/lib/api/workspaceApi'
+import { summarySnapshot } from '@/test/conversationWire'
 import { switchEnvironment } from '@/test/environments'
 import { useStore } from '@/store'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -171,6 +172,198 @@ describe('TriggersPanel', () => {
     await waitFor(() => expect(saved).toMatchObject({ project_path: '/project', action: { mode: 'mission', mission_id: 'open' } }))
     expect((saved as unknown as { action: object }).action).not.toHaveProperty('flow_name')
     expect((saved as unknown as { action: object }).action).not.toHaveProperty('project_path')
+  })
+
+  it('creates a conversation action from ordinary chats in the trigger project, supports once schedule, hides flow inputs, and clears the chat when switching project', async () => {
+    useStore.setState({
+      projectRegistry: {
+        '/project': { directoryPath: '/project', isFavorite: false, lastAccessedAt: '2026-03-22T00:00:00Z' },
+        '/other': { directoryPath: '/other', isFavorite: false, lastAccessedAt: '2026-03-21T00:00:00Z' },
+      },
+    })
+    let saved: Record<string, unknown> | null = null
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = resolveRequestUrl(input)
+      if (url.includes('/projects/conversations?project_path=%2Fproject')) {
+        return jsonResponse(summarySnapshot([
+          { conversation_id: 'conv-chat-1', conversation_handle: 'calm-cedar', project_path: '/project', title: 'Daily notes', updated_at: '2026-03-22T00:00:00Z' },
+          { conversation_id: 'conv-role-1', conversation_handle: 'chief-of-staff', project_path: '/project', title: 'Chief of staff', standing_role: { name: 'chief-of-staff', title: 'Chief of staff', state: 'idle' }, updated_at: '2026-03-22T01:00:00Z' },
+          { conversation_id: 'conv-run-1', scope: 'run_node', project_path: '/project', title: 'Run chat', updated_at: '2026-03-22T01:00:00Z' },
+          { conversation_id: 'conv-other-1', conversation_handle: 'bright-oak', project_path: '/other', title: 'Other project chat', updated_at: '2026-03-22T01:00:00Z' },
+        ], { project_path: '/project' }))
+      }
+      if (url.includes('/projects/conversations?project_path=%2Fother')) {
+        return jsonResponse(summarySnapshot([
+          { conversation_id: 'conv-other-1', conversation_handle: 'bright-oak', project_path: '/other', title: 'Other project chat', updated_at: '2026-03-22T01:00:00Z' },
+        ], { project_path: '/other' }))
+      }
+      if (isFlowList(url)) return jsonResponse(PROJECT_FLOWS)
+      if (init?.method === 'POST') {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>
+        return jsonResponse({
+          ...makeTrigger({ id: 'chat-trigger', project_path: String(saved.project_path), name: String(saved.name), source: saved.source as Record<string, unknown> }),
+          action: { ...(saved.action as Record<string, unknown>), static_context: {} },
+        })
+      }
+      return jsonResponse(saved ? [{
+        ...makeTrigger({ id: 'chat-trigger', project_path: String(saved.project_path), name: String(saved.name), source: saved.source as Record<string, unknown> }),
+        action: { ...(saved.action as Record<string, unknown>), static_context: {} },
+      }] : [])
+    })
+
+    const user = userEvent.setup()
+    renderTriggersPanel()
+    const form = await openCreateTriggerForm(user)
+    await user.type(form.getByLabelText('Name'), 'Chat reminder')
+    await user.selectOptions(form.getByLabelText('Action'), 'conversation')
+    const chatSelect = form.getByLabelText('Chat')
+    await form.findByRole('option', { name: 'Daily notes (calm-cedar)' })
+    expect(form.queryByRole('option', { name: /Chief of staff/ })).not.toBeInTheDocument()
+    expect(form.queryByRole('option', { name: /Run chat/ })).not.toBeInTheDocument()
+    expect(form.queryByRole('option', { name: /Other project chat/ })).not.toBeInTheDocument()
+    expect(form.queryByLabelText('Flow to start')).not.toBeInTheDocument()
+    expect(form.queryByLabelText('Extra data for the run (optional)')).not.toBeInTheDocument()
+
+    await user.selectOptions(chatSelect, 'conv-chat-1')
+    expect(chatSelect).toHaveValue('conv-chat-1')
+
+    // Switching project clears the previous project's chat target.
+    await user.selectOptions(form.getByLabelText('Project'), '/other')
+    expect(chatSelect).toHaveValue('')
+    await form.findByRole('option', { name: 'Other project chat (bright-oak)' })
+    expect(form.queryByRole('option', { name: 'Daily notes (calm-cedar)' })).not.toBeInTheDocument()
+
+    await user.selectOptions(form.getByLabelText('Project'), '/project')
+    await form.findByRole('option', { name: 'Daily notes (calm-cedar)' })
+    await user.selectOptions(chatSelect, 'conv-chat-1')
+    await user.selectOptions(form.getByLabelText('Repeats'), 'once')
+    fireEvent.change(form.getByLabelText('Run at'), { target: { value: '2030-01-01T10:00' } })
+    await user.type(form.getByLabelText('Message (optional)'), 'Check notes')
+    await user.click(screen.getByTestId('trigger-create-button'))
+
+    await waitFor(() => expect(saved).toMatchObject({
+      project_path: '/project',
+      name: 'Chat reminder',
+      enabled: true,
+      source_type: 'schedule',
+      action: { mode: 'conversation', conversation_id: 'conv-chat-1', message: 'Check notes' },
+      source: { kind: 'once' },
+    }))
+    expect((saved as unknown as { action: object }).action).not.toHaveProperty('flow_name')
+    expect((saved as unknown as { action: object }).action).not.toHaveProperty('static_context')
+    expect((saved as unknown as { action: object }).action).not.toHaveProperty('project_path')
+  })
+
+  it('handles unbound imported conversation triggers and unavailable chat targets with activation_error', async () => {
+    const patches: Array<Record<string, unknown>> = []
+    let triggers = [
+      {
+        ...makeTrigger({ id: 'imported', name: 'Imported reminder', enabled: false }),
+        action: { mode: 'conversation', static_context: {} },
+        state: {
+          last_fired_at: null,
+          last_result: null,
+          last_error: null,
+          activation_error: 'Conversation target is not bound on this machine.',
+          next_run_at: null,
+          recent_history: [],
+        },
+      },
+      {
+        ...makeTrigger({ id: 'deleted-target', name: 'Stale chat reminder', enabled: false }),
+        action: { mode: 'conversation', conversation_id: 'conv-gone', message: 'Old note', static_context: {} },
+        state: {
+          last_fired_at: null,
+          last_result: null,
+          last_error: null,
+          activation_error: 'Target conversation conv-gone was deleted.',
+          next_run_at: null,
+          recent_history: [],
+        },
+      },
+    ]
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = resolveRequestUrl(input)
+      if (url.includes('/projects/conversations?project_path=%2Fproject')) {
+        return jsonResponse(summarySnapshot([
+          { conversation_id: 'conv-chat-1', conversation_handle: 'calm-cedar', project_path: '/project', title: 'Daily notes', updated_at: '2026-03-22T00:00:00Z' },
+        ], { project_path: '/project' }))
+      }
+      if (isFlowList(url)) return jsonResponse(PROJECT_FLOWS)
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        patches.push(body)
+        const id = url.includes('/deleted-target') ? 'deleted-target' : 'imported'
+        const action = (body.action as Record<string, unknown> | undefined) ?? {}
+        const conversationId = typeof action.conversation_id === 'string' && action.conversation_id ? action.conversation_id : undefined
+        const message = typeof action.message === 'string' && action.message ? action.message : undefined
+        triggers = triggers.map((entry) => entry.id === id ? {
+          ...entry,
+          name: String(body.name ?? entry.name),
+          enabled: Boolean(body.enabled),
+          revision: `revision-${patches.length + 1}`,
+          action: { mode: 'conversation', ...(conversationId ? { conversation_id: conversationId } : {}), ...(message ? { message } : {}), static_context: {} },
+          state: { ...entry.state, activation_error: body.enabled ? null : entry.state.activation_error },
+        } : entry)
+        return jsonResponse(triggers.find((entry) => entry.id === id))
+      }
+      return jsonResponse(triggers)
+    })
+
+    const user = userEvent.setup()
+    renderTriggersPanel()
+
+    const importedRow = await screen.findByTestId('trigger-row-imported')
+    expect(importedRow).toHaveTextContent(/^Imported reminderNot running · /)
+    expect(await screen.findByTestId('trigger-activation-error')).toHaveTextContent('Conversation target is not bound on this machine.')
+    const chatSelect = screen.getByLabelText('Chat')
+    await screen.findByRole('option', { name: 'Daily notes (calm-cedar)' })
+    expect(chatSelect).toHaveValue('')
+    expect(chatSelect).toHaveAccessibleDescription('Unbound on this machine. Choose a chat in this project to activate.')
+
+    // Unbound imported definition can still be saved while inactive.
+    await user.type(screen.getByLabelText('Name'), ' (draft)')
+    await user.click(screen.getByTestId('trigger-save-button'))
+    await waitFor(() => expect(patches).toHaveLength(1))
+    expect(patches[0]).toMatchObject({
+      name: 'Imported reminder (draft)',
+      enabled: false,
+      action: { mode: 'conversation', conversation_id: '', message: '' },
+    })
+
+    // Enabling without choosing a chat is refused at the Chat field.
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }))
+    await user.click(screen.getByTestId('trigger-save-button'))
+    expect(patches).toHaveLength(1)
+    expect(chatSelect).toHaveAttribute('aria-invalid', 'true')
+    expect(chatSelect).toHaveAccessibleDescription(/Choose a chat to send to\./)
+
+    // Choosing a valid project chat clears the error and saves enabled.
+    await user.selectOptions(chatSelect, 'conv-chat-1')
+    await user.click(screen.getByTestId('trigger-save-button'))
+    await waitFor(() => expect(patches).toHaveLength(2))
+    expect(patches[1]).toMatchObject({
+      enabled: true,
+      action: { mode: 'conversation', conversation_id: 'conv-chat-1', message: '' },
+    })
+
+    // Deleted/unavailable target stays visible as not found alongside activation_error, and clearing message sends "".
+    await user.click(screen.getByTestId('trigger-row-deleted-target'))
+    expect(await screen.findByTestId('trigger-activation-error')).toHaveTextContent('Target conversation conv-gone was deleted.')
+    expect(await screen.findByRole('option', { name: 'conv-gone (not found)' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Chat')).toHaveValue('conv-gone')
+    expect(screen.getByLabelText('Chat')).toHaveAccessibleDescription("This chat isn't available in this project. Choose another.")
+    expect(screen.getByLabelText('Message (optional)')).toHaveValue('Old note')
+
+    await user.selectOptions(screen.getByLabelText('Chat'), 'conv-chat-1')
+    await user.clear(screen.getByLabelText('Message (optional)'))
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }))
+    await user.click(screen.getByTestId('trigger-save-button'))
+    await waitFor(() => expect(patches).toHaveLength(3))
+    expect(patches[2]).toMatchObject({
+      enabled: true,
+      action: { mode: 'conversation', conversation_id: 'conv-chat-1', message: '' },
+    })
   })
 
   it('creates a schedule trigger and refreshes the list', async () => {

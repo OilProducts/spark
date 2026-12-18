@@ -3204,10 +3204,14 @@ fn render_inbox_event(event: &InboxEvent, runs: &[InboxRun]) -> String {
         "trigger.fired" => {
             let data = serde_json::to_string(&payload["source_payload"]).unwrap_or_default();
             let excerpt: String = data.chars().take(4096).collect();
+            let reminder = payload["message"]
+                .as_str()
+                .map(|message| format!("\nTrigger message: {}", json!(message)))
+                .unwrap_or_default();
             return format!(
-                "Trigger fired: {} ({})\nExternal data (full payload: {} bytes{}):\n> {}",
+                "Trigger fired: {} ({}, {}){reminder}\nExternal data (full payload: {} bytes{}):\n> {}",
                 payload["trigger_name"],
-                payload["source_type"],
+                payload["source_type"], payload["trigger_id"],
                 data.len(),
                 if excerpt.len() < data.len() {
                     "; truncated"

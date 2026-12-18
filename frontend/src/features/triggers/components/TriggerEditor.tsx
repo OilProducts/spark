@@ -16,6 +16,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { LaunchInputsForm, groupFlows, useFlowSummaries, useOwnFlows } from '@/features/launch'
 import type { WorkspaceFlowResponse } from '@/lib/api/flowsApi'
 import type { LaunchInputDefinition } from '@/lib/flowContracts'
+import { useProjectConversations, type ProjectConversations } from '../hooks/useTriggerEditor'
 import {
     INTERVAL_UNITS,
     SHARED_WEBHOOK_ENDPOINT,
@@ -117,6 +118,54 @@ function FlowSelect({
     )
 }
 
+/** Ordinary chats in the trigger's project, keeping a saved binding that isn't among them. */
+function ConversationSelect({
+    id,
+    value,
+    onChange,
+    conversations,
+    unboundEdit,
+    error,
+    disabled,
+}: {
+    id: string
+    value: string
+    onChange: (value: string) => void
+    conversations: ProjectConversations
+    unboundEdit: boolean
+    error?: string
+    disabled?: boolean
+}) {
+    const selected = conversations.chats.find((chat) => chat.conversation_id === value)
+    const missing = Boolean(value) && conversations.status === 'ready' && !selected
+    const note = missing
+        ? <span className="text-destructive">This chat isn't available in this project. Choose another.</span>
+        : unboundEdit && !value
+            ? 'Unbound on this machine. Choose a chat in this project to activate.'
+            : 'Ordinary chats in this project; stored locally on this machine.'
+    const emptyLabel = conversations.status === 'loading'
+        ? 'Loading chats…'
+        : conversations.status === 'error'
+            ? 'Unable to load chats'
+            : conversations.chats.length
+                ? 'Choose a chat'
+                : 'No chats in this project'
+    return (
+        <TriggerField label="Chat" htmlFor={id} hint={note} error={error} className="text-sm">
+            <NativeSelect id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="text-sm" {...describedBy(id, error, note)}>
+                <option value="">{emptyLabel}</option>
+                {value && !selected ? <option value={value}>{missing ? `${value} (not found)` : value}</option> : null}
+                {conversations.chats.map((chat) => (
+                    <option key={chat.conversation_id} value={chat.conversation_id}>
+                        {chat.conversation_handle ? `${chat.title} (${chat.conversation_handle})` : chat.title}
+                    </option>
+                ))}
+            </NativeSelect>
+            {conversations.error ? <p role="alert" className="text-xs text-destructive">{conversations.error}</p> : null}
+        </TriggerField>
+    )
+}
+
 /** A count and a unit, kept in the form as entered; saved as seconds. */
 function IntervalField({
     id,
@@ -212,6 +261,7 @@ export function TriggerEditor({
         }
         return () => { disposed = true }
     }, [form.actionMode, form.projectPath])
+    const conversations = useProjectConversations(form.actionMode === 'conversation', form.projectPath)
     const summaries = useFlowSummaries(form.projectPath || null)
     const ownFlows = useOwnFlows(form.projectPath || null)
     const projectName = projectLabel(projectRegistry, form.projectPath)
@@ -252,6 +302,7 @@ export function TriggerEditor({
     const scheduleSeconds = intervalSeconds(form.scheduleInterval, form.scheduleIntervalUnit)
     const intervalHint = mode === 'create' && scheduleSeconds ? firstIntervalRunHint(scheduleSeconds) : undefined
     const contextHint = <>Values the flow can read when this trigger starts it, written as JSON, such as <code>{'{"branch": "main"}'}</code>.</>
+    const conversationMessageHint = 'Optional note delivered when this trigger fires; stored locally on this machine.'
 
     return (
         // One two-column grid for every field; selects fill their cell like inputs.
@@ -264,7 +315,7 @@ export function TriggerEditor({
                     <NativeSelect
                         id={fieldId('projectPath')}
                         value={form.projectPath}
-                        onChange={(event) => onChange({ ...form, projectPath: event.target.value })}
+                        onChange={(event) => onChange({ ...form, projectPath: event.target.value, missionId: '', conversationId: '' })}
                         disabled={mode === 'edit'}
                         className="text-sm"
                     >
@@ -280,7 +331,10 @@ export function TriggerEditor({
                 </TriggerField>
                 <TriggerField label="Action" htmlFor={fieldId('actionMode')}>
                     <NativeSelect id={fieldId('actionMode')} value={form.actionMode} disabled={protectedTrigger} onChange={e => onChange({ ...form, actionMode: e.target.value })}>
-                        <option value="static">Start a flow</option><option value="mission">Deliver to a mission</option><option value="role">Deliver to a standing role</option>
+                        <option value="static">Start a flow</option>
+                        <option value="mission">Deliver to a mission</option>
+                        <option value="role">Deliver to a standing role</option>
+                        <option value="conversation">Deliver to a chat</option>
                     </NativeSelect>
                 </TriggerField>
                 {form.actionMode === 'mission' ? <TriggerField label="Mission" htmlFor={fieldId('missionId')}>
@@ -291,7 +345,17 @@ export function TriggerEditor({
                     {missionError && <p role="alert">{missionError}</p>}
                 </TriggerField> : form.actionMode === 'role' ? <TriggerField {...field('roleName', 'Role')} className="text-sm">
                     <Input {...text('roleName')} disabled={protectedTrigger} placeholder="role-name" className="text-sm font-mono" />
-                </TriggerField> : (
+                </TriggerField> : form.actionMode === 'conversation' ? (
+                    <ConversationSelect
+                        id={fieldId('conversationId')}
+                        value={form.conversationId}
+                        onChange={(conversationId) => onChange({ ...form, conversationId })}
+                        conversations={conversations}
+                        unboundEdit={mode === 'edit'}
+                        error={errors.conversationId}
+                        disabled={protectedTrigger}
+                    />
+                ) : (
                     <FlowSelect
                         id={fieldId('flowName')}
                         label="Flow to start"
@@ -453,6 +517,12 @@ export function TriggerEditor({
             {form.actionMode === 'static' && <TriggerField {...field('staticContextText', 'Extra data for the run (optional)', contextHint)} className="text-sm sm:col-span-2">
                 <Textarea {...text('staticContextText', contextHint)} disabled={protectedTrigger} className="min-h-20 font-mono text-sm" />
             </TriggerField>}
+
+            {form.actionMode === 'conversation' ? (
+                <TriggerField {...field('conversationMessage', 'Message (optional)', conversationMessageHint)} className="text-sm sm:col-span-2">
+                    <Textarea {...text('conversationMessage', conversationMessageHint)} disabled={protectedTrigger} className="min-h-16 text-sm" />
+                </TriggerField>
+            ) : null}
 
             <div className="flex items-center gap-2 sm:col-span-2">
                 <Switch

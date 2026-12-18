@@ -52,6 +52,33 @@ describe('parseTriggerResponse', () => {
     expect(() => parseTriggerResponse({ ...baseTriggerResponse, action: {} })).toThrow(ApiSchemaError)
   })
 
+  it('accepts conversation actions with or without local bindings and no flow', () => {
+    const bound = parseTriggerResponse({
+      ...baseTriggerResponse,
+      action: { mode: 'conversation', conversation_id: 'conv-1', message: 'Check status', static_context: {} },
+    })
+    expect(bound.action).toEqual({
+      mode: 'conversation',
+      mission_id: undefined,
+      role: undefined,
+      conversation_id: 'conv-1',
+      message: 'Check status',
+      flow_name: '',
+      static_context: {},
+    })
+
+    const unbound = parseTriggerResponse({
+      ...baseTriggerResponse,
+      enabled: false,
+      action: { mode: 'conversation', static_context: {} },
+    })
+    expect(unbound.action.mode).toBe('conversation')
+    expect(unbound.action.conversation_id).toBeUndefined()
+    expect(unbound.action.message).toBeUndefined()
+    expect(unbound.action.flow_name).toBe('')
+    expect(unbound.action.static_context).toEqual({})
+  })
+
   it('requires the project the trigger belongs to', () => {
     const { project_path: _projectPath, ...withoutProject } = baseTriggerResponse
     expect(() => parseTriggerResponse(withoutProject)).toThrow(ApiSchemaError)

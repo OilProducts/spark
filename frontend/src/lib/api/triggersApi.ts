@@ -13,6 +13,8 @@ export interface TriggerActionResponse {
     mode?: string
     mission_id?: string | null
     role?: string | null
+    conversation_id?: string | null
+    message?: string | null
     flow_name: string
     static_context?: Record<string, unknown>
 }
@@ -99,6 +101,8 @@ export function parseTriggerResponse(payload: unknown, endpoint = '/workspace/ap
             mode: asOptionalNullableString(actionRecord.mode) ?? 'static',
             mission_id: asOptionalNullableString(actionRecord.mission_id),
             role: asOptionalNullableString(actionRecord.role),
+            conversation_id: asOptionalNullableString(actionRecord.conversation_id),
+            message: asOptionalNullableString(actionRecord.message),
             // Only a static action launches a flow, so only it must name one.
             flow_name: (actionRecord.mode ?? 'static') === 'static' ? expectString(actionRecord.flow_name, endpoint, 'action.flow_name') : asOptionalNullableString(actionRecord.flow_name) ?? '',
             static_context: asUnknownRecord(actionRecord.static_context) ?? {},

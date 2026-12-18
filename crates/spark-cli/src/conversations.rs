@@ -216,6 +216,29 @@ pub(crate) fn conversation_action(
                 &format!("spark conversation read {handle} --text"),
             );
         }
+        ConversationAction::ScheduleSelfMessage => {
+            if conversation_id.starts_with("mission-")
+                || conversation_id.starts_with("role-")
+                || conversation["payload"]["scope"]
+                    .as_str()
+                    .is_some_and(|scope| scope != "workspace")
+            {
+                return json_error(
+                    "spark send --at supports only an ordinary local conversation.",
+                    EXIT_GENERAL_FAILURE,
+                );
+            }
+            body["action"]["conversation_id"] = json!(conversation_id);
+            let send = ApiRequestPlan {
+                path: "/workspace/api/triggers".to_string(),
+                body: Some(body),
+                ..plan.clone()
+            };
+            return match request_json(&send, token) {
+                Ok(payload) => scheduled_trigger_output(&send, &payload),
+                Err(error) => failure_output(&send, error, token),
+            };
+        }
     };
     let send = ApiRequestPlan {
         path,
@@ -226,6 +249,36 @@ pub(crate) fn conversation_action(
         Ok(payload) => success_json(&payload),
         Err(error) => failure_output(&send, error, token),
     }
+}
+
+fn scheduled_trigger_output(plan: &ApiRequestPlan, payload: &Value) -> CommandOutput {
+    let Some(trigger_id) = text_of(&payload["id"]) else {
+        return failure(
+            format!(
+                "The server answered with JSON this command cannot read: {}",
+                payload.to_string().chars().take(200).collect::<String>()
+            ),
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    };
+    let activation_error = text_of(&payload["state"]["activation_error"]);
+    if payload["enabled"] != true || activation_error.is_some() {
+        let message = match activation_error {
+            Some(reason) => {
+                format!("Created trigger {trigger_id}, but it failed to arm: {reason}")
+            }
+            None => format!("Created trigger {trigger_id}, but it failed to arm."),
+        };
+        return failure(
+            message,
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    }
+    success_json(payload)
 }
 
 fn is_failed_turn(row: &Value) -> bool {

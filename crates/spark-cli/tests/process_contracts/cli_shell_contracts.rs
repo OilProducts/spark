@@ -680,6 +680,30 @@ fn conversation_requests_use_local_handles_and_json() {
         format!("{path}?from=amber-owl&to=blue-fox&conversation_handle=amber-owl&all=true")
     );
     assert_eq!(all.body, None);
+
+    // Human (`user`) request paths reuse the existing conversation-requests routes.
+    let to_user = plan("spark request create --to user --message -");
+    assert_eq!(to_user.method, HttpMethod::Post);
+    assert_eq!(to_user.path, path);
+    assert_eq!(
+        to_user.body.unwrap(),
+        serde_json::json!({
+            "conversation_handle": "amber-owl", "to": "user", "message": "One\nTwo"
+        })
+    );
+    assert_eq!(
+        plan("spark request list --to user").path,
+        format!("{path}?to=user")
+    );
+    let resolve_user = plan("spark request resolve req-9 --from user --message Approved");
+    assert_eq!(resolve_user.method, HttpMethod::Post);
+    assert_eq!(resolve_user.path, format!("{path}/req-9"));
+    assert_eq!(
+        resolve_user.body.unwrap(),
+        serde_json::json!({
+            "conversation_handle": "user", "status": "resolved", "message": "Approved"
+        })
+    );
 }
 
 #[test]
@@ -1113,6 +1137,323 @@ Webhook Secret: secret-123\n"
             .path,
         "/workspace/api/triggers/trigger-123?project_path=%2Frepo"
     );
+
+    let (conv_list_base_url, _) = serve_once(HttpResponse::json(
+        200,
+        r#"[{"id":"trigger-conv","project_path":"/repo","name":"Scheduled self-message","enabled":true,"protected":false,"source_type":"schedule","action":{"mode":"conversation","conversation_id":"conv-42","message":"Check back"},"state":{}}]"#,
+    ));
+    let conv_list_output = run_with_args_and_env(
+        [
+            "spark",
+            "trigger",
+            "list",
+            "--text",
+            "--base-url",
+            conv_list_base_url.as_str(),
+        ],
+        &env,
+    );
+    assert_eq!(conv_list_output.exit_code, 0);
+    assert_eq!(
+        conv_list_output.stdout,
+        "trigger-conv: Scheduled self-message [schedule] -> conv-42\n  project=/repo enabled=true protected=false\n"
+    );
+
+    let (conv_get_base_url, _) = serve_once(HttpResponse::json(
+        200,
+        r#"{"id":"trigger-conv","project_path":"/repo","name":"Scheduled self-message","enabled":true,"protected":false,"source_type":"schedule","action":{"mode":"conversation","conversation_id":"conv-42","message":"Check back"},"state":{"last_fired_at":null,"last_result":null,"next_run_at":"2030-01-01T10:00:00Z"}}"#,
+    ));
+    let conv_get_output = run_with_args_and_env(
+        [
+            "spark",
+            "trigger",
+            "get",
+            "trigger-conv",
+            "--project",
+            "/repo",
+            "--text",
+            "--base-url",
+            conv_get_base_url.as_str(),
+        ],
+        &env,
+    );
+    assert_eq!(conv_get_output.exit_code, 0);
+    assert!(
+        conv_get_output
+            .stdout
+            .contains("Conversation Target: conv-42\n"),
+        "{}",
+        conv_get_output.stdout
+    );
+    assert!(
+        conv_get_output
+            .stdout
+            .contains("Next Run: 2030-01-01T10:00:00Z\n"),
+        "{}",
+        conv_get_output.stdout
+    );
+}
+
+#[test]
+fn send_at_validates_inputs_schedules_once_trigger_and_surfaces_arm_failures() {
+    let mut env = BTreeMap::from([("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into())]);
+    // Requires SPARK_CONVERSATION_HANDLE.
+    let missing_handle = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "send",
+            "--to",
+            "self",
+            "--at",
+            "2030-01-01T10:00:00Z",
+            "--message",
+            "Ping",
+        ],
+        &env,
+        "",
+    )
+    .unwrap_err();
+    assert_eq!(missing_handle.exit_code, 2);
+
+    env.insert("SPARK_CONVERSATION_HANDLE".into(), "amber-owl".into());
+    for bad in [
+        "spark send --to blue-fox --at 2030-01-01T10:00:00Z --message Ping",
+        "spark send --to self@Desk --at 2030-01-01T10:00:00Z --message Ping",
+        "spark send --to self --from amber-owl --at 2030-01-01T10:00:00Z --message Ping",
+        "spark send --to self --request req-1 --at 2030-01-01T10:00:00Z --message Ping",
+        "spark send --to self --at 2030-01-01 --message Ping",
+        "spark send --to self --at 2030-01-01T10:00:00 --message Ping",
+        "spark send --to self --at 2029-02-29T10:00:00Z --message Ping",
+        "spark send --to self --at 2030-01-01T24:00:00Z --message Ping",
+        "spark send --to self --at 2030-01-01T10:00:00+24:00 --message Ping",
+        "spark send --to self --at 2030-01-01T10:00:00.Z --message Ping",
+        "spark send --to self --at tomorrow --message Ping",
+        "spark send --to self --at 2030-01-01T10:00:00Z --message -",
+    ] {
+        let err =
+            request_plan_with_args_env_and_stdin(bad.split_whitespace(), &env, "  \n").unwrap_err();
+        assert_eq!(err.exit_code, 2, "{bad}");
+    }
+
+    // Rejects remote SPARK_CONVERSATION_HANDLE too.
+    let remote_env = BTreeMap::from([
+        ("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into()),
+        ("SPARK_CONVERSATION_HANDLE".into(), "amber-owl@Desk".into()),
+    ]);
+    let remote_err = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "send",
+            "--to",
+            "self",
+            "--at",
+            "2030-01-01T10:00:00Z",
+            "--message",
+            "Ping",
+        ],
+        &remote_env,
+        "",
+    )
+    .unwrap_err();
+    assert_eq!(remote_err.exit_code, 2);
+
+    // Valid fractional + offset RFC 3339 + stdin message builds the expected plan.
+    let planned = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "send",
+            "--to",
+            "self",
+            "--at",
+            "2028-02-29T23:59:59.25-05:30",
+            "--message",
+            "-",
+        ],
+        &env,
+        "Follow up later\n",
+    )
+    .unwrap();
+    assert_eq!(planned.method, HttpMethod::Post);
+    assert_eq!(
+        planned.path,
+        "/workspace/api/conversations/by-handle/amber-owl"
+    );
+    assert_eq!(
+        planned.view,
+        View::Conversation(spark_cli::ConversationAction::ScheduleSelfMessage)
+    );
+
+    // Happy path: resolves self via by-handle, posts once schedule conversation trigger.
+    let conversation_page = serde_json::json!({
+        "rows": [{
+            "kind": "conversation",
+            "id": "conversation-repo-abc",
+            "payload": {
+                "handle": "amber-owl",
+                "project_path": "/repo/app",
+                "scope": "workspace"
+            }
+        }]
+    })
+    .to_string();
+    let armed_trigger = serde_json::json!({
+        "id": "trigger-once-1",
+        "name": "Scheduled self-message",
+        "project_path": "/repo/app",
+        "enabled": true,
+        "protected": false,
+        "source_type": "schedule",
+        "source": { "kind": "once", "run_at": "2030-01-01T10:00:00Z" },
+        "action": {
+            "mode": "conversation",
+            "conversation_id": "conversation-repo-abc",
+            "message": "Secret reminder text"
+        },
+        "state": { "enabled": true, "next_run_at": "2030-01-01T10:00:00Z" }
+    })
+    .to_string();
+    let (base_url, requests) = serve_sequence(vec![
+        HttpResponse::json(200, conversation_page.clone()),
+        HttpResponse::json(200, armed_trigger),
+    ]);
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "send",
+            "--to",
+            "self",
+            "--at",
+            "2030-01-01T10:00:00Z",
+            "--message",
+            "Secret reminder text",
+            "--base-url",
+            base_url.as_str(),
+        ],
+        &env,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    let created: Value = serde_json::from_str(&output.stdout).expect("trigger json");
+    assert_eq!(created["id"], "trigger-once-1");
+    assert_eq!(created["enabled"], true);
+
+    let first = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(first.method, "GET");
+    assert_eq!(
+        first.path,
+        "/workspace/api/conversations/by-handle/amber-owl"
+    );
+    let second = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(second.method, "POST");
+    assert_eq!(second.path, "/workspace/api/triggers");
+    let sent_body: Value = serde_json::from_str(&second.body).unwrap();
+    assert_eq!(sent_body["project_path"], "/repo/app");
+    assert_eq!(sent_body["enabled"], true);
+    assert_eq!(sent_body["source_type"], "schedule");
+    assert_eq!(
+        sent_body["source"],
+        serde_json::json!({"kind": "once", "run_at": "2030-01-01T10:00:00Z"})
+    );
+    assert_eq!(
+        sent_body["action"],
+        serde_json::json!({
+            "mode": "conversation",
+            "conversation_id": "conversation-repo-abc",
+            "message": "Secret reminder text"
+        })
+    );
+    let trigger_name = sent_body["name"].as_str().unwrap();
+    assert!(!trigger_name.is_empty());
+    assert!(!trigger_name.contains("Secret reminder text"));
+    assert!(!trigger_name.contains("amber-owl"));
+    assert!(!trigger_name.contains("conversation-repo-abc"));
+
+    // Failure to arm surfaces both the trigger id and activation_error with nonzero exit.
+    let unarmed_trigger = serde_json::json!({
+        "id": "trigger-unarmed-2",
+        "name": "Scheduled self-message",
+        "project_path": "/repo/app",
+        "enabled": false,
+        "source_type": "schedule",
+        "source": { "kind": "once", "run_at": "2030-01-01T10:00:00Z" },
+        "action": { "mode": "conversation", "conversation_id": "conversation-repo-abc", "message": "Ping" },
+        "state": { "enabled": false, "activation_error": "Choose an existing conversation in this trigger's project." }
+    })
+    .to_string();
+    let (fail_base_url, _) = serve_sequence(vec![
+        HttpResponse::json(200, conversation_page),
+        HttpResponse::json(200, unarmed_trigger),
+    ]);
+    let failed = run_with_args_and_env(
+        [
+            "spark",
+            "send",
+            "--to",
+            "self",
+            "--at",
+            "2030-01-01T10:00:00Z",
+            "--message",
+            "Ping",
+            "--base-url",
+            fail_base_url.as_str(),
+        ],
+        &env,
+    );
+    assert_eq!(failed.exit_code, 1);
+    assert!(failed.stdout.is_empty());
+    assert!(
+        failed.stderr.contains("trigger-unarmed-2"),
+        "{}",
+        failed.stderr
+    );
+    assert!(
+        failed
+            .stderr
+            .contains("Choose an existing conversation in this trigger's project."),
+        "{}",
+        failed.stderr
+    );
+
+    // Non-ordinary conversations (mission/role/non-workspace scope) are rejected before POST /triggers.
+    for (id, scope) in [
+        ("mission-1", "workspace"),
+        ("role-ops", "workspace"),
+        ("conversation-run-1", "run"),
+    ] {
+        let non_ordinary = serde_json::json!({
+            "rows": [{
+                "kind": "conversation",
+                "id": id,
+                "payload": { "handle": "amber-owl", "project_path": "/repo/app", "scope": scope }
+            }]
+        })
+        .to_string();
+        let (base_url, requests) = serve_once(HttpResponse::json(200, non_ordinary));
+        let rejected = run_with_args_and_env(
+            [
+                "spark",
+                "send",
+                "--to",
+                "self",
+                "--at",
+                "2030-01-01T10:00:00Z",
+                "--message",
+                "Ping",
+                "--base-url",
+                base_url.as_str(),
+            ],
+            &env,
+        );
+        assert_eq!(rejected.exit_code, 1, "{id}/{scope}");
+        assert!(rejected.stdout.is_empty(), "{id}/{scope}");
+        assert!(
+            rejected.stderr.contains("ordinary local conversation"),
+            "{id}/{scope}: {}",
+            rejected.stderr
+        );
+        let req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(req.method, "GET");
+        assert!(requests.try_recv().is_err());
+    }
 }
 
 #[test]
@@ -4942,7 +5283,15 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
          "project_path": "/repo/app", "updated_at": "2026-11-30T08:00:00Z"},
         {"kind": "flow_run_request", "id": "frr-1", "title": "Run checks",
          "project_path": "/repo/app", "conversation_id": "c-2",
-         "conversation_handle": "brisk-fox", "updated_at": "2026-11-30T07:00:00Z"}
+         "conversation_handle": "brisk-fox", "updated_at": "2026-11-30T07:00:00Z"},
+        {"kind": "user_request", "id": "request-1", "title": "Release check",
+         "question": "Approve \u{1b}[31mdeploy?", "project_path": "/repo/app",
+         "conversation_id": "c-3", "conversation_handle": "amber-owl",
+         "updated_at": "2026-11-30T06:30:00Z"},
+        {"kind": "user_request", "id": "request-2", "title": "Ship v2",
+         "question": "Which branch?", "project_path": "/repo/app",
+         "mission_id": "m-2", "conversation_id": "m-2",
+         "conversation_handle": "quiet-lark", "updated_at": "2026-11-30T06:00:00Z"}
     ]})
     .to_string();
     let (base, requests) = serve_once(HttpResponse::json(200, attention.clone()));
@@ -4950,7 +5299,9 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
         ok(run(&["inbox", "--project", "/repo/app", "--text"], &base)),
         "[run_gate] Ship \\u{1b}[31mit: Approve?\n  run run-1 (team/ship), question q1 in /repo/app at 2026-11-30T10:00:00Z\n\
          [mission] Release\n  mission m-1 in /repo/app at 2026-11-30T08:00:00Z\n\
-         [flow_run_request] Run checks\n  conversation brisk-fox, request frr-1 in /repo/app at 2026-11-30T07:00:00Z\n"
+         [flow_run_request] Run checks\n  conversation brisk-fox, request frr-1 in /repo/app at 2026-11-30T07:00:00Z\n\
+         [user_request] Release check: Approve \\u{1b}[31mdeploy?\n  conversation amber-owl, request request-1 in /repo/app at 2026-11-30T06:30:00Z\n\
+         [user_request] Ship v2: Which branch?\n  mission m-2, conversation quiet-lark, request request-2 in /repo/app at 2026-11-30T06:00:00Z\n"
     );
     assert_eq!(
         requests.recv_timeout(Duration::from_secs(2)).unwrap().path,
@@ -4958,7 +5309,7 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
     );
     let (base, _) = serve_once(HttpResponse::json(200, attention.clone()));
     let all: Value = serde_json::from_str(&ok(run(&["inbox"], &base))).unwrap();
-    assert_eq!(all["items"].as_array().unwrap().len(), 4);
+    assert_eq!(all["items"].as_array().unwrap().len(), 6);
     let (base, _) = serve_once(HttpResponse::json(200, attention.clone()));
     let other: Value =
         serde_json::from_str(&ok(run(&["inbox", "--project", "/repo/other"], &base))).unwrap();

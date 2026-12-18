@@ -1,11 +1,17 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+    conversationSummaryFromRow,
     createTriggerValidated,
     deleteTriggerValidated,
+    fetchProjectConversationListValidated,
     triggerKey,
     updateTriggerValidated,
+    type ConversationRow,
+    type ConversationRowPayload,
+    type ConversationSummaryResponse,
     type TriggerResponse,
 } from '@/lib/api/workspaceApi'
+import { normalizeProjectPath } from '@/lib/projectPaths'
 import { useStore } from '@/store'
 import {
     buildTriggerActionPayload,
@@ -36,6 +42,49 @@ const buildProtectedTriggerUpdatePayload = (form: TriggerFormState) => ({
 })
 
 const NO_INPUTS: LaunchInputDefinition[] = []
+
+/** A project's ordinary workspace chats (excluding standing roles and missions). */
+export type ProjectConversations = {
+    status: 'idle' | 'loading' | 'ready' | 'error'
+    chats: ConversationSummaryResponse[]
+    error: string
+}
+
+/** Ordinary workspace chats in `projectPath`, loaded only while a conversation target is active. */
+export function useProjectConversations(active: boolean, projectPath: string): ProjectConversations {
+    const [state, setState] = useState<ProjectConversations>({ status: 'idle', chats: [], error: '' })
+    useEffect(() => {
+        let disposed = false
+        if (!active || !projectPath) {
+            setState({ status: 'idle', chats: [], error: '' })
+            return () => { disposed = true }
+        }
+        setState({ status: 'loading', chats: [], error: '' })
+        const normalizedProject = normalizeProjectPath(projectPath)
+        void fetchProjectConversationListValidated(projectPath)
+            .then((snapshot) => {
+                if (disposed) return
+                const chats = snapshot.rows
+                    .filter((row): row is Extract<ConversationRow, { kind: 'conversation' }> & { payload: ConversationRowPayload } => (
+                        row.kind === 'conversation'
+                        && !row.deleted
+                        && row.payload !== null
+                        && row.payload.scope === 'workspace'
+                        && !row.payload.standing_role
+                        && normalizeProjectPath(row.payload.project_path) === normalizedProject
+                    ))
+                    .map(conversationSummaryFromRow)
+                    .sort((left, right) => right.updated_at.localeCompare(left.updated_at))
+                setState({ status: 'ready', chats, error: '' })
+            })
+            .catch((error) => {
+                if (disposed) return
+                setState({ status: 'error', chats: [], error: error instanceof Error ? error.message : 'Unable to load chats.' })
+            })
+        return () => { disposed = true }
+    }, [active, projectPath])
+    return state
+}
 
 /**
  * The launch inputs of the flow a form starts: none when it starts no flow (or its flow can't be
@@ -69,7 +118,7 @@ export function useTriggerEditor({
 
     const savedFlowInputs = useFlowInputs(selectedTrigger ? {
         actionMode: selectedTrigger.action.mode ?? 'static',
-        flowName: selectedTrigger.action.flow_name,
+        flowName: selectedTrigger.action.flow_name ?? '',
         projectPath: selectedTrigger.project_path,
     } : null).inputs
     const selectedTriggerForm = useMemo(
