@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Bundled resource discovery: the frontend build, starter flows, roles,
-//! guides, and playbooks.
+//! guides, skills, and playbooks.
 
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
@@ -10,6 +10,7 @@ use include_dir::{include_dir, Dir, DirEntry};
 
 static FRONTEND_DIST: Dir<'_> = include_dir!("$SPARK_FRONTEND_DIST_DIR");
 static STARTER_FLOWS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/flows");
+static SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/skills");
 static GUIDES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/guides");
 static PLAYBOOKS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/playbooks");
 static MODEL_PROFILES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/model-profiles");
@@ -368,6 +369,16 @@ pub mod guides {
 }
 
 /// Bundled mission playbooks: `(file name, Markdown text)`, sorted by name.
+pub mod skills {
+    /// One folder per skill. Keep the same paths when writing the bundled library.
+    pub fn assets() -> Vec<(String, String)> {
+        super::SKILLS
+            .dirs()
+            .flat_map(super::markdown_assets)
+            .collect()
+    }
+}
+
 pub mod playbooks {
     pub fn assets() -> Vec<(String, String)> {
         super::markdown_assets(&super::PLAYBOOKS)

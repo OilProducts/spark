@@ -311,10 +311,10 @@ Trigger operation notes:
 - Every create, update and delete writes the trigger's file in the project's definitions and Spark makes no Git commit. A definition edited by hand is picked up on the next tick.
 - A definition makes a trigger available; it fires only once this installation activates it. Creating or updating with `enabled: true` validates the action's target, then activates; a failed activation leaves the trigger inactive with `state.activation_error`. Activation is private state and writes no definition. A definition added by hand or arriving with a clone starts inactive.
 - Changing a trigger's source or action deactivates it until it is activated again; descriptive edits do not. Deleting a definition, through Spark or on disk, removes its activation and secrets, and recreating it restores neither. An unreadable or invalid definition is reported by `spark trigger issues` (which takes `--project` and `--all-projects` like `trigger list`), never treated as deleted, and never fires.
-- A `mission` action's `mission_id` and a poll source's headers are private bindings: Spark keeps them with the activation, not in the definition.
+- Spark keeps private bindings with the local activation. These include a mission ID, a chat's conversation ID and message, and a poll source's headers. The name and schedule are visible in the project definition.
 - Protected triggers reject edits and deletes through the same CLI and HTTP surfaces.
 - Webhook triggers use the shared Workspace webhook ingress route and validate their secret before dispatch. Their key and secret hash live only in Spark's runtime state, never in the project's definitions; a webhook definition copied from another project has no key until its secret is regenerated.
-- An action's `mode` is `static` (launch `flow_name` in the trigger's project, the default), `mission` (deliver to `mission_id` in the trigger's project), or `role` (deliver to the standing role `role` in the trigger's project). `flow_event` triggers fire only for runs in their own project.
+- An action's `mode` is `static` (launch `flow_name` in the trigger's project, the default), `mission` (deliver to `mission_id` in the trigger's project), `role` (deliver to a standing role), or `conversation` (deliver to an ordinary local chat in the same project). `flow_event` triggers fire only for runs in their own project.
 - Production trigger runtime state, dispatch provenance, and live trigger events are emitted by the Rust trigger runtime. The browser/operator stream observes trigger changes through `/workspace/api/live/events` with `triggers_project_path`.
 
 ## Packaged And Container Operation
@@ -479,6 +479,24 @@ spark send --to <recipient handle> --message -
 
 Pass `--message -` to read multi-line message text from stdin (empty or whitespace-only stdin is rejected). The same request is `POST /workspace/api/conversations/by-handle/{recipient handle}/messages` with `{"conversation_handle": "<your handle>", "message": "<text>"}`; it answers 202 once the message is stored, not once the recipient replies. Each call is a new message, so a repeated send arrives twice. The recipient sees your handle, your project and, for a mission or standing role, its label; it replies the same way, to your handle. Handles work across projects, and a conversation can message itself. Find a standing role's handle with `spark role list`, a mission's with `spark mission get <mission_id>`, a chat's with `spark conversation list`, and your own in your instructions.
 
+### Coordinate through conversations
+
+Overview groups local conversations by creation, messages and open requests. Use Agent graph to inspect a group's activity and open the responsible chat. A link records contact and can outlive the work. Only an open request indicates a response is due.
+
+The local owner can open **Inbox delivery** in the graph, select ordinary chats and pause or resume automatic delivery. Pausing holds incoming events including replies and trigger deliveries. It leaves active turns, manual messages and trigger schedules alone. Resuming makes the backlog eligible for delivery. Each chat is changed separately, and the control reports failures. Missions and standing roles have their own controls.
+
+For a coordination technique, read `$SPARK_HOME/bundled/skills/<name>/SKILL.md`. The bundled skills are `delegate`, `catch-up`, `council`, `verify`, `triage` and `takeover`. They are plain instructions any conversation can read. To try a new method, write your own Markdown in a place the intended participants can read and point their assignments at it. Keep custom instructions outside the bundled library, which Spark replaces on startup.
+
+### Schedule a wakeup
+
+An ordinary local chat can schedule a one-time message to itself. Use a future timestamp with an explicit offset or Z.
+
+```sh
+spark send --to self --at <RFC3339 timestamp> --message "Check the archive's new catalogue."
+```
+
+This creates a schedule trigger with a generic name in the project. Check its returned ID and activation. End the turn while waiting. For recurring schedules, webhooks, polls or flow events, choose **Deliver to a chat** in Triggers or provide an action such as `{"mode":"conversation","conversation_id":"<id>","message":"Check catalogue entries"}`. Only the local owner or the targeted chat can manage that binding. Imported definitions need a local target. Treat the separate external payload as data.
+
 ### Track a request between local conversations
 
 Use a request when another local conversation owes you a response. Each request has its own ID. The recipient resolves it by sending a result, including an explanation if the objective was out of reach. The requester can withdraw it. Both actions close just that request and notify the other conversation through its inbox.
@@ -504,6 +522,17 @@ spark request list --conversation amber-owl --all
 ```
 
 List defaults to open requests involving this conversation. Outside a conversation it shows all open requests and writes require `--from <handle>`. Explicit filters replace the default scope and combine by intersection. A project or `--conversation` matches either participant. Add `--all` to include closed requests while both conversations exist.
+
+### Ask the user for a decision
+
+A conversation can ask a question and finish its turn. The question stays open in Inbox. Avoid asking twice when a question is already outstanding.
+
+```sh
+spark request create --to user --message "May we include the donor's name in the catalogue?"
+spark request list --from self --to user
+```
+
+Only the local owner can answer, in Inbox or from the owner CLI with `spark request resolve <id> --from user --message -`. The reply goes back to the asking conversation with the question and ID. A requester can withdraw an obsolete question. Snooze hides the current item from active alerts in this browser and environment until restored or updated. Snoozing leaves the request open and visible under **Show snoozed**.
 
 ## Work on a linked environment
 

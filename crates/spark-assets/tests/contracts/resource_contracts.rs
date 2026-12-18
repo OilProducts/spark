@@ -547,6 +547,7 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
         "When the user challenges a conclusion",
         "Usage alone",
         "Work directly",
+        "Work with another conversation",
         "substantial work",
         "Use a flow",
         "Open a mission",
@@ -570,7 +571,8 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
         "spark flow list --text",
         "spark flow get <name> --inputs",
         "spark playbook list",
-        "context.request.artifact_path",
+        "delegate skill",
+        "verify skill",
     ] {
         assert!(
             coordinator.contains(expected),

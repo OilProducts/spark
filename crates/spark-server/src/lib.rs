@@ -476,6 +476,7 @@ fn write_bundled_library(settings: &SparkSettings) -> std::result::Result<(), St
             spark_assets::model_profiles::assets(),
         ),
         (bundled.join("playbooks"), spark_assets::playbooks::assets()),
+        (bundled.join("skills"), spark_assets::skills::assets()),
         (bundled.join("guides"), spark_assets::guides::assets()),
     ] {
         match fs::remove_dir_all(&dir) {

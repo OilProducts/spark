@@ -208,6 +208,15 @@ fn init_creates_runtime_layout_and_bundled_library() {
             .contains("## Writing Principles")
     );
     assert!(bundled.join("guides/spark-operations.md").is_file());
+    for name in [
+        "delegate", "catch-up", "council", "verify", "triage", "takeover",
+    ] {
+        let text = fs::read_to_string(bundled.join("skills").join(name).join("SKILL.md"))
+            .expect("bundled conversation skill");
+        assert!(text
+            .replace("\r\n", "\n")
+            .starts_with(&format!("---\nname: {name}\ndescription: ")));
+    }
     assert!(!data_dir.join("playbooks").exists());
     assert!(!data_dir.join("flows").exists());
     assert!(!data_dir.join("config/flow-catalog.toml").exists());

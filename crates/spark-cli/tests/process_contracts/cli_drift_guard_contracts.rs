@@ -26,6 +26,9 @@ fn every_taught_spark_command_parses() {
             &root.join("crates/spark-assets/assets").join(dir),
         ));
     }
+    for entry in fs::read_dir(root.join("crates/spark-assets/assets/skills")).unwrap() {
+        files.push(entry.unwrap().path().join("SKILL.md"));
+    }
     let env = BTreeMap::from([
         (
             "SPARK_API_BASE_URL".to_string(),

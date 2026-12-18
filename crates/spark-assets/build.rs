@@ -38,6 +38,7 @@ fn main() {
         "../../frontend/public/assets/spark-app-icon.png",
         "assets/flows",
         "assets/guides",
+        "assets/skills",
         "assets/playbooks",
         "assets/roles",
         "assets/model-profiles",
