@@ -459,9 +459,9 @@ fn run_serve_process(
     })
 }
 
-/// Wipes and rewrites `$SPARK_HOME/bundled/{flows,roles,model-profiles,playbooks}` from the packaged
-/// assets. The bundled library is read-only: projects override it in their
-/// `.spark/definitions`.
+/// Wipes and rewrites `$SPARK_HOME/bundled/{flows,model-profiles,skills,guides}` from the
+/// packaged assets, and removes any retired `playbooks` directory. The bundled library is
+/// read-only: projects override it in their `.spark/definitions`.
 fn write_bundled_library(settings: &SparkSettings) -> std::result::Result<(), String> {
     let flows = spark_assets::flows::starter_flow_assets()
         .map_err(|error| format!("Packaged flow assets are unavailable: {error:?}"))?
@@ -470,12 +470,13 @@ fn write_bundled_library(settings: &SparkSettings) -> std::result::Result<(), St
     let bundled = settings.bundled_dir();
     for (dir, assets) in [
         (bundled.join("flows"), flows.collect::<Vec<_>>()),
-        (bundled.join("roles"), spark_assets::roles::assets()),
+        // Remove obsolete packaged files on upgrade. Never touch user definitions.
+        (bundled.join("roles"), Vec::new()),
+        (bundled.join("playbooks"), Vec::new()),
         (
             bundled.join("model-profiles"),
             spark_assets::model_profiles::assets(),
         ),
-        (bundled.join("playbooks"), spark_assets::playbooks::assets()),
         (bundled.join("skills"), spark_assets::skills::assets()),
         (bundled.join("guides"), spark_assets::guides::assets()),
     ] {

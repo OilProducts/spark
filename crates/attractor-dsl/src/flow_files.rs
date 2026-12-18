@@ -89,49 +89,30 @@ struct NodeFile {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RoleFile {
+struct LegacyAssistant {
     #[serde(rename = "type")]
     file_type: String,
     #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
+    #[serde(rename = "title")]
+    _title: Option<String>,
+    #[serde(default, rename = "description")]
+    _description: Option<String>,
     model_profile: Option<String>,
     #[serde(default)]
     execution: Option<ExecutionConfig>,
     #[serde(default)]
     standing: bool,
     #[serde(default)]
-    budget: Option<RoleBudget>,
+    budget: Option<LegacyBudget>,
 }
 
-/// A standing role's launch limits, from its role file's `budget`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RoleBudget {
-    pub concurrent_runs: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub total_runs: Option<usize>,
-}
-impl Default for RoleBudget {
-    fn default() -> Self {
-        Self {
-            concurrent_runs: 4,
-            total_runs: None,
-        }
-    }
-}
-
-/// A parsed role file: its persona (the body) and execution defaults.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Role {
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub persona: String,
-    pub model_profile: Option<String>,
-    pub execution: Option<ExecutionConfig>,
-    pub standing: bool,
-    pub budget: RoleBudget,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyBudget {
+    #[serde(rename = "concurrent_runs")]
+    _concurrent_runs: Option<usize>,
+    #[serde(rename = "total_runs")]
+    _total_runs: Option<usize>,
 }
 
 /// Loads a flow directory in its authored form (profiles unresolved), validated
@@ -483,11 +464,12 @@ pub fn parse_model_profile(name: &str, text: &str) -> Result<ModelProfile, Strin
     Ok(profile)
 }
 
-/// Parses a role file.
-pub fn parse_role(name: &str, text: &str) -> Result<Role, String> {
+/// Preserve the validated body of existing assistant customizations.
+pub(crate) fn legacy_assistant(text: &str) -> Result<String, String> {
+    let name = "assistant";
     let (frontmatter, body) =
         split_frontmatter(text).map_err(|error| format!("{name}.md: {error}"))?;
-    let role: RoleFile = serde_yaml::from_str(frontmatter)
+    let role: LegacyAssistant = serde_yaml::from_str(frontmatter)
         .map_err(|error| format!("role file {name}.md: {error}"))?;
     if role.file_type != "Role" {
         return Err(format!("role file {name}.md must declare type: Role"));
@@ -502,15 +484,7 @@ pub fn parse_role(name: &str, text: &str) -> Result<Role, String> {
             "role file {name}.md must choose either model_profile or execution"
         ));
     }
-    Ok(Role {
-        model_profile: role.model_profile,
-        title: role.title,
-        description: role.description,
-        persona: body.trim().to_string(),
-        execution: role.execution,
-        standing: role.standing,
-        budget: role.budget.unwrap_or_default(),
-    })
+    Ok(body.trim().to_string())
 }
 
 fn rerender_file(name: &str, text: &str) -> Result<String, FlowSourceError> {

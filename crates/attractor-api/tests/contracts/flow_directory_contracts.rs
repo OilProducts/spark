@@ -189,18 +189,31 @@ fn loader_rejects_stray_body_text_unknown_files_and_bad_tool_bodies() {
 }
 
 #[test]
-fn role_files_reject_unknown_and_misplaced_fields() {
-    assert!(attractor_dsl::parse_role("reviewer", "---\ntype: Role\n---\nBody.\n").is_ok());
+fn assistant_instructions_respect_layers_and_validate_legacy_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let bundled = temp.path().join("bundled");
+    let user = temp.path().join("user");
+    let roots = attractor_dsl::FlowRoots::new(bundled.clone(), None).with_user(user.clone());
+    std::fs::create_dir_all(bundled.join("guides")).unwrap();
+    std::fs::write(bundled.join("guides/assistant.md"), "Default").unwrap();
+    assert_eq!(roots.assistant_instructions().unwrap(), "Default");
+    std::fs::create_dir_all(user.join("roles")).unwrap();
+    let legacy = user.join("roles/assistant.md");
+    std::fs::write(&legacy, "---\ntype: Role\n---\nBody.\n").unwrap();
+    assert_eq!(roots.assistant_instructions().unwrap(), "Body.");
     for (frontmatter, field) in [
         ("type: Role\nisolated: true\n", "isolated"),
         ("type: Role\nexecuton: {}\n", "executon"),
         ("type: Role\nexecution: {llm_modle: fast}\n", "llm_modle"),
         ("type: Role\nretry_target: done\n", "retry_target"),
     ] {
-        let error = attractor_dsl::parse_role("reviewer", &format!("---\n{frontmatter}---\n"))
-            .expect_err(frontmatter);
+        std::fs::write(&legacy, format!("---\n{frontmatter}---\n")).unwrap();
+        let error = roots.assistant_instructions().expect_err(frontmatter);
         assert!(error.contains(field), "{frontmatter}: {error}");
     }
+    std::fs::create_dir_all(user.join("guides")).unwrap();
+    std::fs::write(user.join("guides/assistant.md"), "Updated").unwrap();
+    assert_eq!(roots.assistant_instructions().unwrap(), "Updated");
 }
 
 #[test]

@@ -107,12 +107,7 @@ pub fn normalize_flow_name(flow_name: &str) -> Result<String, FlowSourceError> {
     Ok(parts.join("/"))
 }
 
-/// The ordered roots flows, roles, model profiles and playbooks resolve through: the
-/// project's definitions (`<project>/.spark/definitions`), then user-level
-/// definitions (`$SPARK_HOME/definitions`), then the bundled library
-/// (`$SPARK_HOME/bundled`). Each root holds `flows/`, `roles/`, `model-profiles/` and
-/// `playbooks/`; a higher layer replaces a lower one of the same name. Reads
-/// never create anything.
+/// Definitions resolve from project to user to the read-only bundled library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowRoots {
     pub org: Option<PathBuf>,
@@ -236,19 +231,19 @@ impl FlowRoots {
         })
     }
 
-    /// The first role file named `name`: its manifest key and text. A role
-    /// file that resolves outside its root (a symlink out) is not read.
-    pub fn role_text(&self, name: &str) -> Result<(String, String), String> {
-        self.markdown_text("roles", name).ok_or_else(|| {
-            format!(
-                "unknown role '{name}' (no roles/{name}.md in the project, user, or bundled definitions)"
-            )
-        })
-    }
-
-    /// Names of every role in any root, each once, sorted.
-    pub fn list_role_names(&self) -> BTreeSet<String> {
-        self.markdown_names("roles")
+    /// Keep existing project and user overrides at their original precedence.
+    pub fn assistant_instructions(&self) -> Result<String, String> {
+        for (layer, root) in self.layers() {
+            if let Some(text) = read_definition(layer, root, "guides/assistant.md")? {
+                return Ok(text);
+            }
+            if layer != BUNDLED_LAYER {
+                if let Some(text) = read_definition(layer, root, "roles/assistant.md")? {
+                    return crate::flow_files::legacy_assistant(&text);
+                }
+            }
+        }
+        Err("Missing guides/assistant.md".into())
     }
 
     pub fn list_model_profile_names(&self) -> BTreeSet<String> {
@@ -262,24 +257,9 @@ impl FlowRoots {
         // A broken project override cannot silently select a lower layer's model.
         let file = format!("model-profiles/{name}.md");
         for (layer, root) in self.layers() {
-            let path = root.join(&file);
-            let error = |e| format!("{layer}/{file}: {e}");
-            match path.symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                other => {
-                    other.map_err(error)?;
-                }
+            if let Some(text) = read_definition(layer, root, &file)? {
+                return Ok((format!("{layer}/{file}"), text));
             }
-            let real = path.canonicalize().map_err(error)?;
-            if !real.starts_with(root.canonicalize().map_err(error)?) || !real.is_file() {
-                return Err(format!(
-                    "{layer}/{file} must be a file inside its definitions root"
-                ));
-            }
-            return Ok((
-                format!("{layer}/{file}"),
-                fs::read_to_string(real).map_err(error)?,
-            ));
         }
         Err(format!("unknown model profile '{name}' (no {file} in the project, user, or bundled definitions)"))
     }
@@ -298,47 +278,25 @@ impl FlowRoots {
             })
             .collect()
     }
+}
 
-    /// The first playbook file named `name`, as [`Self::role_text`] reads roles.
-    pub fn playbook_text(&self, name: &str) -> Option<(String, String)> {
-        self.markdown_text("playbooks", name)
-    }
-
-    /// Names of every playbook in any root, each once, sorted.
-    pub fn list_playbook_names(&self) -> BTreeSet<String> {
-        self.layers()
-            .filter_map(|(_, root)| fs::read_dir(root.join("playbooks")).ok())
-            .flatten()
-            .filter_map(|entry| {
-                Some(
-                    entry
-                        .ok()?
-                        .file_name()
-                        .to_str()?
-                        .strip_suffix(".md")?
-                        .to_string(),
-                )
-            })
-            .collect()
-    }
-
-    /// The first `<dir>/<name>.md` in any root: its manifest key and text.
-    /// A file that resolves outside its root (a symlink out) is not read.
-    fn markdown_text(&self, dir: &str, name: &str) -> Option<(String, String)> {
-        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
-            return None;
+// A broken override cannot silently pick a lower layer. Reject symlink escapes.
+fn read_definition(layer: &str, root: &Path, file: &str) -> Result<Option<String>, String> {
+    let path = root.join(file);
+    let error = |e| format!("{layer}/{file}: {e}");
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        other => {
+            other.map_err(error)?;
         }
-        let file = format!("{name}.md");
-        self.layers().find_map(|(layer, root)| {
-            let real = root.join(dir).join(&file).canonicalize().ok()?;
-            if !real.starts_with(root.canonicalize().ok()?) {
-                return None;
-            }
-            fs::read_to_string(real)
-                .ok()
-                .map(|text| (format!("{layer}/{dir}/{file}"), text))
-        })
     }
+    let real = path.canonicalize().map_err(error)?;
+    if !real.starts_with(root.canonicalize().map_err(error)?) || !real.is_file() {
+        return Err(format!(
+            "{layer}/{file} must be a file inside its definitions root"
+        ));
+    }
+    fs::read_to_string(real).map(Some).map_err(error)
 }
 
 /// The flow name a subflow's `flow_ref` names: relative to the directory

@@ -2,7 +2,7 @@
 type: Flow
 id: run_retrospective
 title: Run Retrospective
-description: Use to diagnose why a single Spark flow run failed or behaved unexpectedly (use mission-retrospective for a whole mission). Inspects the run's recorded artifacts and transcripts, adversarially verifies the root cause, and produces a verified diagnosis and recommended fix.
+description: Use to diagnose why a single Spark flow run failed or behaved unexpectedly. Inspects the run's recorded artifacts and transcripts, adversarially verifies the root cause, and produces a verified diagnosis and recommended fix.
 schema_version: '2'
 inputs:
 - key: context.request.run_id

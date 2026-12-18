@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Bundled resource discovery: the frontend build, starter flows, roles,
-//! guides, skills, and playbooks.
+//! Bundled resource discovery: the frontend build, starter flows,
+//! guides, and skills.
 
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
@@ -12,9 +12,7 @@ static FRONTEND_DIST: Dir<'_> = include_dir!("$SPARK_FRONTEND_DIST_DIR");
 static STARTER_FLOWS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/flows");
 static SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/skills");
 static GUIDES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/guides");
-static PLAYBOOKS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/playbooks");
 static MODEL_PROFILES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/model-profiles");
-static ROLES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/roles");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceSource {
@@ -220,13 +218,6 @@ pub mod model_profiles {
     }
 }
 
-/// Bundled role files (`roles/<name>.md`): `(file name, Markdown text)`, sorted.
-pub mod roles {
-    pub fn assets() -> Vec<(String, String)> {
-        super::markdown_assets(&super::ROLES)
-    }
-}
-
 /// Frontend asset boundary.
 pub mod frontend {
     use std::path::{Path, PathBuf};
@@ -368,20 +359,16 @@ pub mod guides {
     }
 }
 
-/// Bundled mission playbooks: `(file name, Markdown text)`, sorted by name.
+/// Bundled skills (`skills/<name>/SKILL.md`): `(relative path, Markdown text)`, sorted by path.
 pub mod skills {
     /// One folder per skill. Keep the same paths when writing the bundled library.
     pub fn assets() -> Vec<(String, String)> {
-        super::SKILLS
+        let mut assets: Vec<(String, String)> = super::SKILLS
             .dirs()
             .flat_map(super::markdown_assets)
-            .collect()
-    }
-}
-
-pub mod playbooks {
-    pub fn assets() -> Vec<(String, String)> {
-        super::markdown_assets(&super::PLAYBOOKS)
+            .collect();
+        assets.sort();
+        assets
     }
 }
 
@@ -390,7 +377,7 @@ fn markdown_assets(dir: &'static Dir<'static>) -> Vec<(String, String)> {
         .files()
         .filter_map(|file| {
             Some((
-                file.path().to_str()?.to_string(),
+                file.path().to_str()?.replace('\\', "/"),
                 file.contents_utf8()?.to_string(),
             ))
         })

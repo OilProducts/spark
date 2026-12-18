@@ -79,7 +79,7 @@ fn first_launch_writes_the_bundled_library_into_desktop_runtime() {
     assert!(bundled
         .join("flows/software-development/implement-change/flow.md")
         .is_file());
-    assert!(bundled.join("roles/coordinator.md").is_file());
+    assert!(bundled.join("guides/assistant.md").is_file());
     for name in ["authoring", "review"] {
         assert!(bundled.join(format!("model-profiles/{name}.md")).is_file());
     }
@@ -1403,26 +1403,13 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     // Restore 99.0.0 manifest for active-work cases.
     *server_state.latest_json.lock().unwrap() = make_manifest("99.0.0", TEST_UPDATER_SIGNATURE);
 
-    // Case 6a: Idle NeedsYou mission with no active/waiting runs and no unsettled turns does NOT block.
+    // Case 6a: An idle project with no active runs or unsettled turns does not block.
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).unwrap();
     let project_path_str = project_path.to_string_lossy().into_owned();
     let project_paths = spark_storage::ProjectRegistry::new(&data_dir)
         .ensure_project_paths(&project_path_str)
         .expect("register project");
-    spark_storage::workspace_records::RecordRepository::missions(
-        &data_dir,
-        &project_paths.project_id,
-    )
-    .write(
-        "mission-needs-you",
-        &serde_json::json!({
-            "mission_id": "mission-needs-you",
-            "title": "Waiting on user",
-            "status": "needs_you"
-        }),
-    )
-    .expect("write idle needs_you mission");
     assert_eq!(
         read_active_work(&data_dir).unwrap(),
         ActiveWorkSummary::default()

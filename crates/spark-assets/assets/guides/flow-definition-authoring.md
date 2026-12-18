@@ -8,7 +8,7 @@ YAML flow files are not loaded.
 
 ## Writing Principles
 
-Apply these whenever you write or change a flow or role.
+Apply these whenever you write or change a flow or skill.
 
 1. **Trust the agent with the method.** Say what outcome you want and how you'll know it's done. Leave the method to the agent unless getting it wrong would be costly.
 
@@ -24,14 +24,17 @@ Apply these whenever you write or change a flow or role.
 
 ## Where Flows Live
 
-Flows, roles, model profiles and playbooks resolve through three roots in order.
+Flows and model profiles resolve through three roots in order.
 
 1. The project's definitions in `<project>/.spark/definitions/`.
 2. User definitions in `$SPARK_HOME/definitions/`, shared across projects.
 3. The read-only bundled library in `$SPARK_HOME/bundled/`. Spark rewrites
-   it on every start. Its `guides/` directory holds read-only references.
+   it on every start. Its `guides/` and `skills/` directories hold read-only
+   references and portable Markdown skills.
 
-Each root can contain `flows/`, `roles/`, `model-profiles/` and `playbooks/`.
+Each root can contain `flows/` and `model-profiles/`. Assistant default
+instructions come from `guides/assistant.md` (legacy project and user
+`roles/assistant.md` customizations are still read for compatibility).
 The first matching definition wins as a whole. Without a project, lookup
 starts with user definitions. Every flow can be launched.
 
@@ -325,7 +328,7 @@ the reached exit's result.
 
 ## Model Profiles
 
-Use a model profile when several steps or standing roles should share a
+Use a model profile when several steps should share a
 model choice. A file such as `model-profiles/review.md` has an empty body.
 
 ```markdown
@@ -396,13 +399,18 @@ evidence, or escalate each finding without changing the requirements.
 Tell the reviewer to recheck contested evidence and withdraw disproved
 findings. Declare the context keys for both directions and bound the loop.
 
-## Conversation roles
+## Conversation Instructions And Skills
 
-A role defines instructions for a conversation in `roles/<name>.md` with
-`type: Role`. The assistant uses `assistant.md`. A standing role declares
-`standing: true` and may set its launch limit in `budget` (`concurrent_runs`
-defaults to 4). See the operations guide for starting and stopping roles.
-The file can select a `model_profile` or provide inline `execution` settings.
+Conversations use default assistant instructions from `guides/assistant.md`
+(legacy project and user `roles/assistant.md` customizations are still read
+for compatibility), optional per-conversation custom instructions set by the
+local owner (`spark conversation instructions <handle> --message <text>` or
+`--clear`, up to 32 KiB, with no automatic memory; keep durable notes in a
+dedicated subdirectory under `$SPARK_PROJECT_WORK_DIR` per purpose), and
+portable Markdown skills in `$SPARK_HOME/bundled/skills/<name>/SKILL.md`
+(including `coordinator`, `chief-of-staff`, coordination skills, and multi-run
+workflow skills). The workflow engine handles deterministic execution, enforced
+human gates, and crash/retry/continue recovery.
 
 Workflow nodes reject `role`. When updating a custom flow, move the relevant
 instructions into each step, use `model_profile: authoring` or

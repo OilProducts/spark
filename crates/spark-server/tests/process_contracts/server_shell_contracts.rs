@@ -191,17 +191,14 @@ fn init_creates_runtime_layout_and_bundled_library() {
         list_flow_files(&bundled.join("flows")),
         starter_flow_files()
     );
-    assert!(bundled.join("roles/coordinator.md").is_file());
+    assert!(bundled.join("guides/assistant.md").is_file());
     for name in ["authoring", "review"] {
         let text = fs::read_to_string(bundled.join(format!("model-profiles/{name}.md"))).unwrap();
         let profile = attractor_dsl::parse_model_profile(name, &text).unwrap();
         assert_eq!(profile.settings, Default::default());
     }
-    assert!(fs::read_to_string(bundled.join("playbooks/bug-report.md"))
-        .expect("bundled playbook")
-        .replace("\r\n", "\n")
-        .starts_with("---\ntitle: Bug resolution\n"));
-    // Guides are published for agents writing flows and roles at runtime.
+    assert!(!bundled.join("playbooks").exists());
+    // Guides are published for agents writing flows at runtime.
     assert!(
         fs::read_to_string(bundled.join("guides/flow-definition-authoring.md"))
             .expect("bundled guide")
@@ -209,10 +206,20 @@ fn init_creates_runtime_layout_and_bundled_library() {
     );
     assert!(bundled.join("guides/spark-operations.md").is_file());
     for name in [
-        "delegate", "catch-up", "council", "verify", "triage", "takeover",
+        "audit-remediation",
+        "bug-report",
+        "catch-up",
+        "council",
+        "delegate",
+        "research-and-evaluation",
+        "software-change",
+        "software-delivery",
+        "takeover",
+        "triage",
+        "verify",
     ] {
         let text = fs::read_to_string(bundled.join("skills").join(name).join("SKILL.md"))
-            .expect("bundled conversation skill");
+            .expect("bundled skill");
         assert!(text
             .replace("\r\n", "\n")
             .starts_with(&format!("---\nname: {name}\ndescription: ")));
@@ -265,13 +272,16 @@ fn bundled_library_is_rewritten_on_every_start_including_serve() {
     fs::write(&edited, "edited\n").expect("edit");
     fs::remove_dir_all(bundled.join("flows/examples/parallel-review")).expect("delete flow");
     fs::write(bundled.join("flows/examples/simple-linear/extra.md"), "x").expect("stray");
-    let role = bundled.join("roles/coordinator.md");
-    fs::write(&role, "edited role\n").expect("edit role");
+    let assistant = bundled.join("guides/assistant.md");
+    fs::write(&assistant, "edited instructions\n").expect("edit role");
+    fs::create_dir_all(bundled.join("roles")).unwrap();
     fs::write(bundled.join("roles/stray.md"), "x").expect("stray role");
-    let playbook = bundled.join("playbooks/bug-report.md");
-    let packaged_playbook = fs::read_to_string(&playbook).expect("bundled playbook");
-    fs::write(&playbook, "edited playbook\n").expect("edit playbook");
-    fs::write(bundled.join("playbooks/stray.md"), "x").expect("stray playbook");
+    fs::create_dir_all(bundled.join("playbooks")).expect("legacy playbooks dir");
+    fs::write(bundled.join("playbooks/bug-report.md"), "legacy\n").expect("legacy playbook");
+    let skill = bundled.join("skills/bug-report/SKILL.md");
+    let packaged_skill = fs::read_to_string(&skill).expect("bundled skill");
+    fs::write(&skill, "edited skill\n").expect("edit skill");
+    fs::write(bundled.join("skills/stray.md"), "x").expect("stray skill");
     let guide = bundled.join("guides/flow-definition-authoring.md");
     let packaged_guide = fs::read_to_string(&guide).expect("bundled guide");
     fs::write(&guide, "edited guide\n").expect("edit guide");
@@ -296,10 +306,14 @@ fn bundled_library_is_rewritten_on_every_start_including_serve() {
         list_flow_files(&bundled.join("flows")),
         starter_flow_files()
     );
-    assert_ne!(fs::read_to_string(&role).expect("role"), "edited role\n");
+    assert_ne!(
+        fs::read_to_string(&assistant).expect("role"),
+        "edited instructions\n"
+    );
     assert!(!bundled.join("roles/stray.md").exists());
-    assert_eq!(fs::read_to_string(&playbook).unwrap(), packaged_playbook);
-    assert!(!bundled.join("playbooks/stray.md").exists());
+    assert!(!bundled.join("playbooks").exists());
+    assert_eq!(fs::read_to_string(&skill).unwrap(), packaged_skill);
+    assert!(!bundled.join("skills/stray.md").exists());
     assert_eq!(fs::read_to_string(&guide).unwrap(), packaged_guide);
     assert!(!bundled.join("guides/stray.md").exists());
     assert!(!data_dir.join("playbooks").exists());

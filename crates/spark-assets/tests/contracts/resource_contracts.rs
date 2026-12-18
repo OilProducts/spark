@@ -32,7 +32,6 @@ const STARTER_FLOW_NAMES: &[&str] = &[
     "software-development/investigate-question",
     "software-development/judge-candidate",
     "software-development/merge-change",
-    "software-development/mission-retrospective",
     "software-development/plan-implementation",
     "software-development/review-change",
     "software-development/run-retrospective",
@@ -285,10 +284,6 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
             json!({"merger": ["resolve_conflicts"]}),
         ),
         (
-            "software-development/mission-retrospective",
-            json!({"retrospective_author": ["review_mission"]}),
-        ),
-        (
             "software-development/run-retrospective",
             json!({"diagnostician": ["diagnose"]}),
         ),
@@ -308,54 +303,48 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
 }
 
 #[test]
-fn role_files_declare_standing_and_its_budget() {
-    // Only the Coordinator and the Chief of Staff are bundled standing roles,
-    // on the default budget.
-    for (file, text) in spark_assets::roles::assets() {
-        let name = file.strip_suffix(".md").unwrap();
-        assert!(!matches!(name, "author" | "adversarial-reviewer"));
-        let role = attractor_dsl::parse_role(name, &text).expect("role");
-        assert_eq!(
-            role.standing,
-            matches!(name, "coordinator" | "chief-of-staff"),
-            "{name}"
-        );
-        assert_eq!(role.budget, attractor_dsl::RoleBudget::default(), "{name}");
-    }
-    let parse = |front: &str| {
-        attractor_dsl::parse_role("r", &format!("---\ntype: Role\n{front}---\nBody.\n"))
-    };
-    let role = parse("standing: true\nbudget:\n  concurrent_runs: 3\n").expect("role");
-    assert!(role.standing);
-    assert_eq!(role.budget.concurrent_runs, 3);
-    // A per-day limit no longer exists.
-    assert!(parse("standing: true\nbudget:\n  runs_per_day: 3\n").is_err());
-    assert!(!parse("").expect("role").standing);
-    let error = parse("budget:\n  concurrent_runs: 1\n").unwrap_err();
-    assert!(error.contains("budget without standing: true"), "{error}");
-    assert!(parse("standing: false\nbudget: {}\n").is_err());
-}
-
-#[test]
-fn playbooks_are_packaged() {
-    let playbooks = spark_assets::playbooks::assets();
+fn skills_are_packaged() {
+    let skills = spark_assets::skills::assets();
     assert_eq!(
-        playbooks
+        skills
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
         [
-            "audit-remediation.md",
-            "bug-report.md",
-            "research-and-evaluation.md",
-            "software-change.md",
-            "software-delivery.md",
+            "audit-remediation/SKILL.md",
+            "bug-report/SKILL.md",
+            "catch-up/SKILL.md",
+            "chief-of-staff/SKILL.md",
+            "coordinator/SKILL.md",
+            "council/SKILL.md",
+            "delegate/SKILL.md",
+            "research-and-evaluation/SKILL.md",
+            "software-change/SKILL.md",
+            "software-delivery/SKILL.md",
+            "takeover/SKILL.md",
+            "triage/SKILL.md",
+            "verify/SKILL.md",
         ]
     );
+    for (path, text) in &skills {
+        let dir = path
+            .strip_suffix("/SKILL.md")
+            .unwrap_or_else(|| panic!("{path}: expected <name>/SKILL.md"));
+        let normalized = text.replace("\r\n", "\n");
+        let (frontmatter, body) = normalized
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .unwrap_or_else(|| panic!("{path}: missing YAML frontmatter"));
+        assert!(
+            frontmatter.starts_with(&format!("name: {dir}\ndescription: ")),
+            "{path}: frontmatter must declare matching name and description: {frontmatter}"
+        );
+        assert!(!body.trim().is_empty(), "{path}: empty skill body");
+    }
 }
 
 #[test]
-fn bundled_flow_and_playbook_descriptions_act_as_a_decision_catalog() {
+fn bundled_flow_and_skill_descriptions_act_as_a_decision_catalog() {
     for name in flows::starter_flow_names().expect("starter flow names") {
         let flow = bundled_flow(&name);
         let description = flow.description.trim();
@@ -438,30 +427,51 @@ fn bundled_flow_and_playbook_descriptions_act_as_a_decision_catalog() {
         }
     }
 
-    for (name, text) in spark_assets::playbooks::assets() {
-        let (frontmatter, _) = text
+    const WORKFLOW_SKILLS: &[&str] = &[
+        "audit-remediation",
+        "bug-report",
+        "research-and-evaluation",
+        "software-change",
+        "software-delivery",
+    ];
+    for (path, text) in spark_assets::skills::assets() {
+        let skill = path
+            .strip_suffix("/SKILL.md")
+            .unwrap_or_else(|| panic!("{path}: expected <name>/SKILL.md"));
+        let normalized = text.replace("\r\n", "\n");
+        let (frontmatter, body) = normalized
             .strip_prefix("---\n")
-            .and_then(|rest| rest.split_once("\n---"))
-            .unwrap_or_else(|| panic!("{name}: missing YAML frontmatter"));
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .unwrap_or_else(|| panic!("{path}: missing YAML frontmatter"));
+        let name = frontmatter
+            .lines()
+            .find_map(|line| line.strip_prefix("name:"))
+            .map(str::trim)
+            .unwrap_or_default();
+        assert_eq!(name, skill, "{path}: frontmatter name must match folder");
         let description = frontmatter
             .lines()
             .find_map(|line| line.strip_prefix("description:"))
             .map(str::trim)
             .unwrap_or_default();
-        assert!(!description.is_empty(), "{name}: missing description");
-        assert!(
-            description.starts_with("Open a mission with this playbook"),
-            "{name}: description must state when to open a mission: {description}"
-        );
-        assert!(
-            description.contains("single "),
-            "{name}: description must contrast with launching a single flow: {description}"
-        );
+        assert!(!description.is_empty(), "{path}: missing description");
+        if WORKFLOW_SKILLS.contains(&skill) {
+            assert!(
+                description.contains("single "),
+                "{path}: description must contrast with launching a single flow: {description}"
+            );
+            let lower = normalized.to_ascii_lowercase();
+            assert!(
+                !lower.contains("mission") && !lower.contains("playbook"),
+                "{path}: converted workflow skill must not refer to retired missions or playbooks"
+            );
+            assert!(!body.trim().is_empty(), "{path}: empty skill body");
+        }
     }
 }
 
 #[test]
-fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
+fn writing_principles_live_in_the_authoring_guide_and_skills_stand_alone() {
     let guide = guides::flow_definition_authoring_guide()
         .expect("authoring guide")
         .text()
@@ -495,16 +505,16 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
         guides::guide_names()
     );
 
-    let role = |file: &str| {
-        spark_assets::roles::assets()
+    let skill = |name: &str| {
+        spark_assets::skills::assets()
             .into_iter()
-            .find(|(name, _)| name == file)
-            .unwrap_or_else(|| panic!("{file}"))
+            .find(|(path, _)| path == &format!("{name}/SKILL.md"))
+            .unwrap()
             .1
     };
     // The Chief of Staff checks a change with an existing flow that takes
     // its proposal as an artifact.
-    let chief = role("chief-of-staff.md");
+    let chief = skill("chief-of-staff");
     assert!(chief.contains("software-development/design-change"));
     assert!(chief.contains("spark send --to <the handle the message came from> --message <reply>"));
     assert!(!chief.contains("--from <your handle>"));
@@ -522,26 +532,21 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
         assert!(chief.contains(key), "{key}");
         assert!(inputs.iter().any(|input| input == key), "{key}");
     }
-    for (file, others) in [
-        ("chief-of-staff.md", &["Coordinator"][..]),
-        ("coordinator.md", &["Chief of Staff"][..]),
-        ("assistant.md", &["Coordinator", "Chief of Staff"][..]),
-    ] {
-        let text = role(file);
-        for stale in others.iter().chain(&[
-            "organization",
-            "seed",
-            "changelog",
-            "spark trigger create",
-            "--profile",
+    let assistant = guides::load_guide("assistant.md").unwrap();
+    let assistant = assistant.text().unwrap();
+    assert!(assistant.starts_with("You are the Spark workspace assistant."));
+    for text in [assistant, &chief, &skill("coordinator")] {
+        for stale in [
+            "spark mission ",
+            "spark role ",
+            "spark playbook ",
             "worktree add",
+            "--profile",
             "Workflow writing principles",
-        ]) {
-            assert!(!text.contains(stale), "{file}: {stale}");
+        ] {
+            assert!(!text.contains(stale), "obsolete instruction: {stale}");
         }
     }
-
-    let assistant = role("assistant.md");
     for expected in [
         "a consequential trade-off requires their judgment",
         "When the user challenges a conclusion",
@@ -550,10 +555,9 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
         "Work with another conversation",
         "substantial work",
         "Use a flow",
-        "Open a mission",
+        "Continue in a conversation",
         "spark flow list --text",
         "spark flow get <name> --inputs",
-        "spark playbook list",
     ] {
         assert!(
             assistant.contains(expected),
@@ -565,12 +569,11 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
         "assistant.md must stay flow-agnostic"
     );
 
-    let coordinator = role("coordinator.md");
+    let coordinator = skill("coordinator");
     for expected in [
         "Never edit, create, delete or commit project files yourself",
         "spark flow list --text",
         "spark flow get <name> --inputs",
-        "spark playbook list",
         "delegate skill",
         "verify skill",
     ] {
@@ -608,11 +611,8 @@ fn bundled_instructions_keep_working_data_out_of_the_checkout() {
             texts.push((format!("flows/{name}/{file}"), text));
         }
     }
-    for (file, text) in spark_assets::roles::assets() {
-        texts.push((format!("roles/{file}"), text));
-    }
-    for (file, text) in spark_assets::playbooks::assets() {
-        texts.push((format!("playbooks/{file}"), text));
+    for (file, text) in spark_assets::skills::assets() {
+        texts.push((format!("skills/{file}"), text));
     }
     for name in guides::guide_names() {
         let guide = guides::load_guide(&name).expect("guide");
@@ -636,19 +636,6 @@ fn bundled_instructions_keep_working_data_out_of_the_checkout() {
 
 #[test]
 fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap() {
-    let role = |file: &str| {
-        spark_assets::roles::assets()
-            .into_iter()
-            .find(|(name, _)| name == file)
-            .unwrap_or_else(|| panic!("{file}"))
-            .1
-    };
-    let assistant =
-        attractor_dsl::parse_role("assistant", &role("assistant.md")).expect("assistant");
-    assert!(assistant
-        .persona
-        .starts_with("You are the Spark workspace assistant."));
-
     // A profile selects the model. Each bundled reviewer declares its own
     // session boundary and the evidence it needs, even without any role files.
     for name in flows::starter_flow_names().expect("names") {
@@ -684,11 +671,6 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
         ("software-development/implement-change", "implement", 10),
         ("software-development/investigate-bug", "investigate", 4),
         ("software-development/investigate-bug", "propose_plan", 4),
-        (
-            "software-development/mission-retrospective",
-            "review_mission",
-            4,
-        ),
         ("software-development/run-retrospective", "diagnose", 4),
     ] {
         let node = node(flow, id);
@@ -774,15 +756,6 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
         (
             "software-development/investigate-bug",
             "verify_plan",
-            "verified",
-            &[
-                "context.review.required_changes",
-                "context.review.contested",
-            ][..],
-        ),
-        (
-            "software-development/mission-retrospective",
-            "verify_review",
             "verified",
             &[
                 "context.review.required_changes",
@@ -1273,7 +1246,6 @@ fn analysis_flows_end_with_their_result_and_investigate_bug_verifies_its_plan() 
         "software-development/feasibility-study",
         "software-development/investigate-bug",
         "software-development/investigate-question",
-        "software-development/mission-retrospective",
         "software-development/plan-implementation",
         "software-development/run-retrospective",
         "software-development/verify-claims",
@@ -1853,50 +1825,6 @@ fn run_retrospective_locates_default_and_external_run_directories() {
 }
 
 #[test]
-fn mission_retrospective_reads_missions_through_the_cli_not_the_state_db() {
-    let flow = bundled_flow("software-development/mission-retrospective");
-    assert_eq!(route_to(&flow, "start", "next"), "review_mission");
-    for node_id in ["review_mission", "verify_review"] {
-        let config = serde_json::to_value(&flow.nodes[node_id].config).unwrap();
-        let prompt = config["prompt"].as_str().expect("agent prompt");
-        assert!(prompt.contains("spark mission get"), "{node_id}");
-        assert!(prompt.contains("spark conversation read"), "{node_id}");
-        // Older turns and other projects' missions are reachable, not skipped.
-        assert!(prompt.contains("--before"), "{node_id}");
-        assert!(prompt.contains("older_cursor"), "{node_id}");
-        assert!(
-            prompt.contains("spark mission list --all-projects"),
-            "{node_id}"
-        );
-        for expected in [
-            "spark run get",
-            "spark run checkpoint",
-            "spark run journal",
-            "spark run artifacts",
-            "internal.runs_dir",
-        ] {
-            assert!(
-                prompt.contains(expected),
-                "mission-retrospective/{node_id} missing {expected}"
-            );
-        }
-        assert!(!prompt.contains("state_db"), "{node_id}");
-    }
-    for (file, text) in
-        flows::starter_flow_files("software-development/mission-retrospective").expect("files")
-    {
-        assert!(!text.contains("state.sqlite3"), "{file}");
-        assert!(!text.contains("python3"), "{file}");
-        for removed in ["run.json", "checkpoint.json", "events.jsonl"] {
-            assert!(
-                !text.contains(removed),
-                "mission-retrospective/{file} still references {removed}"
-            );
-        }
-    }
-}
-
-#[test]
 fn focused_change_workspace_commits_branch_and_cleans_up_worktree() {
     let flow = bundled_flow("software-development/focused-change");
     assert!(!flow.nodes.contains_key("finalize_commit"));
@@ -2032,7 +1960,6 @@ fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
         "software-development/implement-change",
         "software-development/investigate-bug",
         "software-development/merge-change",
-        "software-development/mission-retrospective",
         "software-development/review-change",
         "software-development/run-retrospective",
     ];
@@ -2121,13 +2048,31 @@ fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
             .contains("^1..")
     );
 
-    // playbooks/bug-report.md guards delivery authority and passes validation_command on merge-change.
-    let bug_report = spark_assets::playbooks::assets()
-        .into_iter()
-        .find(|(name, _)| name == "bug-report.md")
-        .expect("bug-report.md")
-        .1;
-    assert!(bug_report.contains("grants no delivery authority beyond the user's request"));
+    // Converted delivery workflow skills guard delivery authority, and bug-report passes validation_command on merge-change.
+    let skills = spark_assets::skills::assets();
+    for path in [
+        "audit-remediation/SKILL.md",
+        "bug-report/SKILL.md",
+        "software-change/SKILL.md",
+        "software-delivery/SKILL.md",
+    ] {
+        let text = skills
+            .iter()
+            .find(|(name, _)| name == path)
+            .unwrap_or_else(|| panic!("{path}"))
+            .1
+            .as_str();
+        assert!(
+            text.contains("grants no delivery authority beyond the user's request"),
+            "{path} must guard delivery authority"
+        );
+    }
+    let bug_report = skills
+        .iter()
+        .find(|(name, _)| name == "bug-report/SKILL.md")
+        .expect("bug-report/SKILL.md")
+        .1
+        .as_str();
     assert!(bug_report.contains("context.request.validation_command"));
 }
 
@@ -2979,6 +2924,7 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
     assert_eq!(
         guides::guide_names(),
         vec![
+            "assistant.md".to_string(),
             "flow-definition-authoring.md".to_string(),
             "spark-operations.md".to_string()
         ]
@@ -3017,14 +2963,12 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
         "## Choosing a surface",
         "Direct chat",
         "A single flow run",
-        "A mission",
-        "A standing role",
+        "spark conversation instructions",
+        "spark request create",
         "spark run start --environment",
-        "spark mission create --environment",
         "SPARK_CONVERSATION_HANDLE",
         "SPARK_PROJECT_PATH",
         "SPARK_PROJECT_WORK_DIR",
-        "SPARK_MISSION_ID",
         "SPARK_RUN_ID",
         "--all-projects",
         "--detached",
@@ -3039,9 +2983,6 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
         "zero-arg `artifacts`",
         "workflow runs (metadata, launch contexts, checkpoints, and run events)",
         "external filesystem artifacts (`logs/`, `artifacts/`, `result/`, `manifest.json`)",
-        "spark mission create --title",
-        "--playbook",
-        "--start",
         "--input",
         "serde-verified JSON examples",
     ] {
