@@ -20,6 +20,16 @@ it('marks a view waiting when something there needs you, else running while work
     expect(activityDots([item('chat_question')], [], [], true)).toMatchObject({ home: 'waiting' })
     expect(activityDots([item('flow_run_request')], [], [], true)).toMatchObject({ home: 'waiting' })
     expect(activityDots([item('flow_run_request'), item('mission')], ['waiting'], [])).toEqual({ home: 'waiting', missions: 'waiting', runs: 'waiting' })
+    // User requests route their dot to Missions when tied to a mission, otherwise to Chats.
+    expect(activityDots([{ ...item('user_request'), conversation_id: 'c1' }], [], [])).toEqual({ home: 'waiting', missions: null, runs: null })
+    expect(activityDots([{ ...item('user_request'), conversation_id: 'c1', mission_id: 'm1' }], [], [])).toEqual({ home: null, missions: 'waiting', runs: null })
+    expect(activityDots(
+        [{ ...item('user_request'), conversation_id: 'conv-m1', project_path: '/p' }],
+        [],
+        [],
+        false,
+        [{ id: 'm1', project_path: '/p', conversation_id: 'conv-m1' }],
+    )).toEqual({ home: null, missions: 'waiting', runs: null })
 })
 
 it('times repeated items of one title that share a minute to the second, and others to the minute', () => {

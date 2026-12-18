@@ -1,3 +1,4 @@
+import type { AttentionItem } from '@/lib/api/attentionApi'
 import type { PeerLink, PeerRequest } from '@/lib/api/conversationsApi'
 import type { Mission } from '@/features/missions/model/missionApi'
 import { missionTime, shortLine } from '@/features/missions/model/missionModel'
@@ -13,9 +14,10 @@ export type Agent = {
     state: 'Working' | 'Needs you' | 'Idle' | 'Stopped' | 'Waiting' | 'Closed' | 'Draft'
     preview?: string | null
     updated: string
+    userRequest?: AttentionItem
 }
 
-export function agentsById(chats: Chat[], missions: Mission[]) {
+export function agentsById(chats: Chat[], missions: Mission[], attention: AttentionItem[] = []) {
     const agents = new Map<string, Agent>()
     for (const chat of chats) {
         agents.set(chat.conversation_id, {
@@ -38,13 +40,32 @@ export function agentsById(chats: Chat[], missions: Mission[]) {
             preview: shortLine(mission), updated: missionTime(mission.updated_at),
         })
     }
+    for (const item of attention) {
+        if (item.kind !== 'user_request' || !item.conversation_id) continue
+        const agent = agents.get(item.conversation_id)
+        if (agent) agent.userRequest ??= item
+    }
     return agents
 }
 
 type Connection = { source: string; target: string; directed: boolean }
 
+export type Collaboration = {
+    members: Set<string>
+    lead: Agent
+    working: number
+    attention: number
+    peers: Agent[]
+    openRequests: PeerRequest[]
+    updated: number
+}
+
+function needsYou(agent: Agent) {
+    return agent.state === 'Needs you' || Boolean(agent.userRequest)
+}
+
 // Keep one connector per pair. A reply never changes who created whom.
-export function agentGraph(agents: Map<string, Agent>, links: PeerLink[], selected?: string, requests: PeerRequest[] = []) {
+export function agentNetwork(agents: Map<string, Agent>, links: PeerLink[], requests: PeerRequest[] = []) {
     const neighbors = new Map<string, Set<string>>()
     const edges: Connection[] = []
     function connect(source: string, target: string, directed: boolean) {
@@ -62,18 +83,59 @@ export function agentGraph(agents: Map<string, Agent>, links: PeerLink[], select
     for (const { requester, assignee } of requests) connect(requester, assignee, false)
 
     const priority = (agent: Agent) => Number(neighbors.has(agent.id)) * 4
-        + (agent.state === 'Needs you' ? 2 : agent.state === 'Working' ? 1 : 0)
+        + (needsYou(agent) ? 2 : agent.state === 'Working' ? 1 : 0)
     const choices = [...agents.values()].sort((a, b) => priority(b) - priority(a) || timeOf(b.updated) - timeOf(a.updated))
+    // Walk each connected group once, retaining the priority order for its rows.
+    const parents = new Set(choices.map(agent => agent.parent))
+    const creator = (agent: Agent) => parents.has(agent.id) && (!agent.parent || !agents.has(agent.parent))
+    const byId = new Map<string, Collaboration>()
+    const groups: Collaboration[] = []
+    for (const agent of choices) {
+        if (!neighbors.has(agent.id)) continue
+        let group = byId.get(agent.id)
+        if (!group) {
+            const members = new Set([agent.id])
+            group = { members, lead: agent, working: 0, attention: 0, peers: [], openRequests: [], updated: 0 }
+            groups.push(group)
+            for (const id of members) {
+                byId.set(id, group)
+                for (const peer of neighbors.get(id)!) members.add(peer)
+            }
+        }
+        // Prefer a creator as the title. Break ties independently of live activity.
+        const prefer = creator(agent) === creator(group.lead) ? agent.id < group.lead.id : creator(agent)
+        if (prefer) group.lead = agent
+        if (agent.state === 'Working') group.working++
+        if (needsYou(agent)) group.attention++
+        group.peers.push(agent)
+        group.updated = Math.max(group.updated, timeOf(agent.updated), timeOf(agent.userRequest?.updated_at))
+    }
+    for (const link of links) {
+        const group = byId.get(link.source)
+        if (group?.members.has(link.target)) group.updated = Math.max(group.updated, timeOf(link.last_at))
+    }
+    for (const request of requests) {
+        const group = byId.get(request.requester)
+        if (!group?.members.has(request.assignee) || request.requester === request.assignee) continue
+        group.openRequests.push(request)
+        group.updated = Math.max(group.updated, timeOf(request.updated_at))
+    }
+    for (const group of groups) group.openRequests.sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
+    const rank = (group: Collaboration) => group.attention ? 2 : group.openRequests.length || group.working ? 1 : 0
+    groups.sort((a, b) => rank(b) - rank(a) || b.updated - a.updated)
+    return { agents, groups, byId, choices, edges, links }
+}
+
+export function agentGraph(network: ReturnType<typeof agentNetwork>, selected?: string) {
+    const { agents, byId, choices, edges, links } = network
     const focus = selected ?? choices[0]?.id
-    const members = new Set<string>()
-    if (focus && agents.has(focus)) members.add(focus)
-    for (const id of members) for (const peer of neighbors.get(id) ?? []) members.add(peer)
+    const group = focus ? byId.get(focus) : undefined
+    const members = group?.members ?? new Set(focus && agents.has(focus) ? [focus] : [])
+    const openRequests = group?.openRequests ?? []
     const messages = links.filter(link => members.has(link.source) && members.has(link.target))
         .sort((a, b) => timeOf(b.last_at) - timeOf(a.last_at))
     const connections = edges.filter(edge => members.has(edge.source))
         .sort((a, b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target))
-    const openRequests = requests.filter(r => members.has(r.requester) && members.has(r.assignee))
-        .sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
     const due = new Map<string, number>()
     for (const { assignee } of openRequests) due.set(assignee, (due.get(assignee) ?? 0) + 1)
     return { choices, focus, members, connections, messages, openRequests, due }

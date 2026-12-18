@@ -1,15 +1,15 @@
-import { AgentGraph } from './AgentGraph'
+import { AgentGraph, OpenRequests, openAgent } from './AgentGraph'
 import { cn } from '@/lib/utils'
 import { useNow } from '@/lib/useNow'
-import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
-import { Check, FolderPlus, MessageSquare } from 'lucide-react'
+import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
+import { Check, ChevronRight, FolderPlus, MessageSquare } from 'lucide-react'
 
 import { SectionHeading } from '@/components/app/section-heading'
 import { StatusDot, statusTextClassName, type StatusTone } from '@/components/app/status'
 import { Well } from '@/components/app/well'
 import { Button } from '@/components/ui/button'
 import { useStore } from '@/store'
-import { ATTENTION_KIND_LABELS, attentionFlow, attentionTimes, attentionTitle, openAttentionItem, openChat, openMission, openRun, openTrigger, refreshAttention, useAttentionFailed, useAttentionItems } from '@/app/useAttention'
+import { ATTENTION_KIND_LABELS, attentionFlow, attentionTimes, attentionTitle, openAttentionItem, openChat, openMission, openRun, openTrigger, partitionAttentionItems, refreshAttention, useAttentionFailed, useAttentionItems, useSnoozedAttention } from '@/app/useAttention'
 import { triggerProblem } from '@/features/triggers/model/triggerForm'
 import { triggerKey } from '@/lib/api/triggersApi'
 import { missionTime } from '@/features/missions/model/missionModel'
@@ -18,7 +18,8 @@ import { defaultProjectChoice, projectLabel } from '@/features/projects/model/pr
 import { formatRunDate, runFlowTitle, runTitle } from '@/features/runs/model/runOverviewModel'
 import { formatDuration, formatRunStatusLabel, formatTimestamp, isCompletedFailure } from '@/features/runs/model/shared'
 import { openRunFlowDialog } from '@/features/launch'
-import { useOverviewChats } from './hooks/useOverviewChats'
+import { useAgentData, type AgentData } from './hooks/useAgentGraph'
+import type { Collaboration } from './model/agentGraph'
 import {
     finishedRows,
     inProgress,
@@ -152,12 +153,79 @@ const itemDuration = (item: Started) => (item.kind === 'run'
     ? formatDuration(item.run.started_at, item.run.ended_at, undefined, undefined, item.run.idle_ms)
     : formatDuration(missionTime(item.mission.started_at), missionTime(item.mission.closed?.at)))
 
+function CollaborationRow({ group, data, now }: { group: Collaboration; data: AgentData; now: number }) {
+    const [expanded, setExpanded] = useState(false)
+    const [allPeers, setAllPeers] = useState(false)
+    const { lead, working, attention, peers, openRequests } = group
+    return (
+        <li>
+            <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+                className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                <ChevronRight aria-hidden className={cn('size-4 shrink-0', expanded && 'rotate-90')} />
+                <span className="min-w-0 flex-1">
+                    <strong className="block truncate text-sm font-medium">{lead.title}</strong>
+                    <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+                        <span>{peers.length} conversations</span>
+                        {working > 0 && <span className="text-info">{working} working</span>}
+                        {openRequests.length > 0 && <span>{openRequests.length} open {openRequests.length === 1 ? 'request' : 'requests'}</span>}
+                        {attention > 0 && <span className="text-warning">{attention} {attention === 1 ? 'needs' : 'need'} you</span>}
+                    </span>
+                </span>
+                <span className="shrink-0 text-xs text-muted-foreground">{when(group.updated, now)}</span>
+            </button>
+            {expanded && <div className="max-h-[45dvh] overflow-y-auto border-t bg-muted/20 px-4 text-sm">
+                <ul className="divide-y">
+                    {(allPeers ? peers : peers.slice(0, 8)).map(peer => (
+                        <li key={peer.id} className="flex items-center gap-2">
+                            <div className="min-w-0 flex-1 py-2">
+                                <button type="button" className="block w-full text-left hover:text-primary" onClick={() => openAgent(peer)}>
+                                    <span className="block truncate font-medium">{peer.title}</span>
+                                    <span className="block truncate text-xs text-muted-foreground">{peer.handle || peer.project} · {peer.state}</span>
+                                </button>
+                                {peer.userRequest && <button type="button" className="line-clamp-2 wrap-anywhere text-left text-xs text-warning hover:underline"
+                                    onClick={() => openAttentionItem(peer.userRequest!)}>
+                                    Needs you · {peer.userRequest.question || peer.userRequest.title}
+                                </button>}
+                            </div>
+                            <AgentGraph conversationId={peer.id} data={data} />
+                        </li>
+                    ))}
+                </ul>
+                {peers.length > 8 && <Button type="button" variant="ghost" size="sm" aria-expanded={allPeers} onClick={() => setAllPeers(!allPeers)}>
+                    {allPeers ? 'Show fewer' : `Show ${peers.length - 8} more conversations`}
+                </Button>}
+                <OpenRequests requests={openRequests} agents={data.network.agents} open={openAgent} />
+            </div>}
+        </li>
+    )
+}
+
+function Collaborations({ data, now }: { data: AgentData; now: number }) {
+    const [all, setAll] = useState(false)
+    const { groups, agents } = data.network
+    const incomplete = data.error || data.requestsFailed || data.failed
+    if (!groups.length && (!incomplete || agents.size < 2)) return null
+    return (
+        <Section heading="Collaborations" testId="overview-collaborations" count={groups.length || undefined}>
+            {incomplete && <p role="alert" className="text-xs text-destructive">Some connections or open requests may be missing.</p>}
+            {groups.length > 0 && <ul className={listPanelClass}>
+                {(all ? groups : groups.slice(0, 4)).map(group => (
+                    <CollaborationRow key={group.lead.id} group={group} data={data} now={now} />
+                ))}
+            </ul>}
+            {groups.length > 4 && <Button type="button" variant="ghost" size="sm" className="self-start" aria-expanded={all} onClick={() => setAll(!all)}>
+                {all ? 'Show fewer' : `Show ${groups.length - 4} more`}
+            </Button>}
+        </Section>
+    )
+}
+
 /** Pick up where you left off: the chat you were last in, what needs you, what finished, and what to start. */
 export function OverviewPanel() {
-    // ponytail: polls beside the activity bar's own poll while open; share one store-held list if the endpoint gets costly.
     const loadedAttention = useAttentionItems()
     const attentionFailed = useAttentionFailed()
-    const attention = loadedAttention ?? []
+    const snoozed = useSnoozedAttention()
+    const attention = useMemo(() => partitionAttentionItems(loadedAttention ?? [], snoozed).active, [loadedAttention, snoozed])
     const registry = useStore((state) => state.projectRegistry)
     const runs = useStore((state) => state.runsListSession.runs)
     const missions = useStore((state) => state.missionBoard)
@@ -166,13 +234,14 @@ export function OverviewPanel() {
     const runsFetched = useStore((state) => Boolean(state.runsListSession.fetched))
     const runsFailed = useStore((state) => state.runsListSession.status === 'error')
     const runsLoading = !runsFetched && !runsFailed
-    const { chats, loaded, failed: chatsFailed, retry: retryChats } = useOverviewChats()
+    const data = useAgentData(loadedAttention)
+    const { chats, loaded, failed: chatsFailed, retry: retryChats } = data
     // What this visit lists is judged against what earlier visits showed; what it shows is seen from the next one on.
     const [finishedWatermark] = useState(readFinishedWatermark)
     const [showRuns, setShowRuns] = useState(false)
     const [showAllFinished, setShowAllFinished] = useState(false)
     const [showAllNeedsYou, setShowAllNeedsYou] = useState(false)
-    useEffect(() => { if (loadedAttention) markAttentionSeen(loadedAttention) }, [loadedAttention])
+    useEffect(() => { markAttentionSeen(attention) }, [attention])
     useEffect(() => { if (listsLoaded) markFinishedSeen(runs, missions) }, [listsLoaded, runs, missions])
     const now = useNow(runs.some((run) => run.status === 'running'))
     const attentionTime = attentionTimes(attention, runs, now)
@@ -200,7 +269,7 @@ export function OverviewPanel() {
                         <p className="mt-1 text-sm text-muted-foreground">Across all projects</p>
                     </div>
                     <div data-testid="overview-start" className="flex flex-wrap gap-2">
-                        <AgentGraph />
+                        <AgentGraph data={data} />
                         <Button type="button" variant="outline" data-testid="overview-run-flow" onClick={() => openRunFlowDialog()}>Run a flow…</Button>
                         <ProjectPicker
                             heading="New mission in"
@@ -321,6 +390,8 @@ export function OverviewPanel() {
                         </Button>
                     ) : null}
                 </Section>
+
+                <Collaborations data={data} now={now} />
 
                 {/* Until the runs load, a count would say nothing is running. */}
                 <Section testId="overview-running" heading="Running now" count={runsFetched ? running.length : undefined}>

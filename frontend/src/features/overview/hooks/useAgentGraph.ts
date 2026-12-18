@@ -1,45 +1,68 @@
 import { useEffect, useMemo, useState } from 'react'
 import { fetchPeerLinks, fetchPeerRequests } from '@/lib/api/conversationsApi'
+import type { AttentionItem } from '@/lib/api/attentionApi'
+import { subscribePeerChanges } from '@/features/workspace/services/peerChanges'
 import { useStore } from '@/store'
-import { agentGraph, agentsById } from '../model/agentGraph'
+import { agentGraph, agentNetwork, agentsById } from '../model/agentGraph'
 import { useOverviewChats } from './useOverviewChats'
 
 function useGraphFeed<T>(fetchFeed: (signal: AbortSignal) => Promise<T>) {
     const [data, setData] = useState<T>()
     const [error, setError] = useState(false)
     useEffect(() => {
-        // Accepted messages may still be queued and haven't changed the live summary yet.
         const controller = new AbortController()
         let timer: number
+        let busy = false
+        let pending = false
         async function refresh() {
+            if (busy) {
+                pending = true
+                return
+            }
+            window.clearTimeout(timer)
+            busy = true
             try {
                 const next = await fetchFeed(controller.signal)
                 if (controller.signal.aborted) return
                 setData(next)
                 setError(false)
             } catch {
-                if (!controller.signal.aborted) setError(true)
+                if (controller.signal.aborted) return
+                setError(true)
+                timer = window.setTimeout(refresh, 15000)
             }
-            if (!controller.signal.aborted) timer = window.setTimeout(refresh, 15000)
+            busy = false
+            if (pending) {
+                pending = false
+                void refresh()
+            }
         }
+        const unsubscribe = subscribePeerChanges(refresh)
         void refresh()
-        return () => { controller.abort(); window.clearTimeout(timer) }
+        return () => { unsubscribe(); controller.abort(); window.clearTimeout(timer) }
     }, [fetchFeed])
     return { data, error }
 }
 
-export function useAgentGraph(initial?: string) {
-    const { chats, loaded, failed, retry } = useOverviewChats()
+export function useAgentData(attention?: AttentionItem[] | null) {
+    const overview = useOverviewChats()
     const missions = useStore(state => state.missionBoard)
     const { data: links, error } = useGraphFeed(fetchPeerLinks)
     const { data: requests, error: requestsFailed } = useGraphFeed(fetchPeerRequests)
+    const network = useMemo(() => agentNetwork(agentsById(overview.chats, missions, attention ?? []), links ?? [], requestsFailed ? [] : requests),
+        [overview.chats, missions, attention, links, requests, requestsFailed])
+    return { ...overview, network, links, error, requestsFailed, requestsLoading: !requests && !requestsFailed }
+}
+
+export type AgentData = ReturnType<typeof useAgentData>
+
+export function useAgentGraph(data: AgentData, initial?: string) {
+    const { network, loaded, links, error } = data
     const [selected, setSelected] = useState(initial)
-    const agents = useMemo(() => agentsById(chats, missions), [chats, missions])
-    const graph = useMemo(() => agentGraph(agents, links ?? [], selected, requestsFailed ? [] : requests),
-        [agents, links, selected, requests, requestsFailed])
+    const graph = useMemo(() => agentGraph(network, selected), [network, selected])
     // Once the initial data arrives, unrelated activity must not switch the group under inspection.
     useEffect(() => {
         if (!selected && loaded && (links || error) && graph.focus) setSelected(graph.focus)
     }, [selected, loaded, links, error, graph.focus])
-    return { graph, agents, links, error, requestsFailed, requestsLoading: !requests && !requestsFailed, setSelected, selected, loaded, failed, retry }
+    return { ...data, graph, agents: network.agents, setSelected, selected }
 }

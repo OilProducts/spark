@@ -1,11 +1,13 @@
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import * as api from '@/lib/api/conversationsApi'
 import type { AttentionItem } from '@/lib/api/attentionApi'
 import type { Mission } from '@/features/missions/model/missionApi'
 import type { RunRecord } from '@/features/runs/model/shared'
 import { useStore } from '@/store'
 import { OverviewPanel } from '../OverviewPanel'
+import { registerInboxRequestOpener, snoozeAttentionItem, unsnoozeAttentionItem } from '@/app/useAttention'
 import { ActivityBar } from '@/app/ActivityBar'
 import { useOverviewUnread } from '../hooks/useOverviewUnread'
 import { hasUnread, markAttentionSeen, readFinishedWatermark, type Chat } from '../model/overviewModel'
@@ -45,6 +47,19 @@ const poll = async (next: AttentionItem[], expected: string[]) => {
 }
 
 describe('Overview needs you', () => {
+    it('hides snoozed items without marking them seen and shows them when restored', async () => {
+        reset()
+        const item = gate('run-a', 'gate-1')
+        pending = [item]
+        onTestFinished(() => { unsnoozeAttentionItem(item); pending = [] })
+        snoozeAttentionItem(item)
+        render(<OverviewPanel />)
+        expect(await screen.findByTestId('overview-needs-you-empty')).toBeVisible()
+        expect(hasUnread([item], [], [], Date.now())).toBe(true)
+        act(() => unsnoozeAttentionItem(item))
+        expect(await screen.findByTestId('overview-needs-you-item')).toHaveTextContent('run-a')
+    })
+
     it('keeps two runs at the same gate apart as one advances and resolves', async () => {
         pending = [gate('run-a', 'gate-1'), gate('run-b', 'gate-1')]
         render(<OverviewPanel />)
@@ -124,6 +139,42 @@ describe('Overview needs you, when the check fails', () => {
         await waitFor(() => expect(screen.queryByTestId('overview-needs-you-error')).toBeNull())
         expect(screen.getByTestId('overview-needs-you-empty')).toHaveTextContent('Nothing is waiting on you.')
     })
+})
+
+it('shares the collaboration feeds with an expanded member’s focused graph', async () => {
+    reset()
+    const { projectRegistry, homeConversationCache } = useStore.getState()
+    onTestFinished(() => {
+        vi.restoreAllMocks()
+        chats = []
+        pending = []
+        useStore.setState({ projectRegistry, homeConversationCache })
+    })
+    chats = ['curator', 'archivist'].map(id => ({
+        conversation_id: id, project_path: '/gallery', title: id, created_at: '', updated_at: '', revision: '1',
+    }))
+    pending = [{ kind: 'user_request', id: 'q', conversation_id: 'curator', title: 'Prints', question: 'Approve the prints?', project_path: '/gallery', updated_at: '' }]
+    const links = vi.spyOn(api, 'fetchPeerLinks').mockResolvedValue([{ source: 'curator', target: 'archivist', count: 1, last_at: '' }])
+    const requests = vi.spyOn(api, 'fetchPeerRequests').mockResolvedValue([])
+    useStore.getState().hydrateProjectRegistry([{ directoryPath: '/gallery', displayName: 'Gallery', isDefault: false, isFavorite: false, lastAccessedAt: null }])
+    const { unmount } = render(<OverviewPanel />)
+    const groups = within(await screen.findByTestId('overview-collaborations'))
+    fireEvent.click(await groups.findByRole('button', { name: /1 needs you/ }))
+    const reply = vi.fn()
+    onTestFinished(registerInboxRequestOpener(reply))
+    fireEvent.click(screen.getByTestId('overview-needs-you-item'))
+    expect(reply).toHaveBeenCalledWith(pending[0])
+    act(() => snoozeAttentionItem(pending[0]))
+    expect(screen.queryByTestId('overview-needs-you-item')).toBeNull()
+    fireEvent.click(groups.getByText(/Approve the prints/))
+    expect(reply).toHaveBeenCalledTimes(2)
+    act(() => unsnoozeAttentionItem(pending[0]))
+    fireEvent.click(groups.getByRole('button', { name: 'Agent graph for archivist' }))
+    expect(await screen.findByLabelText('Focus conversation')).toHaveValue('archivist')
+    expect(chatListRequests).toEqual([null])
+    expect(links).toHaveBeenCalledTimes(1)
+    expect(requests).toHaveBeenCalledTimes(1)
+    unmount()
 })
 
 describe('Overview last chat', () => {
