@@ -106,7 +106,6 @@ impl TriggerService {
         let enabled = request.enabled;
         let mut definition = normalize_trigger_create(request)?;
         definition.project_path = repository.project_path().to_string();
-        let mission_id = definition.action.mission_id.take();
         let conversation_id = definition.action.conversation_id.take();
         let conversation_message = definition.action.message.take();
         let poll_headers = take_poll_headers(&mut definition);
@@ -117,7 +116,6 @@ impl TriggerService {
             .update(&definition.id, |state| {
                 // Whatever a removed namesake left is never restored.
                 *state = TriggerState {
-                    mission_id,
                     conversation_id,
                     conversation_message,
                     poll_headers,
@@ -167,14 +165,13 @@ impl TriggerService {
         let enabled = request.enabled;
         let regenerate = request.regenerate_webhook_secret;
         let mut definition = normalize_trigger_update(current.bind(existing.clone()), request)?;
+        let replacing_retired = existing.action.retired_error().is_some();
         let existing_binding = (
-            current.mission_id,
             current.conversation_id,
             current.conversation_message,
             current.poll_headers,
         );
         let binding = (
-            definition.action.mission_id.take(),
             definition.action.conversation_id.take(),
             definition.action.message.take(),
             take_poll_headers(&mut definition),
@@ -200,20 +197,20 @@ impl TriggerService {
             }
             definition.revision = repository.put(&definition)?;
         }
-        let rebound = binding != existing_binding;
+        let rebound = replacing_retired || binding != existing_binding;
         let mut webhook_secret = None;
         if rebound || regenerate || enabled == Some(false) {
             states.update(trigger_id, |state| {
                 if rebound {
+                    state.mission_id = None;
                     (
-                        state.mission_id,
                         state.conversation_id,
                         state.conversation_message,
                         state.poll_headers,
                     ) = binding;
                     state.enabled = false;
                 }
-                if enabled == Some(false) {
+                if replacing_retired || enabled == Some(false) {
                     state.enabled = false;
                     state.activation_error = None;
                 }
@@ -261,10 +258,8 @@ impl TriggerService {
             .ok_or(TriggerError::UnknownTrigger)?;
         let states = self.repositories.runtime_state(project_path)?;
         let bound = states.load(trigger_id)?.bind(definition.clone());
-        let validation = if bound.action.mode == "mission" && bound.action.mission_id.is_none() {
-            Err(TriggerError::Validation(
-                "Choose the mission this trigger delivers to before activating it.".into(),
-            ))
+        let validation = if let Some(error) = bound.action.retired_error() {
+            Err(TriggerError::Validation(error.into()))
         } else if bound.action.mode == "conversation" && bound.action.conversation_id.is_none() {
             Err(TriggerError::Validation(
                 "Choose the conversation this trigger delivers to before activating it.".into(),
@@ -423,6 +418,12 @@ pub fn serialize_trigger(
     mut state: TriggerState,
     webhook_secret: Option<String>,
 ) -> SerializedTrigger {
+    // Even before reconciliation (or with no local state), a retired target is inactive.
+    if let Some(error) = definition.action.retired_error() {
+        state.enabled = false;
+        state.next_run_at = None;
+        state.activation_error = Some(error.into());
+    }
     let enabled = state.is_active_for(&definition);
     let definition = state.bind(definition);
     let mut source = definition.source.clone();

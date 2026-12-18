@@ -50,13 +50,20 @@ pub struct TriggerAction {
     pub conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// The standing role a `role` action delivers to.
+    /// Read-only target from a legacy role definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub static_context: Map<String, Value>,
 }
 
 impl TriggerAction {
+    /// Old definitions are readable, but their targets never become chat bindings.
+    pub fn retired_error(&self) -> Option<&'static str> {
+        matches!(self.mode.as_str(), "mission" | "role").then_some(
+            "Mission and role targets have been retired. Choose a conversation or flow before activating this trigger.",
+        )
+    }
+
     /// The effective action payload for both authorization and update validation.
     pub fn merged_payload(&self, patch: Option<&Map<String, Value>>) -> Map<String, Value> {
         let Value::Object(mut fields) = serde_json::json!(self) else {
@@ -106,8 +113,7 @@ pub struct TriggerState {
     /// [`definition_fingerprint`] of the definition the activation validated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
-    /// The mission a `mission` action delivers to: an installation-local
-    /// binding, never written to the shared definition.
+    /// Read-only binding from a legacy mission activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission_id: Option<String>,
     /// A chat and its optional reminder are local to this installation.
@@ -146,7 +152,18 @@ pub struct TriggerState {
 impl TriggerState {
     /// Armed for exactly this definition's operational content.
     pub fn is_active_for(&self, definition: &TriggerDefinition) -> bool {
-        self.enabled && self.fingerprint.as_deref() == Some(&definition_fingerprint(definition))
+        self.enabled
+            && definition.action.retired_error().is_none()
+            && self.fingerprint.as_deref() == Some(&definition_fingerprint(definition))
+    }
+
+    fn disarm(&mut self, definition: &TriggerDefinition) {
+        self.enabled = false;
+        let reason = definition
+            .action
+            .retired_error()
+            .unwrap_or(DEFINITION_CHANGED);
+        self.activation_error = Some(reason.into());
     }
 
     /// `definition` with this state's private bindings applied.
@@ -329,8 +346,11 @@ impl TriggerDefinitionRepository {
             .map_err(|_| invalid_trigger(&path, "Invalid trigger TOML."))?;
         // Written as normalized, which drops anything the file never holds,
         // such as webhook credentials and poll headers.
-        let text =
-            trigger_definition_toml(&parse_trigger_definition(&definition.id, &payload, &path)?);
+        let normalized = parse_trigger_definition(&definition.id, &payload, &path)?;
+        if let Some(error) = normalized.action.retired_error() {
+            return Err(invalid_trigger(&path, error));
+        }
+        let text = trigger_definition_toml(&normalized);
         fs::create_dir_all(self.root_dir())
             .map_err(|source| StorageError::io("create trigger directory", &path, source))?;
         crate::atomic::write_atomic(&path, text.as_bytes())?;
@@ -730,8 +750,7 @@ impl TriggerRepositories {
                                 Ok(Some(mut state))
                                     if state.enabled && !state.is_active_for(&definition) =>
                                 {
-                                    state.enabled = false;
-                                    state.activation_error = Some(DEFINITION_CHANGED.into());
+                                    state.disarm(&definition);
                                     states.write_in(&tx, &trigger_id, &state)?;
                                     wrote = true;
                                 }
@@ -763,8 +782,7 @@ impl TriggerRepositories {
                 let definition = &result.definitions[def_index];
                 match states.read_in(&tx, &trigger_id) {
                     Ok(Some(mut state)) if state.enabled && !state.is_active_for(definition) => {
-                        state.enabled = false;
-                        state.activation_error = Some(DEFINITION_CHANGED.into());
+                        state.disarm(definition);
                         states.write_in(&tx, &trigger_id, &state)?;
                         wrote = true;
                     }
@@ -785,7 +803,12 @@ impl TriggerRepositories {
 }
 
 pub fn normalize_trigger_action_payload(payload: &Map<String, Value>) -> Result<TriggerAction> {
-    normalize_trigger_action_payload_at(payload, Path::new("trigger definition"))
+    let path = Path::new("trigger definition");
+    let action = normalize_trigger_action_payload_at(payload, path)?;
+    if let Some(error) = action.retired_error() {
+        return Err(invalid_trigger(path, error));
+    }
+    Ok(action)
 }
 
 pub fn normalize_trigger_source_payload(
@@ -821,7 +844,6 @@ fn parse_trigger_definition(
     let mut action =
         normalize_trigger_action_payload_at(&parse_action_payload(action_payload), path)?;
     // Only the activation row can bind a private target or reminder.
-    action.mission_id = None;
     action.conversation_id = None;
     action.message = None;
     let source_type = toml_scalar_to_string(payload.get("source_type"))
@@ -896,7 +918,7 @@ fn normalize_trigger_action_payload_at(
     ) {
         return Err(invalid_trigger(
             path,
-            "Trigger action mode must be static, mission, role, or conversation.",
+            "Trigger action mode must be static or conversation.",
         ));
     }
     let flow_name = payload
@@ -911,14 +933,6 @@ fn normalize_trigger_action_payload_at(
             "Trigger action requires a flow_name.",
         ));
     }
-    let mission_id = payload
-        .get("mission_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string);
-    // A mission is a private activation binding: optional here, required
-    // to activate.
     let role = payload
         .get("role")
         .and_then(Value::as_str)
@@ -926,7 +940,6 @@ fn normalize_trigger_action_payload_at(
         .filter(|role| !role.is_empty())
         .map(str::to_string)
         .filter(|_| mode == "role");
-    let mission_id = mission_id.filter(|_| mode == "mission");
     let chat_field = |key: &str| match payload.get(key) {
         _ if mode != "conversation" => Ok(None),
         None | Some(Value::Null) => Ok(None),
@@ -938,9 +951,6 @@ fn normalize_trigger_action_payload_at(
     };
     let conversation_id = chat_field("conversation_id")?;
     let message = chat_field("message")?;
-    if mode == "role" && role.is_none() {
-        return Err(invalid_trigger(path, "Role actions require role."));
-    }
     let flow_name = if mode != ACTION_MODE_STATIC {
         String::new()
     } else {
@@ -972,7 +982,7 @@ fn normalize_trigger_action_payload_at(
     };
     Ok(TriggerAction {
         mode,
-        mission_id,
+        mission_id: None,
         conversation_id,
         message,
         role,
@@ -1265,9 +1275,6 @@ fn trigger_definition_toml(definition: &TriggerDefinition) -> String {
     ];
     if definition.action.mode != ACTION_MODE_STATIC {
         lines.push(format!("mode = {}", toml_string(&definition.action.mode)));
-    }
-    if let Some(role) = &definition.action.role {
-        lines.push(format!("role = {}", toml_string(role)));
     }
     if !definition.action.flow_name.is_empty() {
         lines.push(format!(

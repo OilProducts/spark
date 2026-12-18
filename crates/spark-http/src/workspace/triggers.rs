@@ -31,13 +31,14 @@ use crate::{HttpAppState, Principal, WorkspaceApiError};
 static TRIGGER_EDITS: Mutex<()> = Mutex::new(());
 
 fn check_target(principal: &Principal, action: &TriggerAction) -> Result<(), WorkspaceError> {
-    if action.mode != "conversation" {
+    if action.mode == "static" {
         return Ok(());
     }
     match principal {
         Principal::LocalOwner => Ok(()),
         Principal::Conversation { conversation_id }
-            if action.conversation_id.as_ref() == Some(conversation_id) =>
+            if action.mode == "conversation"
+                && action.conversation_id.as_ref() == Some(conversation_id) =>
         {
             Ok(())
         }

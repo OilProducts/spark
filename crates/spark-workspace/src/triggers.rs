@@ -1,6 +1,5 @@
 use serde_json::{Map, Value};
 use spark_common::settings::SparkSettings;
-use spark_storage::workspace_records::RecordRepository;
 use spark_storage::{ConversationStore, TriggerRepositories};
 use spark_triggers::{
     SerializedTrigger, TriggerActivationOutcome, TriggerActivationRequest, TriggerActivationSink,
@@ -97,24 +96,18 @@ impl WorkspaceTriggerService {
     }
 
     /// Explicitly activates a trigger after validating its effective
-    /// execution profile and its target in the trigger's project. Held under
-    /// the project's mission lock, so a mission closing meanwhile either
-    /// sees the activation or rejects it.
+    /// execution profile and its target in the trigger's project.
     pub fn activate_trigger(
         &self,
         project_path: &str,
         trigger_id: &str,
     ) -> WorkspaceResult<SerializedTrigger> {
-        let project = spark_storage::ProjectRegistry::new(self.settings.data_dir.clone())
-            .project_paths(project_path)?;
-        RecordRepository::missions(&self.settings.data_dir, &project.project_id).locked(|_| {
-            TriggerService::new(self.settings.clone())
-                .activate_trigger_with(&project.project_path, trigger_id, |definition| {
-                    self.validate_activation(definition)
-                        .map_err(|error| TriggerError::Validation(error.detail()))
-                })
-                .map_err(Into::into)
-        })
+        TriggerService::new(self.settings.clone())
+            .activate_trigger_with(project_path, trigger_id, |definition| {
+                self.validate_activation(definition)
+                    .map_err(|error| TriggerError::Validation(error.detail()))
+            })
+            .map_err(Into::into)
     }
 
     pub fn delete_trigger(
@@ -244,26 +237,8 @@ impl WorkspaceTriggerService {
     fn validate_activation(&self, definition: &TriggerDefinition) -> WorkspaceResult<()> {
         let project_path = definition.project_path.as_str();
         let action = &definition.action;
-        if action.mode == "mission" {
-            let mission = crate::missions::WorkspaceMissionService::new(
-                self.settings.clone(),
-                self.store.clone(),
-            )
-            .get(
-                project_path,
-                action.mission_id.as_deref().unwrap_or_default(),
-            )?;
-            if mission.closed.is_some() {
-                return Err(WorkspaceError::Validation("Mission is closed".into()));
-            }
-        } else if action.mode == "conversation" {
+        if action.mode == "conversation" {
             conversation_target(&self.store, project_path, action.conversation_id.as_deref())?;
-        } else if action.mode == "role" {
-            crate::roles::role_file(
-                &self.settings,
-                project_path,
-                action.role.as_deref().unwrap_or_default(),
-            )?;
         } else {
             WorkspaceFlowService::new(self.settings.clone())
                 .ensure_flow_exists(&action.flow_name, Some(project_path))?;
@@ -300,8 +275,7 @@ impl WorkspaceTriggerService {
     }
 }
 
-/// Check at activation and again at delivery. Missions and roles have their
-/// own action modes and gates, and run nodes cannot receive inbox events.
+/// Check at activation and again at delivery. Run nodes cannot receive inbox events.
 fn conversation_target<'a>(
     store: &ConversationStore,
     project_path: &str,
@@ -316,23 +290,6 @@ fn conversation_target<'a>(
     }) {
         return Err(WorkspaceError::Validation(
             "Choose an existing conversation in this trigger's project.".into(),
-        ));
-    }
-    let home = store.home_dir();
-    let project = spark_storage::ProjectRegistry::new(home).project_paths(project_path)?;
-    if (id.starts_with("mission-")
-        && RecordRepository::missions(home, &project.project_id)
-            .read(id)?
-            .is_some())
-        || (id.starts_with("role-")
-            && crate::roles::WorkspaceRoleService::load_for_conversation(
-                &RecordRepository::roles(home, &project.project_id),
-                id,
-            )?
-            .is_some())
-    {
-        return Err(WorkspaceError::Validation(
-            "Use the mission or role action for this target.".into(),
         ));
     }
     Ok(id)
@@ -398,21 +355,10 @@ impl TriggerActivationSink for WorkspaceTriggerActivationSink {
                 .deliver_conversation(request)
                 .map_err(|error| TriggerError::Validation(error.detail()));
         }
-        if request.action.mode == "mission" {
-            return crate::missions::WorkspaceMissionService::new(
-                self.settings.clone(),
-                self.store.clone(),
-            )
-            .deliver_trigger(&request)
-            .map_err(|error| spark_triggers::TriggerError::Validation(error.detail()));
-        }
-        if request.action.mode == "role" {
-            return crate::roles::WorkspaceRoleService::new(
-                self.settings.clone(),
-                self.store.clone(),
-            )
-            .deliver_trigger(&request)
-            .map_err(|error| spark_triggers::TriggerError::Validation(error.detail()));
+        if request.action.mode != "static" {
+            return Err(TriggerError::Validation(
+                "Unsupported trigger action.".into(),
+            ));
         }
         // The server's runner, so the run's gates wait for an answer as a
         // launch from the UI's do; without a server, the default runner.

@@ -35,6 +35,12 @@ pub fn normalize_trigger_update(
     request: TriggerUpdateRequest,
 ) -> TriggerResult<TriggerDefinition> {
     let next_action = existing.action.merged_payload(request.action.as_ref());
+    if let Some(error) = existing.action.retired_error() {
+        // A missing or null mode must never default a legacy target to a flow.
+        if !next_action.get("mode").is_some_and(Value::is_string) {
+            return Err(validation(error));
+        }
+    }
     if existing.protected {
         if request.source.is_some() {
             return Err(validation(
@@ -48,21 +54,11 @@ pub fn normalize_trigger_update(
                     "Protected triggers do not allow action mode changes.",
                 ));
             }
-            if next_action.mission_id != existing.action.mission_id {
-                return Err(validation(
-                    "Protected triggers do not allow mission target changes.",
-                ));
-            }
             if next_action.conversation_id != existing.action.conversation_id
                 || next_action.message != existing.action.message
             {
                 return Err(validation(
                     "Protected triggers do not allow conversation target or message changes.",
-                ));
-            }
-            if next_action.role != existing.action.role {
-                return Err(validation(
-                    "Protected triggers do not allow role target changes.",
                 ));
             }
             if next_action.static_context != existing.action.static_context {
@@ -98,6 +94,14 @@ pub fn normalize_trigger_update(
         Some(existing.created_at),
         Some(iso_now()),
     )?;
+    if existing.action.retired_error().is_some()
+        && definition.action.mode == "conversation"
+        && definition.action.conversation_id.is_none()
+    {
+        return Err(validation(
+            "Choose a conversation to replace the retired target.",
+        ));
+    }
     definition.revision = existing.revision;
     definition.project_path = existing.project_path;
     Ok(definition)

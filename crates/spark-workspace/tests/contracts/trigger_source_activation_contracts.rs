@@ -16,16 +16,6 @@ async fn conversation_trigger_checks_the_project_at_activation_and_the_target_at
     let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
     repo.touch_conversation("elsewhere", &other).unwrap();
     repo.touch_conversation("local", &here).unwrap();
-    let mission = crate::missions(settings.clone())
-        .create(
-            &here,
-            serde_json::from_value(json!({"fields": {"title": "Draft"}})).unwrap(),
-        )
-        .unwrap();
-    super::role_contracts::seed_bundled_roles(&settings);
-    let role = crate::roles(settings.clone())
-        .start(&here, "coordinator")
-        .unwrap();
     let service = crate::triggers(settings.clone());
     let create = |id: &str| {
         service
@@ -39,13 +29,7 @@ async fn conversation_trigger_checks_the_project_at_activation_and_the_target_at
             )
             .unwrap()
     };
-    for invalid in [
-        "",
-        "absent",
-        "elsewhere",
-        &mission.id,
-        &role.conversation_id,
-    ] {
+    for invalid in ["", "absent", "elsewhere"] {
         let trigger = create(invalid);
         assert!(!trigger.enabled, "{trigger:?}");
         assert!(trigger.state.activation_error.is_some());
@@ -85,6 +69,101 @@ async fn conversation_trigger_checks_the_project_at_activation_and_the_target_at
             == format!("trigger:{}:2026-06-24T09:00:00Z", trigger.id)
             && e.payload["trigger_id"] == trigger.id
             && e.payload.get("message").is_none()));
+    }
+}
+
+#[tokio::test]
+async fn retired_trigger_targets_stay_inactive_until_explicitly_rebound() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = project(&settings, "here");
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    let triggers = spark_storage::TriggerRepositories::from_settings(&settings);
+    let definitions = triggers.definitions(&project).unwrap();
+    fs::create_dir_all(definitions.root_dir()).unwrap();
+    let states = triggers.runtime_state(&project).unwrap();
+    let service = crate::triggers(settings.clone());
+    let now = at("2026-06-24T10:00:00Z");
+
+    for mode in ["mission", "role"] {
+        let chat = format!("{mode}-old");
+        repo.touch_conversation(&chat, &project).unwrap();
+        let path = definitions.definition_path(mode).unwrap();
+        let text = format!(
+            r#"name = "Old reminder"
+source_type = "schedule"
+[action]
+mode = "{mode}"
+role = "old"
+[source]
+kind = "once"
+run_at = "2026-06-24T09:00:00Z"
+"#
+        );
+        fs::write(&path, &text).unwrap();
+        let definition = definitions.get(mode).unwrap().unwrap();
+        // A shared definition alone, and an installation that armed it before upgrade.
+        let imported = service.get_trigger(&project, mode).unwrap();
+        assert!(!imported.enabled && imported.state.activation_error.is_some());
+        states
+            .update(mode, |state| {
+                state.enabled = true;
+                state.fingerprint = Some(spark_storage::definition_fingerprint(&definition));
+                state.next_run_at = Some("2026-06-24T09:00:00Z".into());
+                state.mission_id = (mode == "mission").then(|| chat.clone());
+            })
+            .unwrap();
+        let old = service.get_trigger(&project, mode).unwrap();
+        assert_eq!(old.action.mode, mode);
+        assert!(old.action.conversation_id.is_none());
+        if mode == "mission" {
+            assert_eq!(old.action.mission_id.as_ref(), Some(&chat));
+        }
+        assert!(!old.enabled && !old.state.enabled && old.state.next_run_at.is_none());
+        assert!(old
+            .state
+            .activation_error
+            .unwrap()
+            .contains("conversation or flow"));
+        assert!(service
+            .process_due_trigger_sources_at(now)
+            .await
+            .unwrap()
+            .is_empty());
+        let disarmed = states.load(mode).unwrap();
+        assert!(!disarmed.enabled && disarmed.activation_error.unwrap().contains("retired"));
+        assert!(!service.activate_trigger(&project, mode).unwrap().enabled);
+        assert!(repo.inbox_events(&chat).unwrap().is_empty());
+        let patch = |action: Value| {
+            service.update_trigger(
+                &project,
+                mode,
+                spark_triggers::TriggerUpdateRequest {
+                    expected_revision: old.revision.clone(),
+                    enabled: Some(true),
+                    action: action.as_object().cloned(),
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(patch(json!({"conversation_id":chat})).is_err());
+        assert!(patch(json!({"mode":null,"flow_name":"example"})).is_err());
+        assert!(patch(json!({"mode":"conversation"})).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        let new = patch(json!({"mode":"conversation","conversation_id":chat})).unwrap();
+        assert!(new.enabled && new.state.activation_error.is_none());
+        assert!(new.action.mission_id.is_none() && new.action.role.is_none());
+        assert!(new.state.mission_id.is_none());
+        assert!(!fs::read_to_string(path).unwrap().contains(&chat));
+        assert_eq!(
+            service
+                .process_due_trigger_sources_at(now)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(repo.inbox_events(&chat).unwrap().len(), 1);
     }
 }
 
@@ -493,53 +572,13 @@ async fn trigger_data_supplies_the_flows_launch_inputs_and_a_missing_required_on
 }
 
 #[test]
-fn flow_event_triggers_ignore_other_projects_runs_and_role_triggers_skip_the_roles_own_runs() {
+fn flow_event_triggers_ignore_other_projects_and_the_target_conversations_own_runs() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().canonicalize().expect("canonical tempdir");
     let settings = settings(&root);
     let other = project(&settings, "other");
     let project = project(&settings, "project");
-    super::role_contracts::seed_bundled_roles(&settings);
-    crate::roles(settings.clone())
-        .start(&project, "coordinator")
-        .expect("start role");
-    let mut trigger = flow_event_definition("role-event", Map::new());
-    trigger.action.mode = "role".into();
-    trigger.action.role = Some("coordinator".into());
-    trigger.action.flow_name = String::new();
-    trigger.source = Map::from_iter([("statuses".to_string(), json!(["failed"]))]);
-    spark_storage::TriggerRepositories::from_settings(&settings)
-        .definitions(&project)
-        .unwrap()
-        .put(&trigger)
-        .expect("put trigger");
     let service = crate::triggers(settings.clone());
-    assert!(
-        service
-            .activate_trigger(&project, "role-event")
-            .unwrap()
-            .enabled
-    );
-    let mut own = attractor_core::RunRecord::new("run-own", &project);
-    own.launch_context = Some(
-        [(
-            "context.spark_owner".to_string(),
-            json!({"conversation_id": spark_workspace::roles::conversation_id(
-                &spark_storage::ProjectRegistry::new(&settings.data_dir)
-                    .project_paths(&project)
-                    .unwrap()
-                    .project_id,
-                "coordinator",
-            )}),
-        )]
-        .into(),
-    );
-    RunStore::for_settings(&settings)
-        .create_run(attractor_runtime::CreateRunRequest {
-            record: own,
-            ..Default::default()
-        })
-        .expect("own run");
     let emit = |run_id: &str, project: &str| {
         service
             .emit_flow_event(Map::from_iter([
@@ -553,20 +592,6 @@ fn flow_event_triggers_ignore_other_projects_runs_and_role_triggers_skip_the_rol
             .map(|outcome| outcome.message)
             .collect::<Vec<_>>()
     };
-    // A matching run in another registered project does not fire it at all.
-    assert!(emit("run-elsewhere", &other).is_empty());
-    assert!(emit("run-own", &project)[0].contains("launched by this role"));
-    assert_eq!(
-        emit("run-other", &project),
-        vec!["Trigger delivered to role."]
-    );
-    assert!(emit("run-other", &project).is_empty());
-    let role = crate::roles(settings.clone())
-        .get(&project, "coordinator")
-        .expect("role");
-    assert_eq!(role.inbox.event_seq, 1);
-
-    // An ordinary chat also already gets the outcome of its own runs.
     let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
     repo.touch_conversation("chat", &project).unwrap();
     let chat = service
@@ -580,6 +605,7 @@ fn flow_event_triggers_ignore_other_projects_runs_and_role_triggers_skip_the_rol
         )
         .unwrap();
     assert!(chat.enabled);
+    assert!(emit("run-elsewhere", &other).is_empty());
     let mut record = attractor_core::RunRecord::new("chat-owned", &project);
     record.launch_context = Some(
         [(
@@ -598,7 +624,10 @@ fn flow_event_triggers_ignore_other_projects_runs_and_role_triggers_skip_the_rol
         .iter()
         .any(|m| m.contains("launched by this conversation")));
     assert!(repo.inbox_events("chat").unwrap().is_empty());
-    emit("chat-unowned", &project);
+    assert_eq!(
+        emit("chat-unowned", &project),
+        vec!["Trigger delivered to conversation."]
+    );
     assert!(emit("chat-unowned", &project).is_empty());
     assert_eq!(repo.inbox_events("chat").unwrap().len(), 1);
 }

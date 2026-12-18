@@ -97,6 +97,63 @@ async fn conversation_trigger_mutations_require_the_owner_or_the_bound_chat() {
 }
 
 #[tokio::test]
+async fn retired_trigger_modes_cannot_be_created_or_taken_over_by_an_agent() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    install_run_flow(&settings);
+    let app = crate::store_app_default(settings.clone());
+    let url = "/workspace/api/triggers";
+    for mode in ["mission", "role"] {
+        let create = json!({
+            "project_path":project,"name":"Old","enabled":false,"source_type":"webhook","source":{},
+            "action":{"mode":mode,"mission_id":"mission-old","role":"old"}
+        });
+        let (status, body) = request_json(app.clone(), "POST", url, Some(create)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["detail"].as_str().unwrap().contains("retired"));
+    }
+    let definitions = TriggerRepositories::from_settings(&settings)
+        .definitions(&project)
+        .unwrap();
+    assert!(definitions.list().unwrap().is_empty());
+    fs::create_dir_all(definitions.root_dir()).unwrap();
+    fs::write(
+        definitions.definition_path("legacy").unwrap(),
+        "name = 'Old'\nsource_type = 'webhook'\n[action]\nmode = 'role'\nrole = 'old'\n[source]\n",
+    )
+    .unwrap();
+    let edit = format!("{url}/legacy?project_path={project}");
+    let (status, old) = request_json(app.clone(), "GET", &edit, None).await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    assert_eq!(old["action"]["role"], "old");
+    assert_eq!(old["enabled"], false);
+    let store = crate::shared_store(&settings.data_dir);
+    let token = store
+        .agent_tokens
+        .token(spark_agent_adapter::AgentSession::Conversation(
+            "mine".into(),
+        ))
+        .unwrap();
+    let patch = json!({"expected_revision":old["revision"], "action":{"mode":"static","flow_name":RUN_FLOW}});
+    let denied = request_json_with_headers(
+        app.clone(),
+        "PATCH",
+        &edit,
+        &[("authorization", &format!("Bearer {token}"))],
+        Some(patch.clone()),
+    )
+    .await;
+    assert_eq!(denied.0, StatusCode::FORBIDDEN);
+    let (status, rebound) = request_json(app, "PATCH", &edit, Some(patch)).await;
+    assert_eq!(status, StatusCode::OK, "{rebound}");
+    assert_eq!(rebound["enabled"], false);
+    assert_eq!(rebound["action"]["flow_name"], RUN_FLOW);
+    assert!(rebound["action"].get("role").is_none());
+    assert!(rebound["state"].get("activation_error").is_none());
+}
+
+#[tokio::test]
 async fn trigger_crud_routes_persist_definition_and_state_contracts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
