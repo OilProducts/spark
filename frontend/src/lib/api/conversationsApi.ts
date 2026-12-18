@@ -729,7 +729,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
             }
             : null,
         ...(inboxEvents.length > 0 ? { inbox_events: inboxEvents } : {}),
-        ...(recipient ? { recipient, request: parsePeerRequestStamp(record.request) } : {}),
+        ...(recipient ? { recipient, request: parsePeerRequestStamp(record.request, record.request_id) } : {}),
     }
 }
 
@@ -1537,27 +1537,31 @@ export type PeerRequest = {
     requester: string
     assignee: string
     message: string
-    status: 'requested' | 'accepted' | 'progress' | 'question' | 'answer'
+    status: 'open'
     update: string | null
     updated_at: string
     version: number
 }
 
-function isOpenRequestStatus(status: unknown): status is PeerRequest['status'] {
-    return status === 'requested' || status === 'accepted' || status === 'progress' || status === 'question' || status === 'answer'
+type OpenRequestStatus = 'open' | 'requested' | 'accepted' | 'progress' | 'question' | 'answer'
+
+function isOpenRequestStatus(status: unknown): status is OpenRequestStatus {
+    return status === 'open' || status === 'requested' || status === 'accepted' || status === 'progress' || status === 'question' || status === 'answer'
 }
 
 export type PeerRequestStamp = {
     id: string
-    status: PeerRequest['status'] | 'completed' | 'failed' | 'canceled'
+    status: OpenRequestStatus | 'resolved' | 'withdrawn' | 'completed' | 'failed' | 'canceled'
     version: number
-}
+} | { id: string; status?: never; version?: never }
 
-export function parsePeerRequestStamp(value: unknown): PeerRequestStamp | undefined {
-    const { id, status, version } = asUnknownRecord(value) ?? {}
-    if (typeof id !== 'string' || !/^request-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)
-        || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1
-        || (!isOpenRequestStatus(status) && status !== 'completed' && status !== 'failed' && status !== 'canceled')) return
+export function parsePeerRequestStamp(value: unknown, reference?: unknown): PeerRequestStamp | undefined {
+    const { id, status, version } = asUnknownRecord(value) ?? { id: reference }
+    if (typeof id !== 'string' || !/^request-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return
+    if (value == null) return { id }
+    if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1
+        || (!isOpenRequestStatus(status) && status !== 'resolved' && status !== 'withdrawn'
+            && status !== 'completed' && status !== 'failed' && status !== 'canceled')) return
     return { id, status, version }
 }
 
@@ -1580,7 +1584,7 @@ export function fetchPeerRequests(signal: AbortSignal): Promise<PeerRequest[]> {
                 assignee: expectString(request.assignee, endpoint, 'assignee'),
                 message: expectString(request.message, endpoint, 'message'),
                 update: request.update === null ? null : expectString(request.update, endpoint, 'update'),
-                status, updated_at, version,
+                status: 'open', updated_at, version,
             }
         })
     })

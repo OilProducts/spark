@@ -137,7 +137,7 @@ function parsePeerMessage(event: ConversationInboxEventResponse): Extract<TurnEv
             model: readOptionalString(sender, 'model'),
         },
         message: readString(payload, 'message'),
-        request: parsePeerRequestStamp(payload?.request),
+        request: parsePeerRequestStamp(payload?.request, payload?.request_id),
     }
 }
 

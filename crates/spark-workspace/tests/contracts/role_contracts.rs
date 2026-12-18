@@ -112,6 +112,7 @@ impl Harness {
             &crate::shared_store(&self.settings.data_dir),
             &self.handle(name),
             ThreadMessageRequest {
+                request_id: None,
                 conversation_handle: SENDER.into(),
                 message: text.into(),
             },
@@ -843,6 +844,7 @@ fn a_message_from_another_role_names_its_sender() {
             &crate::shared_store(&harness.settings.data_dir),
             to,
             ThreadMessageRequest {
+                request_id: None,
                 conversation_handle: sender.into(),
                 message: " Fixed the flow ".into(),
             },

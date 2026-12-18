@@ -28,11 +28,14 @@ test('the agent graph follows creators and messages and opens the selected conve
     } }))
     await page.route('**/workspace/api/live/events**', route => route.fulfill({ contentType: 'text/event-stream', body: ': smoke\n\n' }))
     await page.route('**/workspace/api/conversations/research?**', route => route.fulfill({ json: conversationPage(chats[1]) }))
-    await page.route('**/workspace/api/conversations/photos?**', route => route.fulfill({ json: conversationPage(chats[2]) }))
-    const question = 'Will this photograph appear in the printed catalog?'
+    await page.route('**/workspace/api/conversations/rights?**', route => route.fulfill({ json: conversationPage(chats[3]) }))
+    const message = 'Clear the harbor photograph for display.'
     await page.route('**/workspace/api/conversation-requests', route => route.fulfill({ json: { requests: [{
-        id: 'permission', requester: 'photos', assignee: 'rights', message: 'Clear the harbor photograph for display.',
-        status: 'question', update: question, updated_at: now, version: 2,
+        id: 'permission', requester: 'photos', assignee: 'rights', message,
+        status: 'open', update: null, updated_at: now, version: 1,
+    }, {
+        id: 'size', requester: 'rights', assignee: 'photos', message: 'Confirm the print dimensions.',
+        status: 'open', update: null, updated_at: now, version: 1,
     }] } }))
     await page.route('**/workspace/api/conversation-peer-links', route => route.fulfill({ json: { links: [
         { source: 'editor', target: 'research', count: 2, last_at: now },
@@ -47,19 +50,36 @@ test('the agent graph follows creators and messages and opens the selected conve
     await expect(graph.locator('.react-flow__edge')).toHaveCount(3)
     await expect(graph.getByText('2 messages')).toBeVisible()
     await expect(graph.getByTitle('Select photographs')).toContainText('Needs you')
-    await expect(graph.getByTitle('Select photographs')).toContainText('1 request to handle')
-    await expect(graph.getByTitle('Select photographs')).not.toContainText(question)
+    await expect(graph.getByTitle('Confirm image rights')).toContainText('1 request to handle')
+    await expect(graph.getByTitle('Confirm image rights')).not.toContainText(message)
     const requests = graph.getByRole('region', { name: 'Open requests' })
     await expect(requests).toContainText('photos asked rights')
-    await expect(requests).toContainText(question)
+    await expect(requests).toContainText(message)
     await graph.getByLabel('Focus conversation').selectOption('editor')
     ensureScreenshotDir()
     await page.screenshot({ path: screenshotPath('agent-graph.png') })
+    const filter = graph.getByRole('checkbox', { name: 'Open requests only' })
+    await filter.check()
+    await expect(graph.locator('.react-flow__node')).toHaveCount(2)
+    await expect(graph.locator('.react-flow__edge')).toHaveCount(2)
+    for (const direction of ['photos to rights', 'rights to photos']) {
+        const edge = graph.locator(`[aria-label="Edge from ${direction}"] .react-flow__edge-path`)
+        await expect(edge).toHaveAttribute('marker-end', /url/)
+        // Both arrows must fit in the gap. A backwards curve runs behind both cards.
+        const card = await graph.locator('.react-flow__node').first().boundingBox()
+        expect((await edge.boundingBox())!.height).toBeLessThan(card!.height)
+    }
+    await expect(graph.getByText('Peer messages')).toHaveCount(0)
+    await expect(graph.getByLabel('Focus conversation')).toHaveValue('editor')
     await page.setViewportSize({ width: 375, height: 812 })
     await expect(graph.getByRole('button', { name: 'List', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(requests.getByText('photos asked rights')).toBeVisible()
+    await expect(graph.getByText('Idle · research · Created by editor')).toHaveCount(0)
+    await filter.uncheck()
+    await expect(graph.getByLabel('Focus conversation')).toHaveValue('editor')
     await expect(graph.getByText('Idle · research · Created by editor')).toBeVisible()
-    await expect(graph.getByText('1 request to handle')).toBeVisible()
-    await expect(requests.getByText(question)).toBeVisible()
+    await expect(graph.getByText('1 request to handle')).toHaveCount(2)
+    await expect(requests.getByText(message)).toBeVisible()
     await graph.getByRole('button', { name: 'Graph', exact: true }).click()
     await graph.getByTitle('Verify dates').click()
     await page.setViewportSize({ width: 1440, height: 900 })
@@ -70,13 +90,19 @@ test('the agent graph follows creators and messages and opens the selected conve
     await expect(graph.locator('.react-flow__node')).toHaveCount(1)
     await expect(graph.getByText('No messages between these agents yet.')).toBeVisible()
     await expect(requests).toHaveCount(0)
-    await graph.getByLabel('Focus conversation').selectOption('rights')
-    await requests.getByRole('button', { name: /Open photos to answer/ }).click()
-    await expect(page.getByTestId('chat-title')).toHaveText('Select photographs')
+    await filter.check()
+    await expect(graph.getByText('No open requests in this group.')).toBeVisible()
+    await expect(graph.getByLabel('Focus conversation')).toHaveValue('other')
+    await graph.getByLabel('Focus conversation').selectOption('photos')
+    await requests.getByRole('button', { name: /Open rights/ }).click()
+    await expect(page.getByTestId('chat-title')).toHaveText('Confirm image rights')
 
     await page.route('**/workspace/api/conversation-requests', route => route.fulfill({ status: 404 }))
     await page.getByTestId('chat-project').getByRole('button', { name: 'Agent graph' }).click()
     await expect(graph.getByText('Open requests are unavailable.')).toBeVisible()
     await expect(graph.getByText('2 messages')).toBeVisible()
     await expect(graph.locator('.react-flow__node')).toHaveCount(4)
+    await filter.check()
+    await expect(graph.getByText('Open requests are unavailable.')).toBeVisible()
+    await expect(graph.getByText('No open requests in this group.')).toHaveCount(0)
 })

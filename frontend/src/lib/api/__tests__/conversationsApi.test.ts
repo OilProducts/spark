@@ -602,13 +602,18 @@ describe('conversationsApi parsing', () => {
 
     it('ignores malformed optional request metadata in a transcript', () => {
         const stamp = { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', version: 3, status: 'failed' }
-        expect(parsePeerRequestStamp(stamp)).toEqual(stamp)
+        for (const status of ['open', 'resolved', 'withdrawn', 'failed', 'question']) {
+            expect(parsePeerRequestStamp({ ...stamp, status })).toEqual({ ...stamp, status })
+        }
+        expect(parsePeerRequestStamp(undefined, stamp.id)).toEqual({ id: stamp.id })
+        expect(parsePeerRequestStamp(undefined, 'bad')).toBeUndefined()
         for (const patch of [{ id: 'bad' }, { status: 'pending' }, { version: 0 }, { version: '3' }]) {
             expect(parsePeerRequestStamp({ ...stamp, ...patch })).toBeUndefined()
         }
     })
 
-    it('parses outgoing peer_message segments with recipient provenance', () => {
+    it('parses outgoing peer_message segments with recipient provenance and a request reference', () => {
+        const id = 'request-f8de461e-6271-4ef4-a1f8-51aa55253430'
         const at = '2026-12-06T12:00:00Z'
         const batch = batchOf([segmentRow('conversation-peer', {
             id: 'segment-peer-message-1',
@@ -621,6 +626,7 @@ describe('conversationsApi parsing', () => {
             updated_at: at,
             completed_at: at,
             content: 'Please review **Slice 4**.',
+            request_id: id,
             recipient: {
                 conversation_id: 'conv-reviewer',
                 project_path: '/tmp/project',
@@ -643,6 +649,7 @@ describe('conversationsApi parsing', () => {
             role: 'system',
             status: 'complete',
             content: 'Please review **Slice 4**.',
+            request: { id },
             recipient: {
                 conversation_id: 'conv-reviewer',
                 project_path: '/tmp/project',
@@ -809,12 +816,16 @@ describe('conversation reads', () => {
         const signal = new AbortController().signal
         const request = {
             id: 'frame', requester: 'curator', assignee: 'artist', message: 'Frame the print.',
-            status: 'requested', update: null, version: 1, updated_at: '2026-12-17T13:00:00Z',
+            status: 'open', update: null, version: 1, updated_at: '2026-12-17T13:00:00Z',
         }
         const mock = respond(200, { requests: [request] })
         await expect(fetchPeerRequests(signal)).resolves.toEqual([request])
         expect(mock).toHaveBeenCalledWith('/workspace/api/conversation-requests', expect.objectContaining({ signal }))
-        for (const patch of [{ status: 'closed' }, { assignee: null }, { update: 1 }, { updated_at: 'yesterday' }, { version: 1.5 }]) {
+        for (const status of ['requested', 'accepted', 'progress', 'question', 'answer']) {
+            respond(200, { requests: [{ ...request, status }] })
+            await expect(fetchPeerRequests(signal)).resolves.toEqual([request])
+        }
+        for (const patch of [{ status: 'resolved' }, { status: 'withdrawn' }, { status: 'closed' }, { assignee: null }, { update: 1 }, { updated_at: 'yesterday' }, { version: 1.5 }]) {
             respond(200, { requests: [{ ...request, ...patch }] })
             await expect(fetchPeerRequests(signal)).rejects.toMatchObject({ name: 'ApiSchemaError' })
         }

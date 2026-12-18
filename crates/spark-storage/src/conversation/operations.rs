@@ -988,6 +988,7 @@ impl ConversationRepository {
         recipient: Value,
         message: &str,
         request: Option<Value>,
+        request_id: Option<&str>,
     ) -> Result<Option<ConversationCommit>> {
         Ok(self
             .operate(
@@ -1013,6 +1014,9 @@ impl ConversationRepository {
                     });
                     if let Some(request) = request {
                         segment["request"] = request;
+                    }
+                    if let Some(id) = request_id {
+                        segment["request_id"] = json!(id);
                     }
                     op.put_segment(segment)?;
                     Ok(())
@@ -3263,18 +3267,21 @@ fn render_inbox_event(event: &InboxEvent, runs: &[InboxRun]) -> String {
                 let id = text(&request["id"]);
                 let status = text(&request["status"]);
                 let hint = match status.as_str() {
-                    "requested" | "answer" => format!(
-                        "Report the outcome with `spark request update {id} --status completed --message -`. Use failed if unsuccessful, question to ask the requester, or progress for an update."
+                    "open" | "requested" | "answer" => format!(
+                        "To return a response and close it, run `spark request resolve {id} --message -`."
                     ),
-                    "question" => format!(
-                        "Answer with `spark request update {id} --status answer --message -`."
-                    ),
-                    "canceled" => "Stop work on this request only.".into(),
-                    "completed" | "failed" => "The request is closed. Check the reported outcome.".into(),
-                    _ => "The other conversation still owns the work.".into(),
+                    "withdrawn" | "canceled" => "The requester withdrew this request.".into(),
+                    "resolved" | "completed" | "failed" => "The recipient responded. Check the outcome.".into(),
+                    _ => "The request remains with its recipient.".into(),
                 };
                 return format!(
                     "Peer request {id} ({status}) from {handle}{detail}, project {project}:\n{}\n[{hint} Check `spark request list --all` for current status.]",
+                    text(&payload["message"])
+                );
+            }
+            if let Some(id) = payload["request_id"].as_str() {
+                return format!(
+                    "Peer message about {id} from {handle}{detail}, project {project}:\n{}\n[This message leaves the request unchanged. To reply, run `spark send --to {handle} --request {id} --message -`.]",
                     text(&payload["message"])
                 );
             }

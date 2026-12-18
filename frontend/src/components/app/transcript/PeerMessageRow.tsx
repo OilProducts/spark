@@ -9,6 +9,7 @@ import type { ConversationPeerIdentity } from '@/features/projects/model/types'
 import { TranscriptCopyButton } from './TranscriptCopyButton'
 
 const requestLabels = {
+    open: 'Request opened', resolved: 'Request resolved', withdrawn: 'Request withdrawn',
     requested: 'New request', accepted: 'Request accepted', progress: 'Request in progress',
     question: 'Question about request', answer: 'Request question answered', completed: 'Request completed',
     failed: 'Request failed', canceled: 'Request canceled',
@@ -144,8 +145,8 @@ export const PeerMessageRow = memo(function PeerMessageRow({
                 </header>
                 {request && (
                     <details className="mt-1 text-xs text-muted-foreground">
-                        <summary className="w-fit cursor-pointer font-medium text-primary">{requestLabels[request.status]}</summary>
-                        <code className="select-all break-all">{request.id}</code> · Version {request.version}
+                        <summary className="w-fit cursor-pointer font-medium text-primary">{request.status ? requestLabels[request.status] : 'Related request'}</summary>
+                        <code className="select-all break-all">{request.id}</code>{request.version && <> · Version {request.version}</>}
                     </details>
                 )}
                 <div className="mt-2 min-w-0 text-sm text-foreground">

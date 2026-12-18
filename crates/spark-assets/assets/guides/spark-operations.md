@@ -481,26 +481,29 @@ Pass `--message -` to read multi-line message text from stdin (empty or whitespa
 
 ### Track a request between local conversations
 
-Use `spark send` for an informal message. When you need a result, create a request against an existing conversation in the same Spark environment. Each request has its own ID, even when two conversations work together many times.
+Use a request when another local conversation owes you a response. Each request has its own ID. The recipient resolves it by sending a result, including an explanation if the objective was out of reach. The requester can withdraw it. Both actions close just that request and notify the other conversation through its inbox.
 
 ```sh
 spark request create --to amber-owl --message "Check the exhibition dates against the archive."
+spark send --to amber-owl --request <id> --message "The preview is private."
+spark request resolve <id> --message "The public dates are 2–18 May."
+spark request withdraw <id> --message "The exhibition has been postponed."
+```
+
+Use the ID from the opening message or list. Either participant can reference it in an ordinary message to the other. Messages leave the request unchanged, even after it closes. For a clarification that needs its own response, create a separate request back. For multiline text use `--message -`.
+
+Spark includes a short summary of open requests when preparing a conversation turn. The Agent graph can show just open requests in the selected group. Inspect the full messages with the CLI.
+
+```sh
 spark request list
+spark request list --to self
+spark request list --from self --to amber-owl
+spark request list --from amber-owl
+spark request list --project .
 spark request list --conversation amber-owl --all
 ```
 
-The assignee can accept, report progress, ask a question, or return an outcome. The requester answers questions and can cancel the request. Use the ID from the opening message or list.
-
-```sh
-spark request update <id> --status accepted --message "I'll check the archive."
-spark request update <id> --status question --message "Do we include the preview?"
-spark request update <id> --status answer --message "Use the public dates only."
-spark request update <id> --status completed --message "The public dates are 2–18 May."
-```
-
-Each update reaches the other conversation through its inbox. Only the assignee can use `accepted` (optional, first update only), `progress`, `question`, `completed` or `failed`. A question waits for an `answer` before work continues. Either party can still end a waiting request in its own way, with `failed` from the assignee or `canceled` from the requester. Cancellation informs the assignee and leaves the conversation running.
-
-List defaults to open requests involving this conversation. Outside a conversation, it shows all open requests and writes require `--from <handle>`. Add `--all` to include closed requests. A normal reply, idle conversation or inbox delivery leaves the status unchanged. Open the Agent graph to see who owes the next response. The history lasts while both conversations exist. For multiline text use `--message -`.
+List defaults to open requests involving this conversation. Outside a conversation it shows all open requests and writes require `--from <handle>`. Explicit filters replace the default scope and combine by intersection. A project or `--conversation` matches either participant. Add `--all` to include closed requests while both conversations exist.
 
 ## Work on a linked environment
 

@@ -550,38 +550,41 @@ fn send_command() -> Command {
     leaf("send", "Message another conversation by handle.")
         .arg_required_else_help(true)
         .arg(value("to", "HANDLE[@ENV]", "Conversation to message").required(true))
+        .arg(value(
+            "request",
+            "ID",
+            "Attach this message to a local request",
+        ))
         .args(message_args())
 }
 
 fn request_command() -> Command {
+    let request_id = || primary("ID", "Request id, from spark request list");
     domain("request", "Track requests between local conversations.").subcommands([
         leaf("create", "Send a tracked request to a local conversation.")
             .arg(value("to", "HANDLE", "Local conversation to ask").required(true))
             .args(message_args()),
-        leaf("update", "Update a tracked request.")
-            .arg(primary("ID", "Request id, from spark request list"))
-            .arg(
-                value("status", "STATUS", "Request update")
-                    .value_parser([
-                        "accepted",
-                        "progress",
-                        "question",
-                        "answer",
-                        "completed",
-                        "failed",
-                        "canceled",
-                    ])
-                    .required(true),
-            )
+        leaf("resolve", "Resolve a request with a result.")
+            .arg(request_id())
             .args(message_args()),
-        leaf("list", "List open requests between local conversations.").args([
-            value(
-                "conversation",
-                "HANDLE",
-                "Filter by conversation (defaults to SPARK_CONVERSATION_HANDLE)",
-            ),
-            switch("all", "Include completed, failed and canceled requests"),
-        ]),
+        leaf("withdraw", "Withdraw a request you made.")
+            .arg(request_id())
+            .args(message_args())
+            .mut_arg("message", |arg| {
+                arg.required(false).default_value("Request withdrawn.")
+            }),
+        leaf(
+            "list",
+            "List open requests. Without filters, show yours when in a conversation.",
+        )
+        .args([
+            value("from", "HANDLE", "Filter by requester"),
+            value("to", "HANDLE", "Filter by recipient"),
+            project("Filter by project"),
+            value("conversation", "HANDLE", "Filter by either participant"),
+            switch("all", "Include resolved and withdrawn requests"),
+        ])
+        .after_help("Filters combine. Use self for the current conversation's handle."),
     ])
 }
 

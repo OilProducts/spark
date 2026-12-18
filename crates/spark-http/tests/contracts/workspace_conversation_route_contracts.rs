@@ -1436,8 +1436,15 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
     );
     let store = crate::shared_store(&settings.data_dir);
     let repo = spark_storage::ConversationRepository::new(store.clone());
+    let archive = temp.path().join("archive");
+    std::fs::create_dir(&archive).unwrap();
     let [(editor, a), (archivist, b), (outsider, c)] = ["editor", "archivist", "other"].map(|id| {
-        repo.touch_conversation(id, settings.project_root.to_str().unwrap())
+        let project = if id == "archivist" {
+            &archive
+        } else {
+            &settings.project_root
+        };
+        repo.touch_conversation(id, project.to_str().unwrap())
             .unwrap();
         (
             repo.find_conversation_handle(id).unwrap().unwrap(),
@@ -1475,7 +1482,7 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
     }
     assert!(repo.inbox_events("archivist").unwrap().is_empty());
     let first = agent_request(&app, &a, "POST", path, open, StatusCode::OK).await;
-    assert_eq!(first["status"], "requested");
+    assert_eq!(first["status"], "open");
     assert_eq!(first["version"], 1);
     assert_eq!(first["assignee"], "archivist");
     assert_eq!(first["requester_handle"], editor);
@@ -1483,60 +1490,139 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
     let update = format!("{path}/{id}");
     let change = |handle: &str, status: &str| json!({"conversation_handle":handle, "status":status,"message":format!("Report {status}")});
     for (from, token, status, expected) in [
-        (&outsider, &c, "accepted", StatusCode::FORBIDDEN),
-        (&editor, &a, "completed", StatusCode::FORBIDDEN),
-        (&archivist, &b, "canceled", StatusCode::FORBIDDEN),
-        (&editor, &a, "answer", StatusCode::CONFLICT),
-        (&archivist, &b, "invented", StatusCode::BAD_REQUEST),
-        (&archivist, &b, "accepted", StatusCode::OK),
-        (&archivist, &b, "accepted", StatusCode::CONFLICT),
-        (&archivist, &b, "progress", StatusCode::OK),
-        (&archivist, &b, "question", StatusCode::OK),
-        (&archivist, &b, "progress", StatusCode::CONFLICT),
+        (&outsider, &c, "resolved", StatusCode::FORBIDDEN),
+        (&editor, &a, "resolved", StatusCode::FORBIDDEN),
+        (&archivist, &b, "withdrawn", StatusCode::FORBIDDEN),
+        (&archivist, &b, "progress", StatusCode::BAD_REQUEST),
+        (&archivist, &b, "completed", StatusCode::BAD_REQUEST),
+        (&archivist, &b, "open", StatusCode::BAD_REQUEST),
     ] {
         agent_request(&app, token, "POST", &update, change(from, status), expected).await;
     }
-    let list = format!("{path}?conversation_handle={editor}");
-    let waiting = agent_request(&app, &a, "GET", &list, Value::Null, StatusCode::OK).await;
-    let request = &waiting["requests"][0];
-    assert_eq!(request["id"], id);
-    assert_eq!(request["version"], 4);
-    assert_eq!(request["message"], "Check the catalogue");
-    assert_eq!(request["update"], "Report question");
-    assert_eq!(request["status"], "question");
-    let unrelated = request_json(
-        app.clone(),
-        "GET",
-        &format!("{path}?conversation_handle={outsider}"),
-        None,
+    let send = |to: &str| format!("/workspace/api/conversations/by-handle/{to}/messages");
+    let note = |from: &str, id: &str| json!({"conversation_handle":from, "request_id":id,"message":"Checking two editions"});
+    for (token, to, body, expected) in [
+        (
+            &a,
+            editor.clone(),
+            note(&archivist, id),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &c,
+            editor.clone(),
+            note(&outsider, id),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &b,
+            outsider.clone(),
+            note(&archivist, id),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &b,
+            format!("{editor}@away"),
+            note(&archivist, id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &b,
+            editor.clone(),
+            note(&archivist, "missing"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &b,
+            editor.clone(),
+            note(&archivist, id),
+            StatusCode::ACCEPTED,
+        ),
+    ] {
+        agent_request(&app, token, "POST", &send(&to), body, expected).await;
+    }
+    // A question in the other direction is an independent commitment.
+    let question = agent_request(
+        &app,
+        &b,
+        "POST",
+        path,
+        json!({"conversation_handle":archivist, "to":editor, "message":"Which edition?"}),
+        StatusCode::OK,
     )
     .await;
-    assert_eq!(unrelated.1, json!({"requests":[]}));
+    for (filter, expected) in [
+        (format!("from={editor}"), json!([first])),
+        (
+            format!(
+                "to={archivist}&from={editor}&project_path={}",
+                archive.display()
+            ),
+            json!([first]),
+        ),
+        (
+            format!(
+                "to={editor}&project_path={}",
+                settings.project_root.display()
+            ),
+            json!([question]),
+        ),
+        (format!("to={editor}&from={editor}"), json!([])),
+        (
+            format!("to={editor}&conversation_handle={outsider}"),
+            json!([]),
+        ),
+        (format!("project_path={}", temp.path().display()), json!([])),
+    ] {
+        let rows = agent_request(
+            &app,
+            &c,
+            "GET",
+            &format!("{path}?{filter}"),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(rows["requests"], expected, "{filter}");
+    }
+    let question_url = format!("{path}/{}", question["id"].as_str().unwrap());
+    agent_request(
+        &app,
+        &b,
+        "POST",
+        &question_url,
+        change(&archivist, "withdrawn"),
+        StatusCode::OK,
+    )
+    .await;
+    let list = format!("{path}?conversation_handle={editor}");
+    let waiting = agent_request(&app, &a, "GET", &list, Value::Null, StatusCode::OK).await;
+    assert_eq!(waiting, json!({"requests":[first]}));
+    let done = agent_request(
+        &app, &b, "POST", &update,
+        json!({"conversation_handle":archivist,"status":"resolved","message":"Archive unavailable."}),
+        StatusCode::OK,
+    ).await;
+    assert_eq!(done["status"], "resolved");
+    assert_eq!(done["version"], 2);
+    assert_eq!(done["update"], "Archive unavailable.");
     agent_request(
         &app,
         &a,
         "POST",
         &update,
-        change(&editor, "answer"),
-        StatusCode::OK,
+        change(&editor, "withdrawn"),
+        StatusCode::CONFLICT,
     )
     .await;
-    let done = agent_request(
-        &app,
-        &b,
-        "POST",
-        &update,
-        change(&archivist, "completed"),
-        StatusCode::OK,
-    )
-    .await;
+    // Referencing a closed request never reopens or edits it.
     agent_request(
         &app,
-        &b,
+        &a,
         "POST",
-        &update,
-        change(&archivist, "progress"),
-        StatusCode::CONFLICT,
+        &send(&archivist),
+        note(&editor, id),
+        StatusCode::ACCEPTED,
     )
     .await;
     assert_eq!(
@@ -1544,16 +1630,19 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
         json!({"requests":[]})
     );
     assert_eq!(
-        request_json(app, "GET", &format!("{list}&all=true"), None)
+        request_json(app, "GET", &format!("{list}&from={editor}&all=true"), None)
             .await
             .1,
         json!({"requests":[done]})
     );
-    let events = repo.inbox_events("archivist").unwrap();
-    assert_eq!(events.len(), 2);
+    let events = repo.inbox_events("editor").unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].payload["request_id"], id);
+    assert!(events[0].payload.get("request").is_none());
     assert_eq!(
-        events[1].payload["request"],
-        json!({"id":id,"status":"answer","version":5})
+        events[3].payload["request"],
+        json!({"id":id,"status":"resolved","version":2})
     );
-    assert_eq!(repo.inbox_events("editor").unwrap().len(), 4);
+    assert_eq!(repo.inbox_events("archivist").unwrap().len(), 2);
+    assert!(repo.inbox_events("other").unwrap().is_empty());
 }

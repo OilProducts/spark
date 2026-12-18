@@ -598,8 +598,16 @@ fn conversation_requests_use_local_handles_and_json() {
     let missing =
         request_plan_with_args_env_and_stdin(create.split_whitespace(), &env, "Hi").unwrap_err();
     assert_eq!(missing.exit_code, 2);
+    let no_session = request_plan_with_args_env_and_stdin(
+        ["spark", "request", "list", "--from", "self"],
+        &env,
+        "",
+    )
+    .unwrap_err();
+    assert!(no_session.stderr.contains("SPARK_CONVERSATION_HANDLE"));
 
     env.insert("SPARK_CONVERSATION_HANDLE".into(), "amber-owl".into());
+    env.insert("SPARK_PROJECT_PATH".into(), "/ambient".into());
     let plan = |args: &str| {
         request_plan_with_args_env_and_stdin(args.split_whitespace(), &env, "One\nTwo\n").unwrap()
     };
@@ -613,16 +621,18 @@ fn conversation_requests_use_local_handles_and_json() {
             "conversation_handle": "amber-owl", "to": "blue-fox", "message": "One\nTwo"
         })
     );
-    for status in "accepted progress question answer completed failed canceled".split_whitespace() {
-        let updated = plan(&format!(
-            "spark request update req/1 --from blue-fox --status {status} --message Hi"
-        ));
+    for (args, status, message) in [
+        ("resolve req/1 --message -", "resolved", "One\nTwo"),
+        ("withdraw req/1", "withdrawn", "Request withdrawn."),
+        ("withdraw req/1 --message Later", "withdrawn", "Later"),
+    ] {
+        let updated = plan(&format!("spark request {args} --from blue-fox"));
         assert_eq!(updated.method, HttpMethod::Post);
         assert_eq!(updated.path, format!("{path}/req%2F1"));
         assert_eq!(
             updated.body.unwrap(),
             serde_json::json!({
-                "conversation_handle": "blue-fox", "status": status, "message": "Hi"
+                "conversation_handle": "blue-fox", "status": status, "message": message
             })
         );
     }
@@ -630,11 +640,44 @@ fn conversation_requests_use_local_handles_and_json() {
         plan(list).path,
         format!("{path}?conversation_handle=amber-owl")
     );
-    let all = plan("spark request list --conversation blue-fox --all");
+    let sent = plan("spark send --request req-1 --to blue-fox --message -");
+    assert_eq!(sent.method, HttpMethod::Post);
+    assert_eq!(
+        sent.path,
+        "/workspace/api/conversations/by-handle/blue-fox/messages"
+    );
+    assert_eq!(
+        sent.body.unwrap(),
+        serde_json::json!({
+            "conversation_handle": "amber-owl", "request_id": "req-1", "message": "One\nTwo"
+        })
+    );
+    assert_eq!(
+        plan("spark request list --all").path,
+        format!("{path}?conversation_handle=amber-owl&all=true")
+    );
+    assert_eq!(
+        plan("spark request list --from blue-fox").path,
+        format!("{path}?from=blue-fox")
+    );
+    assert_eq!(
+        plan("spark request list --to self").path,
+        format!("{path}?to=amber-owl")
+    );
+    let project = plan("spark request list --project .");
+    let url = reqwest::Url::parse(&format!("{}{}", project.base_url, project.path)).unwrap();
+    assert_eq!(
+        url.query_pairs().collect::<Vec<_>>(),
+        [(
+            "project_path".into(),
+            std::env::current_dir().unwrap().to_string_lossy()
+        )]
+    );
+    let all = plan("spark request list --from self --to blue-fox --conversation self --all");
     assert_eq!(all.method, HttpMethod::Get);
     assert_eq!(
         all.path,
-        format!("{path}?conversation_handle=blue-fox&all=true")
+        format!("{path}?from=amber-owl&to=blue-fox&conversation_handle=amber-owl&all=true")
     );
     assert_eq!(all.body, None);
 }
@@ -649,10 +692,16 @@ fn conversation_requests_reject_remote_targets_and_invalid_input() {
         "spark request create --to blue-fox@Desk --message Hi",
         "spark request create --to blue-fox --from red-fox@Desk --message Hi",
         "spark request create --to blue-fox --message -",
-        "spark request update req@Desk --status progress --message Hi",
-        "spark request update req --status done --message Hi",
+        "spark request update req --status completed --message Hi",
+        "spark request resolve req@Desk --message Hi",
+        "spark request resolve req",
+        "spark request withdraw req --message -",
         "spark request list --conversation blue-fox@Desk",
+        "spark request list --to blue-fox@Desk",
         "spark request list --environment Desk",
+        "spark send --request req@Desk --to blue-fox --message Hi",
+        "spark send --request req --to blue-fox@Desk --message Hi",
+        "spark send --request req --from red-fox@Desk --to blue-fox --message Hi",
     ] {
         let err =
             request_plan_with_args_env_and_stdin(args.split_whitespace(), &env, "  ").unwrap_err();
@@ -4591,6 +4640,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                 "file_changes": [{"path": "md.md", "diff": "+++ heading\n--- rule\n-old\n"}]}})),
             segment("s-peer", "11", serde_json::json!({
                 "kind": "peer_message",
+                "request": {"id": "request-1", "status": "open", "version": 1},
                 "status": "complete",
                 "content": "Please review the auth diff.\nFocus on refresh expiry.",
                 "recipient": {
@@ -4604,11 +4654,15 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                     "model": "claude-sonnet-4-6"
                 }
             })),
-            segment("s-remote", "12", serde_json::json!({
+            segment("s-reference", "12", serde_json::json!({
+                "kind":"peer_message","status":"complete","content":"See also the notes.",
+                "recipient":{"conversation_handle":"reviewer"},"request_id":"request-1"
+            })),
+            segment("s-remote", "13", serde_json::json!({
                 "kind":"peer_message","status":"complete","content":"Hello",
                 "recipient":{"conversation_handle":"amber-fox","environment_id":"env-b"}
             })),
-            segment("s-11", "13", serde_json::json!({"kind": "assistant_message", "content": "All done."})),
+            segment("s-11", "14", serde_json::json!({"kind": "assistant_message", "content": "All done."})),
             {"kind": "turn", "id": "t-2", "position": "2", "deleted": false,
                 "payload": {"id": "t-2", "role": "assistant", "status": "failed", "error": "boom"}}
         ]})
@@ -4655,9 +4709,11 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          \x20   files: 2 files: cfg.toml (+1 -1), notes.md (update, diff truncated)\n\
          \x20 [command: $ printf '%s\\n' 'a  b'\\necho done (completed)]\n\
          \x20 [file_change: 2 files: md.md (+1 -2), img.png (completed)]\n\
-         \x20 [peer_message: sent to Code Reviewer (reviewer, role, anthropic/claude-sonnet-4-6)]\n\
+         \x20 [peer_message: sent to Code Reviewer (reviewer, role, anthropic/claude-sonnet-4-6, request-1 open)]\n\
          \x20   Please review the auth diff.\n\
          \x20   Focus on refresh expiry.\n\
+         \x20 [peer_message: sent to reviewer (about request-1)]\n\
+         \x20   See also the notes.\n\
          \x20 [peer_message: sent to amber-fox@env-b]\n\
          \x20   Hello\n\
          All done.\n\

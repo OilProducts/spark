@@ -3,7 +3,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import * as api from '@/lib/api/conversationsApi'
 import * as overview from '../hooks/useOverviewChats'
 import { useAgentGraph } from '../hooks/useAgentGraph'
-import { agentGraph, agentsById } from '../model/agentGraph'
+import { agentGraph, agentsById, requestGraph } from '../model/agentGraph'
 
 const chat = (id: string, parent?: string) => ({
     conversation_id: id, title: id, created_by_conversation_id: parent, revision: '1',
@@ -21,9 +21,9 @@ it('keeps creator direction distinct from message traffic, even with cycles and 
     ], 'c')
     expect(graph.members).toEqual(new Set(['a', 'b', 'c']))
     expect(graph.connections).toEqual([
-        { source: 'a', target: 'b', created: true },
-        { source: 'b', target: 'c', created: false },
-        { source: 'c', target: 'a', created: false },
+        { source: 'a', target: 'b', directed: true },
+        { source: 'b', target: 'c', directed: false },
+        { source: 'c', target: 'a', directed: false },
     ])
     expect(graph.messages.map(m => [m.source, m.target])).toEqual([['b', 'c'], ['b', 'a'], ['c', 'a'], ['a', 'b']])
     expect(agentGraph(agents, [], 'absent').members.size).toBe(0)
@@ -44,23 +44,31 @@ it('uses the mission conversation identity across projects and opens a waiting c
     expect(agents.get('mission-chat')).toMatchObject({ state: 'Waiting', project: '/archive', missionId: 'mission' })
 })
 
-it('shows only this group’s requests and hands questions back to the requester until answered', () => {
-    const agents = agentsById([chat('curator'), chat('artist'), chat('guide'), chat('visitor')], [])
+it('filters after grouping and keeps one arrow per direction, even for peers other than the focus', () => {
+    const agents = agentsById([chat('editor'), chat('curator', 'editor'), chat('artist'), chat('guide'), chat('visitor')], [])
     const request = {
-        id: 'q', requester: 'curator', assignee: 'artist', message: 'Select a painting.', status: 'question' as const,
-        update: 'How large is the wall?', version: 2, updated_at: '2026-12-17T01:01:05Z',
+        id: 'q', requester: 'curator', assignee: 'artist', message: 'Select a painting.', status: 'open' as const,
+        update: null, version: 1, updated_at: '2026-12-17T01:01:05Z',
     }
-    expect(agentGraph(agents, [], 'artist', [request]).due.get('curator')).toBe(1)
-    const graph = agentGraph(agents, [link('curator', 'artist', 1), link('guide', 'visitor', 2)], 'artist', [
+    expect(agentGraph(agents, [], 'artist', [request]).due.get('artist')).toBe(1)
+    const graph = agentGraph(agents, [link('artist', 'curator', 1)], 'editor', [
         { ...request, id: 'unrelated', requester: 'guide', assignee: 'visitor' },
         { ...request, id: 'missing', assignee: 'absent' },
-        { ...request, id: 'new', status: 'requested', update: null, updated_at: '2026-12-17T01:01:01Z' },
+        { ...request, id: 'another', updated_at: '2026-12-17T01:01:01Z' },
         request,
-        { ...request, id: 'answered', status: 'answer', update: 'Two meters.', updated_at: '2026-12-17T01:01:06Z' },
+        { ...request, id: 'reverse', requester: 'artist', assignee: 'curator', updated_at: '2026-12-17T01:01:06Z' },
     ])
-    expect(graph.openRequests.map(r => [r.id, r.next])).toEqual([['answered', 'artist'], ['q', 'curator'], ['new', 'artist']])
+    expect(graph.openRequests.map(r => r.id)).toEqual(['reverse', 'q', 'another'])
     expect(graph.due).toEqual(new Map([['artist', 2], ['curator', 1]]))
-    expect(graph.messages).toEqual([link('curator', 'artist', 1)])
+    expect(graph.messages).toEqual([link('artist', 'curator', 1)])
+    const filtered = requestGraph(graph)
+    expect(filtered.focus).toBe('editor')
+    expect(filtered.members).toEqual(new Set(['artist', 'curator']))
+    expect(filtered.connections).toEqual([
+        { source: 'artist', target: 'curator', directed: true },
+        { source: 'curator', target: 'artist', directed: true },
+    ])
+    expect(filtered.messages).toEqual([])
     expect(agents.get('curator')?.state).toBe('Idle')
 })
 
@@ -72,7 +80,7 @@ it('drops stale responsibility on a failed refresh, keeps links live and stops w
     })
     const links = vi.spyOn(api, 'fetchPeerLinks').mockResolvedValue([link('curator', 'artist', 1)])
     const requests = vi.spyOn(api, 'fetchPeerRequests').mockResolvedValueOnce([{
-        id: 'frame', requester: 'curator', assignee: 'artist', message: 'Frame the print.', status: 'accepted',
+        id: 'frame', requester: 'curator', assignee: 'artist', message: 'Frame the print.', status: 'open',
         update: null, updated_at: '2026-12-17T01:01:01Z', version: 2,
     }]).mockRejectedValueOnce(new Error('offline')).mockResolvedValue([])
     const { result, unmount } = renderHook(() => useAgentGraph('curator'))

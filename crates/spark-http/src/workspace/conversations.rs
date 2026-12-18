@@ -120,33 +120,12 @@ async fn peer_links(State(store): State<Arc<ConversationStore>>) -> ApiResult<Va
     .await
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RequestQuery {
-    conversation_handle: Option<String>,
-    #[serde(default)]
-    all: bool,
-}
-
 async fn peer_requests(
     State(store): State<Arc<ConversationStore>>,
-    payload: Result<Query<RequestQuery>, QueryRejection>,
+    payload: Result<Query<spark_workspace::inbox::RequestQuery>, QueryRejection>,
 ) -> ApiResult<Value> {
     let query = query_payload(payload)?;
-    blocking_json(move || {
-        let conversation = query
-            .conversation_handle
-            .map(|handle| spark_workspace::inbox::resolve_sender(&store, &handle, None))
-            .transpose()?;
-        let requests = spark_storage::ConversationRepository::new(store).peer_requests(
-            conversation
-                .as_ref()
-                .map(|peer| peer.conversation_id.as_str()),
-            query.all,
-        )?;
-        Ok(serde_json::json!({ "requests": requests }))
-    })
-    .await
+    blocking_json(move || spark_workspace::inbox::list_requests(&store, query)).await
 }
 
 async fn post_peer_request(
@@ -482,9 +461,13 @@ async fn send_conversation_message(
                     &conversation_handle,
                     sender,
                     &request.message,
+                    request.request_id.as_deref(),
                 )
             }
             Principal::Run { .. } => Err(super::forbidden_caller()),
+            Principal::Peer { .. } if request.request_id.is_some() => {
+                Err(super::forbidden_caller())
+            }
             _ => inbox::send_message(&settings, &store, &conversation_handle, request),
         }
     })

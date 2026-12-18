@@ -61,7 +61,7 @@ const TREE: &[(&str, &[&str])] = &[
             "answer",
         ],
     ),
-    ("request", &["create", "update", "list"]),
+    ("request", &["create", "resolve", "withdraw", "list"]),
     (
         "project",
         &["list", "register", "delete", "metadata", "state"],
@@ -234,6 +234,7 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &[
                 "--to",
                 "--from",
+                "--request",
                 "--message",
                 "SPARK_CONVERSATION_HANDLE",
                 "stdin",

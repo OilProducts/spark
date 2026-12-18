@@ -295,6 +295,7 @@ pub(crate) fn post_remote<T: serde::de::DeserializeOwned>(
                 recipient,
                 body["message"].as_str().unwrap().trim(),
                 None,
+                None,
             )
             .map_err(|e| {
                 WorkspaceError::Internal(format!(

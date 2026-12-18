@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Background, Controls, Handle, MarkerType, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react'
+import { Background, BaseEdge, Controls, Handle, MarkerType, Position, ReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { ArrowRight, Network } from 'lucide-react'
 
@@ -12,19 +12,16 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } 
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useAgentGraph } from './hooks/useAgentGraph'
 import { cn } from '@/lib/utils'
+import { buildRoundedPolylinePath } from '@/lib/edgeRouting'
 import { useStore } from '@/store'
 import { projectLabel } from '@/features/projects/model/projectChoices'
 import { formatConversationAgeShort, formatConversationTimestamp } from '@/features/projects/model/projectsHomeState'
 import { computeElkLayout } from '@/features/workflow-canvas/flowCanvasShared'
-import type { agentGraph, Agent } from './model/agentGraph'
+import { requestGraph, type agentGraph, type Agent } from './model/agentGraph'
 
 type Graph = ReturnType<typeof agentGraph>
 type Open = (agent: Agent) => void
 type Card = Node<{ agent: Agent; focus: boolean; open: Open; due?: number }, 'agent'>
-
-const requestStatus = {
-    requested: 'Requested', accepted: 'Accepted', progress: 'In progress', question: 'Question', answer: 'Answered',
-}
 
 function RequestCount({ count }: { count: number }) {
     return <span className="text-xs font-medium text-primary">{count} {count === 1 ? 'request' : 'requests'} to handle</span>
@@ -56,36 +53,52 @@ function AgentCard({ data: { agent, focus, open, due } }: NodeProps<Card>) {
 }
 
 const nodeTypes = { agent: AgentCard }
+// Use the routes ELK already computed. A fixed bottom-to-top curve hides
+// return arrows behind the cards in a cycle.
+const edgeTypes = {
+    routed: ({ data, markerEnd, style }: EdgeProps<Edge<{ path: string }>>) =>
+        <BaseEdge path={data!.path} markerEnd={markerEnd} style={style} />,
+}
 
 // The parent keys this canvas by topology. Preserve the viewport when only text or status changes.
 function Canvas({ graph, agents, open }: { graph: Graph; agents: Map<string, Agent>; open: Open }) {
-    const [edges] = useState<Edge[]>(() => graph.connections.map(({ source, target, created }) => ({
+    const [edges] = useState<Edge[]>(() => graph.connections.map(({ source, target, directed }) => ({
         id: JSON.stringify([source, target]), source, target,
-        markerEnd: created ? { type: MarkerType.ArrowClosed, color: 'hsl(var(--primary))' } : undefined,
-        style: created ? { stroke: 'hsl(var(--primary))', strokeWidth: 1.8 } : { stroke: 'hsl(var(--muted-foreground))', strokeDasharray: '5 4' },
+        markerEnd: directed ? { type: MarkerType.ArrowClosed, color: 'hsl(var(--primary))' } : undefined,
+        style: directed ? { stroke: 'hsl(var(--primary))', strokeWidth: 1.8 } : { stroke: 'hsl(var(--muted-foreground))', strokeDasharray: '5 4' },
     })))
     const [boxes] = useState(() => [...graph.members].sort().map(id => ({
         id, type: 'agent' as const, width: 270, height: 166, position: { x: 0, y: 0 }, data: {},
     })))
-    const [placed, setPlaced] = useState<typeof boxes>()
+    const [placed, setPlaced] = useState<{ nodes: typeof boxes; edges: Edge[] }>()
     const [failed, setFailed] = useState(false)
     useEffect(() => {
         let disposed = false
-        void computeElkLayout(boxes, edges).then(({ layoutMap }) => {
-            if (!disposed) setPlaced(boxes.map(box => {
-                const point = layoutMap.get(box.id)
-                return { ...box, position: { x: point?.x ?? 0, y: point?.y ?? 0 } }
-            }))
+        void computeElkLayout(boxes, edges).then(({ layoutMap, routes }) => {
+            if (disposed) return
+            const sections = new Map(routes.map(edge => [edge.id, edge.sections?.[0]]))
+            setPlaced({
+                nodes: boxes.map(box => {
+                    const point = layoutMap.get(box.id)
+                    return { ...box, position: { x: point?.x ?? 0, y: point?.y ?? 0 } }
+                }),
+                edges: edges.map(edge => {
+                    const section = sections.get(edge.id)
+                    if (!section) throw new Error('Missing agent connection route')
+                    const path = buildRoundedPolylinePath([section.startPoint, ...section.bendPoints ?? [], section.endPoint])
+                    return { ...edge, type: 'routed', data: { path } }
+                }),
+            })
         }).catch(() => { if (!disposed) setFailed(true) })
         return () => { disposed = true }
     }, [boxes, edges])
     if (failed) return <p role="alert" className="p-4 text-destructive">Couldn’t lay out the graph.</p>
     if (!placed) return <p role="status" className="p-4">Drawing graph…</p>
-    const nodes: Card[] = placed.map(box => ({
+    const nodes: Card[] = placed.nodes.map(box => ({
         ...box, data: { agent: agents.get(box.id)!, focus: box.id === graph.focus, open, due: graph.due.get(box.id) },
     }))
     return (
-        <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.12 }}
+        <ReactFlow nodes={nodes} edges={placed.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.12 }}
             minZoom={0.05} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}
             nodesFocusable={false} edgesFocusable={false} deleteKeyCode={null}>
             <Background gap={22} size={1} />
@@ -96,17 +109,20 @@ function Canvas({ graph, agents, open }: { graph: Graph; agents: Map<string, Age
 
 function AgentNetwork({ initial, open }: { initial?: string; open: Open }) {
     const registry = useStore(state => state.projectRegistry)
-    const { graph, agents, links, error, requestsLoading, requestsFailed, setSelected, selected, loaded, failed, retry } = useAgentGraph(initial)
+    const { graph: group, agents, links, error, requestsLoading, requestsFailed, setSelected, selected, loaded, failed, retry } = useAgentGraph(initial)
+    const [requestsOnly, setRequestsOnly] = useState(false)
+    const graph = requestsOnly ? requestGraph(group) : group
     const { choices, members, focus, connections, messages, openRequests, due } = graph
     const narrow = useNarrowViewport()
     const [view, setView] = useState<'graph' | 'list'>()
     const list = view ? view === 'list' : narrow
+    const requestList = requestsOnly && list && members.size > 0
     const name = (id: string) => agents.get(id)?.handle || agents.get(id)?.title
     return (
         <>
             <div className="flex flex-wrap items-center gap-3 px-5 pb-3 text-sm">
                 <NativeSelect aria-label="Focus conversation" className="max-w-[min(65vw,26rem)] truncate" value={focus ?? ''} onChange={e => setSelected(e.target.value)}>
-                    {!members.size && <NativeSelectOption value={focus ?? ''}>Choose a conversation</NativeSelectOption>}
+                    {!group.members.size && <NativeSelectOption value={focus ?? ''}>Choose a conversation</NativeSelectOption>}
                     {choices.map(agent => <NativeSelectOption key={agent.id} value={agent.id}>
                         {agent.title} · {agent.handle || projectLabel(registry, agent.project)} · {agent.state}
                     </NativeSelectOption>)}
@@ -116,14 +132,22 @@ function AgentNetwork({ initial, open }: { initial?: string; open: Open }) {
                     { key: 'graph', label: 'Graph', pressed: !list, onPress: () => setView('graph') },
                     { key: 'list', label: 'List', pressed: list, onPress: () => setView('list') },
                 ]} />
-                {!list && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><ArrowRight className="size-4 text-primary" /> Created</span>}
-                {!list && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className="w-4 border-t border-dashed border-muted-foreground" /> Messaged</span>}
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs">
+                    <input type="checkbox" className="accent-primary" checked={requestsOnly} onChange={e => setRequestsOnly(e.target.checked)} />
+                    Open requests only
+                </label>
+                {!list && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><ArrowRight className="size-4 text-primary" /> {requestsOnly ? 'Requester to assignee' : 'Created'}</span>}
+                {!list && !requestsOnly && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className="w-4 border-t border-dashed border-muted-foreground" /> Messaged</span>}
             </div>
             {failed && <p role="alert" className="px-5 pb-2 text-sm text-destructive">Chat list may be incomplete. <button className="underline" onClick={retry}>Try again</button></p>}
             {error && <p role="alert" className="px-5 pb-2 text-sm text-destructive">Couldn’t refresh peer messages. Connections may be out of date.</p>}
-            <div className="min-h-0 flex-1 overflow-auto border-y bg-muted/30">
-                {!members.size ? (
-                    <p className="p-5 text-sm">{!loaded ? 'Loading chats…' : selected ? 'This conversation is unavailable.' : 'Start a conversation to see it here.'}</p>
+            {!requestList && <div className="min-h-0 flex-1 overflow-auto border-y bg-muted/30">
+                {!group.members.size ? (
+                    <p className="p-5 text-sm">{failed ? 'Couldn’t load this group.' : !loaded ? 'Loading chats…' : selected ? 'This conversation is unavailable.' : 'Start a conversation to see it here.'}</p>
+                ) : !members.size ? (
+                    <p role="status" className="p-5 text-sm">{requestsFailed ? 'Open requests are unavailable.'
+                        : failed || error ? 'Couldn’t verify open requests for this group.'
+                        : requestsLoading || !loaded || !links ? 'Loading requests…' : 'No open requests in this group.'}</p>
                 ) : list ? (
                     <ul className="divide-y">
                         {[...members].map(id => {
@@ -141,19 +165,19 @@ function AgentNetwork({ initial, open }: { initial?: string; open: Open }) {
                         })}
                     </ul>
                 ) : <Canvas key={JSON.stringify([connections, connections.length ? null : focus])} graph={graph} agents={agents} open={open} />}
-            </div>
-            <div className="max-h-[34dvh] overflow-auto px-5 py-3 text-sm">
-                {requestsLoading && <p className="mb-2 text-muted-foreground">Loading requests…</p>}
-                {requestsFailed && <p role="alert" className="mb-2 text-destructive">Open requests are unavailable.</p>}
+            </div>}
+            <div className={cn('overflow-auto px-5 py-3 text-sm empty:hidden', requestList ? 'min-h-0 flex-1 border-t' : 'max-h-[34dvh]')}>
+                {!requestsOnly && requestsLoading && <p className="mb-2 text-muted-foreground">Loading requests…</p>}
+                {!requestsOnly && requestsFailed && <p role="alert" className="mb-2 text-destructive">Open requests are unavailable.</p>}
                 {openRequests.length > 0 && (
                     <section aria-label="Open requests" className="mb-3">
                         <h3 className="font-medium">Open requests ({openRequests.length})</h3>
                         {openRequests.map(request => (
-                            <button type="button" key={request.id} onClick={() => open(agents.get(request.next)!)}
+                            <button type="button" key={request.id} onClick={() => open(agents.get(request.assignee)!)}
                                 className="flex w-full cursor-pointer flex-col gap-1 border-b py-2 text-left wrap-anywhere hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                                 <span className="flex w-full flex-wrap justify-between gap-x-3 text-xs">
-                                    <span>{name(request.requester)} asked {name(request.assignee)} · {requestStatus[request.status]}</span>
-                                    <strong className="text-primary">Open {name(request.next)} to {request.status === 'question' ? 'answer' : request.status === 'requested' ? 'review' : 'continue'}</strong>
+                                    <span>{name(request.requester)} asked {name(request.assignee)}</span>
+                                    <strong className="text-primary">Open {name(request.assignee)}</strong>
                                 </span>
                                 {request.update && <span className="whitespace-pre-wrap">{request.update}</span>}
                                 <span className={request.update ? 'line-clamp-2 text-xs text-muted-foreground' : 'line-clamp-3'}>{request.message}</span>
@@ -161,8 +185,8 @@ function AgentNetwork({ initial, open }: { initial?: string; open: Open }) {
                         ))}
                     </section>
                 )}
-                <h3 className="mb-1 font-medium">Peer messages</h3>
-                {!messages.length && !error && <p className="text-muted-foreground">{links ? 'No messages between these agents yet.' : 'Loading messages…'}</p>}
+                {!requestsOnly && <h3 className="mb-1 font-medium">Peer messages</h3>}
+                {!requestsOnly && !messages.length && !error && <p className="text-muted-foreground">{links ? 'No messages between these agents yet.' : 'Loading messages…'}</p>}
                 {messages.map(link => (
                     <div key={JSON.stringify([link.source, link.target])} className="flex items-center gap-2 py-1 text-xs">
                         <button className="cursor-pointer truncate text-primary hover:underline" onClick={() => open(agents.get(link.source)!)}>{name(link.source)}</button>

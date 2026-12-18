@@ -11,8 +11,10 @@ pub struct PeerRequest {
     pub id: String,
     pub requester: String,
     pub requester_handle: Option<String>,
+    pub requester_project_path: String,
     pub assignee: String,
     pub assignee_handle: Option<String>,
+    pub assignee_project_path: String,
     pub message: String,
     pub status: String,
     pub update: Option<String>,
@@ -62,32 +64,36 @@ impl ConversationRepository {
             || id.is_empty()
             || version < 1
             || version - 1 != expected_version
-            || (version == 1 && status != "requested")
+            || (version == 1 && status != "open")
         {
             return Ok(None);
         }
         let result = self.write_inbox(recipient, |connection| {
             // Creation must also reject a reused closed ID. Updates require an open request.
-            let current = requests(connection, None, Some(id), expected_version == 0)?.pop();
+            let participant = (expected_version > 0).then_some(recipient);
+            let current = requests(connection, participant, Some(id), expected_version == 0)?.pop();
             let request = match current {
                 None if expected_version == 0 => {
-                    let handles = connection
+                    let peers = connection
                         .query_row(
-                            "SELECT s.handle, r.handle FROM conversations s, conversations r
+                            "SELECT s.handle, s.project_path, r.handle, r.project_path
+                             FROM conversations s, conversations r
                              WHERE s.id = ?1 AND s.deleted = 0 AND s.scope = 'workspace' AND r.id = ?2",
                             params![event.source, recipient],
-                            |row| Ok((row.get(0)?, row.get(1)?)),
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                         )
                         .optional()?;
-                    let Some((requester_handle, assignee_handle)) = handles else {
+                    let Some((requester_handle, requester_project_path, assignee_handle, assignee_project_path)) = peers else {
                         return Ok(None);
                     };
                     PeerRequest {
                         id: id.into(),
                         requester: event.source.clone(),
                         requester_handle,
+                        requester_project_path,
                         assignee: recipient.into(),
                         assignee_handle,
+                        assignee_project_path,
                         message: message.into(),
                         status: status.into(),
                         update: None,
@@ -96,9 +102,12 @@ impl ConversationRepository {
                     }
                 }
                 Some(mut current) if current.version == expected_version => {
-                    if !(current.requester == event.source && current.assignee == recipient
-                        || current.assignee == event.source && current.requester == recipient)
-                    {
+                    let (from, to) = match status {
+                        "resolved" => (&current.assignee, &current.requester),
+                        "withdrawn" => (&current.requester, &current.assignee),
+                        _ => return Ok(None),
+                    };
+                    if from != &event.source || to != recipient {
                         return Ok(None);
                     }
                     current.status = status.into();
@@ -142,9 +151,19 @@ fn requests(
                SELECT id, max(version) AS version FROM events GROUP BY id
            )
            SELECT l.id, s.id, s.handle, r.id, r.handle, json_extract(o.payload, '$.message'),
-                  json_extract(u.payload, '$.request.status'),
+                  CASE json_extract(u.payload, '$.request.status')
+                      WHEN 'requested' THEN 'open'
+                      WHEN 'accepted' THEN 'open'
+                      WHEN 'progress' THEN 'open'
+                      WHEN 'question' THEN 'open'
+                      WHEN 'answer' THEN 'open'
+                      WHEN 'completed' THEN 'resolved'
+                      WHEN 'failed' THEN 'resolved'
+                      WHEN 'canceled' THEN 'withdrawn'
+                      ELSE json_extract(u.payload, '$.request.status')
+                  END AS request_status,
                   CASE WHEN l.version > 1 THEN json_extract(u.payload, '$.message') END,
-                  u.at, l.version
+                  u.at, l.version, s.project_path, r.project_path
            FROM latest l
            JOIN events first ON first.id = l.id AND first.version = 1
            JOIN events last ON last.id = l.id AND last.version = l.version
@@ -152,7 +171,7 @@ fn requests(
            JOIN inbox_events u ON u.conversation_id = last.conversation_id AND u.seq = last.seq
            JOIN conversations s ON s.id = o.source AND s.deleted = 0 AND s.scope = 'workspace'
            JOIN conversations r ON r.id = o.conversation_id AND r.deleted = 0 AND r.scope = 'workspace'
-           WHERE ?3 OR json_extract(u.payload, '$.request.status') NOT IN ('completed', 'failed', 'canceled')
+           WHERE ?3 OR request_status = 'open'
            ORDER BY u.at DESC, l.id"#,
     )?;
     let rows = statement.query_map(params![conversation_id, id, include_closed], |row| {
@@ -167,6 +186,8 @@ fn requests(
             update: row.get(7)?,
             updated_at: row.get(8)?,
             version: row.get(9)?,
+            requester_project_path: row.get(10)?,
+            assignee_project_path: row.get(11)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

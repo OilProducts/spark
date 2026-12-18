@@ -1,5 +1,5 @@
 import type { Edge, Node } from '@xyflow/react'
-import type { ELK } from 'elkjs/lib/elk-api'
+import type { ELK, ElkNode } from 'elkjs/lib/elk-api'
 import { asUnknownRecord } from '@/lib/utils'
 
 import type { FlowDefinitionMetadata, UiDefaults } from '@/store'
@@ -465,21 +465,11 @@ function buildElkLayoutGraph(nodes: Node[], edges: Edge[]) {
     }
 }
 
-type ElkLayoutNodeLike = {
-    x?: number
-    y?: number
-}
-
 export async function computeElkLayout(nodes: Node[], edges: Edge[]) {
-    const layout = await (await loadElk()).layout(buildElkLayoutGraph(nodes, edges))
-    const layoutMap = new Map(
-        ((layout.children ?? []) as Array<ElkLayoutNodeLike & { id?: string }>)
-            .filter((child): child is ElkLayoutNodeLike & { id: string } => typeof child.id === 'string')
-            .map((child) => [child.id, child]),
-    )
-
+    const layout: ElkNode = await (await loadElk()).layout(buildElkLayoutGraph(nodes, edges))
     return {
-        layoutMap,
+        layoutMap: new Map((layout.children ?? []).map(child => [child.id, child])),
+        routes: layout.edges ?? [],
     }
 }
 

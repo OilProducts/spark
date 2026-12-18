@@ -388,6 +388,7 @@ impl WorkspaceConversationService {
                 &created.conversation_handle,
                 sender,
                 &message,
+                None,
             )?;
             created.message_accepted = Some(true);
         }

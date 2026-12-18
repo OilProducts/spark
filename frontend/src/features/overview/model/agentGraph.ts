@@ -41,17 +41,19 @@ export function agentsById(chats: Chat[], missions: Mission[]) {
     return agents
 }
 
+type Connection = { source: string; target: string; directed: boolean }
+
 // Keep one connector per pair. A reply never changes who created whom.
 export function agentGraph(agents: Map<string, Agent>, links: PeerLink[], selected?: string, requests: PeerRequest[] = []) {
     const neighbors = new Map<string, Set<string>>()
-    const edges: { source: string; target: string; created: boolean }[] = []
-    function connect(source: string, target: string, created: boolean) {
+    const edges: Connection[] = []
+    function connect(source: string, target: string, directed: boolean) {
         if (source === target || !agents.has(source) || !agents.has(target) || neighbors.get(source)?.has(target)) return
         if (!neighbors.has(source)) neighbors.set(source, new Set())
         if (!neighbors.has(target)) neighbors.set(target, new Set())
         neighbors.get(source)!.add(target)
         neighbors.get(target)!.add(source)
-        edges.push({ source, target, created })
+        edges.push({ source, target, directed })
     }
     for (const agent of agents.values()) if (agent.parent) connect(agent.parent, agent.id, true)
     for (const { source, target } of links) connect(source, target, false)
@@ -72,8 +74,19 @@ export function agentGraph(agents: Map<string, Agent>, links: PeerLink[], select
         .sort((a, b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target))
     const openRequests = requests.filter(r => members.has(r.requester) && members.has(r.assignee))
         .sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
-        .map(request => ({ ...request, next: request.status === 'question' ? request.requester : request.assignee }))
     const due = new Map<string, number>()
-    for (const { next } of openRequests) due.set(next, (due.get(next) ?? 0) + 1)
+    for (const { assignee } of openRequests) due.set(assignee, (due.get(assignee) ?? 0) + 1)
     return { choices, focus, members, connections, messages, openRequests, due }
+}
+
+// Filter after finding the group. Its focus may not be a request participant.
+export function requestGraph(graph: ReturnType<typeof agentGraph>) {
+    const members = new Set<string>()
+    const pairs = new Map<string, Connection>()
+    for (const { requester: source, assignee: target } of graph.openRequests) {
+        members.add(source)
+        members.add(target)
+        pairs.set(JSON.stringify([source, target]), { source, target, directed: true })
+    }
+    return { ...graph, members, connections: [...pairs.values()], messages: [] }
 }

@@ -630,64 +630,94 @@ pub(crate) fn route(
             },
             ..request(Get, "/workspace/api/projects".to_string())
         },
-        ["send"] => {
-            let from = value_of(m, "from").or_else(|| env_conversation_handle(env));
-            let Some(from) = from else {
-                return Err(usage_error(
-                    "spark send requires --from <HANDLE> (or SPARK_CONVERSATION_HANDLE).",
-                ));
+        ["request", "list"] => {
+            let session = env_conversation_handle(env);
+            let filter = |key| match value_of(m, key) {
+                Some(handle) if handle == "self" => session.clone().map(Some).ok_or_else(|| {
+                    usage_error("The handle self requires SPARK_CONVERSATION_HANDLE.")
+                }),
+                handle => Ok(handle),
             };
-            let message = message_input(m, stdin)?;
-            ApiRequestPlan {
-                body: Some(json!({
-                    "conversation_handle": from,
-                    "message": message,
-                })),
-                ..request(
-                    Post,
-                    format!(
-                        "/workspace/api/conversations/by-handle/{}/messages",
-                        encode(&value_of(m, "to").unwrap_or_default())
-                    ),
-                )
+            let from = filter("from")?;
+            let to = filter("to")?;
+            let mut conversation = filter("conversation")?;
+            if from.is_none()
+                && to.is_none()
+                && explicit_project.is_none()
+                && conversation.is_none()
+            {
+                conversation = session;
             }
-        }
-        ["request", action] => {
-            let mut path = "/workspace/api/conversation-requests".to_string();
-            let list = *action == "list";
-            let handle = value_of(m, if list { "conversation" } else { "from" })
-                .or_else(|| env_conversation_handle(env));
-            let to = value_of(m, "to");
-            if id.contains('@')
-                || handle.as_ref().is_some_and(|h| h.contains('@'))
-                || to.as_ref().is_some_and(|h| h.contains('@'))
+            if [&from, &to, &conversation]
+                .into_iter()
+                .flatten()
+                .any(|h| h.contains('@'))
             {
                 return Err(usage_error("Requests support only local conversations."));
             }
-            if list {
-                path.push_str(&query(&[
-                    ("conversation_handle", handle),
-                    ("all", switch_of(m, "all").then(|| "true".to_string())),
-                ]));
-                request(Get, path)
-            } else {
-                let Some(from) = handle else {
-                    return Err(usage_error(format!(
-                        "spark request {action} requires --from <HANDLE> (or SPARK_CONVERSATION_HANDLE)."
-                    )));
-                };
-                if *action == "update" {
-                    path.push_str(&format!("/{enc_id}"));
+            let project = explicit_project
+                .map(|path| {
+                    spark_common::paths::normalize_path_with_env(path, env)
+                        .map_err(|e| usage_error(e.to_string()))?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| usage_error("Project path must be valid UTF-8."))
+                })
+                .transpose()?;
+            let filters = query(&[
+                ("from", from),
+                ("to", to),
+                ("project_path", project),
+                ("conversation_handle", conversation),
+                ("all", switch_of(m, "all").then(|| "true".to_string())),
+            ]);
+            request(
+                Get,
+                format!("/workspace/api/conversation-requests{filters}"),
+            )
+        }
+        ["send"] | ["request", "create" | "resolve" | "withdraw"] => {
+            let Some(from) = value_of(m, "from").or_else(|| env_conversation_handle(env)) else {
+                return Err(usage_error(format!(
+                    "spark {} requires --from <HANDLE> (or SPARK_CONVERSATION_HANDLE).",
+                    names.join(" ")
+                )));
+            };
+            let to = value_of(m, "to");
+            let request_id = value_of(m, "request");
+            if (names[0] == "request" || request_id.is_some())
+                && (from.contains('@')
+                    || id.contains('@')
+                    || to.as_ref().is_some_and(|h| h.contains('@'))
+                    || request_id.as_ref().is_some_and(|id| id.contains('@')))
+            {
+                return Err(usage_error("Requests support only local conversations."));
+            }
+            let mut fields = Map::new();
+            put(&mut fields, "conversation_handle", Some(from));
+            put(&mut fields, "message", message_input(m, stdin)?);
+            let path = match names {
+                ["send"] => {
+                    put(&mut fields, "request_id", request_id);
+                    format!("{}/messages", by_handle(&to.unwrap_or_default()))
                 }
-                let mut fields = Map::new();
-                put(&mut fields, "conversation_handle", Some(from));
-                put(&mut fields, "to", to);
-                put(&mut fields, "status", value_of(m, "status"));
-                put(&mut fields, "message", message_input(m, stdin)?);
-                ApiRequestPlan {
-                    body: body(fields),
-                    ..request(Post, path)
+                ["request", "create"] => {
+                    put(&mut fields, "to", to);
+                    "/workspace/api/conversation-requests".to_string()
                 }
+                _ => {
+                    let status = if names[1] == "resolve" {
+                        "resolved"
+                    } else {
+                        "withdrawn"
+                    };
+                    fields.insert("status".into(), json!(status));
+                    format!("/workspace/api/conversation-requests/{enc_id}")
+                }
+            };
+            ApiRequestPlan {
+                body: body(fields),
+                ..request(Post, path)
             }
         }
         ["mission", leaf] => {

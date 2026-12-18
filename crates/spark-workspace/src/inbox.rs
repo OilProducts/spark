@@ -20,7 +20,8 @@ mod remote;
 mod requests;
 pub(crate) use remote::post_remote;
 pub use remote::{RemoteCreate, RemoteMessage, RemotePeer};
-pub use requests::{post_request, RequestPost};
+pub(crate) use requests::request_reminder;
+pub use requests::{list_requests, post_request, RequestPost, RequestQuery};
 
 pub const OWNER_CONTEXT_KEY: &str = "context.spark_owner";
 
@@ -232,6 +233,7 @@ pub struct ThreadMessageRequest {
     /// The sender's handle.
     pub conversation_handle: String,
     pub message: String,
+    pub request_id: Option<String>,
 }
 
 fn peer_identity(
@@ -344,7 +346,14 @@ pub fn send_message(
         return Err(invalid("Sender conversation handle is required"));
     }
     let sender = resolve_sender(store, &request.conversation_handle, None)?;
-    send_message_from(settings, store, to, sender, &request.message)
+    send_message_from(
+        settings,
+        store,
+        to,
+        sender,
+        &request.message,
+        request.request_id.as_deref(),
+    )
 }
 
 pub fn send_message_from(
@@ -353,6 +362,7 @@ pub fn send_message_from(
     to: &str,
     sender: ConversationHandleMatch,
     message: &str,
+    request_id: Option<&str>,
 ) -> WorkspaceResult<Value> {
     let message = message.trim();
     if message.is_empty() {
@@ -365,6 +375,11 @@ pub fn send_message_from(
         (to.to_owned(), None)
     };
     if let Some(env) = env {
+        if request_id.is_some() {
+            return Err(invalid(
+                "Request references support only local conversations.",
+            ));
+        }
         if let Some(link) = crate::environments::resolve_environment(settings, store, env)? {
             return post_remote(
                 settings,
@@ -381,7 +396,22 @@ pub fn send_message_from(
         .ok_or_else(|| {
             WorkspaceError::NotFound(format!("Unknown conversation handle: {handle}"))
         })?;
-    send_local(settings, store, sender, recipient, message, None)
+    if let Some(id) = request_id {
+        let request = repository
+            .peer_request(id)?
+            .ok_or_else(|| WorkspaceError::NotFound("Unknown request.".into()))?;
+        let pair = (&sender.conversation_id, &recipient.conversation_id);
+        if pair != (&request.requester, &request.assignee)
+            && pair != (&request.assignee, &request.requester)
+        {
+            return Err(WorkspaceError::Forbidden(
+                "Only the two participants can reference this request.".into(),
+            ));
+        }
+    }
+    send_local(
+        settings, store, sender, recipient, message, None, request_id,
+    )
 }
 
 fn send_local(
@@ -391,6 +421,7 @@ fn send_local(
     recipient: ConversationHandleMatch,
     message: &str,
     request: Option<requests::RequestStamp>,
+    request_id: Option<&str>,
 ) -> WorkspaceResult<Value> {
     let repository = ConversationRepository::new(store.clone());
     let sender_identity = peer_identity(settings, store, &sender)?;
@@ -405,6 +436,9 @@ fn send_local(
         source: sender.conversation_id.clone(),
         payload: json!({"sender": sender_identity, "message": message}),
     };
+    if let Some(id) = request_id {
+        event.payload["request_id"] = json!(id);
+    }
     let response = if let Some(stamp) = &request {
         event.payload["request"] = json!(stamp);
         let saved = repository
@@ -438,6 +472,7 @@ fn send_local(
         recipient_identity,
         message,
         request.map(|stamp| json!(stamp)),
+        request_id,
     ) {
         eprintln!(
             "Could not record outgoing peer message on conversation {}: {error}",

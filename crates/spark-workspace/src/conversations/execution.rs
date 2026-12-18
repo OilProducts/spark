@@ -142,7 +142,8 @@ impl WorkspaceConversationService {
             conversation_id,
             &prepared.conversation_handle,
         );
-        let mut prompt = prepared.prompt.clone();
+        let mut prompt = crate::inbox::request_reminder(&repository, conversation_id)?;
+        prompt.push_str(&prepared.prompt);
         // ACP handles instruction-change notices in `acp.rs` when resuming with
         // in-prompt instructions; other ACP modes start fresh on change.
         let acp = matches!(

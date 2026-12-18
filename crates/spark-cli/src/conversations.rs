@@ -835,6 +835,14 @@ fn peer_message_lines(segment: &Value, status: Option<&str>) -> Vec<String> {
         (None, Some(model)) => descriptors.push(model.to_string()),
         (None, None) => {}
     }
+    if let (Some(id), Some(status)) = (
+        text_of(&segment["request"]["id"]),
+        text_of(&segment["request"]["status"]),
+    ) {
+        descriptors.push(format!("{} {}", one_line(id), one_line(status)));
+    } else if let Some(id) = text_of(&segment["request_id"]) {
+        descriptors.push(format!("about {}", one_line(id)));
+    }
     let detail = if descriptors.is_empty() {
         format!("sent to {}", one_line(display))
     } else {

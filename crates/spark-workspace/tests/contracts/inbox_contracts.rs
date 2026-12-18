@@ -92,6 +92,7 @@ impl Harness {
             &crate::shared_store(&self.settings.data_dir),
             to,
             ThreadMessageRequest {
+                request_id: None,
                 conversation_handle: from.into(),
                 message: message.into(),
             },
@@ -1505,32 +1506,61 @@ fn peer_requests_give_the_agent_the_right_reply_command_and_survive_an_ordinary_
     assert_eq!(head["title"], "Check provenance");
     assert!(opening
         .prompt
-        .contains(&format!("spark request update {id} --status completed")));
-    assert!(!opening.prompt.contains("spark send --to"));
-    post(
-        Some(id.into()),
-        "archive",
-        json!({"conversation_handle":archive,"status":"question","message":"Which edition?"}),
-    );
-    let question = h.wait_prompt("editor", "Which edition?");
-    assert!(question
+        .contains(&format!("spark request resolve {id} --message -")));
+    assert!(opening.prompt.contains("Received (1)"));
+    send_message(
+        &h.settings,
+        &crate::shared_store(&h.settings.data_dir),
+        &editor,
+        ThreadMessageRequest {
+            request_id: Some(id.into()),
+            conversation_handle: archive.clone(),
+            message: "Checking two editions.".into(),
+        },
+    )
+    .unwrap();
+    let note = h.wait_prompt("editor", "Checking two editions.");
+    assert!(note
         .prompt
-        .contains(&format!("spark request update {id} --status answer")));
+        .contains(&format!("spark send --to {archive} --request {id}")));
+    assert!(note.prompt.contains("Sent (1)"));
+    assert!(note.prompt.contains("Check provenance"));
+    assert!(!note.metadata[AGENT_INSTRUCTIONS_METADATA_KEY]
+        .to_string()
+        .contains(id));
+    let conversations = spark_workspace::WorkspaceConversationService::new(
+        h.settings.clone(),
+        crate::shared_store(&h.settings.data_dir),
+    );
+    let snapshot = conversations
+        .get_snapshot("archive", Some(&h.project))
+        .unwrap();
+    assert!(!snapshot.to_string().contains("Open peer requests"));
+    let outgoing = snapshot["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|segment| segment["kind"] == "peer_message")
+        .unwrap();
+    assert_eq!(outgoing["request_id"], id);
+    assert!(outgoing.get("request").is_none());
     h.send(&editor, &archive, "Thanks for checking").unwrap();
-    h.wait_prompt("archive", "Thanks for checking");
+    let next = h.wait_prompt("archive", "Thanks for checking");
+    assert!(next.prompt.contains(&format!("{id}  {editor}")));
     assert_eq!(
-        h.repository().peer_request(id).unwrap().unwrap().status,
-        "question"
+        json!(h.repository().peer_request(id).unwrap().unwrap()),
+        created
     );
     post(
         Some(id.into()),
         "editor",
-        json!({"conversation_handle":editor,"status":"canceled","message":"Loan withdrawn"}),
+        json!({"conversation_handle":editor,"status":"withdrawn","message":"Loan withdrawn"}),
     );
-    assert!(h
-        .wait_prompt("archive", "Loan withdrawn")
+    let withdrawn = h.wait_prompt("archive", "Loan withdrawn");
+    assert!(withdrawn
         .prompt
-        .contains("Stop work on this request only"));
+        .contains("The requester withdrew this request"));
+    assert!(!withdrawn.prompt.contains("Open peer requests"));
     assert!(h
         .repository()
         .peer_requests(None, false)
@@ -1539,7 +1569,79 @@ fn peer_requests_give_the_agent_the_right_reply_command_and_survive_an_ordinary_
 }
 
 #[test]
-fn closed_missions_cannot_take_new_requests_but_existing_ones_can_be_canceled() {
+fn peer_request_reminders_are_bounded_and_refreshed_on_a_resumed_user_turn() {
+    let h = Harness::new();
+    let editor = h.chat("editor", &h.project);
+    let archive = h.chat("archive", &h.project);
+    let store = crate::shared_store(&h.settings.data_dir);
+    let service =
+        spark_workspace::WorkspaceConversationService::new(h.settings.clone(), store.clone());
+    let start = |message: &str| {
+        service
+            .start_turn(
+                "editor",
+                ConversationTurnRequest {
+                    project_path: h.project.clone(),
+                    message: message.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0
+    };
+    let first = start("Start here");
+    let original = service.prepare_agent_turn_request(&first).unwrap();
+    assert_eq!(original.prompt, "Start here");
+    let mut answer = super::mission_contracts::final_answer("Ready.");
+    answer.app_thread_id = Some("thread-1".into());
+    service
+        .ingest_agent_turn_output(
+            "editor",
+            &h.project,
+            &first.assistant_turn_id,
+            &first.chat_mode,
+            answer,
+        )
+        .unwrap();
+
+    // The sender gets no new turn when making requests, even with an idle recipient.
+    h.agent.gated.release(20);
+    for _ in 0..5 {
+        spark_workspace::inbox::post_request(
+            &h.settings,
+            &store,
+            Some("editor"),
+            None,
+            serde_json::from_value(json!({"conversation_handle":editor, "to":archive,
+                "message":format!("Line 1\n{}hidden", "版".repeat(100))}))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    let next = start("Where are we?");
+    let resumed = service.prepare_agent_turn_request(&next).unwrap();
+    assert!(
+        resumed.metadata.values().any(|value| value == "thread-1"),
+        "{:?}",
+        resumed.metadata.keys()
+    );
+    assert_eq!(
+        resumed.metadata[AGENT_INSTRUCTIONS_METADATA_KEY],
+        original.metadata[AGENT_INSTRUCTIONS_METADATA_KEY]
+    );
+    assert!(resumed.prompt.contains("Sent (5)"), "{}", resumed.prompt);
+    assert_eq!(resumed.prompt.matches(&archive).count(), 3);
+    assert_eq!(resumed.prompt.matches(r"Line 1\n版").count(), 3);
+    assert!(!resumed.prompt.contains("hidden"));
+    assert!(resumed.prompt.ends_with("Where are we?"));
+    assert!(!h
+        .requests()
+        .iter()
+        .any(|request| request.conversation_id == "editor"));
+}
+
+#[test]
+fn closed_missions_cannot_take_new_requests_but_existing_ones_can_be_withdrawn() {
     let h = Harness::new();
     let chat = h.chat("editor", &h.project);
     let missions = crate::missions(h.settings.clone());
@@ -1574,7 +1676,7 @@ fn closed_missions_cannot_take_new_requests_but_existing_ones_can_be_canceled() 
     ));
     send(
         Some(first["id"].as_str().unwrap().into()),
-        json!({"conversation_handle":chat,"status":"canceled","message":"No longer needed"}),
+        json!({"conversation_handle":chat,"status":"withdrawn","message":"No longer needed"}),
     )
     .unwrap();
     assert_eq!(h.repository().peer_requests(None, true).unwrap().len(), 1);

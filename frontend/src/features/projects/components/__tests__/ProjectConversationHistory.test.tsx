@@ -1437,7 +1437,7 @@ describe('ProjectConversationHistory', () => {
         expect(screen.getByTestId('message-delivery')).toHaveTextContent('Sent into the running turn')
     })
 
-    it('renders peer sender name as non-interactive text when no navigation handler is provided', () => {
+    it('shows a related request without a status or sender navigation when no handler is provided', async () => {
         const at = '2026-04-16T15:27:47Z'
         renderHistory([makeMessageEntry({
             role: 'user',
@@ -1458,11 +1458,15 @@ describe('ProjectConversationHistory', () => {
                         title: 'Design Notes',
                     },
                     message: 'Read-only check.',
+                    request_id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430',
                 },
             }],
         })])
 
         const card = screen.getByTestId('project-peer-message')
+        await userEvent.click(within(card).getByText('Related request'))
+        expect(within(card).getByText('request-f8de461e-6271-4ef4-a1f8-51aa55253430')).toBeVisible()
+        expect(card).not.toHaveTextContent('Version')
         expect(within(card).getByText('Design Notes')).toBeVisible()
         expect(within(card).queryByRole('button', { name: 'Design Notes' })).toBeNull()
     })
@@ -1504,7 +1508,7 @@ describe('ProjectConversationHistory', () => {
                     updated_at: at,
                     completed_at: at,
                     content: body,
-                    request: { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', status: 'completed', version: 4 },
+                    request: { id: 'request-f8de461e-6271-4ef4-a1f8-51aa55253430', status: 'resolved', version: 4 },
                     artifact_id: null,
                     error: null,
                     source: null,
@@ -1544,7 +1548,7 @@ describe('ProjectConversationHistory', () => {
         const { rerender } = renderHistory(entries, { onOpenPeerConversation })
         const card = screen.getByTestId('project-outgoing-peer-message')
         expect(card).toHaveAttribute('aria-label', 'Message sent to Code Reviewer')
-        await userEvent.click(within(card).getByText('Request completed'))
+        await userEvent.click(within(card).getByText('Request resolved'))
         expect(within(card).getByText('request-f8de461e-6271-4ef4-a1f8-51aa55253430')).toBeVisible()
         expect(card).toHaveTextContent('Version 4')
         expect(within(card).getByText('Sent to')).toBeVisible()
