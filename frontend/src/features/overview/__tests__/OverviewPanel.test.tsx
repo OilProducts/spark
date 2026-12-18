@@ -177,7 +177,7 @@ it('shares the collaboration feeds with an expanded member’s focused graph', a
 })
 
 describe('Overview last chat', () => {
-    it('keeps the selected chat first after newer background updates and separates running chats', async () => {
+    it('leads with the latest update, keeps the selected chat reachable and separates running chats', async () => {
         reset()
         const previous = useStore.getState()
         onTestFinished(() => { chats = []; useStore.setState(previous) })
@@ -191,9 +191,9 @@ describe('Overview last chat', () => {
         }))
         render(<OverviewPanel />)
         const recent = within(await screen.findByTestId('overview-last-chat'))
-        expect(await recent.findByTestId('overview-last-chat-title')).toHaveTextContent('selected')
-        expect(recent.getByTestId('overview-continue')).toHaveTextContent('Preview of selected')
-        expect(recent.getByText('newer')).toBeVisible()
+        expect(await recent.findByTestId('overview-last-chat-title')).toHaveTextContent('newer')
+        expect(recent.getByTestId('overview-continue')).toHaveTextContent('Preview of newer')
+        expect(recent.getByRole('button', { name: /selected.*Continue/ })).toBeVisible()
         expect(recent.queryByText('running')).toBeNull()
         expect(screen.getByTestId('overview-running-item')).toHaveTextContent('Preview of running')
     })

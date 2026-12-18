@@ -5,6 +5,13 @@ import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 export type Chat = ConversationSummaryResponse
 export const timeOf = (value: string | null | undefined) => Date.parse(value ?? '') || 0
 
+export function chatPreview(chat: Chat) {
+    const text = chat.last_message_preview
+    if (!text || chat.last_message_role !== 'user') return text
+    // Inbox batches are carried in user turns. Their delivery instructions aren't the owner's words.
+    return /^\[Inbox: \d+ events? delivered asynchronously/.test(text) ? 'Inbox delivery' : `You · ${text}`
+}
+
 export function lastChat(chats: Chat[]): Chat | null {
     return chats.reduce<Chat | null>((latest, chat) =>
         !latest || timeOf(chat.updated_at) > timeOf(latest.updated_at) ? chat : latest, null)

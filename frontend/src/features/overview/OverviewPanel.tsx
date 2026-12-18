@@ -16,7 +16,7 @@ import { projectLabel } from '@/features/projects/model/projectChoices'
 import { useAgentData, type AgentData } from './hooks/useAgentGraph'
 import type { Collaboration } from './model/agentGraph'
 import { formatDate } from '@/lib/format'
-import { lastChat, markAttentionSeen, timeOf, type Chat } from './model/overviewModel'
+import { chatPreview, lastChat, markAttentionSeen, timeOf, type Chat } from './model/overviewModel'
 
 const when = (at: number, now: number) => (at ? formatDate(new Date(at).toISOString(), now) : '')
 
@@ -46,6 +46,7 @@ function jumpToRunning() {
 
 function ChatRow({ chat, now, first = false, compact = false }: { chat: Chat; now: number; first?: boolean; compact?: boolean }) {
     const project = useStore(state => projectLabel(state.projectRegistry, chat.project_path))
+    const preview = !compact && chatPreview(chat)
     return (
         <li data-testid={chat.running ? 'overview-running-item' : undefined}>
             <button type="button" className={rowClass} data-testid={first ? 'overview-continue' : undefined}
@@ -57,8 +58,8 @@ function ChatRow({ chat, now, first = false, compact = false }: { chat: Chat; no
                             className="min-w-0 flex-1 truncate text-sm font-medium">{chat.title}</span>
                         <span className="shrink-0 text-xs text-muted-foreground">{formatDate(chat.updated_at, now)}</span>
                     </span>
-                    {!compact && chat.last_message_preview && <span className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">
-                        {chat.last_message_role === 'user' && 'You · '}{chat.last_message_preview}
+                    {preview && <span className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">
+                        {preview}
                     </span>}
                     <span className="flex items-center gap-2 text-xs">
                         <span className="min-w-0 flex-1 truncate text-muted-foreground">{project}{chat.inbox_paused && ' · Inbox paused'}</span>
@@ -180,9 +181,12 @@ export function OverviewPanel() {
     const recent = useMemo(() => {
         const waiting = new Set(attention.map(item => item.conversation_id))
         const available = chats.filter(chat => !chat.running && !waiting.has(chat.conversation_id))
-        const first = available.find(chat => chat.conversation_id === selectedId) ?? lastChat(available)
+        const first = lastChat(available)
         if (!first) return []
-        const others = available.filter(chat => chat !== first).sort((a, b) => timeOf(b.updated_at) - timeOf(a.updated_at))
+        // Keep a way back to the selected chat even when other chats update in the background.
+        const others = available.filter(chat => chat !== first).sort((a, b) =>
+            Number(b.conversation_id === selectedId) - Number(a.conversation_id === selectedId)
+            || timeOf(b.updated_at) - timeOf(a.updated_at))
         return [first, ...others.slice(0, busy ? 1 : 2)]
     }, [attention, busy, chats, selectedId])
 

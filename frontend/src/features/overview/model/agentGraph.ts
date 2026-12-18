@@ -1,6 +1,6 @@
 import type { AttentionItem } from '@/lib/api/attentionApi'
 import type { PeerLink, PeerRequest } from '@/lib/api/conversationsApi'
-import { timeOf, type Chat } from './overviewModel'
+import { chatPreview, timeOf, type Chat } from './overviewModel'
 
 export type Agent = {
     id: string
@@ -23,8 +23,7 @@ export function agentsById(chats: Chat[], attention: AttentionItem[] = []) {
             inboxPaused: chat.inbox_paused ?? false,
             project: chat.project_path, title: chat.title, handle: chat.conversation_handle,
             state: chat.needs_attention ? 'Needs you' : chat.running ? 'Working' : 'Idle',
-            preview: chat.last_message_role === 'user' && chat.last_message_preview
-                ? `You · ${chat.last_message_preview}` : chat.last_message_preview,
+            preview: chatPreview(chat),
             updated: chat.updated_at,
         })
     }
