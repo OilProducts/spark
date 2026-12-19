@@ -86,30 +86,30 @@ async fn desktop_check_for_updates(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopAppState>,
 ) -> Result<DesktopUpdaterStatus, String> {
+    let mut runtime = state.updater.lock().await;
     if state.updater_endpoints.is_empty() {
-        return Ok(state.updater.lock().await.status());
-    }
-    if state.updater.lock().await.is_installing() {
-        return Err("Cannot check for updates while an update is being installed.".to_string());
+        return Ok(runtime.status());
     }
     let updater = match app.updater() {
         Ok(updater) => updater,
         Err(error) => {
             let message = format!("Unable to initialize updater: {error}");
-            state.updater.lock().await.record_error(message.clone());
+            runtime.record_error(message.clone());
             return Err(message);
         }
     };
     match updater.check().await {
-        Ok(Some(update)) => Ok(state
-            .updater
-            .lock()
-            .await
-            .record_available(update, &state.updater_endpoints)),
-        Ok(None) => Ok(state.updater.lock().await.record_up_to_date()),
+        Ok(Some(update)) => {
+            let status = runtime.record_available(update, &state.updater_endpoints);
+            // Keep the status private until the Windows installer is verified.
+            #[cfg(windows)]
+            runtime.download_pending().await?;
+            Ok(status)
+        }
+        Ok(None) => Ok(runtime.record_up_to_date()),
         Err(error) => {
             let message = format!("Unable to check for updates: {error}");
-            state.updater.lock().await.record_error(message.clone());
+            runtime.record_error(message.clone());
             Err(message)
         }
     }
@@ -125,6 +125,12 @@ async fn desktop_install_update_and_restart(
         &state.updater,
         &state.paths.data_dir,
         force_with_active_work,
+        #[cfg(windows)]
+        |_, bytes| {
+            updater::launch_windows_installer(&bytes)
+                .map_err(|error| format!("Unable to start update installer: {error}"))
+        },
+        #[cfg(not(windows))]
         |update, bytes| {
             #[cfg(target_os = "linux")]
             let image = linux_install::AppImage::current();
@@ -156,6 +162,13 @@ async fn desktop_install_update_and_restart(
             if let Ok(mut server) = state.server.lock() {
                 server.request_shutdown();
             }
+            #[cfg(windows)]
+            {
+                // The silent NSIS installer relaunches Spark after replacing the binaries.
+                app.cleanup_before_exit();
+                std::process::exit(0);
+            }
+            #[cfg(not(windows))]
             app.restart();
         },
     )

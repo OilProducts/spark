@@ -86,10 +86,10 @@ export function DesktopUpdateNotice() {
                 <>
                     <Button
                         size="sm"
-                        disabled={installing}
+                        disabled={checking || installing}
                         onClick={() => void installDesktopUpdateAndRestart(confirm)}
                     >
-                        {installing ? 'Installing update…' : 'Update and restart'}
+                        {installing ? 'Installing update…' : 'Restart to update'}
                     </Button>
                     {release_url ? (
                         <Button

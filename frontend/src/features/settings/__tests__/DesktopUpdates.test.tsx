@@ -204,7 +204,7 @@ describe('Desktop updates UX', () => {
         expect(await screen.findByText('Spark 0.2.0 is available')).toBeVisible()
 
         // First click gets blocked_by_active_work and shows exact session counts.
-        await user.click(screen.getByRole('button', { name: 'Update and restart' }))
+        await user.click(screen.getByRole('button', { name: 'Restart to update' }))
         const dialog = await screen.findByRole('alertdialog')
         expect(dialog).toHaveTextContent('1 active session')
 
@@ -214,7 +214,7 @@ describe('Desktop updates UX', () => {
         expect(invoke).not.toHaveBeenCalledWith('desktop_install_update_and_restart', { forceWithActiveWork: true })
 
         // Confirming re-invokes with forceWithActiveWork: true.
-        await user.click(screen.getByRole('button', { name: 'Update and restart' }))
+        await user.click(screen.getByRole('button', { name: 'Restart to update' }))
         await screen.findByRole('alertdialog')
         await user.click(screen.getByTestId('shared-dialog-confirm'))
         await waitFor(() => {
@@ -273,14 +273,14 @@ describe('Desktop updates UX', () => {
         const alert = await screen.findByRole('alert')
         expect(alert).toHaveTextContent('Signature verification failed')
 
-        // Failed install/signature check from the banner transitions state to error and shows an error notice.
+        // A failed installer launch from the banner transitions state to error and shows an error notice.
         cleanup()
         resetDesktopUpdaterForTests()
         vi.useFakeTimers()
         const installFailInvoke = vi.fn(async (command: string) => {
             if (command === 'desktop_check_for_updates') return AVAILABLE_STATUS
             if (command === 'desktop_install_update_and_restart') {
-                throw 'Unable to download and verify update: invalid signature'
+                throw 'Unable to start update installer: access denied'
             }
             throw new Error(`Unexpected command: ${command}`)
         })
@@ -296,10 +296,10 @@ describe('Desktop updates UX', () => {
         })
         vi.useRealTimers()
         await screen.findByTestId('desktop-update-notice')
-        await user.click(screen.getByRole('button', { name: 'Update and restart' }))
+        await user.click(screen.getByRole('button', { name: 'Restart to update' }))
         const errorNotice = await screen.findByTestId('desktop-update-error-notice')
         expect(errorNotice).toHaveAttribute('role', 'alert')
-        expect(errorNotice).toHaveTextContent('Unable to download and verify update: invalid signature')
+        expect(errorNotice).toHaveTextContent('Unable to start update installer: access denied')
         expect(screen.queryByTestId('desktop-update-notice')).toBeNull()
     })
 })

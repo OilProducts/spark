@@ -277,7 +277,7 @@ export async function installDesktopUpdateAndRestart(
     confirm: ConfirmActiveWorkFn,
 ): Promise<InstallUpdateOutcome | null> {
     const invoke = getTauriInvoke()
-    if (!invoke || getActiveEnvironmentId() !== null || snapshot.installing) {
+    if (!invoke || getActiveEnvironmentId() !== null || snapshot.checking || snapshot.installing) {
         return null
     }
 
@@ -300,7 +300,7 @@ export async function installDesktopUpdateAndRestart(
             const confirmed = await confirm({
                 title: 'Update while work is active?',
                 description: formatActiveWorkWarning(outcome.active_work),
-                confirmLabel: 'Update and restart',
+                confirmLabel: 'Restart to update',
                 cancelLabel: 'Cancel',
                 confirmVariant: 'destructive',
             })

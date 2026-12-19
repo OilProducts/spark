@@ -85,7 +85,7 @@ export function DesktopUpdatesCard({ active = true }: { active?: boolean }) {
                                 disabled={checking || installing}
                                 onClick={() => void installDesktopUpdateAndRestart(confirm)}
                             >
-                                {installing ? 'Installing update…' : 'Update and restart'}
+                                {installing ? 'Installing update…' : 'Restart to update'}
                             </Button>
                             {available.release_url ? (
                                 <Button

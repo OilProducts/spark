@@ -44,6 +44,21 @@ fn spark_exit_role() {
     };
     let dir = PathBuf::from(dir);
     match role_name.as_str() {
+        #[cfg(windows)]
+        "updating" => {
+            let _agent = start("child", &dir).unwrap();
+            started_pids(&dir);
+            spark_agent_adapter::process_env::spawn_outside_spark_job(&mut role("installer", &dir))
+                .unwrap();
+            return;
+        }
+        #[cfg(windows)]
+        "installer" => {
+            // The parent test only signals after the updating process has exited.
+            assert!(wait_until(|| dir.join("exited").exists()));
+            std::fs::write(dir.join("installed"), "").unwrap();
+            return;
+        }
         // Starts a child as Spark starts agents and tools, and reaps it.
         "spark" | "spark-of-brief-child" => {
             let child = if role_name == "spark" {
@@ -192,6 +207,17 @@ fn what_spark_started_stops_when_spark_is_killed_without_warning() {
         wait_until(|| !pids.iter().any(|pid| running(*pid))),
         "{pids:?} outlived Spark"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn installer_outlives_spark_but_managed_processes_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(role("updating", dir.path()).status().unwrap().success());
+    std::fs::write(dir.path().join("exited"), "").unwrap();
+    let agents = started_pids(dir.path());
+    assert!(wait_until(|| dir.path().join("installed").exists()));
+    assert!(wait_until(|| !agents.iter().any(|pid| running(*pid))));
 }
 
 /// A tool shell can exit while its background process is still running.
