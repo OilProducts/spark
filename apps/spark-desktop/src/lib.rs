@@ -23,6 +23,8 @@ pub mod gui_path;
 mod linux_install;
 pub mod updater;
 
+const PREVIEW_ID: &str = "dev.spark.preview";
+
 struct DesktopAppState {
     paths: DesktopPaths,
     client_id: String,
@@ -177,6 +179,15 @@ async fn desktop_install_update_and_restart(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    let preview = context.config().identifier == PREVIEW_ID;
+    let profile = if preview {
+        #[cfg(target_os = "linux")]
+        gtk::glib::set_prgname(Some("spark-preview"));
+        desktop_core::configure_preview_home()
+    } else {
+        Ok(())
+    };
     // Hydrate Unix GUI PATH before Tauri spawns any runtime threads.
     gui_path::hydrate_process_path();
 
@@ -195,12 +206,14 @@ pub fn run() {
             desktop_check_for_updates,
             desktop_install_update_and_restart
         ])
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(target_os = "linux")]
-            if let Some(image) = linux_install::AppImage::current() {
-                image.offer_install();
+            if !preview {
+                if let Some(image) = linux_install::AppImage::current() {
+                    image.offer_install();
+                }
             }
-            let url = match initialize_desktop_app(app) {
+            let url = match profile.and_then(|()| initialize_desktop_app(app)) {
                 Ok(url) => url,
                 Err(error_message) => start_startup_error_server(error_message)
                     .and_then(|raw| {
@@ -209,8 +222,12 @@ pub fn run() {
                     })
                     .map_err(boxed_error)?,
             };
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("Spark")
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url));
+            if preview {
+                window = window.initialization_script("window.__SPARK_PREVIEW__ = true");
+            }
+            window
+                .title(&app.package_info().name)
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(960.0, 640.0)
                 // The native handler consumes file drops; the web UI handles HTML5 drops itself.
@@ -229,7 +246,7 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("failed to run Spark desktop app");
 }
 

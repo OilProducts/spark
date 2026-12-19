@@ -89,8 +89,9 @@ export function useDesktopUpdater(): DesktopUpdaterSnapshot {
     return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
-export function isLocalDesktopSession(): boolean {
-    return Boolean(getTauriInvoke()) && getActiveEnvironmentId() === null
+export function getUpdaterInvoke(environmentId = getActiveEnvironmentId()) {
+    const invoke = getTauriInvoke()
+    return invoke && environmentId === null && !window.__SPARK_PREVIEW__ ? invoke : null
 }
 
 function extractErrorMessage(error: unknown, fallback: string): string {
@@ -165,8 +166,8 @@ function parseInstallOutcome(payload: unknown): InstallUpdateOutcome | null {
 }
 
 export async function loadDesktopUpdaterStatus(): Promise<DesktopUpdaterStatus | null> {
-    const invoke = getTauriInvoke()
-    if (!invoke || getActiveEnvironmentId() !== null) return null
+    const invoke = getUpdaterInvoke()
+    if (!invoke) return null
     try {
         const raw = await invoke<unknown>('desktop_updater_status')
         const parsed = parseUpdaterStatus(raw)
@@ -186,8 +187,8 @@ export async function loadDesktopUpdaterStatus(): Promise<DesktopUpdaterStatus |
 }
 
 export async function checkForDesktopUpdates(): Promise<DesktopUpdaterStatus | null> {
-    const invoke = getTauriInvoke()
-    if (!invoke || getActiveEnvironmentId() !== null) return null
+    const invoke = getUpdaterInvoke()
+    if (!invoke) return null
     if (inFlightCheck) return inFlightCheck
 
     startupCheckScheduled = true
@@ -224,11 +225,11 @@ export async function checkForDesktopUpdates(): Promise<DesktopUpdaterStatus | n
 }
 
 export function scheduleStartupDesktopUpdateCheck(delayMs = 3000): () => void {
-    if (startupCheckScheduled || !isLocalDesktopSession()) {
+    if (startupCheckScheduled || !getUpdaterInvoke()) {
         return () => {}
     }
     const timer = window.setTimeout(() => {
-        if (startupCheckScheduled || !isLocalDesktopSession()) return
+        if (startupCheckScheduled || !getUpdaterInvoke()) return
         startupCheckScheduled = true
         void checkForDesktopUpdates()
     }, delayMs)
@@ -276,8 +277,8 @@ export function formatActiveWorkWarning(activeWork: ActiveWorkSummary): string {
 export async function installDesktopUpdateAndRestart(
     confirm: ConfirmActiveWorkFn,
 ): Promise<InstallUpdateOutcome | null> {
-    const invoke = getTauriInvoke()
-    if (!invoke || getActiveEnvironmentId() !== null || snapshot.checking || snapshot.installing) {
+    const invoke = getUpdaterInvoke()
+    if (!invoke || snapshot.checking || snapshot.installing) {
         return null
     }
 

@@ -22,3 +22,7 @@ debug = "line-tables-only"
 
 [profile.test]
 debug = "line-tables-only"
+
+# Keep the desktop and the CLI it puts on agent PATH out of target/release.
+[profile.preview]
+inherits = "release"

@@ -2,6 +2,7 @@ export type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) =
 
 declare global {
     interface Window {
+        __SPARK_PREVIEW__?: boolean
         __TAURI__?: {
             core?: {
                 invoke?: TauriInvoke

@@ -5,9 +5,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Well } from '@/components/app/well'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
-import { getTauriInvoke } from '@/lib/tauri'
 import {
     checkForDesktopUpdates,
+    getUpdaterInvoke,
     installDesktopUpdateAndRestart,
     loadDesktopUpdaterStatus,
     openDesktopReleaseNotes,
@@ -18,14 +18,14 @@ export function DesktopUpdatesCard({ active = true }: { active?: boolean }) {
     const { activeEnvironmentId } = useActiveEnvironment()
     const { confirm } = useDialogController()
     const { status, checking, installing, error } = useDesktopUpdater()
-    const isLocalDesktop = Boolean(getTauriInvoke()) && activeEnvironmentId === null
+    const canUpdate = Boolean(getUpdaterInvoke(activeEnvironmentId))
 
     useEffect(() => {
-        if (!isLocalDesktop || !active) return
+        if (!canUpdate || !active) return
         void loadDesktopUpdaterStatus()
-    }, [isLocalDesktop, active])
+    }, [canUpdate, active])
 
-    if (!isLocalDesktop) return null
+    if (!canUpdate) return null
 
     const state = status?.state ?? null
     const isUnconfigured = state?.kind === 'unconfigured'

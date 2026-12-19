@@ -7,13 +7,13 @@ import {
     checkForDesktopUpdates,
     deferUpdateVersion,
     dismissNoticeError,
+    getUpdaterInvoke,
     installDesktopUpdateAndRestart,
     openDesktopReleaseNotes,
     scheduleStartupDesktopUpdateCheck,
     useDesktopUpdater,
 } from '@/features/settings/services/desktopUpdater'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
-import { getTauriInvoke } from '@/lib/tauri'
 
 function summarizeReleaseNotes(notes: string | null): string {
     if (!notes) {
@@ -37,14 +37,14 @@ export function DesktopUpdateNotice() {
     const { activeEnvironmentId } = useActiveEnvironment()
     const { confirm } = useDialogController()
     const { status, checking, installing, noticeError, deferredVersion } = useDesktopUpdater()
-    const isLocalDesktop = Boolean(getTauriInvoke()) && activeEnvironmentId === null
+    const canUpdate = Boolean(getUpdaterInvoke(activeEnvironmentId))
 
     useEffect(() => {
-        if (!isLocalDesktop) return
+        if (!canUpdate) return
         return scheduleStartupDesktopUpdateCheck()
-    }, [isLocalDesktop])
+    }, [canUpdate])
 
-    if (!isLocalDesktop) return null
+    if (!canUpdate) return null
 
     if (noticeError) {
         return (

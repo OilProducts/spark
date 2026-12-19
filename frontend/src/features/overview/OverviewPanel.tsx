@@ -220,7 +220,7 @@ export function OverviewPanel() {
                     </div>}
                 </header>
                 {fresh && <section data-testid="overview-get-started" className="flex flex-col items-center gap-4 py-8 text-center sm:py-16">
-                    <img src="/assets/spark-app-icon.png" alt="" className="size-14 rounded-2xl" />
+                    <img src={window.__SPARK_PREVIEW__ ? '/assets/spark-preview.svg' : '/assets/spark-app-icon.png'} alt="" className="size-14 rounded-2xl" />
                     <h2 className="text-xl font-semibold">New to Spark?</h2>
                     <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
                         Choose Home in New chat to start right away. You can also add a project to work in a specific folder.

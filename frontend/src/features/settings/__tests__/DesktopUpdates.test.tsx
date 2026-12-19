@@ -49,8 +49,13 @@ describe('Desktop updates UX', () => {
         resetActiveEnvironmentForTests()
     })
 
-    it('renders nothing and invokes zero Tauri commands in browser mode', async () => {
+    it.each(['browser', 'preview'])('hides updates and skips updater commands in %s mode', async mode => {
         vi.useFakeTimers()
+        const invoke = vi.fn()
+        if (mode === 'preview') {
+            vi.stubGlobal('__SPARK_PREVIEW__', true)
+            window.__TAURI__ = { core: { invoke } }
+        }
         render(
             <DialogProvider>
                 <DesktopUpdateNotice />
@@ -62,6 +67,7 @@ describe('Desktop updates UX', () => {
         })
         expect(screen.queryByTestId('desktop-update-notice')).toBeNull()
         expect(screen.queryByTestId('desktop-updates-card')).toBeNull()
+        expect(invoke).not.toHaveBeenCalled()
     })
 
     it('renders nothing and invokes zero updater commands while viewing a remote environment', async () => {

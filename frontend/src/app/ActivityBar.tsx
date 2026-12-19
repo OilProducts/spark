@@ -680,7 +680,14 @@ export function ActivityBar() {
                 isNarrowViewport ? 'sticky top-0 w-full flex-row px-2 py-1 max-sm:gap-0 max-sm:px-1' : 'w-16 flex-col py-3',
             )}
         >
-            <img src="/assets/spark-app-icon.png" alt="Spark" width={28} height={28} className={cn('size-7 rounded-lg max-sm:hidden', isNarrowViewport ? 'mr-1' : 'mb-3')} />
+            {window.__SPARK_PREVIEW__ ? (
+                <span className="flex flex-col items-center text-xs font-semibold text-violet-700 max-sm:hidden dark:text-violet-300">
+                    <img src="/assets/spark-preview.svg" alt="Spark" width={28} height={28} />
+                    Preview
+                </span>
+            ) : (
+                <img src="/assets/spark-app-icon.png" alt="Spark" width={28} height={28} className={cn('size-7 rounded-lg max-sm:hidden', isNarrowViewport ? 'mr-1' : 'mb-3')} />
+            )}
             {ACTIVITY_ITEMS.map(renderItem)}
             <span className="flex-1 max-sm:hidden" />
             <UsageMeter />

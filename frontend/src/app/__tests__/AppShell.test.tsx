@@ -243,6 +243,7 @@ describe('App shell behavior', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = resolveRequestUrl(input)
+        if (url.includes('/workspace/api/attention')) return Response.json({ items: [] })
         if (url.includes('/workspace/api/projects')) {
           return new Response(JSON.stringify([]), {
             status: 200,
@@ -261,6 +262,12 @@ describe('App shell behavior', () => {
     resetMockEventSources()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('identifies the Preview window in the activity bar', () => {
+    vi.stubGlobal('__SPARK_PREVIEW__', true)
+    render(<App />)
+    expect(within(screen.getByTestId('activity-bar')).getByText('Preview')).toBeVisible()
   })
 
   it('renders shell regions and switches among projects/triggers/settings modes', async () => {

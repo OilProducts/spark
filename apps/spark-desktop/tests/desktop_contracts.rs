@@ -37,6 +37,21 @@ fn desktop_uses_spark_home_or_home_dot_spark_as_its_data_directory() {
         assert_eq!(boot.settings.data_dir, expected);
         assert_eq!(boot.settings.bundled_dir(), expected.join("bundled"));
         assert_eq!(boot.bind_host, REMOTE_BIND_HOST);
+
+        // The same user can open Preview even from a shell inside stable.
+        let preview =
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".spark-preview");
+        std::env::set_var("SPARK_UI_DIR", expected.join("ui"));
+        spark_desktop::desktop_core::configure_preview_home().unwrap();
+        let paths =
+            DesktopPaths::resolve(preview.join("tauri-config"), &ProcessEnvironment).unwrap();
+        assert_eq!(paths.data_dir, preview);
+        assert!(std::env::var_os("SPARK_UI_DIR").is_none());
+        let desktop = load_desktop_settings(&paths).unwrap();
+        assert!(!desktop.remote_access_enabled);
+        let boot = bootstrap_desktop_runtime(&desktop, &ProcessEnvironment).unwrap();
+        assert_eq!(boot.settings.data_dir, preview);
+        assert_eq!(boot.bind_host, LOCAL_BIND_HOST);
         return;
     }
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1082,6 +1097,11 @@ fn updater_config_and_unconfigured_state_and_release_url_derivation() {
         }),
     );
     let endpoints = configured_updater_endpoints(&config).expect("configured endpoints");
+    let preview: tauri::Config =
+        serde_json::from_str(include_str!("../tauri.preview.conf.json")).unwrap();
+    assert_eq!(preview.product_name.as_deref(), Some("Spark Preview"));
+    config.identifier = preview.identifier;
+    assert_eq!(configured_updater_endpoints(&config), None);
     assert_eq!(
         release_url_from_endpoints(&endpoints, "0.2.0"),
         Some("https://github.com/OilProducts/spark/releases/tag/v0.2.0".to_string())

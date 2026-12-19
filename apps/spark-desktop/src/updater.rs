@@ -144,6 +144,9 @@ impl UpdaterRuntime {
 /// Returns the configured non-empty updater endpoint URLs only when both
 /// `plugins.updater.pubkey` and `plugins.updater.endpoints` are configured.
 pub fn configured_updater_endpoints(config: &tauri::Config) -> Option<Vec<String>> {
+    if config.identifier == crate::PREVIEW_ID {
+        return None;
+    }
     let updater = config.plugins.0.get("updater")?.as_object()?;
     let pubkey = updater
         .get("pubkey")
