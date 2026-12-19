@@ -4,25 +4,7 @@ set shell := ["bash", "-lc"]
 run-release: frontend-deps
   npm --prefix frontend run build
   cargo build --release -p spark-cli --bin spark
-  if [[ "$(uname -s)" == Linux ]]; then just install-linux-desktop-entry; fi
   cargo run --release -p spark-desktop --bin spark-desktop --all-features
-
-[private]
-install-linux-desktop-entry:
-  #!/usr/bin/env bash
-  set -eu
-  applications="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-  mkdir -p "$applications"
-  # Load the developer's shell setup for tools such as nvm and rustup.
-  repo=${PWD//\\/\\\\}
-  cat > "$applications/spark-development.desktop" <<EOF
-  [Desktop Entry]
-  Type=Application
-  Name=Spark (Development)
-  Exec=bash -ic "exec just run-release"
-  Path=$repo
-  Icon=$repo/apps/spark-desktop/icons/icon.png
-  EOF
 
 # Repository validation gate: fmt check, all Rust tests, frontend unit tests, frontend build.
 [parallel]

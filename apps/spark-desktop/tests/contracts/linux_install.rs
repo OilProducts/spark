@@ -2,7 +2,7 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
-fn install_registers_the_stable_image_and_preserves_the_development_launcher() {
+fn install_replaces_the_old_source_launcher_with_a_single_appimage_entry() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("A home");
     let install = Installation::new(&home, &root.path().join("custom data"));
@@ -37,11 +37,10 @@ fn install_registers_the_stable_image_and_preserves_the_development_launcher() {
         .icon_theme
         .join("256x256/apps/spark-desktop.png")
         .is_file());
-    assert!(
-        fs::read_to_string(install.launcher.with_file_name("spark-development.desktop"))
-            .unwrap()
-            .contains("Name=Spark (Development)")
-    );
+    assert!(!install
+        .launcher
+        .with_file_name("spark-development.desktop")
+        .exists());
     assert_eq!(fs::read(&install.cli).unwrap(), b"old");
 
     // An update replaces the AppImage. The next launch refreshes its CLI.

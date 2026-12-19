@@ -27,7 +27,7 @@ Download the installer for your platform from the GitHub Releases page:
     ```
   - On first launch, choose **Install Spark** to copy the app to `~/Applications/Spark.AppImage`, add **Spark** to your applications menu and open the installed copy. Once it opens, you can delete the download. Updates replace the installed file at the same path.
   - **Run without installing** keeps Spark at the location you launched it from. To see the prompt again, remove `${XDG_CONFIG_HOME:-$HOME/.config}/dev.spark.desktop/portable` and reopen the download.
-  - The launcher and icon use the desktop's data directory (`$XDG_DATA_HOME`, normally `~/.local/share`). Building from source with `just run-release` creates a separate **Spark (Development)** entry.
+  - The launcher and icon use the desktop's data directory (`$XDG_DATA_HOME`, normally `~/.local/share`). Running `just run-release` from source leaves the applications menu unchanged.
   - AppImages are built on Ubuntu 22.04 for broad glibc compatibility. On minimal Linux desktops or containers without FUSE (`libfuse2`), run:
     ```bash
     ./Spark_*_amd64.AppImage --appimage-extract-and-run

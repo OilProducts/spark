@@ -145,21 +145,7 @@ impl Installation {
         let entry = desktop_entry(&self.image, source.extracted())?;
         if self.launcher.try_exists()? {
             let existing = fs::read_to_string(&self.launcher)?;
-            if existing.lines().any(|line| line == "Exec=just run-release") {
-                let dev = self.launcher.with_file_name("spark-development.desktop");
-                if !dev.try_exists()? {
-                    spark_storage::write_atomic(
-                        dev,
-                        existing
-                            .replace("Name=Spark\n", "Name=Spark (Development)\n")
-                            .replace(
-                                "Exec=just run-release",
-                                "Exec=bash -ic \"exec just run-release\"",
-                            ),
-                    )
-                    .map_err(io::Error::other)?;
-                }
-            } else if existing != entry {
+            if existing != entry && !existing.lines().any(|line| line == "Exec=just run-release") {
                 return Err(io::Error::other(format!(
                     "{} already exists.",
                     self.launcher.display()
