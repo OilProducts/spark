@@ -72,8 +72,9 @@ Each headless archive embeds the production frontend and bundled assets directly
 ## Desktop updates and stored data
 
 - Spark Desktop checks for signed updates via Tauri 2's updater (`latest.json` + Ed25519/minisign signature verification). Update checks and installation are **strictly desktop-only**: never exposed over `spark-http`, never shown in browser/headless mode, and hidden while Spark Desktop is viewing a remote environment.
-- When an update is available, an unobtrusive banner appears at the top of the app (**Update and restart**, **Release notes**, and **Remind me later**). You can also check and install manually under **Settings → System → Desktop updates**.
-- Before downloading and again before installing, Spark Desktop inspects `$SPARK_HOME/state.sqlite3` for unsettled conversations. If any are active, Spark shows the count and asks for confirmation before restarting.
+- When an update is available, an unobtrusive banner appears at the top of the app (**Restart to update**, **Release notes**, and **Remind me later**). You can also check and install manually under **Settings → System → Desktop updates**.
+- On Windows, Spark downloads and verifies the update in the background before showing the banner. Choosing **Restart to update** runs the installer silently and reopens Spark. Other platforms download when you choose to restart.
+- Spark checks for active sessions before installing and asks for confirmation if restarting would interrupt work.
 
 ### Database upgrades and recovery
 

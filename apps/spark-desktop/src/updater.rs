@@ -51,8 +51,7 @@ pub enum InstallUpdateOutcome {
 
 pub struct UpdaterRuntime {
     status: DesktopUpdaterStatus,
-    pending_update: Option<Update>,
-    installing: bool,
+    pending_update: Option<(Update, Option<Vec<u8>>)>,
 }
 
 impl UpdaterRuntime {
@@ -63,7 +62,6 @@ impl UpdaterRuntime {
                 state: DesktopUpdaterState::Idle,
             },
             pending_update: None,
-            installing: false,
         }
     }
 
@@ -76,7 +74,6 @@ impl UpdaterRuntime {
                 },
             },
             pending_update: None,
-            installing: false,
         }
     }
 
@@ -84,8 +81,25 @@ impl UpdaterRuntime {
         self.status.clone()
     }
 
-    pub fn is_installing(&self) -> bool {
-        self.installing
+    /// Tauri checks the signature before returning the bytes. Keep them in
+    /// memory so the installer consumes exactly what we verified.
+    pub async fn download_pending(&mut self) -> Result<(), String> {
+        let Some((update, bytes)) = &mut self.pending_update else {
+            return Err(
+                "No update is ready to install. Check for updates before installing.".into(),
+            );
+        };
+        if bytes.is_none() {
+            match update.download(|_, _| {}, || {}).await {
+                Ok(payload) => *bytes = Some(payload),
+                Err(error) => {
+                    let message = format!("Unable to download and verify update: {error}");
+                    self.record_error(message.clone());
+                    return Err(message);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn record_available(
@@ -102,7 +116,7 @@ impl UpdaterRuntime {
             .map(ToOwned::to_owned);
         let pub_date = update.date.as_ref().map(|date| date.to_string());
         let release_url = release_url_from_endpoints(endpoints, &version);
-        self.pending_update = Some(update);
+        self.pending_update = Some((update, None));
         self.status.state = DesktopUpdaterState::Available {
             version,
             notes,
@@ -196,8 +210,33 @@ pub fn read_active_work(data_dir: &Path) -> Result<ActiveWorkSummary, String> {
     .map_err(|e| format!("Unable to read active Spark work before updating: {e}"))
 }
 
-/// Orchestrates active-work gating (pre-download and post-download), signed
-/// download verification, install, and restart through injectable hooks.
+/// Windows releases ship a single NSIS executable. Tauri's ShellExecuteW
+/// cannot request the explicit job breakaway needed to survive Spark's exit.
+#[cfg(windows)]
+pub(crate) fn launch_windows_installer(bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    use std::process::Command;
+
+    if !bytes.starts_with(b"MZ") {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "Expected a Windows installer executable",
+        ));
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("Spark-updater-")
+        .tempdir()?;
+    let path = dir.path().join("Spark-installer.exe");
+    std::fs::File::create_new(&path)?.write_all(bytes)?;
+    // Silent update, relaunch on success. Spark Desktop takes no startup arguments.
+    spark_agent_adapter::process_env::spawn_outside_spark_job(
+        Command::new(&path).args(["/S", "/UPDATE", "/R", "/ARGS"]),
+    )?;
+    // NSIS reopens its executable to read the payload after launch.
+    let _ = dir.keep();
+    Ok(())
+}
+
 pub async fn install_update_with_hooks<InstallFn, RestartFn>(
     runtime: &tokio::sync::Mutex<UpdaterRuntime>,
     data_dir: &Path,
@@ -209,95 +248,36 @@ where
     InstallFn: FnOnce(&Update, Vec<u8>) -> Result<(), String>,
     RestartFn: FnOnce(),
 {
-    {
-        let mut guard = runtime.lock().await;
-        if let DesktopUpdaterState::Unconfigured { message } = &guard.status.state {
-            return Err(message.clone());
-        }
-        if guard.installing {
-            return Err("An update installation is already in progress.".to_string());
-        }
-        if guard.pending_update.is_none() {
-            return Err(
-                "No update is ready to install. Check for updates before installing.".to_string(),
-            );
-        }
-        guard.installing = true;
+    let mut guard = runtime
+        .try_lock()
+        .map_err(|_| "An update check or installation is already in progress.")?;
+    if let DesktopUpdaterState::Unconfigured { message } = &guard.status.state {
+        return Err(message.clone());
     }
 
+    // Other platforms download on demand. Check for active work on both
+    // sides of that download and immediately before a staged Windows install.
+    if !force_with_active_work && matches!(guard.pending_update, Some((_, None))) {
+        let active_work = read_active_work(data_dir)?;
+        if active_work.has_active_work() {
+            return Ok(InstallUpdateOutcome::BlockedByActiveWork { active_work });
+        }
+    }
+    guard.download_pending().await?;
     if !force_with_active_work {
-        let counts = match read_active_work(data_dir) {
-            Ok(counts) => counts,
-            Err(error) => {
-                let mut guard = runtime.lock().await;
-                guard.installing = false;
-                return Err(error);
-            }
-        };
-        if counts.has_active_work() {
-            let mut guard = runtime.lock().await;
-            guard.installing = false;
-            return Ok(InstallUpdateOutcome::BlockedByActiveWork {
-                active_work: counts,
-            });
+        let active_work = read_active_work(data_dir)?;
+        if active_work.has_active_work() {
+            return Ok(InstallUpdateOutcome::BlockedByActiveWork { active_work });
         }
     }
 
-    let update = {
-        let mut guard = runtime.lock().await;
-        match guard.pending_update.take() {
-            Some(update) => update,
-            None => {
-                guard.installing = false;
-                return Err(
-                    "No update is ready to install. Check for updates before installing."
-                        .to_string(),
-                );
-            }
-        }
+    let Some((update, Some(bytes))) = guard.pending_update.take() else {
+        return Err("No verified update is ready to install.".into());
     };
-
-    let bytes = match update.download(|_, _| {}, || {}).await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let message = format!("Unable to download and verify update: {error}");
-            let mut guard = runtime.lock().await;
-            guard.installing = false;
-            guard.record_error(message.clone());
-            return Err(message);
-        }
-    };
-
-    if !force_with_active_work {
-        let counts = match read_active_work(data_dir) {
-            Ok(counts) => counts,
-            Err(error) => {
-                let mut guard = runtime.lock().await;
-                guard.pending_update = Some(update);
-                guard.installing = false;
-                return Err(error);
-            }
-        };
-        if counts.has_active_work() {
-            let mut guard = runtime.lock().await;
-            guard.pending_update = Some(update);
-            guard.installing = false;
-            return Ok(InstallUpdateOutcome::BlockedByActiveWork {
-                active_work: counts,
-            });
-        }
-    }
-
     if let Err(error) = apply_install(&update, bytes) {
-        let mut guard = runtime.lock().await;
-        guard.installing = false;
         guard.record_error(error.clone());
         return Err(error);
     }
-
     on_restart();
-
-    let mut guard = runtime.lock().await;
-    guard.installing = false;
     Ok(InstallUpdateOutcome::Restarting)
 }

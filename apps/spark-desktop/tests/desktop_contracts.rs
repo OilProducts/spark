@@ -1239,6 +1239,9 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
         }
     );
 
+    // Stage a verified update as Windows does during the background check.
+    runtime.lock().await.download_pending().await.unwrap();
+    assert_eq!(server_state.payload_hits.load(Ordering::SeqCst), 1);
     let installed_bytes = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let restarted = Arc::new(AtomicBool::new(false));
     let outcome = install_update_with_hooks(
@@ -1265,6 +1268,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
         TEST_UPDATER_PAYLOAD
     );
     assert!(restarted.load(Ordering::SeqCst));
+    assert_eq!(server_state.payload_hits.load(Ordering::SeqCst), 1);
 
     // Case 2: Tampered archive payload fails signature verification before apply_install.
     let mut tampered = TEST_UPDATER_PAYLOAD.to_vec();
@@ -1285,23 +1289,12 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
         .lock()
         .await
         .record_available(update, &github_endpoints);
-    let install_called = Arc::new(AtomicBool::new(false));
-    let err = install_update_with_hooks(
-        &runtime,
-        &data_dir,
-        false,
-        {
-            let install_called = install_called.clone();
-            move |_, _| {
-                install_called.store(true, Ordering::SeqCst);
-                Ok(())
-            }
-        },
-        || panic!("restart must not run on tampered payload"),
-    )
-    .await
-    .expect_err("tampered payload must fail signature verification");
-    assert!(!install_called.load(Ordering::SeqCst));
+    let err = runtime
+        .lock()
+        .await
+        .download_pending()
+        .await
+        .expect_err("tampered payload must fail background verification");
     assert!(
         err.to_ascii_lowercase().contains("signature")
             || err.to_ascii_lowercase().contains("download"),
@@ -1572,6 +1565,8 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
         }
     }));
 
+    let before = server_state.payload_hits.load(Ordering::SeqCst);
+    runtime.lock().await.download_pending().await.unwrap();
     let outcome = install_update_with_hooks(
         &runtime,
         &data_dir,
@@ -1604,6 +1599,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     .await
     .expect("re-cached update installs when forced");
     assert_eq!(outcome, InstallUpdateOutcome::Restarting);
+    assert_eq!(server_state.payload_hits.load(Ordering::SeqCst), before + 1);
 
     server_task.abort();
 }

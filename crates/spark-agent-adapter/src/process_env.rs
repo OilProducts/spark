@@ -429,6 +429,9 @@ fn spawn_with_lifeline(mut command: Command) -> std::io::Result<Child> {
 }
 
 #[cfg(windows)]
+pub use windows_jobs::spawn_outside_spark_job;
+
+#[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_jobs {
     use std::collections::BTreeMap;
@@ -441,17 +444,19 @@ mod windows_jobs {
         AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
         JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
         TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+        GetCurrentProcess, ResumeThread, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW,
+        CREATE_SUSPENDED,
     };
 
     // Keep the leader's process handle alongside the job so Windows cannot
     // reuse its PID while descendants still belong to this group.
     static JOBS: Mutex<BTreeMap<u32, (OwnedHandle, OwnedHandle)>> = Mutex::new(BTreeMap::new());
 
-    fn create_job() -> io::Result<OwnedHandle> {
+    fn create_job(extra_limits: u32) -> io::Result<OwnedHandle> {
         // SAFETY: the unnamed, non-inheritable job transfers to OwnedHandle
         // on success. The limits buffer lives through the call.
         unsafe {
@@ -461,7 +466,8 @@ mod windows_jobs {
             }
             let job = OwnedHandle::from_raw_handle(job);
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | extra_limits;
             if SetInformationJobObject(
                 job.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
@@ -475,7 +481,7 @@ mod windows_jobs {
         }
     }
 
-    // Every child inherits this outer job at creation, even if Spark dies
+    // Every managed child inherits this outer job at creation, even if Spark dies
     // before it can assign the child to its own nested job.
     fn join_spark_job() -> io::Result<()> {
         static SPARK_JOB: Mutex<Option<OwnedHandle>> = Mutex::new(None);
@@ -483,7 +489,8 @@ mod windows_jobs {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if spark.is_none() {
-            let job = create_job()?;
+            // Only Spark can opt out. Agents run in a nested job without breakaway.
+            let job = create_job(JOB_OBJECT_LIMIT_BREAKAWAY_OK)?;
             // SAFETY: both handles remain valid for the call.
             if unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) } == 0 {
                 return Err(io::Error::last_os_error());
@@ -491,6 +498,12 @@ mod windows_jobs {
             *spark = Some(job);
         }
         Ok(())
+    }
+
+    /// The desktop installer must outlive Spark even after a managed agent ran.
+    pub fn spawn_outside_spark_job(command: &mut Command) -> io::Result<Child> {
+        join_spark_job()?;
+        command.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn()
     }
 
     fn active(job: &OwnedHandle) -> bool {
@@ -529,7 +542,7 @@ mod windows_jobs {
 
     pub(super) fn spawn(mut command: Command) -> io::Result<Child> {
         join_spark_job()?;
-        let job = create_job()?;
+        let job = create_job(0)?;
         let mut child = command
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .spawn()?;
