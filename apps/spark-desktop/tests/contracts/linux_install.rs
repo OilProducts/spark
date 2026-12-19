@@ -33,7 +33,10 @@ fn install_registers_the_stable_image_and_preserves_the_development_launcher() {
         "Exec=\"{}/Applications/Spark.AppImage\" --appimage-extract-and-run\n",
         home.display()
     )));
-    assert!(install.icon.is_file());
+    assert!(install
+        .icon_theme
+        .join("256x256/apps/spark-desktop.png")
+        .is_file());
     assert!(
         fs::read_to_string(install.launcher.with_file_name("spark-development.desktop"))
             .unwrap()
@@ -49,6 +52,24 @@ fn install_registers_the_stable_image_and_preserves_the_development_launcher() {
         .unwrap();
     install.refresh_cli(&bundled).unwrap();
     assert_eq!(fs::read(&install.cli).unwrap(), b"new");
+}
+
+#[test]
+fn installing_and_repairing_the_icon_invalidates_an_existing_theme_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let install = Installation::new(root.path(), root.path());
+    let icon = install.icon_theme.join("256x256/apps/spark-desktop.png");
+    fs::create_dir_all(icon.parent().unwrap()).unwrap();
+    let theme = fs::File::open(&install.icon_theme).unwrap();
+    // First install into a populated theme, then reopen with a stale cache.
+    for _ in 0..2 {
+        theme.set_modified(std::time::UNIX_EPOCH).unwrap();
+        install.ensure_icon().unwrap();
+        let refreshed = theme.metadata().unwrap().modified().unwrap();
+        assert!(refreshed >= icon.metadata().unwrap().modified().unwrap());
+        install.ensure_icon().unwrap();
+        assert_eq!(theme.metadata().unwrap().modified().unwrap(), refreshed);
+    }
 }
 
 #[test]

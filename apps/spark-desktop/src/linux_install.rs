@@ -76,6 +76,7 @@ impl AppImage {
         let install = Installation::new(&gtk::glib::home_dir(), &gtk::glib::user_data_dir());
         let bundled = self.dir.join("usr/bin/spark");
         if self.path == install.image && install.launcher.is_file() {
+            install.ensure_icon()?;
             return install.refresh_cli(&bundled);
         }
         let portable = gtk::glib::user_config_dir().join("dev.spark.desktop/portable");
@@ -124,7 +125,7 @@ impl AppImage {
 struct Installation {
     image: PathBuf,
     launcher: PathBuf,
-    icon: PathBuf,
+    icon_theme: PathBuf,
     cli: PathBuf,
     managed_cli: PathBuf,
 }
@@ -134,7 +135,7 @@ impl Installation {
         Self {
             image: home.join("Applications/Spark.AppImage"),
             launcher: data.join("applications/spark-desktop.desktop"),
-            icon: data.join("icons/hicolor/256x256/apps/spark-desktop.png"),
+            icon_theme: data.join("icons/hicolor"),
             cli: home.join(".local/bin/spark"),
             managed_cli: data.join("spark/bin/spark"),
         }
@@ -171,8 +172,7 @@ impl Installation {
         } else {
             None
         };
-        spark_storage::write_atomic(&self.icon, include_bytes!("../icons/128x128@2x.png"))
-            .map_err(io::Error::other)?;
+        self.ensure_icon()?;
         if !self.cli.is_symlink() && !self.cli.try_exists()? {
             fs::create_dir_all(self.cli.parent().unwrap())?;
             stage_copy(bundled, &self.managed_cli)?.persist_noclobber(&self.managed_cli)?;
@@ -182,6 +182,20 @@ impl Installation {
             copy.persist_noclobber(&self.image)?;
         }
         spark_storage::write_atomic(&self.launcher, entry).map_err(io::Error::other)
+    }
+
+    fn ensure_icon(&self) -> io::Result<()> {
+        let icon = self.icon_theme.join("256x256/apps/spark-desktop.png");
+        if !icon.try_exists()? {
+            spark_storage::write_atomic(&icon, include_bytes!("../icons/128x128@2x.png"))
+                .map_err(io::Error::other)?;
+        }
+        // Desktops watch the theme root, not its nested icon directories.
+        // Also repair installations that wrote the PNG without touching the root.
+        if self.icon_theme.metadata()?.modified()? < icon.metadata()?.modified()? {
+            fs::File::open(&self.icon_theme)?.set_modified(std::time::SystemTime::now())?;
+        }
+        Ok(())
     }
 
     fn refresh_cli(&self, bundled: &Path) -> io::Result<()> {
