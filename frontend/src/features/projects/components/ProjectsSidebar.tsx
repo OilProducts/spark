@@ -1,10 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react"
+import { flushSync } from "react-dom"
 import { ChevronDown, ChevronRight, Pin, Plus, Settings, Trash2 } from "lucide-react"
 
 import { useStore } from "@/store"
 import { cn } from "@/lib/utils"
 
 import type { ProjectConversationSummary } from "../model/types"
+import { plainPreview } from "../model/conversationState"
 import { chatStatus, markChatRead, readChatReadState, subscribeChatReadState, type ChatStatus } from "../model/chatReadState"
 import { completePreferenceInteraction } from "@/features/settings/services/clientPreferences"
 import { updateProjectStateValidated } from "@/lib/api/workspaceApi"
@@ -20,6 +22,9 @@ import {
 
 /** How many recent chats a project shows before its "more" link. */
 export const RECENT_CHATS_PER_PROJECT = 5
+const MORE_CHATS = 20
+const FIRST_PAGE = RECENT_CHATS_PER_PROJECT + MORE_CHATS
+type ChatListExpansion = { limit: number; query: string }
 
 type ProjectsSidebarProps = {
     activeProjectPath: string | null
@@ -70,6 +75,7 @@ export function ProjectsSidebar({
     const openProjectPage = useStore((state) => state.openProjectPage)
     // Home starts open; the open chat's project opens whenever another chat is shown, and stays as you leave it.
     const [expandedByPath, setExpandedByPath] = useState<Record<string, boolean>>({})
+    const [moreByPath, setMoreByPath] = useState<Record<string, ChatListExpansion | undefined>>({})
     useEffect(() => {
         if (activeProjectPath) {
             setExpandedByPath((current) => current[activeProjectPath] ? current : { ...current, [activeProjectPath]: true })
@@ -136,8 +142,39 @@ export function ProjectsSidebar({
                 const missing = isFolderMissing(project)
                 const expanded = expandedByPath[projectPath] ?? Boolean(project.isDefault || projectPath === activeProjectPath)
                 const status = conversationSummariesStatusByProjectPath[projectPath] ?? 'idle'
-                const recentChats = chats.filter((chat, index) => index < RECENT_CHATS_PER_PROJECT
-                    || (projectPath === activeProjectPath && chat.conversation_id === activeConversationId))
+                const more = moreByPath[projectPath]
+                const setMore = (next?: ChatListExpansion) => setMoreByPath(current => ({ ...current, [projectPath]: next }))
+                const search = (query: string) => setMore({ limit: FIRST_PAGE, query })
+                const query = more?.query.trim().toLowerCase()
+                const matches = query ? chats.filter(chat =>
+                    chat.title.toLowerCase().includes(query)
+                    || chat.conversation_handle?.toLowerCase().includes(query)
+                    || plainPreview(chat.last_message_preview ?? '', chat.last_message_role).toLowerCase().includes(query)
+                ) : chats
+                const limit = more?.limit ?? RECENT_CHATS_PER_PROJECT
+                const activeIndex = projectPath === activeProjectPath ? matches.findIndex(chat => chat.conversation_id === activeConversationId) : -1
+                const visibleChats = matches.slice(0, limit)
+                if (activeIndex >= limit) visibleChats.push(matches[activeIndex])
+                const remaining = matches.length - visibleChats.length
+                // Follow the newly revealed rows instead of the button moving past them.
+                const showMore = (button: HTMLButtonElement, keyboard: boolean) => {
+                    const list = button.closest('ul')
+                    flushSync(() => setMore({ limit: limit + MORE_CHATS, query: more?.query ?? '' }))
+                    const input = keyboard && !more ? list?.querySelector('input') : null
+                    const firstNew = activeIndex === limit ? limit + 1 : limit
+                    const target = input ?? list?.querySelectorAll<HTMLButtonElement>('[data-conversation-id]')[firstNew]
+                    target?.focus()
+                }
+                const collapse = (control: HTMLElement) => {
+                    const list = control.closest('ul')
+                    flushSync(() => setMore())
+                    list?.querySelector<HTMLButtonElement>('[data-testid="chats-project-more"]')?.focus()
+                }
+                const showLess = (
+                    <Button type="button" variant="ghost" size="xs" onClick={event => collapse(event.currentTarget)} className="text-muted-foreground">
+                        Show less
+                    </Button>
+                )
                 return (
                     <li
                         key={projectPath}
@@ -192,7 +229,10 @@ export function ProjectsSidebar({
                                 }}
                                 aria-expanded={expanded}
                                 aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
-                                onClick={() => setExpandedByPath((current) => ({ ...current, [projectPath]: !expanded }))}
+                                onClick={() => {
+                                    if (more) setMore()
+                                    setExpandedByPath((current) => ({ ...current, [projectPath]: !expanded }))
+                                }}
                                 className="flex h-full min-w-0 flex-1 items-center gap-1 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                                 <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
@@ -246,13 +286,34 @@ export function ProjectsSidebar({
                         </div>
                         {expanded ? (
                             <ul className="flex flex-col gap-px pb-1 pt-0.5">
+                                {more && (chats.length > FIRST_PAGE || more.query) ? (
+                                    <li className="flex items-center gap-1 py-1 pl-7 pr-1">
+                                        <input
+                                            type="search"
+                                            aria-label={`Search chats in ${label}`}
+                                            placeholder="Search chats"
+                                            className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+                                            value={more.query}
+                                            onChange={event => search(event.target.value)}
+                                            onKeyDown={event => {
+                                                if (event.key !== 'Escape') return
+                                                event.preventDefault()
+                                                if (more.query) search('')
+                                                else collapse(event.currentTarget)
+                                            }}
+                                        />
+                                        {showLess}
+                                    </li>
+                                ) : null}
                                 {status === 'error' && chats.length === 0 ? (
                                     <li className="py-1 pl-7 pr-2"><InlineError dense>Unable to restore the thread list.</InlineError></li>
                                 ) : chats.length === 0 ? (
                                     <li className="py-1 pl-7 pr-2 text-xs text-muted-foreground" {...(status === 'ready' ? {} : { 'data-testid': 'project-thread-list-loading', 'aria-live': 'polite' as const })}>
                                         {status !== 'ready' ? 'Restoring chats…' : project.isDefault ? 'Chats outside a repository land here.' : 'No chats yet.'}
                                     </li>
-                                ) : recentChats.map((conversation) => {
+                                ) : !matches.length ? (
+                                    <li role="status" className="py-1 pl-7 text-xs text-muted-foreground">No matching chats</li>
+                                ) : visibleChats.map((conversation) => {
                                     const isActiveConversation = !projectPagePath
                                         && projectPath === activeProjectPath
                                         && conversation.conversation_id === activeConversationId
@@ -298,18 +359,21 @@ export function ProjectsSidebar({
                                         </li>
                                     )
                                 })}
-                                {chats.length > recentChats.length ? (
-                                    <li>
-                                        <Button
-                                            type="button"
-                                            variant="ghost"
-                                            size="xs"
-                                            data-testid="chats-project-more"
-                                            onClick={() => openProjectPage(projectPath)}
-                                            className="ml-7 text-muted-foreground"
-                                        >
-                                            {chats.length - recentChats.length} more
-                                        </Button>
+                                {remaining > 0 || (more && visibleChats.length > RECENT_CHATS_PER_PROJECT) ? (
+                                    <li className="ml-7 flex gap-1">
+                                        {remaining > 0 && (
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="xs"
+                                                data-testid="chats-project-more"
+                                                onClick={event => showMore(event.currentTarget, event.detail === 0)}
+                                                className="text-muted-foreground"
+                                            >
+                                                {remaining > MORE_CHATS ? `Show ${MORE_CHATS} more` : `${remaining} more`}
+                                            </Button>
+                                        )}
+                                        {more && showLess}
                                     </li>
                                 ) : null}
                             </ul>

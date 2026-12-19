@@ -44,6 +44,21 @@ export function mergeConversationRows(rows: ConversationRows, incoming: Conversa
     return next
 }
 
+/**
+ * A chat's latest message as the server sends it, its whitespace collapsed, read as its chat shows
+ * it: no fence, math or code marks. A reply renders as Markdown, so its heading and bold marks go too
+ * and a link reads as its text; a message the user typed keeps every other character.
+ */
+export const plainPreview = (text: string, role?: string | null) => {
+    const plain = text.replace(/(```|~~~)[\w+-]*/g, ' ').replace(/\$\$/g, ' ').replace(/`/g, '')
+    return (role === 'user' ? plain : plain
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/(^|\s)#{1,6}(?=\s)/g, '$1')
+        .replace(/\*\*(\S(?:[^*]*\S)?)\*\*/g, '$1'))
+        .replace(/\s+/g, ' ')
+        .trim()
+}
+
 export function sortConversationSummaries(items: ConversationSummaryResponse[]): ConversationSummaryResponse[] {
     return [...items].sort((left, right) => {
         const updatedAtCompare = right.updated_at.localeCompare(left.updated_at)
