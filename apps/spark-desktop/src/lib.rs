@@ -19,6 +19,8 @@ use updater::{
 
 pub mod desktop_core;
 pub mod gui_path;
+#[cfg(target_os = "linux")]
+mod linux_install;
 pub mod updater;
 
 struct DesktopAppState {
@@ -124,9 +126,31 @@ async fn desktop_install_update_and_restart(
         &state.paths.data_dir,
         force_with_active_work,
         |update, bytes| {
+            #[cfg(target_os = "linux")]
+            let image = linux_install::AppImage::current();
+            // Tauri stages the previous image here when /tmp is on another filesystem.
+            #[cfg(target_os = "linux")]
+            if image.is_some() {
+                let cache = app.path().cache_dir().map_err(|error| error.to_string())?;
+                std::fs::create_dir_all(&cache).map_err(|error| {
+                    format!(
+                        "Unable to prepare update cache {}: {error}",
+                        cache.display()
+                    )
+                })?;
+            }
             update
                 .install(bytes)
-                .map_err(|error| format!("Unable to install update: {error}"))
+                .map_err(|error| format!("Unable to install update: {error}"))?;
+            #[cfg(target_os = "linux")]
+            if let Some(image) = image {
+                return Err(format!(
+                    "Update installed. Reopen {} manually. Restart failed: {}",
+                    image.path.display(),
+                    image.relaunch(&image.path)
+                ));
+            }
+            Ok(())
         },
         || {
             if let Ok(mut server) = state.server.lock() {
@@ -159,6 +183,10 @@ pub fn run() {
             desktop_install_update_and_restart
         ])
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            if let Some(image) = linux_install::AppImage::current() {
+                image.offer_install();
+            }
             let url = match initialize_desktop_app(app) {
                 Ok(url) => url,
                 Err(error_message) => start_startup_error_server(error_message)

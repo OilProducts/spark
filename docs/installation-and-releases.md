@@ -20,11 +20,14 @@ Download the installer for your platform from the GitHub Releases page:
   - When a release is built without Apple Developer signing and notarization secrets, CI ad-hoc seals the bundle (`signingIdentity: "-"`) so Apple Silicon Gatekeeper does not report it as damaged, but macOS will still warn that the developer cannot be verified on first launch.
   - To open an unnotarized build: try opening **Spark.app**, dismiss the prompt, open **System Settings → Privacy & Security**, and click **Open Anyway**. Alternatively, remove the quarantine attribute after verifying the download checksum: `xattr -dr com.apple.quarantine /Applications/Spark.app`.
 - **Linux (AppImage & FUSE):**
-  - Make the file executable and run it:
+  - Make the downloaded file executable and run it:
     ```bash
     chmod +x Spark_*_amd64.AppImage
     ./Spark_*_amd64.AppImage
     ```
+  - On first launch, choose **Install Spark** to copy the app to `~/Applications/Spark.AppImage`, add **Spark** to your applications menu and open the installed copy. Once it opens, you can delete the download. Updates replace the installed file at the same path.
+  - **Run without installing** keeps Spark at the location you launched it from. To see the prompt again, remove `${XDG_CONFIG_HOME:-$HOME/.config}/dev.spark.desktop/portable` and reopen the download.
+  - The launcher and icon use the desktop's data directory (`$XDG_DATA_HOME`, normally `~/.local/share`). Building from source with `just run-release` creates a separate **Spark (Development)** entry.
   - AppImages are built on Ubuntu 22.04 for broad glibc compatibility. On minimal Linux desktops or containers without FUSE (`libfuse2`), run:
     ```bash
     ./Spark_*_amd64.AppImage --appimage-extract-and-run
@@ -41,7 +44,9 @@ Spark Desktop bundles the matching `spark` CLI beside `spark-desktop`:
 - **Linux AppImage:** `<APPDIR>/usr/bin/spark`
 - **Windows:** `<install_dir>\spark.exe`
 
-Agents launched by Spark Desktop automatically find this bundled `spark` binary on `PATH` and receive `SPARK_API_BASE_URL` and `SPARK_HOME`. Installing Spark Desktop does **not** modify your personal login shell `PATH`. If you also want to run `spark` directly from your terminal, either add the app's binary directory to your shell `PATH` or unpack the standalone headless archive below.
+Agents launched by Spark Desktop automatically find this bundled `spark` binary on `PATH` and receive `SPARK_API_BASE_URL` and `SPARK_HOME`. Installing Spark Desktop does **not** modify your personal login shell `PATH`.
+
+On Linux, **Install Spark** adds `~/.local/bin/spark` if that name is free. The link points to a copy of the bundled CLI that stays available when the AppImage is closed. Spark refreshes that copy after updates and leaves existing commands and links alone. Include `~/.local/bin` in your shell `PATH` to use it. For a separate CLI installation, unpack the standalone headless archive below.
 
 ### Runtime prerequisites
 

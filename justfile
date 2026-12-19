@@ -13,13 +13,13 @@ install-linux-desktop-entry:
   set -eu
   applications="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
   mkdir -p "$applications"
-  # GTK uses the executable name as the Wayland app ID.
+  # Load the developer's shell setup for tools such as nvm and rustup.
   repo=${PWD//\\/\\\\}
-  cat > "$applications/spark-desktop.desktop" <<EOF
+  cat > "$applications/spark-development.desktop" <<EOF
   [Desktop Entry]
   Type=Application
-  Name=Spark
-  Exec=just run-release
+  Name=Spark (Development)
+  Exec=bash -ic "exec just run-release"
   Path=$repo
   Icon=$repo/apps/spark-desktop/icons/icon.png
   EOF

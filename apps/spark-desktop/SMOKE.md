@@ -46,6 +46,24 @@ in-process loopback URL. Enabling remote access must show the warning and, after
 confirmation, persist `remote_access_enabled: true` in the app config while
 indicating that restart is required for the bind-host change.
 
+## Linux AppImage installation and update
+
+Use a disposable desktop account with two signed releases on the same update
+feed. Start with the older AppImage in Downloads. Both builds must include
+the Linux installer.
+
+1. Choose **Install Spark**. Confirm the window opens, remove the download,
+   quit Spark and launch **Spark** from the applications menu. Check the
+   installed version under **Settings → System → Desktop updates** and run
+   `~/.local/bin/spark --version`.
+2. Choose **Update and restart**. Wait for the workspace to reopen on its
+   own. Confirm both versions advanced and the same menu entry still works.
+   Verify the running process's `APPIMAGE` points at
+   `~/Applications/Spark.AppImage`.
+3. In a fresh account choose **Run without installing**. Check that a second
+   launch opens the workspace directly and no launcher, installed AppImage
+   or terminal command was created.
+
 ## Markdown external links
 
 In an assistant reply, activate HTTP and HTTPS links with lowercase, uppercase,
