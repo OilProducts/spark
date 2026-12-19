@@ -9,6 +9,7 @@
 //! one transaction.
 
 mod attachments;
+mod board;
 mod commit;
 mod database;
 #[cfg(test)]

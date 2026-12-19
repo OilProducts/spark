@@ -13,6 +13,7 @@ fn v15(home: &Path) -> Connection {
     // so a backup that just copies the main file will fail this test.
     db.execute_batch(
         "PRAGMA wal_autocheckpoint = 0;
+         DROP TABLE board_posts;
          DROP TABLE remote_owners;
          ALTER TABLE archived_missions RENAME TO missions;
          ALTER TABLE archived_standing_roles RENAME TO standing_roles;
@@ -165,6 +166,7 @@ fn v16_upgrade_preserves_records_and_pauses_only_bound_conversations() {
     drop(StateDatabase::open(home.path()).unwrap());
     let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
     db.execute_batch(r#"
+        DROP TABLE board_posts;
         UPDATE store_meta SET schema_version = 16, generation = 'old';
         ALTER TABLE archived_missions RENAME TO missions;
         ALTER TABLE archived_standing_roles RENAME TO standing_roles;
@@ -244,4 +246,58 @@ fn v16_upgrade_preserves_records_and_pauses_only_bound_conversations() {
             .unwrap(),
         2
     );
+}
+
+#[test]
+fn v17_board_upgrade_is_atomic_and_posts_survive_reopen() {
+    let home = tempfile::tempdir().unwrap();
+    drop(StateDatabase::open(home.path()).unwrap());
+    let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
+    db.execute_batch(
+        "DROP TABLE board_posts;
+         UPDATE store_meta SET schema_version=17, generation='saved', next_revision=42;
+         INSERT INTO projects(project_id,project_path,display_name,created_at,last_opened_at)
+         VALUES ('p','/project','Saved','then','then');
+         CREATE INDEX board_by_topic ON projects(display_name);",
+    )
+    .unwrap();
+    // Conflict at the final statement must roll back the table as well.
+    let error = StateDatabase::open(home.path()).err().unwrap();
+    assert!(error.to_string().contains("board_by_topic"), "{error}");
+    assert!(db.query_row(
+        "SELECT schema_version=17 AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name='board_posts')
+         AND (SELECT display_name FROM projects)='Saved' FROM store_meta", [], |r| r.get::<_,bool>(0)).unwrap());
+    db.execute_batch("DROP INDEX board_by_topic").unwrap();
+    let store = StateDatabase::open(home.path()).unwrap();
+    assert_eq!(store.generation(), "saved");
+    let topic = store
+        .create_board_topic("/project", "user", "Catalogue", "Draft")
+        .unwrap();
+    let reply = store
+        .reply_to_board_topic("/project", topic, "amber-owl", "Reviewed")
+        .unwrap()
+        .unwrap();
+    drop(store);
+    let store = StateDatabase::open(home.path()).unwrap();
+    store
+        .read(|r| {
+            assert_eq!(r.watermark(), 41);
+            let page = r.board_thread("/project", topic, None, None, 20)?.unwrap();
+            assert_eq!(page["topic"]["subject"], "Catalogue");
+            assert_eq!(page["replies"][0]["id"], reply);
+            assert_eq!(page["replies"][0]["message"], "Reviewed");
+            Ok(())
+        })
+        .unwrap();
+    store
+        .write_connection(|tx| {
+            tx.execute("DELETE FROM projects", [])?;
+            assert_eq!(
+                tx.query_row("SELECT count(*) FROM board_posts", [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
 }
