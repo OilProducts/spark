@@ -13,6 +13,7 @@ import {
     intervalSeconds,
     isLegacyActionMode,
     isLegacySourceType,
+    parseBoardTopicId,
     splitInterval,
     triggerProblem,
     triggerSourceSummary,
@@ -60,7 +61,7 @@ describe('trigger form legacy actions and sources', () => {
         expect(triggerSourceSummary(legacyFlowEvent)).toBe('Flow event (retired)')
         expect(triggerProblem(legacyFlowEvent)).toEqual({
             label: 'Retired source',
-            detail: 'Flow event triggers are retired. Delete this trigger and create a schedule, poll, or webhook trigger instead.',
+            detail: 'Flow event triggers are retired. Delete this trigger and create a schedule, poll, webhook, or board reply trigger instead.',
         })
         expect(validateTriggerForm(roleForm).sourceType).toMatch(/retired/i)
         expect(() => buildTriggerSourcePayload(roleForm)).toThrow(/cannot be saved/)
@@ -245,5 +246,41 @@ describe('trigger form validation', () => {
     it('checks only the name and retirement status of a protected trigger, which edits nothing else', () => {
         expect(validateTriggerForm({ ...valid, name: '', scheduleInterval: '0' }, true)).toEqual({ name: 'Give the trigger a name.' })
         expect(validateTriggerForm({ ...valid, scheduleInterval: '0' }, true)).toEqual({})
+    })
+})
+
+describe('trigger form board reply source', () => {
+    it('parses only safe positive integer topic IDs', () => {
+        expect(parseBoardTopicId('1')).toBe(1)
+        expect(parseBoardTopicId(' 42 ')).toBe(42)
+        expect(parseBoardTopicId('042')).toBe(42)
+        expect(parseBoardTopicId(String(Number.MAX_SAFE_INTEGER))).toBe(Number.MAX_SAFE_INTEGER)
+        for (const bad of ['', ' ', '0', '00', '-1', '1.5', '1e2', '#42', 'abc', '9007199254740992', '9007199254740993']) {
+            expect(parseBoardTopicId(bad)).toBeNull()
+        }
+    })
+
+    it('round-trips board_reply triggers, validates topic ID, and summarizes the topic', () => {
+        const boardTrigger = parseTriggerResponse({
+            id: 't-board', project_path: '/project', name: 'Follow topic', enabled: true, protected: false, revision: 'r',
+            source_type: 'board_reply', created_at: '', updated_at: '',
+            action: { mode: 'conversation', conversation_id: 'conv-1', message: 'Check reply', static_context: {} },
+            source: { topic_id: 42 },
+            state: { recent_history: [] },
+        })
+        expect(triggerSourceSummary(boardTrigger)).toBe('Board topic #42')
+        expect(triggerSourceSummary({ ...boardTrigger, source: {} })).toBe('Board topic')
+
+        const form = triggerToFormState(boardTrigger)
+        expect(form.sourceType).toBe('board_reply')
+        expect(form.boardTopicId).toBe('42')
+        expect(validateTriggerForm(form)).toEqual({})
+        expect(buildTriggerSourcePayload(form)).toEqual({ topic_id: 42 })
+
+        expect(validateTriggerForm({ ...form, boardTopicId: '0' })).toEqual({
+            boardTopicId: 'Enter a positive topic ID.',
+        })
+        expect(validateTriggerForm({ ...form, boardTopicId: '' }, true)).toEqual({})
+        expect(() => buildTriggerSourcePayload({ ...form, boardTopicId: '0' })).toThrow(/positive topic_id/)
     })
 })

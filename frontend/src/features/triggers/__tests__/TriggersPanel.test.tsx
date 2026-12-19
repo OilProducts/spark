@@ -202,6 +202,7 @@ describe('TriggersPanel', () => {
       'On a schedule',
       'A web address has new items',
       'Another service calls a webhook',
+      'A board topic gets a reply',
     ])
 
     await user.type(form.getByLabelText('Name'), 'Chat reminder')
@@ -742,6 +743,108 @@ describe('TriggersPanel', () => {
     await user.click(screen.getByTestId('trigger-create-button'))
     await waitFor(() => expect(posts).toHaveLength(1))
     expect(posts[0].source).toEqual({ kind: 'weekly', weekdays: ['wed', 'fri'], hour: 7, minute: 30, timezone: browserTimeZone() })
+  })
+
+  it('creates and edits a board reply trigger with positive topic ID validation and activation recovery', async () => {
+    const requests: Array<{ method: string; body: Record<string, unknown> }> = []
+    let triggers: Array<ReturnType<typeof makeTrigger>> = []
+    vi.mocked(global.fetch).mockImplementation(async (input, init) => {
+      const url = resolveRequestUrl(input as RequestInfo | URL)
+      const method = init?.method ?? 'GET'
+      if (isConversationList(url)) return jsonResponse(defaultChatsFor(projectPathFrom(url)))
+      if (method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        requests.push({ method, body })
+        const created = makeTrigger({
+          id: 'board-follow',
+          name: String(body.name),
+          enabled: false,
+          source_type: String(body.source_type),
+          source: body.source as Record<string, unknown>,
+          action: { ...(body.action as Record<string, unknown>), static_context: {} },
+        })
+        created.state = { ...created.state, activation_error: 'Board topic 42 does not exist in this project.', next_run_at: null }
+        triggers = [created]
+        return jsonResponse(created)
+      }
+      if (method === 'PATCH') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        requests.push({ method, body })
+        const updated = {
+          ...triggers[0],
+          name: String(body.name ?? triggers[0].name),
+          enabled: Boolean(body.enabled),
+          revision: 'revision-2',
+          source: (body.source as Record<string, unknown>) ?? triggers[0].source,
+          action: { ...(body.action as Record<string, unknown>), static_context: {} },
+          state: { ...triggers[0].state, activation_error: null },
+        }
+        triggers = [updated]
+        return jsonResponse(updated)
+      }
+      return jsonResponse(triggers)
+    })
+
+    useStore.setState({ projectRegistry: { '/project': { directoryPath: '/project', isFavorite: false, lastAccessedAt: '2026-03-22T00:00:00Z' } } })
+    const user = userEvent.setup()
+    renderTriggersPanel()
+
+    const createScope = await openCreateTriggerForm(user)
+    await user.type(createScope.getByLabelText('Name'), 'Follow design thread')
+    await user.selectOptions(createScope.getByLabelText('Chat'), await createScope.findByRole('option', { name: 'Daily notes (calm-cedar)' }))
+    await user.selectOptions(createScope.getByLabelText('Starts when'), 'board_reply')
+
+    const topicInput = createScope.getByLabelText('Topic ID')
+    expect(topicInput).toHaveValue(null)
+    await user.type(topicInput, '0')
+    await user.click(screen.getByTestId('trigger-create-button'))
+    expect(requests).toHaveLength(0)
+    expect(topicInput).toHaveAttribute('aria-invalid', 'true')
+    expect(topicInput).toHaveFocus()
+    expect(topicInput).toHaveAccessibleDescription(/Enter a positive topic ID\./)
+
+    await user.clear(topicInput)
+    await user.type(topicInput, '42')
+    expect(topicInput).not.toHaveAttribute('aria-invalid')
+    await user.click(screen.getByTestId('trigger-create-button'))
+
+    await waitFor(() => expect(requests).toHaveLength(1))
+    expect(requests[0]).toEqual({
+      method: 'POST',
+      body: {
+        project_path: '/project',
+        name: 'Follow design thread',
+        enabled: true,
+        source_type: 'board_reply',
+        action: { mode: 'conversation', conversation_id: TEST_CHAT_ID, message: '' },
+        source: { topic_id: 42 },
+      },
+    })
+
+    // Row summary shows the topic ID and activation_error from server is surfaced for recovery.
+    expect(await screen.findByTestId('trigger-row-board-follow')).toHaveTextContent('Board topic #42')
+    expect(await screen.findByTestId('trigger-activation-error')).toHaveTextContent('Board topic 42 does not exist in this project.')
+    expect(screen.getByLabelText('Starts when')).toBeDisabled()
+    expect(screen.getByLabelText('Topic ID')).toHaveValue(42)
+
+    // Updating topic_id and re-enabling sends PATCH with numeric topic_id and enabled: true.
+    await user.clear(screen.getByLabelText('Topic ID'))
+    await user.type(screen.getByLabelText('Topic ID'), '99')
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }))
+    await user.click(screen.getByTestId('trigger-save-button'))
+
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[1]).toEqual({
+      method: 'PATCH',
+      body: {
+        expected_revision: 'revision-1',
+        name: 'Follow design thread',
+        enabled: true,
+        action: { mode: 'conversation', conversation_id: TEST_CHAT_ID, message: '' },
+        source: { topic_id: 99 },
+      },
+    })
+    expect(await screen.findByTestId('trigger-row-board-follow')).toHaveTextContent('Board topic #99')
   })
 
   it('says which zone a saved weekly trigger runs in when it is not the browser\'s, and lists its days and time', async () => {

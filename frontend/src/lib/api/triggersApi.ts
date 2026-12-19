@@ -7,7 +7,7 @@ import {
 } from './shared'
 import { fetchWorkspaceJsonValidated } from './apiClient'
 
-export type TriggerSourceType = 'schedule' | 'poll' | 'webhook' | 'flow_event'
+export type TriggerSourceType = 'schedule' | 'poll' | 'webhook' | 'board_reply' | 'flow_event'
 
 export interface TriggerActionResponse {
     mode?: string
@@ -83,6 +83,7 @@ export function parseTriggerResponse(payload: unknown, endpoint = '/workspace/ap
         sourceType !== 'schedule'
         && sourceType !== 'poll'
         && sourceType !== 'webhook'
+        && sourceType !== 'board_reply'
         && sourceType !== 'flow_event'
     ) {
         throw new ApiSchemaError(endpoint, `Unsupported trigger source_type "${sourceType}".`)

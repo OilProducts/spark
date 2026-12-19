@@ -418,7 +418,7 @@ export function TriggersPanel() {
           className="h-auto flex-1"
           action={<Button type="button" variant="outline" size="sm" onClick={openCreateForm}><Plus aria-hidden="true" />Create a trigger</Button>}
         >
-          Triggers deliver to chats on a schedule, when a web address changes, or from webhooks.{visibleTriggers.length ? ' Select one or create a new one.' : ''}
+          Triggers deliver to chats on a schedule, when a web address changes, from webhooks, or on board replies.{visibleTriggers.length ? ' Select one or create a new one.' : ''}
         </SheetEmpty>
       ) : null}
     </section>

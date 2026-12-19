@@ -40,6 +40,8 @@ export type TriggerFormState = {
     pollHeadersText: string
     pollItemsPath: string
     pollItemIdPath: string
+    /** Positive topic ID on this project's board, as entered. */
+    boardTopicId: string
 }
 
 const BASE_TRIGGER_FORM: Omit<TriggerFormState, 'projectPath' | 'scheduleTimezone'> = {
@@ -62,6 +64,7 @@ const BASE_TRIGGER_FORM: Omit<TriggerFormState, 'projectPath' | 'scheduleTimezon
     pollHeadersText: '',
     pollItemsPath: 'items',
     pollItemIdPath: 'id',
+    boardTopicId: '',
 }
 
 export const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -104,7 +107,7 @@ export function formatTriggerTimestamp(value?: string | null, now = Date.now()):
 export function triggerProblem(trigger: Pick<TriggerResponse, 'enabled' | 'state'> & Partial<Pick<TriggerResponse, 'action' | 'source_type'>>): { label: string; detail: string } | null {
     if (trigger.state.activation_error) return { label: 'Not running', detail: trigger.state.activation_error }
     if (trigger.source_type && isLegacySourceType(trigger.source_type)) {
-        return { label: 'Retired source', detail: 'Flow event triggers are retired. Delete this trigger and create a schedule, poll, or webhook trigger instead.' }
+        return { label: 'Retired source', detail: 'Flow event triggers are retired. Delete this trigger and create a schedule, poll, webhook, or board reply trigger instead.' }
     }
     if (trigger.action && isLegacyActionMode(trigger.action.mode ?? 'static')) {
         return { label: 'Needs rebinding', detail: 'This trigger uses a retired action. Rebind it to a chat or delete it.' }
@@ -141,6 +144,16 @@ export function splitInterval(seconds: number): { value: string; unit: number } 
 export function intervalSeconds(value: string, unit: number): number | null {
     const seconds = Math.round(Number(value) * unit)
     return Number.isFinite(seconds) && seconds > 0 ? seconds : null
+}
+
+/** Whole positive topic ID, or null unless it is a safe positive integer. */
+export function parseBoardTopicId(value: string): number | null {
+    const trimmed = value.trim()
+    if (!/^\d+$/.test(trimmed)) return null
+    const normalized = trimmed.replace(/^0+/, '')
+    if (!normalized) return null
+    const parsed = Number(normalized)
+    return Number.isSafeInteger(parsed) && String(parsed) === normalized ? parsed : null
 }
 
 /** "1 day", "5 minutes". */
@@ -185,6 +198,11 @@ export function triggerSourceSummary(trigger: TriggerResponse): string {
     }
     if (trigger.source_type === 'webhook') {
         return 'Webhook'
+    }
+    if (trigger.source_type === 'board_reply') {
+        return typeof source.topic_id === 'number' && Number.isSafeInteger(source.topic_id) && source.topic_id > 0
+            ? `Board topic #${source.topic_id}`
+            : 'Board topic'
     }
     return 'Flow event (retired)'
 }
@@ -262,6 +280,9 @@ export function validateTriggerForm(
             errors.pollHeadersText = 'This isn\'t a valid JSON object. Write it in braces, like {"Authorization": "Bearer …"}, or leave it empty.'
         }
     }
+    if (form.sourceType === 'board_reply' && parseBoardTopicId(form.boardTopicId) === null) {
+        errors.boardTopicId = 'Enter a positive topic ID.'
+    }
     return errors
 }
 
@@ -299,6 +320,13 @@ export function buildTriggerSourcePayload(form: TriggerFormState): Record<string
     }
     if (form.sourceType === 'webhook') {
         return {}
+    }
+    if (form.sourceType === 'board_reply') {
+        const topicId = parseBoardTopicId(form.boardTopicId)
+        if (topicId === null) {
+            throw new Error('Board reply trigger requires a positive topic_id.')
+        }
+        return { topic_id: topicId }
     }
     throw new Error(`Retired trigger source type "${form.sourceType}" cannot be saved.`)
 }
@@ -353,5 +381,8 @@ export function triggerToFormState(trigger: TriggerResponse): TriggerFormState {
         pollHeadersText: jsonText(source.headers),
         pollItemsPath: typeof source.items_path === 'string' ? source.items_path : 'items',
         pollItemIdPath: typeof source.item_id_path === 'string' ? source.item_id_path : 'id',
+        boardTopicId: typeof source.topic_id === 'number' && Number.isSafeInteger(source.topic_id) && source.topic_id > 0
+            ? String(source.topic_id)
+            : '',
     }
 }

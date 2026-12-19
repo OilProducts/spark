@@ -238,6 +238,7 @@ export function TriggerEditor({
     const itemsHint = 'Where the list is in the response, such as items or data.results.'
     const itemIdHint = 'What identifies each item, such as id. Each new one starts the action.'
     const headersHint = <>A JSON object, such as <code>{'{"Authorization": "Bearer …"}'}</code>.</>
+    const boardTopicHint = "Topic ID from this project's board. Fires on each new reply."
     // Editing: the status card shows the next run instead.
     const scheduleSeconds = intervalSeconds(form.scheduleInterval, form.scheduleIntervalUnit)
     const intervalHint = mode === 'create' && scheduleSeconds ? firstIntervalRunHint(scheduleSeconds) : undefined
@@ -317,6 +318,7 @@ export function TriggerEditor({
                         <option value="schedule">On a schedule</option>
                         <option value="poll">A web address has new items</option>
                         <option value="webhook">Another service calls a webhook</option>
+                        <option value="board_reply">A board topic gets a reply</option>
                     </NativeSelect>
                 </TriggerField>
 
@@ -415,8 +417,22 @@ export function TriggerEditor({
 
             {legacySource ? (
                 <Well data-testid="trigger-legacy-source" className="p-3 text-xs text-muted-foreground sm:col-span-2">
-                    Flow event triggers are retired and cannot be edited or activated. Delete this trigger and create a schedule, poll, or webhook trigger instead.
+                    Flow event triggers are retired and cannot be edited or activated. Delete this trigger and create a schedule, poll, webhook, or board reply trigger instead.
                 </Well>
+            ) : null}
+
+            {form.sourceType === 'board_reply' ? (
+                <TriggerField {...field('boardTopicId', 'Topic ID', boardTopicHint)} className="text-sm">
+                    <Input
+                        {...text('boardTopicId', boardTopicHint)}
+                        type="number"
+                        min={1}
+                        step={1}
+                        inputMode="numeric"
+                        disabled={sourceConfigurationDisabled}
+                        className="text-sm font-mono"
+                    />
+                </TriggerField>
             ) : null}
 
             {form.sourceType === 'webhook' ? (

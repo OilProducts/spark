@@ -35,6 +35,9 @@ describe('parseTriggerResponse', () => {
     expect(parseTriggerResponse(baseTriggerResponse).project_path).toBe('/project')
     expect(parseTriggerResponse({ ...baseTriggerResponse, source_type: 'poll', source: { url: 'https://example.com' } }).source_type).toBe('poll')
     expect(parseTriggerResponse({ ...baseTriggerResponse, source_type: 'webhook', source: { webhook_key: 'secret-key' } }).source_type).toBe('webhook')
+    const boardReply = parseTriggerResponse({ ...baseTriggerResponse, source_type: 'board_reply', source: { topic_id: 42 } })
+    expect(boardReply.source_type).toBe('board_reply')
+    expect(boardReply.source).toEqual({ topic_id: 42 })
     expect(parseTriggerResponse({ ...baseTriggerResponse, source_type: 'flow_event', source: { flow_name: 'observed.dot', statuses: ['completed'] } }).source_type).toBe('flow_event')
   })
 
