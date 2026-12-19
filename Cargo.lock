@@ -4538,6 +4538,7 @@ name = "spark-desktop"
 version = "0.2.2"
 dependencies = [
  "axum",
+ "gtk",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
