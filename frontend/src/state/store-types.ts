@@ -4,7 +4,7 @@ import type {
     TriggersSessionSlice,
 } from './viewSessionTypes'
 
-export type ViewMode = 'overview' | 'home' | 'triggers' | 'settings'
+export type ViewMode = 'overview' | 'home' | 'board' | 'triggers' | 'settings'
 export type { ResourceStatus }
 
 export interface RegisteredProject {

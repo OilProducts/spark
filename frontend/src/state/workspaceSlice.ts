@@ -46,7 +46,7 @@ let hydratingProjectRegistryDepth = 0
 export const isHydratingProjectRegistry = () => hydratingProjectRegistryDepth > 0
 
 export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice> = (rawSet, get) => {
-    // Leaving Settings or a project page can discard unsaved changes, so these
+    // Leaving Board, Settings or a project page can discard unsaved changes, so these
     // transitions ask first. Other views stay mounted and keep their drafts.
     const set = (
         update: Partial<AppState> | ((state: AppState) => Partial<AppState>),
@@ -56,7 +56,7 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
         const proceed = () => apply(() => rawSet((state) => typeof update === 'function' ? update(state) : update))
         const current = get()
         const navigates = (next.projectPagePath !== undefined && next.projectPagePath !== current.projectPagePath)
-            || (current.viewMode === 'settings' && next.viewMode !== undefined && next.viewMode !== current.viewMode)
+            || ((current.viewMode === 'settings' || current.viewMode === 'board') && next.viewMode !== undefined && next.viewMode !== current.viewMode)
         if (navigates) requestNavigation(proceed)
         else proceed()
     }

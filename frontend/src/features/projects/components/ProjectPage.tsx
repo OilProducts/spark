@@ -168,7 +168,7 @@ export function ProjectPage({
                                 </p>
                             ) : (
                                 <p className="text-xs text-muted-foreground">
-                                    Removing deletes its registration, Spark threads, and triggers; its files and working files stay.
+                                    Removal deletes its registration, chats, board topics and replies, and triggers. Its files and working files stay.
                                 </p>
                             )}
                             {removeError ? <InlineError dense>{removeError}</InlineError> : null}

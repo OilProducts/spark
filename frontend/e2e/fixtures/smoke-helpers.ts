@@ -121,9 +121,9 @@ export async function registerProjectForSmokeTest(page: Page, projectPath: strin
   await expect(page.getByTestId('chat-project')).toContainText(path.basename(projectPath) || projectPath)
 }
 
-/** Opens a view from the activity bar; a phone's row keeps Triggers and Settings under More. */
+/** Opens a view from the activity bar; a phone's row keeps Board, Triggers and Settings under More. */
 export async function openActivity(page: Page, testId: string) {
-  if ((page.viewportSize()?.width ?? 1440) < 640 && ['activity-triggers', 'activity-settings'].includes(testId)) {
+  if ((page.viewportSize()?.width ?? 1440) < 640 && ['activity-board', 'activity-triggers', 'activity-settings'].includes(testId)) {
     await page.getByTestId('activity-more').click()
     await page.getByTestId(`${testId}-more`).click()
   } else {

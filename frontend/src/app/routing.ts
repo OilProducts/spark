@@ -6,7 +6,7 @@ import type { AppState, ViewMode } from '@/store'
 
 /** The URL names a view by its label, where that differs from the view's name in the app. */
 const VIEW_LABELS: Partial<Record<ViewMode, string>> = { home: 'chats' }
-const VIEWS: ViewMode[] = ['overview', 'home', 'triggers', 'settings']
+const VIEWS: ViewMode[] = ['overview', 'home', 'board', 'triggers', 'settings']
 const viewName = (view: ViewMode) => VIEW_LABELS[view] ?? view
 
 /**

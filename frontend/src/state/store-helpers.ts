@@ -15,7 +15,7 @@ export const DEFAULT_UI_DEFAULTS: UiDefaults = {
 
 export const ROUTE_STATE_STORAGE_KEY = 'spark.ui_route_state'
 export const VIEW_MODE_SESSION_KEY = 'spark.ui_view_mode'
-const VIEW_MODES: ViewMode[] = ['overview', 'home', 'triggers', 'settings']
+const VIEW_MODES: ViewMode[] = ['overview', 'home', 'board', 'triggers', 'settings']
 
 export const DEFAULT_PROJECT_SESSION_STATE: ProjectSessionState = {
     conversationId: null,

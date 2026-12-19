@@ -271,7 +271,7 @@ describe('App shell behavior', () => {
     expect(screen.getByTestId('app-main')).toBeVisible()
     expect(screen.getByTestId('activity-bar')).toBeVisible()
     expect(within(screen.getByTestId('activity-bar')).getAllByRole('button').map(button => button.textContent)).toEqual([
-      'Overview', 'Chats', 'Triggers', 'Usage', 'Inbox', 'Settings', 'More',
+      'Overview', 'Chats', 'Board', 'Triggers', 'Usage', 'Inbox', 'Settings', 'More',
     ])
     expect(screen.getByTestId('projects-panel')).toBeVisible()
     expect(screen.getByTestId('add-project-button')).toBeVisible()
@@ -311,7 +311,7 @@ describe('App shell behavior', () => {
     expect(screen.getByTestId('attention-bell')).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByTestId('activity-settings')).toHaveFocus()
-    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}')
+    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}')
     expect(screen.getByTestId('activity-overview')).toHaveFocus()
     expect(useStore.getState().viewMode).toBe('triggers')
     await user.keyboard('{Enter}')
@@ -1159,6 +1159,7 @@ describe('App shell behavior', () => {
 
     await openProjectPage(user, '/tmp/project-remove')
     await user.click(await screen.findByTestId('project-page-remove'))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('board topics and replies')
     await user.click(screen.getByTestId('shared-dialog-confirm'))
 
     await waitFor(() => {

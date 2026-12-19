@@ -11,6 +11,7 @@ import { Sheet } from "@/components/app/view-layout"
 import { lazy, Suspense, useEffect } from "react"
 
 // Screens that mount only while open load on first visit, keeping them out of the startup bundle.
+const BoardPanel = lazy(() => import("@/features/board/BoardPanel"))
 const SettingsPanel = lazy(() => import("@/features/settings/SettingsPanel").then((module) => ({ default: module.SettingsPanel })))
 const OverviewPanel = lazy(() => import("@/features/overview/OverviewPanel").then((module) => ({ default: module.OverviewPanel })))
 
@@ -61,6 +62,9 @@ function WorkspaceShell() {
             >
               <TriggersPanel />
             </div>
+            {viewMode === 'board' ? (
+              <Suspense><BoardPanel /></Suspense>
+            ) : null}
             {viewMode === 'overview' ? (
               <div className="absolute inset-0 flex"><Sheet><Suspense><OverviewPanel /></Suspense></Sheet></div>
             ) : null}

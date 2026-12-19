@@ -1,5 +1,5 @@
 import { type FocusEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react"
-import { Bell, Ellipsis, House, MessageSquare, Settings, Zap, type LucideIcon } from "lucide-react"
+import { Bell, ClipboardList, Ellipsis, House, MessageSquare, Settings, Zap, type LucideIcon } from "lucide-react"
 
 import { useStore, type ViewMode } from "@/store"
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
@@ -42,11 +42,12 @@ type ActivityItem = { mode: ViewMode; label: string; icon: LucideIcon; testId: s
 export const ACTIVITY_ITEMS: ActivityItem[] = [
     { mode: 'overview', label: 'Overview', icon: House, testId: 'activity-overview' },
     { mode: 'home', label: 'Chats', icon: MessageSquare, testId: 'activity-chats' },
+    { mode: 'board', label: 'Board', icon: ClipboardList, testId: 'activity-board' },
     { mode: 'triggers', label: 'Triggers', icon: Zap, testId: 'activity-triggers' },
 ]
 const SETTINGS_ITEM: ActivityItem = { mode: 'settings', label: 'Settings', icon: Settings, testId: 'activity-settings' }
 // On phones, these views open from More.
-const PHONE_MORE_MODES = new Set<ViewMode>(['triggers', 'settings'])
+const PHONE_MORE_MODES = new Set<ViewMode>(['board', 'triggers', 'settings'])
 const PHONE_MORE_ITEMS = [...ACTIVITY_ITEMS, SETTINGS_ITEM].filter((item) => PHONE_MORE_MODES.has(item.mode))
 
 
