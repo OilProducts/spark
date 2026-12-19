@@ -313,14 +313,18 @@ impl ConversationRepository {
                 op.meta.created_by_conversation_id = patch.created_by_conversation_id.take();
                 op.meta.created_by_environment_id = patch.created_by_environment_id.take();
                 op.apply_settings(patch)?;
-                if let Some(event) = event {
-                    insert_inbox_event(op.connection(), conversation_id, &event, &iso_now())?
+                if let Some(event) = &event {
+                    insert_inbox_event(op.connection(), conversation_id, event, &iso_now())?
                         .ok_or_else(|| invalid("Opening message was not stored."))?;
                 }
                 Ok(())
             },
         )?;
-        commit.ok_or_else(|| invalid("Conversation creation produced no commit."))
+        let commit = commit.ok_or_else(|| invalid("Conversation creation produced no commit."))?;
+        if let Some(event) = &event {
+            self.notify_inbox_event(conversation_id, event);
+        }
+        Ok(commit)
     }
 
     /// Change settings named against the settings revision the caller read;
@@ -2079,6 +2083,8 @@ macro_rules! active_inbox_kind {
 #[derive(Serialize)]
 pub struct PeerLink {
     pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_environment_id: Option<String>,
     pub target: String,
     pub last_at: String,
     pub count: i64,
@@ -2199,38 +2205,62 @@ impl ConversationRepository {
         apply: impl FnOnce(&Connection) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         let saved = self.write_inbox(conversation_id, apply)?;
+        if saved.is_some() {
+            self.notify_inbox_event(conversation_id, event);
+        }
+        Ok(saved)
+    }
+
+    fn notify_inbox_event(&self, conversation_id: &str, event: &NewInboxEvent) {
+        // A remote handle@environment can equal a local ID without being a self-send.
+        let sender = &event.payload["sender"];
         let peer_messages_changed = event.kind == "thread.message"
-            && event.source != conversation_id
-            && event.payload["sender"]["environment_id"].is_null();
+            && match sender["environment_id"].as_str() {
+                Some(machine) => {
+                    !machine.is_empty()
+                        && sender["conversation_id"]
+                            .as_str()
+                            .is_some_and(|id| !id.is_empty())
+                }
+                None => event.source != conversation_id,
+            };
         let user_requests_changed = matches!(event.kind.as_str(), "user.request" | "user.response");
-        if saved.is_some() && (peer_messages_changed || user_requests_changed) {
+        if peer_messages_changed || user_requests_changed {
             self.store().notify_commit(super::CommitNotice {
                 peer_messages_changed,
                 user_requests_changed,
                 ..Default::default()
             });
         }
-        Ok(saved)
     }
 
-    /// Accepted messages between live local conversations, including pending delivery.
+    /// The recipient's inbox counts accepted messages once, even before delivery.
+    /// Remote sources are handle@environment, so take the stable ID from the sender.
     pub fn peer_links(&self) -> Result<Vec<PeerLink>> {
         self.store().database().read(|read| {
             let mut statement = read.connection().prepare(
-                "SELECT e.source, e.conversation_id, max(e.at), count(*)
-                 FROM inbox_events e
-                 JOIN conversations s ON s.id = e.source AND s.deleted = 0
-                 JOIN conversations r ON r.id = e.conversation_id AND r.deleted = 0
-                 WHERE e.kind = 'thread.message' AND e.source <> e.conversation_id
-                   -- Only local IDs containing @ can match a remote handle@environment.
-                   AND (instr(s.id, '@') = 0 OR json_extract(e.payload, '$.sender.environment_id') IS NULL)
-                 GROUP BY e.source, e.conversation_id
-                 ORDER BY e.source, e.conversation_id",
+                "WITH messages AS (
+                    SELECT e.*, CASE WHEN instr(e.source, '@') > 0
+                       THEN json_extract(e.payload, '$.sender.environment_id') END AS machine
+                    FROM inbox_events e
+                    JOIN conversations r ON r.id = e.conversation_id AND r.deleted = 0
+                    WHERE e.kind = 'thread.message'
+                 )
+                 SELECT CASE WHEN machine IS NULL THEN source
+                             ELSE json_extract(payload, '$.sender.conversation_id') END AS sender_id,
+                        conversation_id, max(at), count(*), machine
+                 FROM messages
+                 WHERE CASE WHEN machine IS NULL THEN source <> conversation_id AND EXISTS (
+                     SELECT 1 FROM conversations s WHERE s.id = messages.source AND s.deleted = 0
+                 ) ELSE machine <> '' AND sender_id <> '' END
+                 GROUP BY machine, sender_id, conversation_id
+                 ORDER BY machine, sender_id, conversation_id",
             )?;
             let links = statement
                 .query_map([], |row| {
                     Ok(PeerLink {
                         source: row.get(0)?,
+                        source_environment_id: row.get(4)?,
                         target: row.get(1)?,
                         last_at: row.get(2)?,
                         count: row.get(3)?,

@@ -941,6 +941,43 @@ pub fn conversations_changes_envelope(
     })
 }
 
+/// A linked graph needs the usual chat summaries, without pinned instructions or settings.
+pub fn agent_graph_rows(
+    store: &ConversationStore,
+    requests: &[spark_storage::conversation::PeerRequest],
+) -> WorkspaceResult<Vec<Value>> {
+    let waiting: std::collections::HashSet<_> = requests
+        .iter()
+        .filter(|request| request.assignee.is_none())
+        .map(|request| &request.requester)
+        .collect();
+    let rows = store.database().read(|read| read.summaries(None))?;
+    Ok(listed_summary_rows(rows)
+        .into_iter()
+        .map(|mut row| {
+            if let Some(payload) = &mut row.payload {
+                if waiting.contains(&row.id) {
+                    payload["needs_attention"] = json!(true);
+                }
+                if let Some(object) = payload.as_object_mut() {
+                    object.remove("launched_run_ids");
+                }
+                if let Some(metadata) = payload["metadata"].as_object_mut() {
+                    metadata.retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "created_by_environment_id"
+                                | "created_by_conversation_id"
+                                | "inbox_paused"
+                        )
+                    });
+                }
+            }
+            row_wire(&row)
+        })
+        .collect())
+}
+
 /// Pass tombstones through and exclude draft-only conversations.
 fn listed_summary_rows(rows: Vec<EntityRow>) -> Vec<EntityRow> {
     rows.into_iter()

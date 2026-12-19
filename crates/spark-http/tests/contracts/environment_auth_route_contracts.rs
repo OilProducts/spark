@@ -4232,6 +4232,33 @@ async fn remote_sessions_cross_identical_handles_and_create_in_all_modes() {
             let head = rb.read_head(id, None).unwrap().unwrap();
             assert_eq!(head["created_by_conversation_id"], "local-chat");
             assert_eq!(head["created_by_environment_id"], aid);
+            let graph = json(send(&app_a, "GET", &format!(
+                "/workspace/api/environments/links/{bid}/proxy/workspace/api/conversation-peer-links?include_chats=true"
+            ), Some(LOCAL), &[], None).await).await;
+            assert_eq!(graph["environment_id"], bid, "{graph}");
+            assert_eq!(graph["links"], json!([]));
+            let incoming = graph["remote_links"].as_array().unwrap();
+            assert_eq!(incoming.len(), 2);
+            for target in ["remote-chat", id] {
+                assert!(incoming.iter().any(|link| link["target"] == target
+                    && link["source_environment_id"] == aid
+                    && link["source"] == "local-chat"
+                    && link["count"] == 1));
+            }
+            let child = graph["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap();
+            assert_eq!(
+                child["payload"]["metadata"]["created_by_environment_id"],
+                aid
+            );
+            assert_eq!(
+                child["payload"]["metadata"]["created_by_conversation_id"],
+                "local-chat"
+            );
             assert_eq!(
                 rb.inbox_events(id).unwrap()[0].payload["sender"]["conversation_id"],
                 "local-chat"

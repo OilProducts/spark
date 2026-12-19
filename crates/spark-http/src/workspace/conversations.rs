@@ -117,10 +117,54 @@ async fn list_project_conversations(
     .map_err(Into::into)
 }
 
-async fn peer_links(State(store): State<Arc<ConversationStore>>) -> ApiResult<Value> {
+#[derive(Deserialize)]
+struct PeerLinksQuery {
+    #[serde(default)]
+    include_chats: bool,
+}
+
+async fn peer_links(
+    State(store): State<Arc<ConversationStore>>,
+    payload: Result<Query<PeerLinksQuery>, QueryRejection>,
+) -> ApiResult<Value> {
+    let query = query_payload(payload)?;
     blocking_json(move || {
-        let links = spark_storage::ConversationRepository::new(store).peer_links()?;
-        Ok(serde_json::json!({ "links": links }))
+        let repo = spark_storage::ConversationRepository::new(store.clone());
+        // Older clients treat every ID in links as local.
+        let (links, remote_links): (Vec<_>, Vec<_>) = repo
+            .peer_links()?
+            .into_iter()
+            .partition(|link| link.source_environment_id.is_none());
+        let mut result = serde_json::json!({ "links": links, "remote_links": remote_links });
+        // The active workspace already has live chats and requests. Other machines
+        // supply a single, identity-checked snapshot through the existing UI proxy.
+        if query.include_chats {
+            let requests = repo.peer_requests(None, false)?;
+            result["environment_id"] = store.environment_id().into();
+            result["protocol_version"] = spark_storage::environment::PROTOCOL_VERSION.into();
+            result["ui_api_version"] = spark_storage::environment::UI_API_VERSION.into();
+            result["rows"] = spark_workspace::live::agent_graph_rows(&store, &requests)?.into();
+            let preview = |text: &str| {
+                let (mut snippet, truncated) =
+                    spark_storage::conversation::truncate_utf8(text, 512);
+                if truncated {
+                    snippet.push('…');
+                }
+                snippet
+            };
+            result["requests"] = requests
+                .iter()
+                .filter(|r| r.assignee.is_some())
+                .map(|r| {
+                    serde_json::json!({
+                        "id": r.id, "requester": r.requester, "assignee": r.assignee,
+                        "message": preview(&r.message), "update": r.update.as_deref().map(preview),
+                        "status": r.status, "version": r.version, "updated_at": r.updated_at
+                    })
+                })
+                .collect();
+        }
+        Ok(result)
     })
     .await
 }

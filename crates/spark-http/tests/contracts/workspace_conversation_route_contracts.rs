@@ -144,6 +144,18 @@ async fn pinned_instructions_trim_limit_and_clear_in_conversation_detail() {
     }
     let page = detail().await.1;
     assert_eq!(page["rows"][0]["payload"]["metadata"]["instructions"], text);
+    let graph = request_json(
+        app.clone(),
+        "GET",
+        "/workspace/api/conversation-peer-links?include_chats=true",
+        None,
+    )
+    .await
+    .1;
+    assert_eq!(graph["rows"][0]["id"], "chat");
+    assert!(graph["rows"][0]["payload"]["metadata"]
+        .get("instructions")
+        .is_none());
     assert_eq!(put(json!({"instructions":" \n "})).await.0, StatusCode::OK);
     let cleared = detail().await.1;
     assert!(cleared["rows"][0]["payload"]["metadata"]
@@ -1468,6 +1480,8 @@ async fn peer_links_group_local_messages_by_direction_across_projects() {
         json!({"links": [
             {"source":"a","target":"blue-bird@remote","last_at":"2026-01-01T02:00:00Z","count":2},
             {"source":"blue-bird@remote","target":"a","last_at":"2026-01-01T03:00:00Z","count":1}
+        ], "remote_links": [
+            {"source":"remote-chat","source_environment_id":"remote","target":"a","last_at":"2026-01-01T05:00:00Z","count":1}
         ]})
     );
 
@@ -1476,7 +1490,7 @@ async fn peer_links_group_local_messages_by_direction_across_projects() {
         .unwrap();
     let (status, body, _) = request_json(app, "GET", uri, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({"links": []}));
+    assert_eq!(body, json!({"links": [], "remote_links": []}));
 }
 
 #[tokio::test]
@@ -1898,6 +1912,23 @@ async fn user_requests_only_the_owner_can_answer_and_only_an_answer_wakes_the_re
     assert_eq!(item["question"], ask["message"]);
     assert_eq!(item["conversation_id"], "editor");
     assert_eq!(item["id"], id);
+    let graph = request_json(
+        app.clone(),
+        "GET",
+        "/workspace/api/conversation-peer-links?include_chats=true",
+        None,
+    )
+    .await
+    .1;
+    let chat = graph["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "editor")
+        .unwrap();
+    assert_eq!(chat["payload"]["needs_attention"], true);
+    assert_eq!(graph["requests"], json!([]));
+    assert!(!graph.to_string().contains("Include the preview?"));
     let filtered = agent_request(
         &app,
         &token,

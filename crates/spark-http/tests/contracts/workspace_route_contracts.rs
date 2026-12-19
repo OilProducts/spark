@@ -1517,11 +1517,46 @@ async fn peer_changes_cover_pending_messages_requests_and_deleted_participants()
         check(next_live_event(&mut events).await, true);
     }
 
-    event.id = "remote".into();
+    event.id = "missing-sender-id".into();
     event.kind = "thread.message".into();
     event.source = "peer@other".into();
     event.payload = json!({"sender": {"environment_id": "other"}});
-    repo.append_inbox_event("b", event).unwrap().unwrap();
+    repo.append_inbox_event("b", event.clone())
+        .unwrap()
+        .unwrap();
+    assert_no_live_event(&mut events).await;
+
+    event.id = "remote".into();
+    event.payload = json!({"message": "Hello", "sender": {
+        "environment_id": "other", "conversation_id": "remote-chat", "conversation_handle": "peer@other"
+    }});
+    // A qualified remote handle may also be the recipient's local ID.
+    repo.touch_conversation("peer@other", "/project").unwrap();
+    for recipient in ["b", "peer@other"] {
+        repo.append_inbox_event(recipient, event.clone())
+            .unwrap()
+            .unwrap();
+        check(next_live_event(&mut events).await, false);
+        assert!(repo
+            .append_inbox_event(recipient, event.clone())
+            .unwrap()
+            .is_none());
+        assert_no_live_event(&mut events).await;
+    }
+
+    let create = || {
+        repo.create_with_opening_event("child", "/project", Default::default(), Some(event.clone()))
+    };
+    create().unwrap();
+    check(next_live_event(&mut events).await, false);
+    assert_eq!(repo.peer_links().unwrap().len(), 3);
+    assert!(create().is_err());
+    event.id = "self".into();
+    event.source = "peer@other".into();
+    event.payload = json!({"message": "Local note"});
+    repo.append_inbox_event("peer@other", event)
+        .unwrap()
+        .unwrap();
     assert_no_live_event(&mut events).await;
 }
 
