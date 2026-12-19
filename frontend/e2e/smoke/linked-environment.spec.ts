@@ -29,8 +29,9 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
     let peer: ChildProcess | undefined
     let peerApi: APIRequestContext | undefined
     let peerId = ''
-    // Only a link made here is removed, so a failed pairing reports its own failure.
+    // Only a link or local chat made here is removed, so an earlier failure reports itself.
     let paired = false
+    let localChat: { id: string; projectPath: string } | undefined
     try {
         const port = await freePort()
         const origin = `http://127.0.0.1:${port}`
@@ -130,7 +131,7 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         // A trigger made on B shows in A's Triggers view as B's live event, relayed by A, with no list request.
         const peerChat = await peerApi.post('/workspace/api/conversations', { data: { project_path: projectPath } })
         expect(peerChat.ok(), await peerChat.text()).toBe(true)
-        const { conversation_id } = await peerChat.json()
+        const { conversation_id, conversation_handle: peerHandle } = await peerChat.json()
         const created = await peerApi.post('/workspace/api/triggers', {
             data: {
                 project_path: projectPath,
@@ -145,10 +146,70 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         await expect(page.getByTestId(`trigger-row-${(await created.json()).id}`)).toContainText('Peer live trigger')
         expect((await liveEvents()).filter((event) => event.type === 'trigger.upsert').map((event) => new URL(event.url).pathname)).toEqual([liveStream])
         expect(triggerLists.sent).toBe(listedBefore)
+
+        // Real peer delivery from a local chat on A to B's chat links them in A's Overview agent graph.
+        // Pause B's inbox first so delivery records the peer link without invoking B's disabled agent CLIs.
+        expect((await peerApi.put(`/workspace/api/conversations/${encodeURIComponent(conversation_id)}/inbox`, { data: { paused: true } })).ok()).toBe(true)
+        const createdLocal = await page.request.post('/workspace/api/conversations', { data: {} })
+        expect(createdLocal.ok(), await createdLocal.text()).toBe(true)
+        const { conversation_id: localChatId, conversation_handle: localHandle, project_path: localProjectPath } = await createdLocal.json()
+        localChat = { id: localChatId, projectPath: localProjectPath }
+        const delivered = await page.request.post(
+            `/workspace/api/conversations/by-handle/${encodeURIComponent(`${peerHandle}@${peerId}`)}/messages`,
+            { data: { conversation_handle: localHandle, message: 'Check the linked workspace.' } },
+        )
+        expect(delivered.status(), await delivered.text()).toBe(202)
+
+        await page.getByTestId('environment-tab-local').click()
+        await expect(page.getByTestId('remote-environment-indicator')).toHaveCount(0)
+        await page.getByTestId('activity-overview').click()
+        await expect(page.getByTestId('overview-view')).toBeVisible()
+        await page.getByRole('button', { name: 'Agent graph', exact: true }).click()
+
+        const graph = page.getByRole('dialog', { name: 'Agent graph' })
+        await expect(graph.locator('.react-flow__node')).toHaveCount(2)
+        await expect(graph.locator('.react-flow__edge')).toHaveCount(1)
+        const remoteCard = graph.locator('.react-flow__node button').filter({ has: page.getByTitle('Peer B') })
+        await expect(remoteCard).toHaveCount(1)
+        await expect(remoteCard.getByTitle('Peer B')).toHaveText('Peer B')
+        await expect(remoteCard).toContainText(peerHandle)
+        await expect(graph.getByText('1 message')).toBeVisible()
+        await graph.getByRole('button', { name: 'Chat controls' }).click()
+        const controls = page.getByRole('dialog', { name: 'Chat controls' })
+        await expect(controls.getByRole('checkbox')).toHaveCount(1)
+        await expect(controls).toContainText(localHandle)
+        await page.keyboard.press('Escape')
+        await remoteCard.click()
+
+        await expect(graph).toHaveCount(0)
+        await expect(page.getByTestId('remote-environment-indicator')).toHaveText('Remote · Peer B')
+        await expect(page.getByTestId('activity-chats')).toHaveAttribute('aria-current', 'page')
+        await expect(peerProject).toBeVisible()
+        await expect(page.locator(`[data-testid="chats-chat-row"][data-conversation-id="${conversation_id}"]`)).toHaveAttribute('aria-current', 'true')
+
+        // B has no reverse link. The UI served by A can still open its own sender from B's graph.
+        await page.getByRole('button', { name: 'Agent graph', exact: true }).click()
+        await graph.getByRole('button', { name: 'List', exact: true }).click()
+        await expect(graph.getByRole('button', { name: 'Chat controls' })).toHaveCount(0)
+        await graph.getByRole('list').getByRole('button').filter({ hasText: localHandle }).click()
+        await expect(page.getByTestId('remote-environment-indicator')).toHaveCount(0)
+        await expect(page.locator(`[data-testid="chats-chat-row"][data-conversation-id="${localChatId}"]`)).toHaveAttribute('aria-current', 'true')
     } finally {
         try {
-            // Later specs share A, so the link goes first; B and its home go whatever happens here.
-            if (paired) expect((await page.request.delete(`/workspace/api/environments/links/${encodeURIComponent(peerId)}`)).ok()).toBe(true)
+            // Later specs share A, so the local chat and link go first; B and its home go whatever happens here.
+            try {
+                if (localChat) {
+                    const deleted = await page.request.delete(
+                        `/workspace/api/conversations/${encodeURIComponent(localChat.id)}?project_path=${encodeURIComponent(localChat.projectPath)}`,
+                    )
+                    expect(deleted.ok(), await deleted.text()).toBe(true)
+                }
+            } finally {
+                if (paired) {
+                    const unlinked = await page.request.delete(`/workspace/api/environments/links/${encodeURIComponent(peerId)}`)
+                    expect(unlinked.ok(), await unlinked.text()).toBe(true)
+                }
+            }
         } finally {
             await peerApi?.dispose().catch(() => {})
             if (peer?.pid !== undefined && peer.exitCode === null && peer.signalCode === null) {
