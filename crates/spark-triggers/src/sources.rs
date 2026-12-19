@@ -8,7 +8,8 @@ use spark_storage::TriggerRepositories;
 use crate::error::{TriggerError, TriggerResult};
 use crate::models::{
     TriggerActivationOutcome, TriggerActivationRequest, TriggerDefinition, WebhookDispatchOutcome,
-    WebhookHandleRequest, WebhookHandleResponse, SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK,
+    WebhookHandleRequest, WebhookHandleResponse, SOURCE_BOARD_REPLY, SOURCE_POLL, SOURCE_SCHEDULE,
+    SOURCE_WEBHOOK,
 };
 use crate::{authenticate_webhook_request, serialize_trigger, state};
 
@@ -203,6 +204,7 @@ impl TriggerSourceRuntime {
                 json!({ "poll_item": item.clone() }),
                 due.now,
                 None,
+                None,
             )?);
         }
         Ok(outcomes)
@@ -267,6 +269,7 @@ impl TriggerSourceRuntime {
             json!({ "scheduled_at": state::datetime_to_iso(due_at) }),
             now,
             None,
+            None,
         )
         .map(|outcome| outcome.into_iter().collect())
     }
@@ -328,6 +331,41 @@ impl TriggerSourceRuntime {
         self.finish_due_poll(due, payload)
     }
 
+    /// Only the committed reply fires a follow. The periodic tick never replays board history.
+    pub fn process_board_reply(
+        &self,
+        project_path: &str,
+        topic_id: i64,
+        reply_id: i64,
+        author_id: Option<&str>,
+        author: &str,
+    ) -> TriggerResult<Vec<TriggerActivationOutcome>> {
+        let project = self.repositories.reconcile_project(project_path)?;
+        if let Some(issue) = project
+            .issues
+            .into_iter()
+            .find(|issue| issue.trigger_id.is_none())
+        {
+            return Err(TriggerError::Validation(issue.error));
+        }
+        let mut outcomes = Vec::new();
+        let now = Timestamp::now();
+        for definition in project.definitions {
+            if definition.source_type == SOURCE_BOARD_REPLY
+                && definition.source["topic_id"] == topic_id
+            {
+                outcomes.extend(self.execute_activation(
+                    &definition,
+                    json!({"topic_id": topic_id, "reply_id": reply_id, "author": author}),
+                    now,
+                    Some(format!("board_reply:{reply_id}")),
+                    author_id,
+                )?);
+            }
+        }
+        Ok(outcomes)
+    }
+
     pub fn process_webhook(
         &self,
         request: WebhookHandleRequest,
@@ -348,6 +386,7 @@ impl TriggerSourceRuntime {
                 Value::Object(request.payload),
                 Timestamp::now(),
                 request.request_id.filter(|id| !id.trim().is_empty()),
+                None,
             )?
             .ok_or_else(|| TriggerError::Validation("Webhook trigger is disabled.".to_string()))?;
         Ok(WebhookDispatchOutcome {
@@ -390,10 +429,15 @@ impl TriggerSourceRuntime {
         source_payload: Value,
         timestamp: Timestamp,
         delivery_id: Option<String>,
+        author_id: Option<&str>,
     ) -> TriggerResult<Option<TriggerActivationOutcome>> {
         let Some(definition) = self.dispatchable(definition)? else {
             return Ok(None);
         };
+        // Compare against the current private binding, which can change independently of the file.
+        if author_id.is_some() && author_id == definition.action.conversation_id.as_deref() {
+            return Ok(None);
+        }
         let definition = &definition;
         let sink_result = self.sink.activate(TriggerActivationRequest {
             trigger_id: definition.id.clone(),

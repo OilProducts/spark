@@ -2332,3 +2332,240 @@ fn blocking_workspace_handlers_do_not_starve_single_worker_runtime() {
         assert_eq!(patch_status, StatusCode::OK);
     });
 }
+
+#[tokio::test]
+async fn board_browsing_is_bounded_project_scoped_and_stateless() {
+    use super::environment_auth_route_contracts::agent_request as api;
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = settings(temp.path());
+    let app = crate::store_app_default(cfg.clone());
+    let owner = fs::read_to_string(cfg.runtime_dir.join("owner.token")).unwrap();
+    let store = crate::shared_store(&cfg.data_dir);
+    let project = |name| {
+        fs::create_dir_all(temp.path().join(name)).unwrap();
+        store
+            .ensure_project_paths(temp.path().join(name).to_str().unwrap())
+            .unwrap()
+            .project_path
+    };
+    let here = project("One");
+    let there = project("Two");
+    let board = "/workspace/api/board";
+    let query = format!("project_path={}", crate::encode_query(&here));
+    let ok = StatusCode::OK;
+    for body in [
+        json!({"subject":"  ", "message":"hello"}),
+        json!({"subject":"Hello", "message":" "}),
+        json!({"subject":"Hello", "message":"🦉".repeat(4097)}),
+        json!({"subject":"Hello", "message":"hello","author":"forged"}),
+    ] {
+        let mut body = body;
+        body["project_path"] = json!(here);
+        api(&app, &owner, "POST", board, body, StatusCode::BAD_REQUEST).await;
+    }
+    for (id, path, subject) in [
+        (1, &here, "Loans"),
+        (2, &here, "Dates"),
+        (3, &there, "Loans"),
+    ] {
+        let result = api(
+            &app,
+            &owner,
+            "POST",
+            board,
+            json!({"project_path":path,"subject":subject,"message":"Details"}),
+            ok,
+        )
+        .await;
+        assert_eq!(result, json!({"id":id}));
+    }
+    for (id, text) in [(4, "First"), (5, "Insurance 20%"), (6, "Last")] {
+        let result = api(
+            &app,
+            &owner,
+            "POST",
+            &format!("{board}/1/replies"),
+            json!({"project_path":here,"message":text}),
+            ok,
+        )
+        .await;
+        assert_eq!(result, json!({"id":id,"notification_errors":[]}));
+    }
+    for id in [3, 4, 999] {
+        api(
+            &app,
+            &owner,
+            "GET",
+            &format!("{board}/{id}?{query}"),
+            Value::Null,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        api(
+            &app,
+            &owner,
+            "POST",
+            &format!("{board}/{id}/replies"),
+            json!({"project_path":here,"message":"test"}),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+    for path in [
+        "?limit=0",
+        "?limit=101",
+        "/1?last=101",
+        "/1?after=2&before=4",
+        "/1?before=-1",
+    ] {
+        api(
+            &app,
+            &owner,
+            "GET",
+            &format!("{board}{path}&{query}"),
+            Value::Null,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    for (filter, expected, more) in [
+        ("limit=1", 1, true),
+        ("before=6", 2, false),
+        ("q=loans", 1, false),
+        ("q=insurance%2020%25", 1, false),
+    ] {
+        let list = api(
+            &app,
+            &owner,
+            "GET",
+            &format!("{board}?{query}&{filter}"),
+            Value::Null,
+            ok,
+        )
+        .await;
+        let topics = list["topics"].as_array().unwrap();
+        assert_eq!(topics.len(), 1);
+        assert_eq!(topics[0]["id"], expected);
+        assert_eq!(topics[0]["author"], "user");
+        assert!(topics[0].get("message").is_none());
+        assert_eq!(list["has_more"], more);
+    }
+    for (filter, ids, more) in [
+        ("last=2", vec![5, 6], true),
+        ("before=5", vec![4], false),
+        ("after=4&last=1", vec![5], true),
+        ("after=6", vec![], false),
+        ("last=2", vec![5, 6], true),
+    ] {
+        let result = api(
+            &app,
+            &owner,
+            "GET",
+            &format!("{board}/1?{query}&{filter}"),
+            Value::Null,
+            ok,
+        )
+        .await;
+        assert_eq!(result["message"], "Details");
+        assert_eq!(result["topic"]["last_id"], 6);
+        assert_eq!(result["topic"]["reply_count"], 3);
+        assert_eq!(result["has_more"], more);
+        assert_eq!(
+            result["replies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            ids
+        );
+    }
+}
+
+#[tokio::test]
+async fn board_authors_and_follows_use_authenticated_conversations() {
+    use super::environment_auth_route_contracts::agent_request as api;
+    use spark_agent_adapter::AgentSession;
+    use spark_storage::environment::EnvironmentRepository;
+
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = settings(temp.path());
+    let app = crate::store_app_default(cfg.clone());
+    let store = crate::shared_store(&cfg.data_dir);
+    fs::create_dir_all(&cfg.project_root).unwrap();
+    let project = store
+        .ensure_project_paths(cfg.project_root.to_str().unwrap())
+        .unwrap()
+        .project_path;
+    let other = store
+        .ensure_project_paths(temp.path().to_str().unwrap())
+        .unwrap()
+        .project_path;
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    repo.touch_conversation("reader", &project).unwrap();
+    repo.set_inbox_paused("reader", &project, true).unwrap();
+    let agent = store
+        .agent_tokens
+        .token(AgentSession::Conversation("reader".into()))
+        .unwrap();
+    let owner = fs::read_to_string(cfg.runtime_dir.join("owner.token")).unwrap();
+    let env = EnvironmentRepository::new(&cfg.data_dir);
+    let (code, _) = env.create_pairing_code("peer").unwrap();
+    let (_, peer) = env.pair(&code, "peer").unwrap().unwrap();
+    let board = "/workspace/api/board";
+    let ok = StatusCode::OK;
+    let post = json!({"project_path":project,"subject":"Opening","message":"Check date"});
+    api(
+        &app,
+        &peer,
+        "POST",
+        board,
+        post.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let mut foreign = post.clone();
+    foreign["project_path"] = json!(other);
+    api(&app, &agent, "POST", board, foreign, StatusCode::FORBIDDEN).await;
+    let topic = api(&app, &agent, "POST", board, post, ok).await;
+    assert_eq!(topic["id"], 1);
+    let path = format!("{board}/1?project_path={}", crate::encode_query(&project));
+    let read = api(&app, &peer, "GET", &path, Value::Null, ok).await;
+    assert_eq!(
+        read["topic"]["author"],
+        repo.find_conversation_handle("reader").unwrap().unwrap()
+    );
+    let trigger=api(&app,&agent,"POST","/workspace/api/triggers",json!({
+        "project_path":project, "name":"Watch", "source_type":"board_reply","source":{"topic_id":1},
+        "action":{"mode":"conversation","conversation_id":"reader"},"enabled":true
+    }),ok).await;
+    assert_eq!(trigger["enabled"], true, "{trigger}");
+    let replies = format!("{board}/1/replies");
+    let body = json!({"project_path":project,"message":"Discussion only"});
+    api(
+        &app,
+        &peer,
+        "POST",
+        &replies,
+        body.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    api(&app, &agent, "POST", &replies, body.clone(), ok).await;
+    assert!(repo.inbox_events("reader").unwrap().is_empty());
+    let result = api(&app, &owner, "POST", &replies, body.clone(), ok).await;
+    assert_eq!(result, json!({"id":3,"notification_errors":[]}));
+    let events = repo.pending_inbox_events("reader").unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].payload["source_payload"],
+        json!({"author":"user","topic_id":1,"reply_id":3})
+    );
+    repo.delete_conversation("reader", &project).unwrap();
+    let result = api(&app, &owner, "POST", &replies, body, ok).await;
+    assert_eq!(result["notification_errors"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        api(&app, &owner, "GET", &path, Value::Null, ok).await["topic"]["reply_count"],
+        3
+    );
+}

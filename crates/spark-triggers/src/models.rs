@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 pub const SOURCE_SCHEDULE: &str = "schedule";
 pub const SOURCE_POLL: &str = "poll";
 pub const SOURCE_WEBHOOK: &str = "webhook";
+pub const SOURCE_BOARD_REPLY: &str = "board_reply";
 pub use spark_storage::{TriggerAction, TriggerDefinition, TriggerState, TriggerStateHistoryEntry};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

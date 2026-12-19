@@ -100,6 +100,22 @@ impl WorkspaceTriggerService {
     ) -> WorkspaceResult<SerializedTrigger> {
         TriggerService::new(self.settings.clone())
             .activate_trigger_with(project_path, trigger_id, |definition| {
+                if definition.source_type == spark_triggers::SOURCE_BOARD_REPLY {
+                    let topic_id = definition.source["topic_id"].as_i64().ok_or_else(|| {
+                        TriggerError::Validation(
+                            "A board reply trigger requires a topic ID.".into(),
+                        )
+                    })?;
+                    if !self
+                        .store
+                        .database()
+                        .read(|read| read.board_topic_exists(&definition.project_path, topic_id))?
+                    {
+                        return Err(TriggerError::Validation(
+                            "Choose an existing board topic in this trigger's project.".into(),
+                        ));
+                    }
+                }
                 conversation_target(
                     &self.store,
                     &definition.project_path,
@@ -128,6 +144,19 @@ impl WorkspaceTriggerService {
     ) -> WorkspaceResult<WebhookDispatchOutcome> {
         self.source_runtime()
             .process_webhook(request)
+            .map_err(Into::into)
+    }
+
+    pub fn dispatch_board_reply(
+        &self,
+        project_path: &str,
+        topic_id: i64,
+        reply_id: i64,
+        author_id: Option<&str>,
+        author: &str,
+    ) -> WorkspaceResult<Vec<TriggerActivationOutcome>> {
+        self.source_runtime()
+            .process_board_reply(project_path, topic_id, reply_id, author_id, author)
             .map_err(Into::into)
     }
 

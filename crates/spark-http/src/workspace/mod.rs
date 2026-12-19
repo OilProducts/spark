@@ -11,6 +11,7 @@ use spark_workspace::conversations::WorkspaceConversationService;
 use crate::{HttpAppState, WorkspaceApiError};
 
 mod attachments;
+mod board;
 mod conversations;
 mod extract;
 mod live;
@@ -52,6 +53,7 @@ pub fn router() -> Router<HttpAppState> {
         .merge(projects::router())
         .merge(conversations::router())
         .merge(attachments::router())
+        .merge(board::router())
         .merge(turns::router())
         .merge(triggers::router())
         .merge(live::router())

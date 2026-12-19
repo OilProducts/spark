@@ -7,6 +7,98 @@ use spark_triggers::{state, TriggerCreateRequest};
 use time::OffsetDateTime;
 
 #[tokio::test]
+async fn board_reply_triggers_follow_one_project_topic_and_skip_the_author() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let here = project(&settings, "here");
+    let other = project(&settings, "other");
+    let store = crate::shared_store(&settings.data_dir);
+    let db = store.database();
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    let service = crate::triggers(settings);
+    for chat in ["reader", "writer"] {
+        repo.touch_conversation(chat, &here).unwrap();
+    }
+    let topic = db
+        .create_board_topic(&here, "user", "Updates", "Opening body")
+        .unwrap();
+    let another = db
+        .create_board_topic(&here, "user", "Other", "Other body")
+        .unwrap();
+    let foreign = db
+        .create_board_topic(&other, "user", "Elsewhere", "Private")
+        .unwrap();
+    let follow = |chat: &str, id: i64, enabled: bool| {
+        service.create_trigger(
+            serde_json::from_value(json!({
+                "project_path": here, "name": "Follow", "enabled": enabled,
+                "source_type": "board_reply", "source": {"topic_id": id},
+                "action": {"mode":"conversation","conversation_id":chat}
+            }))
+            .unwrap(),
+        )
+    };
+    assert!(follow("reader", 0, false).is_err());
+    for id in [foreign, 999] {
+        let invalid = follow("reader", id, true).unwrap();
+        assert!(!invalid.enabled);
+        assert!(invalid.state.activation_error.unwrap().contains("topic"));
+    }
+    let reader = follow("reader", topic, true).unwrap();
+    assert!(reader.enabled && reader.state.next_run_at.is_none());
+    assert!(follow("writer", topic, true).unwrap().enabled);
+    assert!(follow("reader", another, true).unwrap().enabled);
+    assert!(!follow("reader", topic, false).unwrap().enabled);
+    let reply = db
+        .reply_to_board_topic(&here, topic, "blue-bird", "Reply body")
+        .unwrap()
+        .unwrap();
+    let dispatch = |project: &str| {
+        service
+            .dispatch_board_reply(project, topic, reply, Some("writer"), "blue-bird")
+            .unwrap()
+    };
+    assert!(dispatch(&other).is_empty());
+    let outcomes = dispatch(&here);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].trigger_id, reader.id);
+    assert_eq!(outcomes[0].status, "success");
+    dispatch(&here);
+    assert!(service
+        .process_due_trigger_sources()
+        .await
+        .unwrap()
+        .0
+        .is_empty());
+    assert!(repo.inbox_events("writer").unwrap().is_empty());
+    let events = repo.inbox_events("reader").unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].id,
+        format!("trigger:{}:board_reply:{reply}", reader.id)
+    );
+    assert_eq!(events[0].kind, "trigger.fired");
+    assert_eq!(
+        events[0].payload,
+        json!({
+            "trigger_id": reader.id, "trigger_name": "Follow", "source_type": "board_reply",
+            "source_payload": {"topic_id": topic, "reply_id": reply, "author": "blue-bird"}
+        })
+    );
+
+    let next = db
+        .reply_to_board_topic(&here, topic, "user", "Next reply")
+        .unwrap()
+        .unwrap();
+    let outcomes = service
+        .dispatch_board_reply(&here, topic, next, None, "user")
+        .unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(repo.inbox_events("reader").unwrap().len(), 2);
+    assert_eq!(repo.inbox_events("writer").unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn conversation_trigger_checks_the_project_at_activation_and_the_target_at_delivery() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());

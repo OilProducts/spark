@@ -25,7 +25,7 @@ pub use models::{
     SerializedTrigger, TriggerAction, TriggerActivationOutcome, TriggerActivationRequest,
     TriggerCreateRequest, TriggerDefinition, TriggerDeleteResponse, TriggerState,
     TriggerUpdateRequest, WebhookDispatchOutcome, WebhookHandleRequest, WebhookHandleResponse,
-    SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK,
+    SOURCE_BOARD_REPLY, SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK,
 };
 pub use sources::{
     AcceptAllTriggerActivationSink, DuePollTrigger, DueTriggerTick, TriggerActivationSink,

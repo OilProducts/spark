@@ -23,6 +23,7 @@ use crate::ProjectRegistry;
 const SOURCE_SCHEDULE: &str = "schedule";
 const SOURCE_POLL: &str = "poll";
 const SOURCE_WEBHOOK: &str = "webhook";
+const SOURCE_BOARD_REPLY: &str = "board_reply";
 const SOURCE_FLOW_EVENT: &str = "flow_event";
 const POLL_HEADERS: &str = "headers";
 const ACTION_MODE_STATIC: &str = "static";
@@ -1003,6 +1004,10 @@ fn normalize_trigger_source_payload_at(
     match source_type.trim() {
         SOURCE_SCHEDULE => normalize_schedule_source(payload, path),
         SOURCE_POLL => normalize_poll_source(payload, path),
+        SOURCE_BOARD_REPLY => {
+            let topic_id = coerce_positive_int(payload.get("topic_id"), "topic_id", path)?;
+            Ok(Map::from_iter([("topic_id".into(), topic_id.into())]))
+        }
         // Webhook credentials live in runtime state, not the definition.
         SOURCE_WEBHOOK => Ok(Map::new()),
         SOURCE_FLOW_EVENT => Err(invalid_trigger(path, RETIRED_SOURCE)),
