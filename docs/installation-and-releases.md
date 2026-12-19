@@ -54,6 +54,20 @@ Spark Desktop and `spark-server` embed the React UI and bundled skills and guide
 
 On macOS and Linux, Spark Desktop hydrates its process `PATH` at startup from your interactive login shell (`-ilc`, bounded by a 2-second deadline) merged with standard user/Homebrew directories (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`), so tools configured in `~/.zprofile`, `~/.zshrc`, or `~/.bashrc` work when launched from Finder, Spotlight, Dock, or a desktop launcher.
 
+## Spark Preview
+
+Keep Spark Desktop open while you try a change. Run `just preview` at the root of a checkout to build and open that branch, or download a build on another computer.
+
+1. In [GitHub Actions → Spark Preview](https://github.com/OilProducts/spark/actions/workflows/preview.yml), open the successful `dev` run for the commit you want.
+2. Download the artifact for your platform and unzip it. Choose `aarch64` for Apple Silicon or `x86_64` for Intel Macs, Linux or Windows.
+3. On macOS, drag **Spark Preview.app** from the DMG into Applications. On Windows, run the Preview installer. On Linux, make the AppImage executable and open it directly. Preview skips the Linux launcher installation.
+
+Look for the purple icon and **Preview** label. Each build includes its matching CLI for agents. Preview starts fresh and reuses `~/.spark-preview` across launches, even if the shell has `SPARK_HOME` set. Choose a model and sign in as needed. Close Preview before switching builds. A newer build can upgrade the Preview database.
+
+Both apps can edit the same project files. Use a separate folder or Git worktree for experiments that should leave your checkout untouched.
+
+Pushes to `dev` produce artifacts for 14 days. Preview builds skip release signing, notarization and automatic updates. Replace Preview manually to try a newer build. The regular Spark update feed is unchanged.
+
 ## Installing standalone headless binaries (`spark-server` + `spark`)
 
 Headless archives are published for Linux x64 (`x86_64-unknown-linux-gnu`) and macOS Apple Silicon (`aarch64-apple-darwin`):

@@ -103,6 +103,8 @@ For ACP harnesses, store harness-specific secrets in `[agents.acp_harnesses.<id>
 
 ## Development
 
+Run `just preview` to try the current checkout alongside your regular Spark Desktop. **Spark Preview** keeps its own conversations and settings in `~/.spark-preview`. You can also [download a Preview build from GitHub Actions](docs/installation-and-releases.md#spark-preview) after a push to `dev`.
+
 Build and launch the desktop app with the production frontend and release optimizations:
 
 ```bash
