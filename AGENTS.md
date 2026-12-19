@@ -85,6 +85,12 @@ Do not write long design notes unless the user explicitly asks for explanation, 
 
 ## This repo
 
+### Git policy
+
+- Start each change on a feature branch from `dev`. Commit all work there, including fixes, documentation and release preparation.
+- Merge completed feature branches into `dev`. Do not commit directly to `dev` or `main`, or merge feature branches directly into `main`.
+- Every merge of `dev` into `main` is a release. Run `just test` on the release candidate, merge `dev` into `main`, and tag the resulting commit on `main` as `vX.Y.Z` matching `[workspace.package].version` in the root `Cargo.toml`. Push `main` and the matching tag to publish the release.
+
 ### Validation
 
 - `just test` is the full gate: fmt check, all Rust tests, frontend unit tests, frontend build. It takes several minutes after a rebuild of core crates.

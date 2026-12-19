@@ -149,11 +149,11 @@ Store the generated keypair safely (never commit the private key):
 ### 3. Cutting a release
 
 1. Bump `[workspace.package].version` in the root `Cargo.toml` (for example, `0.2.0`). `apps/spark-desktop/tauri.conf.json` reads this single version automatically, and `spark --version` / `spark-server --version` inherit it.
-2. Run `just test` and commit the version bump on `main`.
-3. Create and push the matching tag:
+2. Commit the version bump on a feature branch based on `dev`. Merge it into `dev` and run `just test`.
+3. Merge `dev` into `main`. Every such merge is a release. On `main`, tag the resulting commit and push both the branch and the matching tag:
    ```bash
    git tag v0.2.0
-   git push origin v0.2.0
+   git push origin main v0.2.0
    ```
 4. Wait for the **Release** workflow to finish:
    - `prepare-release` verifies `Cargo.toml` matches the tag, checks signing inputs, and creates (or reuses) a single draft release with generated release notes.
