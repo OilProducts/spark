@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
 
 import { useStore } from '@/store'
@@ -36,6 +37,41 @@ function renderSidebar(chats: ProjectConversationSummary[], activeConversationId
 }
 
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid="chats-chat-row"][data-conversation-id="${id}"]`)!
+
+it('pages through large projects and searches beyond the visible chats', async () => {
+    const user = userEvent.setup()
+    useStore.getState().registerProject(PROJECT)
+    renderSidebar([
+        ...Array.from({ length: 45 }, (_, index) => chat(`chat-${index}`)),
+        chat('archive', { conversation_handle: 'blue-hawk', last_message_preview: 'An **older** reply' }),
+    ], 'chat-0')
+
+    const rows = () => screen.getAllByTestId('chats-chat-row')
+    expect(rows()).toHaveLength(5)
+    screen.getByTestId('chats-project-more').focus()
+    await user.keyboard('{Enter}')
+    expect(rows()).toHaveLength(25)
+    const search = screen.getByRole('searchbox')
+    expect(search).toHaveFocus()
+    await user.click(screen.getByTestId('chats-project-more'))
+    expect(rows()).toHaveLength(45)
+    expect(row('chat-25')).toHaveFocus()
+    expect(row('archive')).toBeNull()
+    for (const query of ['ARCHIVE', 'blue-hawk', 'older reply']) {
+        await user.clear(search)
+        await user.type(search, query)
+        expect(rows()).toHaveLength(1)
+        expect(row('archive')).toBeVisible()
+    }
+    await user.type(search, 'x')
+    expect(screen.getByText('No matching chats')).toBeVisible()
+    await user.keyboard('{Escape}')
+    expect(rows()).toHaveLength(25)
+    await user.keyboard('{Escape}')
+    expect(rows()).toHaveLength(5)
+    expect(search).not.toBeInTheDocument()
+    expect(screen.getByTestId('chats-project-more')).toHaveFocus()
+})
 
 it('marks each chat as waiting on you, working, unread or read, and reads the open one', () => {
     useStore.getState().registerProject(PROJECT)

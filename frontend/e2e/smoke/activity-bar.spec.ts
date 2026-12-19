@@ -250,6 +250,9 @@ test('chats beyond the recent five can be deleted from the project page', async 
     const hidden = ids.find((id) => !shown.includes(id))!
 
     await group(page, alpha).getByTestId('chats-project-more').click()
+    await expect(group(page, alpha).getByTestId('chats-chat-row')).toHaveCount(6)
+    await expect(page.getByTestId('project-page')).toHaveCount(0)
+    await group(page, alpha).getByRole('button', { name: 'Project settings for alpha-project' }).click()
     const projectPage = page.getByTestId('project-page')
     await expect(projectPage.locator('[data-testid="project-page-chat"]')).toHaveCount(6)
     await projectPage.getByTestId(`project-page-chat-delete-${hidden}`).click()

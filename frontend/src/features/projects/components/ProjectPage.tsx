@@ -10,23 +10,8 @@ import { Button } from '@/components/ui/button'
 import { RECENT_CHATS_PER_PROJECT } from './ProjectsSidebar'
 import type { ProjectConversationSummary } from '../model/types'
 import { isFolderMissing, projectLabel } from '../model/projectChoices'
-import { sortConversationSummaries } from '../model/conversationState'
+import { plainPreview, sortConversationSummaries } from '../model/conversationState'
 import { useRemoveProject } from '../hooks/useRemoveProject'
-
-/**
- * A chat's latest message as the server sends it, its whitespace collapsed, read as its chat shows
- * it: no fence, math or code marks. A reply renders as Markdown, so its heading and bold marks go too
- * and a link reads as its text; a message the user typed keeps every other character.
- */
-export const plainPreview = (text: string, role?: string | null) => {
-    const plain = text.replace(/(```|~~~)[\w+-]*/g, ' ').replace(/\$\$/g, ' ').replace(/`/g, '')
-    return (role === 'user' ? plain : plain
-        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/(^|\s)#{1,6}(?=\s)/g, '$1')
-        .replace(/\*\*(\S(?:[^*]*\S)?)\*\*/g, '$1'))
-        .replace(/\s+/g, ' ')
-        .trim()
-}
 
 /** One project: its path, all its chats, and its settings. */
 export function ProjectPage({
@@ -52,7 +37,6 @@ export function ProjectPage({
     const label = projectLabel(registry, projectPath)
     const missing = isFolderMissing(project)
     const sortedChats = sortConversationSummaries(chats)
-    // More chats than the side panel lists can be searched by title or latest message.
     const [chatQuery, setChatQuery] = useState('')
     const query = chatQuery.trim().toLowerCase()
     const shownChats = query
