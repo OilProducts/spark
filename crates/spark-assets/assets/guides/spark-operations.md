@@ -253,7 +253,7 @@ Pass `--message -` to read multi-line message text from stdin (empty or whitespa
 
 ### Coordinate through conversations
 
-Overview groups local conversations by creation, messages and open requests. Use Agent graph to inspect a group's activity and open the responsible chat. A link records contact and can outlive the work. Only an open request indicates a response is due.
+Overview groups conversations by creation, messages and open requests. Agent graph follows the group across machines linked to the Spark serving your UI. Select a card with a machine badge to switch to that machine and open the chat. A connection records contact and can outlive the work. Only an open request indicates a response is due.
 
 The local owner can open **Chat controls** in the graph, select chats and pause or resume automatic delivery. Pausing holds incoming events including replies and trigger deliveries. It leaves active turns, manual messages and trigger schedules alone. Resuming makes the backlog eligible for delivery. Upgraded conversations from earlier releases start with paused inboxes so you can review them before resuming. To stop active work, select the working chats and confirm **Interrupt**. This sends a stop request to each current turn. Queued messages can still proceed once resumed. Each chat is changed separately, and the control reports failures.
 
@@ -309,6 +309,8 @@ Only the local owner can answer, in Inbox or from the owner CLI with `spark requ
 ## Work on a linked environment
 
 Start or inspect conversations on another linked machine using `--environment` and the remote project path. A remote conversation uses normal peer messaging and can stay idle indefinitely.
+
+The graph refreshes linked machines about every 15 seconds while Overview or the graph is open. Each machine needs a compatible Spark version and a direct link from the viewing installation for live status. On a one-way link the recipient can see the sender of an incoming message as unavailable. Chat controls apply only to local chats. Tracked requests stay within a single machine.
 
 ```sh
 spark environment link list

@@ -1,11 +1,13 @@
 import { act, renderHook } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import * as api from '@/lib/api/conversationsApi'
+import { notifyEnvironmentLinksChanged, resetActiveEnvironmentForTests } from '@/lib/activeEnvironment'
+import { switchEnvironment } from '@/test/environments'
 import * as overview from '../hooks/useOverviewChats'
 import { useAgentData, useAgentGraph } from '../hooks/useAgentGraph'
 import { computeElkLayout } from '../model/agentLayout'
 import { buildRoundedPolylinePath } from '@/lib/edgeRouting'
-import { agentGraph, agentNetwork, agentsById, requestGraph } from '../model/agentGraph'
+import { agentGraph, agentNetwork, agentsById, linkedAgentNetwork, requestGraph } from '../model/agentGraph'
 
 const listeners = new Set<() => void>()
 vi.mock('@/features/workspace/services/peerChanges', () => ({
@@ -37,6 +39,77 @@ it('keeps creator direction distinct from message traffic, even with cycles and 
     ])
     expect(graph.messages.map(m => [m.source, m.target])).toEqual([['b', 'c'], ['b', 'a'], ['c', 'a'], ['a', 'b']])
     expect(agentGraph(agentNetwork(agents, []), 'absent').members.size).toBe(0)
+})
+
+it('follows remote creation, replies and further delegation, even with identical IDs and handles', () => {
+    const same = { ...chat('a'), conversation_handle: 'artist' }
+    const network = linkedAgentNetwork('desk', {
+        chats: [same, chat('@laptop/a')], requests: [],
+        links: [{ ...link('a', 'a', 2), source_environment_id: 'laptop' }],
+    }, [{
+        environmentId: 'laptop', label: 'Travel',
+        chats: [{ ...same, remote_creator: { environmentId: 'desk', conversationId: 'a' } }, chat('b'), chat('other'), chat('separate', 'other')],
+        links: [{ ...link('a', 'a', 1), source_environment_id: 'desk' }],
+        requests: [{ id: 'r', requester: 'a', assignee: 'b', message: 'Check', status: 'open', version: 1, updated_at: '', update: null }],
+    }, {
+        environmentId: 'studio', label: 'Studio',
+        chats: [{ ...same, remote_creator: { environmentId: 'laptop', conversationId: 'b' } }], links: [], requests: [],
+    }], [])
+    expect(network.groups).toHaveLength(1)
+    const graph = agentGraph(network, 'a')
+    expect(graph.choices).toHaveLength(5)
+    expect(graph.members.size).toBe(4)
+    expect(graph.members.has('@laptop/a')).toBe(false)
+    const remote = graph.choices.find(a => a.machine?.environmentId === 'laptop' && a.handle === 'artist')!
+    expect(remote.machine).toEqual({ environmentId: 'laptop', label: 'Travel', conversationId: 'a' })
+    expect(graph.connections).toContainEqual({ source: 'a', target: remote.id, directed: true })
+    expect(graph.messages.map(m => [m.source, m.target])).toEqual([[remote.id, 'a'], ['a', remote.id]])
+    const [request] = graph.openRequests
+    expect(request.requester).toBe(remote.id)
+    expect(network.agents.get(request.assignee)?.machine?.conversationId).toBe('b')
+    expect(graph.choices.find(agent => agent.machine?.environmentId === 'studio')?.parent).toBe(request.assignee)
+})
+
+it('keeps an unavailable sender’s latest contact across multiple recipients', () => {
+    const sender = { source_environment_id: 'studio', source_handle: 'blue-bird' }
+    const { groups } = linkedAgentNetwork('desk', {
+        chats: [chat('a'), chat('b')], requests: [],
+        links: [{ ...link('x', 'a', 4), ...sender }, { ...link('x', 'b', 2), ...sender }],
+    }, [], [])
+    expect(groups).toHaveLength(1)
+    expect(groups[0].peers).toHaveLength(3)
+    expect(groups[0].peers.find(peer => peer.machine)?.updated).toBe('2026-12-17T01:01:04Z')
+})
+
+it('includes the host from a linked workspace and isolates failed, removed and recovered links', async () => {
+    onTestFinished(() => { vi.restoreAllMocks(); vi.useRealTimers(); resetActiveEnvironmentForTests() })
+    await switchEnvironment('desk')
+    vi.useFakeTimers()
+    notifyEnvironmentLinksChanged(() => ['desk', 'laptop'].map(environment_id => ({ environment_id, label: environment_id, origin: '', created_at: '' })))
+    vi.spyOn(overview, 'useOverviewChats').mockReturnValue({ chats: [chat('a')], loaded: true, failed: false, retry: vi.fn() })
+    vi.spyOn(api, 'fetchPeerLinks').mockResolvedValue([{ ...link('a', 'a', 1), source_environment_id: 'local' }])
+    vi.spyOn(api, 'fetchPeerRequests').mockResolvedValue([])
+    let offline = true
+    const read = vi.spyOn(api, 'fetchMachineGraph').mockImplementation(async machine => {
+        if (machine === 'laptop' && offline) throw new Error('offline')
+        return { chats: [{ ...chat('a'), remote_creator: { environmentId: 'desk', conversationId: 'a' } }], links: [], requests: [] }
+    })
+    const { result, unmount } = renderHook(() => useAgentData())
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await advance(0)
+    expect(read.mock.calls.map(([id, target]) => [id, target])).toEqual([['laptop', 'laptop'], ['local', null]])
+    expect(result.current.unavailable).toEqual(['laptop'])
+    expect(result.current.network.groups[0].members.size).toBe(2)
+    offline = false
+    await advance(15_000)
+    expect(result.current.unavailable).toEqual([])
+    expect(result.current.network.groups[0].members.size).toBe(3)
+    await act(async () => { notifyEnvironmentLinksChanged(links => links.filter(link => link.environment_id !== 'laptop')) })
+    expect(result.current.network.groups[0].members.size).toBe(2)
+    unmount()
+    const count = read.mock.calls.length
+    await advance(15_000)
+    expect(read).toHaveBeenCalledTimes(count)
 })
 
 it('uses a migrated chat ID across projects and opens a waiting chat ahead of busy peers', () => {

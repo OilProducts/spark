@@ -13,7 +13,7 @@ import {
 } from './shared'
 import { notifyAttentionChanged } from './attentionApi'
 import { fetchWorkspaceJsonValidated, workspaceUrl } from './apiClient'
-import { getActiveEnvironmentId } from '../activeEnvironment'
+import { EXPECTED_PROTOCOL_VERSION, EXPECTED_UI_API_VERSION, getActiveEnvironmentId } from '../activeEnvironment'
 import { parseFormQuestion, parseFormReply, type FormQuestion, type FormReply } from '@/lib/forms'
 
 /** An uploaded conversation file; sent user turns carry these references. */
@@ -252,6 +252,7 @@ export interface ConversationSummaryResponse {
     conversation_handle?: string | null
     /** The creator, if it is a conversation in this environment. */
     created_by_conversation_id?: string | null
+    remote_creator?: { environmentId: string; conversationId: string }
     inbox_paused?: boolean
     instructions?: string | null
     project_path: string
@@ -312,6 +313,7 @@ export interface ConversationRowPayload {
     scope: ConversationScope
     handle: string | null
     created_by_conversation_id?: string | null
+    remote_creator?: { environmentId: string; conversationId: string }
     inbox_paused?: boolean
     instructions?: string | null
     project_path: string
@@ -889,6 +891,10 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
         created_by_conversation_id: metadata.created_by_environment_id == null
             ? asOptionalNullableString(metadata.created_by_conversation_id)
             : null,
+        remote_creator: typeof metadata.created_by_environment_id === 'string' && metadata.created_by_environment_id
+            && typeof metadata.created_by_conversation_id === 'string' && metadata.created_by_conversation_id
+            ? { environmentId: metadata.created_by_environment_id, conversationId: metadata.created_by_conversation_id }
+            : undefined,
         project_path: expectString(record.project_path, endpoint, 'project_path'),
         title: asOptionalString(record.title) || 'New thread',
         created_at: asOptionalString(record.created_at) || '',
@@ -1125,6 +1131,7 @@ export function conversationSummaryFromRow(
         conversation_id: row.id,
         conversation_handle: payload.handle,
         created_by_conversation_id: payload.created_by_conversation_id,
+        remote_creator: payload.remote_creator,
         inbox_paused: payload.inbox_paused ?? false,
         project_path: payload.project_path,
         title: payload.title,
@@ -1517,25 +1524,59 @@ export async function setInboxPaused(conversationId: string, paused: boolean): P
     )
 }
 
-export type PeerLink = { source: string; target: string; count: number; last_at: string }
+export type PeerLink = {
+    source: string
+    source_environment_id?: string
+    source_environment_label?: string
+    source_handle?: string
+    target: string
+    count: number
+    last_at: string
+}
 
-export function fetchPeerLinks(signal: AbortSignal): Promise<PeerLink[]> {
-    return fetchWorkspaceJsonValidated('/conversation-peer-links', { signal }, '/workspace/api/conversation-peer-links', (value, endpoint) => {
-        const { links } = expectObjectRecord(value, endpoint)
-        if (!Array.isArray(links)) throw new ApiSchemaError(endpoint, 'Expected peer links.')
-        return links.map((entry) => {
+const peerLinksPath = '/workspace/api/conversation-peer-links'
+
+function parsePeerLinks(value: unknown, endpoint: string): PeerLink[] {
+    const { links, remote_links = [] } = expectObjectRecord(value, endpoint)
+    function parse(entries: unknown, remote: boolean) {
+        if (!Array.isArray(entries)) throw new ApiSchemaError(endpoint, 'Expected peer links.')
+        return entries.map((entry) => {
             const link = expectObjectRecord(entry, endpoint)
             if (typeof link.count !== 'number' || !Number.isSafeInteger(link.count) || link.count < 1) {
                 throw new ApiSchemaError(endpoint, 'Invalid message count.')
             }
+            const machine = remote ? expectString(link.source_environment_id, endpoint, 'source_environment_id') : undefined
+            if (remote && !machine) throw new ApiSchemaError(endpoint, 'Missing sender environment.')
             return {
                 source: expectString(link.source, endpoint, 'source'),
+                source_environment_id: machine,
+                source_environment_label: asOptionalString(link.source_environment_label),
+                source_handle: asOptionalString(link.source_handle),
                 target: expectString(link.target, endpoint, 'target'),
                 count: link.count,
                 last_at: expectString(link.last_at, endpoint, 'last_at'),
             }
         })
-    })
+    }
+    return [...parse(links, false), ...parse(remote_links, true)]
+}
+
+export function fetchPeerLinks(signal: AbortSignal): Promise<PeerLink[]> {
+    return fetchWorkspaceJsonValidated('/conversation-peer-links', { signal }, peerLinksPath, parsePeerLinks)
+}
+
+export function fetchMachineGraph(machine: string, target: string | null, signal: AbortSignal) {
+    return fetchWorkspaceJsonValidated('/conversation-peer-links?include_chats=true', { signal }, peerLinksPath, (value, endpoint) => {
+        const graph = expectObjectRecord(value, endpoint)
+        if (graph.environment_id !== machine || graph.protocol_version !== EXPECTED_PROTOCOL_VERSION || graph.ui_api_version !== EXPECTED_UI_API_VERSION) {
+            throw new ApiSchemaError(endpoint, 'Unexpected machine or incompatible graph.')
+        }
+        const chats = parseRows(graph.rows, endpoint).map(row => {
+            if (row.kind !== 'conversation' || !row.payload || row.payload.scope !== 'workspace') throw new ApiSchemaError(endpoint, 'Expected a chat.')
+            return conversationSummaryFromRow({ ...row, payload: row.payload })
+        })
+        return { chats, links: parsePeerLinks(graph, endpoint), requests: parsePeerRequests(graph, endpoint) }
+    }, target)
 }
 
 export type PeerRequest = {
@@ -1572,28 +1613,30 @@ export function parsePeerRequestStamp(value: unknown, reference?: unknown): Peer
 }
 
 export function fetchPeerRequests(signal: AbortSignal): Promise<PeerRequest[]> {
-    return fetchWorkspaceJsonValidated('/conversation-requests', { signal }, '/workspace/api/conversation-requests', (value, endpoint) => {
-        const { requests } = expectObjectRecord(value, endpoint)
-        if (!Array.isArray(requests)) throw new ApiSchemaError(endpoint, 'Expected peer requests.')
-        return requests.flatMap((entry): PeerRequest[] => {
-            const request = expectObjectRecord(entry, endpoint)
-            // Requests to the owner appear in attention, never as fake graph nodes.
-            if (request.assignee === null && request.assignee_handle === 'user') return []
-            const { status, version } = request
-            if (!isOpenRequestStatus(status)) {
-                throw new ApiSchemaError(endpoint, 'Invalid open request status.')
-            }
-            if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) throw new ApiSchemaError(endpoint, 'Invalid request version.')
-            const updated_at = expectString(request.updated_at, endpoint, 'updated_at')
-            if (!Number.isFinite(Date.parse(updated_at))) throw new ApiSchemaError(endpoint, 'Invalid request timestamp.')
-            return [{
-                id: expectString(request.id, endpoint, 'id'),
-                requester: expectString(request.requester, endpoint, 'requester'),
-                assignee: expectString(request.assignee, endpoint, 'assignee'),
-                message: expectString(request.message, endpoint, 'message'),
-                update: request.update === null ? null : expectString(request.update, endpoint, 'update'),
-                status: 'open', updated_at, version,
-            }]
-        })
+    return fetchWorkspaceJsonValidated('/conversation-requests', { signal }, '/workspace/api/conversation-requests', parsePeerRequests)
+}
+
+function parsePeerRequests(value: unknown, endpoint: string) {
+    const { requests } = expectObjectRecord(value, endpoint)
+    if (!Array.isArray(requests)) throw new ApiSchemaError(endpoint, 'Expected peer requests.')
+    return requests.flatMap((entry): PeerRequest[] => {
+        const request = expectObjectRecord(entry, endpoint)
+        // Requests to the owner appear in attention, never as fake graph nodes.
+        if (request.assignee === null && request.assignee_handle === 'user') return []
+        const { status, version } = request
+        if (!isOpenRequestStatus(status)) {
+            throw new ApiSchemaError(endpoint, 'Invalid open request status.')
+        }
+        if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) throw new ApiSchemaError(endpoint, 'Invalid request version.')
+        const updated_at = expectString(request.updated_at, endpoint, 'updated_at')
+        if (!Number.isFinite(Date.parse(updated_at))) throw new ApiSchemaError(endpoint, 'Invalid request timestamp.')
+        return [{
+            id: expectString(request.id, endpoint, 'id'),
+            requester: expectString(request.requester, endpoint, 'requester'),
+            assignee: expectString(request.assignee, endpoint, 'assignee'),
+            message: expectString(request.message, endpoint, 'message'),
+            update: request.update === null ? null : expectString(request.update, endpoint, 'update'),
+            status: 'open', updated_at, version,
+        }]
     })
 }

@@ -5,7 +5,7 @@ import * as api from '@/lib/api/conversationsApi'
 import { resetActiveEnvironmentForTests } from '@/lib/activeEnvironment'
 import { switchEnvironment } from '@/test/environments'
 import { AgentGraph } from '../AgentGraph'
-import { agentNetwork, agentsById } from '../model/agentGraph'
+import { agentNetwork, agentsById, linkedAgentNetwork } from '../model/agentGraph'
 
 function renderGraph() {
     const chats = ['editor', 'artist', 'guide'].map(id => ({
@@ -16,7 +16,7 @@ function renderGraph() {
     const retry = vi.fn()
     render(<AgentGraph conversationId="editor" data={{
         chats, network: agentNetwork(agents, []), links: [], error: false, requestsFailed: false,
-        requestsLoading: false, loaded: true, failed: false, retry,
+        requestsLoading: false, loaded: true, failed: false, retry, unavailable: [], machinesLoading: false,
     }} />)
     return retry
 }
@@ -68,6 +68,28 @@ it('confirms interruption of selected working chats and reports a declined stop'
     expect(stop).toHaveBeenCalledTimes(1)
     expect(stop).toHaveBeenCalledWith('artist', '/museum', null)
     expect(menu.getByRole('alert')).toHaveTextContent(/artist.*does not support Stop/)
+})
+
+it('shows a one-way sender without offering local controls, and respects a known deletion', async () => {
+    const chats = [{ conversation_id: 'same', project_path: '/museum', title: 'Local chat', created_at: '', updated_at: '', revision: '1' }]
+    const links = [{ source: 'same', target: 'same', last_at: '2026-12-19T00:00:00Z', count: 1,
+        source_environment_id: 'desk', source_environment_label: 'Desk', source_handle: 'amber-fox' }]
+    const active = { chats, links, requests: [] }
+    const network = linkedAgentNetwork('local', active, [], [])
+    const user = userEvent.setup()
+    render(<AgentGraph conversationId="same" data={{
+        chats, network, links, error: false, requestsFailed: false, requestsLoading: false, loaded: true, failed: false,
+        retry: vi.fn(), unavailable: [], machinesLoading: false,
+    }} />)
+    await user.click(screen.getByRole('button', { name: 'Agent graph for Local chat' }))
+    await user.click(screen.getByRole('button', { name: 'List' }))
+    expect(screen.getByRole('button', { name: /amber-fox.*Unavailable.*Desk/ })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Chat controls' }))
+    const menu = within(screen.getByRole('dialog', { name: 'Chat controls' }))
+    expect(menu.getAllByRole('checkbox')).toHaveLength(1)
+    expect(menu.getByRole('checkbox', { name: /Local chat/ })).toBeVisible()
+    const deleted = linkedAgentNetwork('local', active, [{ environmentId: 'desk', label: 'Desk', chats: [], links: [], requests: [] }], [])
+    expect(deleted.groups).toEqual([])
 })
 
 it('keeps delivery read-only for linked environments', async () => {

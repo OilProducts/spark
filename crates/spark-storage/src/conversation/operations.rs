@@ -2085,6 +2085,10 @@ pub struct PeerLink {
     pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_environment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_environment_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_handle: Option<String>,
     pub target: String,
     pub last_at: String,
     pub count: i64,
@@ -2248,7 +2252,9 @@ impl ConversationRepository {
                  )
                  SELECT CASE WHEN machine IS NULL THEN source
                              ELSE json_extract(payload, '$.sender.conversation_id') END AS sender_id,
-                        conversation_id, max(at), count(*), machine
+                        conversation_id, max(at), count(*), machine,
+                        CASE WHEN machine IS NOT NULL THEN json_extract(payload, '$.sender.environment_label') END,
+                        CASE WHEN machine IS NOT NULL THEN substr(source, 1, instr(source, '@') - 1) END
                  FROM messages
                  WHERE CASE WHEN machine IS NULL THEN source <> conversation_id AND EXISTS (
                      SELECT 1 FROM conversations s WHERE s.id = messages.source AND s.deleted = 0
@@ -2261,6 +2267,8 @@ impl ConversationRepository {
                     Ok(PeerLink {
                         source: row.get(0)?,
                         source_environment_id: row.get(4)?,
+                        source_environment_label: row.get(5)?,
+                        source_handle: row.get(6)?,
                         target: row.get(1)?,
                         last_at: row.get(2)?,
                         count: row.get(3)?,

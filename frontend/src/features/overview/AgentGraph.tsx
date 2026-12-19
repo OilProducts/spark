@@ -3,9 +3,9 @@ import { Background, BaseEdge, Controls, Handle, MarkerType, Position, ReactFlow
 import '@xyflow/react/dist/style.css'
 import { Popover } from 'radix-ui'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'
-import { ArrowRight, Network } from 'lucide-react'
+import { ArrowRight, Monitor, Network } from 'lucide-react'
 
-import { openChat, useAttentionItems } from '@/app/useAttention'
+import { openChat, openPeerConversation, useAttentionItems } from '@/app/useAttention'
 import { SegmentedControl } from '@/components/app/segmented-control'
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
 import { StatusPill } from '@/components/app/status'
@@ -19,7 +19,7 @@ import { useStore } from '@/store'
 import { projectLabel } from '@/features/projects/model/projectChoices'
 import { formatConversationAgeShort, formatConversationTimestamp } from '@/features/projects/model/projectsHomeState'
 import { computeElkLayout } from './model/agentLayout'
-import { requestGraph, type agentGraph, type Agent } from './model/agentGraph'
+import { agentName, requestGraph, type agentGraph, type Agent } from './model/agentGraph'
 
 type Graph = ReturnType<typeof agentGraph>
 type Open = (agent: Agent) => void
@@ -30,23 +30,26 @@ function RequestCount({ count }: { count: number }) {
 }
 
 function AgentCard({ data: { agent, focus, open, due } }: NodeProps<Card>) {
-    const project = useStore(state => projectLabel(state.projectRegistry, agent.project))
+    const project = useStore(state => projectLabel(agent.machine ? {} : state.projectRegistry, agent.project))
     const state = agent.userRequest ? 'Needs you' : agent.state
     const tone = state === 'Working' ? 'info' : state === 'Needs you' ? 'warning' : 'muted'
     return (
         <>
             <Handle type="target" position={Position.Top} className="invisible" />
-            <button type="button" onClick={() => open(agent)} title={agent.title}
-                className={cn('pointer-events-auto nodrag flex size-full cursor-pointer flex-col gap-2 rounded-xl border bg-background p-3 text-left shadow-sm hover:border-primary focus-visible:ring-2 focus-visible:ring-ring',
+            <button type="button" onClick={() => open(agent)} title={agent.title} disabled={state === 'Unavailable'}
+                className={cn('pointer-events-auto nodrag flex size-full cursor-pointer flex-col gap-2 rounded-xl border bg-background p-3 text-left shadow-sm enabled:hover:border-primary disabled:cursor-default focus-visible:ring-2 focus-visible:ring-ring',
                     focus && 'border-primary ring-2 ring-primary/15')}>
                 <span className="flex w-full items-center justify-between gap-2 text-xs">
                     <StatusPill tone={tone}>{state}</StatusPill>
-                    <span className="truncate text-muted-foreground">{agent.handle || project}</span>
+                    {agent.machine && <span title={agent.machine.label} className="flex max-w-[45%] shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5">
+                        <Monitor aria-hidden className="size-3 shrink-0" /><span className="truncate">{agent.machine.label}</span>
+                    </span>}
+                    {agent.project && <span className="truncate text-muted-foreground">{agent.handle || project}</span>}
                 </span>
                 <strong className="line-clamp-2 w-full break-words text-sm">{agent.title}</strong>
                 {due ? <RequestCount count={due} /> : <span className="line-clamp-2 w-full break-words text-xs leading-4 text-muted-foreground">{agent.preview}</span>}
                 <span className="mt-auto flex w-full gap-2 text-xs text-muted-foreground">
-                    <span className="flex-1 truncate">{project}</span>
+                    <span className="flex-1 truncate">{agent.project ? project : 'Last message'}</span>
                     {agent.inboxPaused && <span className="shrink-0 font-medium text-warning">Inbox paused</span>}
                     <time title={formatConversationTimestamp(agent.updated)}>{formatConversationAgeShort(agent.updated)}</time>
                 </span>
@@ -112,11 +115,15 @@ function Canvas({ graph, agents, open }: { graph: Graph; agents: Map<string, Age
 }
 
 export function openAgent(agent: Agent) {
+    if (agent.machine) return openPeerConversation({
+        environmentId: agent.machine.environmentId, environmentLabel: agent.machine.label,
+        conversationId: agent.machine.conversationId, projectPath: agent.project,
+    })
     openChat(agent.project, agent.id)
 }
 
 export function OpenRequests({ requests: openRequests, agents, open }: { requests: Graph['openRequests']; agents: Map<string, Agent>; open: Open }) {
-    const name = (id: string) => agents.get(id)?.handle || agents.get(id)?.title
+    const name = (id: string) => agentName(agents.get(id)!)
     return openRequests.length > 0 && (
         <section aria-label="Open requests" className="mb-3">
             <h3 className="font-medium">Open requests ({openRequests.length})</h3>
@@ -211,15 +218,15 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
     const [view, setView] = useState<'graph' | 'list'>()
     const list = view ? view === 'list' : narrow
     const requestList = requestsOnly && list && members.size > 0
-    const chats = local ? [...members].map(id => agents.get(id)!) : []
-    const name = (id: string) => agents.get(id)?.handle || agents.get(id)?.title
+    const chats = local ? [...members].map(id => agents.get(id)!).filter(chat => !chat.machine) : []
+    const name = (id: string) => agentName(agents.get(id)!)
     return (
         <>
             <div className="flex flex-wrap items-center gap-3 px-5 pb-3 text-sm">
                 <NativeSelect aria-label="Focus conversation" className="max-w-[min(65vw,26rem)] truncate" value={focus ?? ''} onChange={e => setSelected(e.target.value)}>
                     {!group.members.size && <NativeSelectOption value={focus ?? ''}>Choose a conversation</NativeSelectOption>}
                     {choices.map(agent => <NativeSelectOption key={agent.id} value={agent.id}>
-                        {agent.title} · {agent.handle || projectLabel(registry, agent.project)} · {agent.state}
+                        {agent.title} · {agent.machine && `${agent.machine.label} · `}{agent.project && `${agent.handle || projectLabel(agent.machine ? {} : registry, agent.project)} · `}{agent.state}
                     </NativeSelectOption>)}
                 </NativeSelect>
                 <span>{members.size} {members.size === 1 ? 'conversation' : 'conversations'}</span>
@@ -237,20 +244,22 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
             </div>
             {failed && <p role="alert" className="px-5 pb-2 text-sm text-destructive">Chat list may be incomplete. <button className="underline" onClick={retry}>Try again</button></p>}
             {error && <p role="alert" className="px-5 pb-2 text-sm text-destructive">Couldn’t refresh peer messages. Connections may be out of date.</p>}
+            {data.machinesLoading && <p role="status" className="px-5 pb-2 text-sm text-muted-foreground">Checking linked machines…</p>}
+            {data.unavailable.length > 0 && <p role="status" className="px-5 pb-2 text-sm text-warning">Graph incomplete. Couldn’t load {data.unavailable.join(', ')}.</p>}
             {!requestList && <div className="min-h-0 flex-1 overflow-auto border-y bg-muted/30">
                 {!group.members.size ? (
                     <p className="p-5 text-sm">{failed ? 'Couldn’t load this group.' : !loaded ? 'Loading chats…' : selected ? 'This conversation is unavailable.' : 'Start a conversation to see it here.'}</p>
                 ) : !members.size ? (
                     <p role="status" className="p-5 text-sm">{requestsFailed ? 'Open requests are unavailable.'
-                        : failed || error ? 'Couldn’t verify open requests for this group.'
-                        : requestsLoading || !loaded || !links ? 'Loading requests…' : 'No open requests in this group.'}</p>
+                        : failed || error || data.unavailable.length ? 'Couldn’t verify open requests for this group.'
+                        : requestsLoading || data.machinesLoading || !loaded || !links ? 'Loading requests…' : 'No open requests in this group.'}</p>
                 ) : list ? (
                     <ul className="divide-y">
                         {[...members].map(id => {
                             const agent = agents.get(id)!
                             return (
                                 <li key={id}>
-                                    <button type="button" className="flex w-full cursor-pointer flex-col gap-1 px-5 py-3 text-left text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => open(agent)}>
+                                    <button type="button" disabled={agent.state === 'Unavailable'} className="flex w-full cursor-pointer flex-col gap-1 px-5 py-3 text-left text-sm enabled:hover:bg-muted disabled:cursor-default focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => open(agent)}>
                                         <strong className="break-words">{agent.title}</strong>
                                         <span className="text-xs text-muted-foreground">{agent.state} · {name(id)}{agent.parent && members.has(agent.parent) && ` · Created by ${name(agent.parent)}`}</span>
                                         {agent.inboxPaused && <span className="text-xs font-medium text-warning">Inbox paused</span>}
@@ -269,10 +278,10 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
                 {!requestsOnly && requestsFailed && <p role="alert" className="mb-2 text-destructive">Open requests are unavailable.</p>}
                 <OpenRequests requests={openRequests} agents={agents} open={open} />
                 {!requestsOnly && <h3 className="mb-1 font-medium">Peer messages</h3>}
-                {!requestsOnly && !messages.length && !error && <p className="text-muted-foreground">{links ? 'No messages between these agents yet.' : 'Loading messages…'}</p>}
+                {!requestsOnly && !messages.length && !error && !data.unavailable.length && <p className="text-muted-foreground">{links && !data.machinesLoading ? 'No messages between these agents yet.' : 'Loading messages…'}</p>}
                 {messages.map(link => (
                     <div key={JSON.stringify([link.source, link.target])} className="flex items-center gap-2 py-1 text-xs">
-                        <button className="cursor-pointer truncate text-primary hover:underline" onClick={() => open(agents.get(link.source)!)}>{name(link.source)}</button>
+                        <button className="cursor-pointer truncate text-primary enabled:hover:underline disabled:cursor-default disabled:text-muted-foreground" disabled={agents.get(link.source)?.state === 'Unavailable'} onClick={() => open(agents.get(link.source)!)}>{name(link.source)}</button>
                         <span className="text-muted-foreground">to</span>
                         <button className="cursor-pointer truncate text-primary hover:underline" onClick={() => open(agents.get(link.target)!)}>{name(link.target)}</button>
                         <span className="ml-auto shrink-0 text-muted-foreground">{link.count} {link.count === 1 ? 'message' : 'messages'}</span>
@@ -300,7 +309,7 @@ export function AgentGraph({ conversationId, data }: { conversationId?: string; 
             </DialogTrigger>
             <DialogContent className="flex h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(94vw,80rem)]">
                 <DialogTitle className="px-5 pt-4 font-semibold">Agent graph</DialogTitle>
-                <DialogDescription className="px-5 pb-3 pt-1">Conversations connected in this environment. Open a card to join the conversation.</DialogDescription>
+                <DialogDescription className="px-5 pb-3 pt-1">Connected conversations across linked machines. Open a card to join the conversation on its machine.</DialogDescription>
                 {data ? <AgentNetwork initial={conversationId} open={open} data={data} />
                     : <ChatNetwork initial={conversationId} open={open} />}
             </DialogContent>

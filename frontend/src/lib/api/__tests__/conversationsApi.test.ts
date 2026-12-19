@@ -3,6 +3,7 @@ import {
     conversationSummaryFromRow,
     fetchConversationChangesValidated,
     fetchConversationPageValidated,
+    fetchMachineGraph,
     fetchProjectConversationListValidated,
     fetchPeerRequests,
     parseConversationAcceptanceResponse,
@@ -17,7 +18,7 @@ import {
     type ConversationRow,
 } from '@/lib/api/conversationsApi'
 import { afterEach, onTestFinished, vi } from 'vitest'
-import { resetActiveEnvironmentForTests } from '@/lib/activeEnvironment'
+import { EXPECTED_PROTOCOL_VERSION, EXPECTED_UI_API_VERSION, resetActiveEnvironmentForTests } from '@/lib/activeEnvironment'
 import { switchEnvironment } from '@/test/environments'
 import { draftReply, formFields } from '@/lib/forms'
 import { artifactRow, conversationBatch, conversationPage, conversationRow, segmentRow, summarySnapshot, tombstoneRow, turnRow } from '@/test/conversationWire'
@@ -771,7 +772,7 @@ describe('conversation wire envelopes', () => {
         expect(() => parseConversationResetResponse({ code: 'window_reset', reason: 'because', generation: 'g', watermark: '12' })).toThrow()
     })
 
-    it('keeps only local conversation creators in snapshots and live changes', () => {
+    it('keeps remote creators distinct from local IDs in snapshots and live changes', () => {
         const rows = [{ created_by_conversation_id: 'parent' }, { created_by_conversation_id: 'parent', created_by_environment_id: 'remote' }]
             .map((metadata, index) => ({
                 ...conversationRow({ ...fixture, conversation_id: `child-${index}` }),
@@ -779,10 +780,12 @@ describe('conversation wire envelopes', () => {
             }))
         const snapshot = parseConversationSummarySnapshotResponse({ ...summarySnapshot([fixture]), rows })
         for (const batch of [snapshot, batchOf(rows)]) {
-            expect(batch.rows.map((row) => {
+            const summaries = batch.rows.map((row) => {
                 if (row.kind !== 'conversation' || !row.payload) throw new Error('expected a conversation row')
-                return conversationSummaryFromRow({ ...row, payload: row.payload }).created_by_conversation_id
-            })).toEqual(['parent', null])
+                return conversationSummaryFromRow({ ...row, payload: row.payload })
+            })
+            expect(summaries.map(chat => chat.created_by_conversation_id)).toEqual(['parent', null])
+            expect(summaries[1].remote_creator).toEqual({ environmentId: 'remote', conversationId: 'parent' })
         }
     })
 
@@ -843,6 +846,25 @@ describe('conversation reads', () => {
         mock.mockClear()
         await expect(setInboxPaused('a b', true)).rejects.toThrow(/local owner/)
         expect(mock).not.toHaveBeenCalled()
+    })
+
+    it('pins linked graph reads to the requested machine and checks identity and compatibility', async () => {
+        const signal = new AbortController().signal
+        const graph = {
+            environment_id: 'laptop', protocol_version: EXPECTED_PROTOCOL_VERSION, ui_api_version: EXPECTED_UI_API_VERSION,
+            rows: [conversationRow({ conversation_id: 'a', project_path: '/museum' })], requests: [], links: [],
+            remote_links: [{ source: 'a', source_environment_id: 'desk', target: 'a', count: 2, last_at: '2026-12-17T13:00:00Z' }],
+        }
+        const mock = respond(200, graph)
+        await expect(fetchMachineGraph('laptop', 'laptop', signal)).resolves.toMatchObject({
+            chats: [{ conversation_id: 'a' }], links: graph.remote_links,
+        })
+        expect(mock).toHaveBeenCalledWith('/workspace/api/environments/links/laptop/proxy/workspace/api/conversation-peer-links?include_chats=true', expect.objectContaining({ signal }))
+        for (const patch of [{ environment_id: 'desk' }, { protocol_version: -1 }, { ui_api_version: -1 },
+            { remote_links: [{ ...graph.remote_links[0], source_environment_id: '' }] }]) {
+            respond(200, { ...graph, ...patch })
+            await expect(fetchMachineGraph('laptop', 'laptop', signal)).rejects.toMatchObject({ name: 'ApiSchemaError' })
+        }
     })
 
     it('reads open requests and rejects malformed responses before assigning responsibility', async () => {

@@ -4,15 +4,81 @@ import { chatPreview, timeOf, type Chat } from './overviewModel'
 
 export type Agent = {
     id: string
+    machine?: { environmentId: string; label: string; conversationId: string }
     parent?: string | null
     project: string
     title: string
     handle?: string | null
-    state: 'Working' | 'Needs you' | 'Idle'
+    state: 'Working' | 'Needs you' | 'Idle' | 'Unavailable'
     preview?: string | null
     updated: string
     userRequest?: AttentionItem
     inboxPaused: boolean
+}
+
+type GraphSnapshot = { chats: Chat[]; links: PeerLink[]; requests: PeerRequest[] }
+export type LinkedGraph = GraphSnapshot & { environmentId: string; label: string }
+
+// Only graph keys are namespaced. Navigation always uses the original chat ID.
+export function linkedAgentNetwork(activeId: string, active: GraphSnapshot, others: LinkedGraph[], attention: AttentionItem[]) {
+    const agents = agentsById(active.chats, attention)
+    const localIds = new Set(agents.keys())
+    const loaded = new Set([activeId, ...others.map(other => other.environmentId)])
+    const links: PeerLink[] = []
+    const requests: PeerRequest[] = []
+    function key(machine: string, id: string) {
+        if (machine === activeId) return localIds.has(id) ? id : undefined
+        let name = `@${encodeURIComponent(machine)}/${encodeURIComponent(id)}`
+        // Conversation IDs can be supplied by clients, even ones resembling graph keys.
+        while (localIds.has(name)) name = '@' + name
+        return name
+    }
+    function merge(snapshot: GraphSnapshot, environmentId: string, label?: string) {
+        const here = (id: string) => key(environmentId, id)
+        const rows = environmentId === activeId ? agents : agentsById(snapshot.chats)
+        for (const chat of snapshot.chats) {
+            const agent = rows.get(chat.conversation_id)!
+            const creator = chat.remote_creator
+            agent.parent = creator ? key(creator.environmentId, creator.conversationId)
+                : agent.parent ? here(agent.parent) : undefined
+            if (label !== undefined) {
+                agent.machine = { environmentId, label, conversationId: agent.id }
+                agent.id = here(agent.id)!
+                agents.set(agent.id, agent)
+            }
+        }
+        for (const link of snapshot.links) {
+            const source = key(link.source_environment_id ?? environmentId, link.source)
+            const target = here(link.target)
+            if (!source || !target) continue
+            links.push({ ...link, source, target })
+            // Pairing is one-way. A received message proves contact even if we
+            // cannot read the sender's current status. Respect known deletions.
+            const sender = link.source_environment_id
+            if (sender && !loaded.has(sender) && link.source_handle) {
+                if (timeOf(agents.get(source)?.updated) > timeOf(link.last_at)) continue
+                agents.set(source, {
+                    id: source, title: link.source_handle, state: 'Unavailable', project: '',
+                    preview: 'This machine needs a working link to open the sender’s chat.',
+                    updated: link.last_at, inboxPaused: false,
+                    machine: { environmentId: sender, label: link.source_environment_label || sender.slice(0, 8), conversationId: link.source },
+                })
+            }
+        }
+        for (const request of snapshot.requests) {
+            const requester = here(request.requester)
+            const assignee = here(request.assignee)
+            if (requester && assignee) requests.push({ ...request, id: JSON.stringify([environmentId, request.id]), requester, assignee })
+        }
+    }
+    merge(active, activeId)
+    for (const other of others) merge(other, other.environmentId, other.label)
+    return agentNetwork(agents, links, requests)
+}
+
+export function agentName(agent: Agent) {
+    const name = agent.handle || agent.title
+    return agent.machine ? `${name} · ${agent.machine.label}` : name
 }
 
 export function agentsById(chats: Chat[], attention: AttentionItem[] = []) {
@@ -68,6 +134,12 @@ export function agentNetwork(agents: Map<string, Agent>, links: PeerLink[], requ
 
     // The two feeds refresh independently. A request itself proves the connection.
     for (const { requester, assignee } of requests) connect(requester, assignee, false)
+
+    // Follow delegation across machines, but keep unrelated linked chats out of
+    // the active workspace's picker and collaboration groups.
+    const visible = new Set([...agents.values()].filter(agent => !agent.machine).map(agent => agent.id))
+    for (const id of visible) for (const peer of neighbors.get(id) ?? []) visible.add(peer)
+    for (const id of agents.keys()) if (!visible.has(id)) agents.delete(id)
 
     const priority = (agent: Agent) => Number(neighbors.has(agent.id)) * 4
         + (needsYou(agent) ? 2 : agent.state === 'Working' ? 1 : 0)

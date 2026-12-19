@@ -1481,7 +1481,7 @@ async fn peer_links_group_local_messages_by_direction_across_projects() {
             {"source":"a","target":"blue-bird@remote","last_at":"2026-01-01T02:00:00Z","count":2},
             {"source":"blue-bird@remote","target":"a","last_at":"2026-01-01T03:00:00Z","count":1}
         ], "remote_links": [
-            {"source":"remote-chat","source_environment_id":"remote","target":"a","last_at":"2026-01-01T05:00:00Z","count":1}
+            {"source":"remote-chat","source_environment_id":"remote","source_handle":"blue-bird","target":"a","last_at":"2026-01-01T05:00:00Z","count":1}
         ]})
     );
 

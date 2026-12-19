@@ -76,7 +76,8 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
     const [allPeers, setAllPeers] = useState(false)
     const { lead, working, attention, peers, openRequests } = group
     const registry = useStore(state => state.projectRegistry)
-    const projects = new Set(peers.map(peer => peer.project))
+    const projects = new Set(peers.filter(peer => peer.project).map(peer => JSON.stringify([peer.machine?.environmentId, peer.project])))
+    const machines = new Set(peers.map(peer => peer.machine?.environmentId))
     const title = lead.title === 'New thread'
         ? peers.find(peer => peer.title !== 'New thread')?.title || openRequests[0]?.message || lead.handle || lead.title
         : lead.title
@@ -91,7 +92,8 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
                         <span className="shrink-0 text-xs text-muted-foreground">{when(group.updated, now)}</span>
                     </span>
                     <span className="my-1 block truncate text-xs text-muted-foreground">
-                        {projects.size > 1 ? `${projects.size} projects` : projectLabel(registry, lead.project)} · {peers.length} conversations
+                        {projects.size > 1 ? `${projects.size} projects` : projectLabel(registry, peers.find(peer => !peer.machine)?.project)} · {peers.length} conversations
+                        {machines.size > 1 && ` · ${machines.size} machines`}
                     </span>
                     <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
                         {!working && !attention && !openRequests.length && <span>Idle</span>}
@@ -109,9 +111,9 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
                     {(allPeers ? peers : peers.slice(0, 8)).map(peer => (
                         <li key={peer.id} className="flex items-center gap-2">
                             <div className="min-w-0 flex-1 py-2">
-                                <button type="button" className="block min-h-11 w-full cursor-pointer rounded text-left hover:text-primary focus-visible:outline-ring" onClick={() => openAgent(peer)}>
+                                <button type="button" disabled={peer.state === 'Unavailable'} className="block min-h-11 w-full cursor-pointer rounded text-left enabled:hover:text-primary disabled:cursor-default focus-visible:outline-ring" onClick={() => openAgent(peer)}>
                                     <span className="block truncate font-medium">{peer.title}</span>
-                                    <span className="block truncate text-xs text-muted-foreground">{peer.handle || peer.project} · {peer.userRequest && peer.state === 'Idle' ? 'Waiting for reply' : peer.state}{peer.inboxPaused && ' · Inbox paused'}</span>
+                                    <span className="block truncate text-xs text-muted-foreground">{peer.machine && `${peer.machine.label} · `}{peer.project && `${peer.handle || peer.project} · `}{peer.userRequest && peer.state === 'Idle' ? 'Waiting for reply' : peer.state}{peer.inboxPaused && ' · Inbox paused'}</span>
                                 </button>
                                 {peer.userRequest && <button type="button" className="line-clamp-2 min-h-9 cursor-pointer text-left text-sm wrap-anywhere text-warning hover:underline"
                                     onClick={() => openAttentionItem(peer.userRequest!)}>
@@ -133,7 +135,7 @@ function CollaborationRow({ group, data, now }: { group: Collaboration; data: Ag
 function Collaborations({ data, now }: { data: AgentData; now: number }) {
     const [all, setAll] = useState(false)
     const { groups, agents } = data.network
-    const incomplete = data.error || data.requestsFailed || data.failed
+    const incomplete = data.error || data.requestsFailed || data.failed || data.unavailable.length > 0
     if (!groups.length && (!incomplete || agents.size < 2)) return null
     return (
         <Section icon={<UsersRound aria-hidden className="text-muted-foreground" />} heading="Collaborations" testId="overview-collaborations" count={groups.length || undefined}>

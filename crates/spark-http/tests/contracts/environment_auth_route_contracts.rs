@@ -4177,6 +4177,24 @@ async fn remote_sessions_cross_identical_handles_and_create_in_all_modes() {
     .await;
     assert_eq!(sent["conversation_handle"], format!("{handle}@{bid}"));
     assert_eq!(sent["can_reply"], false);
+    // Even without a reverse link, B can show the authenticated sender as unavailable.
+    let incoming = json(
+        send(
+            &app_b,
+            "GET",
+            "/workspace/api/conversation-peer-links",
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(incoming["remote_links"][0]["source_handle"], handle);
+    assert_eq!(
+        incoming["remote_links"][0]["source_environment_label"],
+        "Home A"
+    );
     assert!(ra.inbox_events("local-chat").unwrap().is_empty());
     let event = &rb.inbox_events("remote-chat").unwrap()[0];
     assert_eq!(event.payload["sender"]["environment_id"], aid);
