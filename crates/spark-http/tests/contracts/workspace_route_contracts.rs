@@ -2535,10 +2535,22 @@ async fn board_authors_and_follows_use_authenticated_conversations() {
         read["topic"]["author"],
         repo.find_conversation_handle("reader").unwrap().unwrap()
     );
-    let trigger=api(&app,&agent,"POST","/workspace/api/triggers",json!({
-        "project_path":project, "name":"Watch", "source_type":"board_reply","source":{"topic_id":1},
-        "action":{"mode":"conversation","conversation_id":"reader"},"enabled":true
-    }),ok).await;
+    let trigger = api(
+        &app,
+        &agent,
+        "POST",
+        "/workspace/api/triggers",
+        json!({
+            "project_path": project,
+            "name": "Watch",
+            "source_type": "board_reply",
+            "source": {"topic_id": 1},
+            "action": {"mode": "conversation", "conversation_id": "reader"},
+            "enabled": true,
+        }),
+        ok,
+    )
+    .await;
     assert_eq!(trigger["enabled"], true, "{trigger}");
     let replies = format!("{board}/1/replies");
     let body = json!({"project_path":project,"message":"Discussion only"});

@@ -35,8 +35,8 @@ impl StateDatabase {
             Ok(db
                 .query_row(
                     "INSERT INTO board_posts(project_path,topic_id,author,created_at,message)
-                 SELECT project_path,id,?3,?4,?5 FROM board_posts
-                 WHERE project_path=?1 AND id=?2 AND topic_id IS NULL RETURNING id",
+                     SELECT project_path,id,?3,?4,?5 FROM board_posts
+                     WHERE project_path=?1 AND id=?2 AND topic_id IS NULL RETURNING id",
                     params![project, topic, author, iso_now(), message],
                     |row| row.get(0),
                 )
@@ -55,10 +55,10 @@ const SUMMARY: &str = "
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
-        "id": row.get::<_,i64>(0)?, "subject": row.get::<_,String>(1)?,
-        "author": row.get::<_,String>(2)?, "created_at": row.get::<_,String>(3)?,
-        "updated_at": row.get::<_,String>(4)?, "last_id": row.get::<_,i64>(5)?,
-        "reply_count": row.get::<_,i64>(6)?
+        "id": row.get::<_, i64>(0)?, "subject": row.get::<_, String>(1)?,
+        "author": row.get::<_, String>(2)?, "created_at": row.get::<_, String>(3)?,
+        "updated_at": row.get::<_, String>(4)?, "last_id": row.get::<_, i64>(5)?,
+        "reply_count": row.get::<_, i64>(6)?
     }))
 }
 
@@ -66,7 +66,9 @@ impl ReadTransaction<'_> {
     pub fn board_topic_exists(&self, project: &str, id: i64) -> Result<bool> {
         Ok(self.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM board_posts WHERE project_path=?1 AND id=?2 AND topic_id IS NULL)",
-            params![project,id], |row| row.get(0))?)
+            params![project, id],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn board_topics(
@@ -92,7 +94,7 @@ impl ReadTransaction<'_> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let more = topics.len() > limit;
         topics.truncate(limit);
-        Ok(json!({"topics": topics, "has_more":more}))
+        Ok(json!({"topics": topics, "has_more": more}))
     }
 
     pub fn board_thread(
@@ -124,7 +126,8 @@ impl ReadTransaction<'_> {
         let order = if after.is_some() { "ASC" } else { "DESC" };
         let mut stmt = db.prepare(&format!(
             "SELECT id,author,created_at,message FROM board_posts
-             WHERE project_path=?1 AND topic_id=?2 AND id>?3 AND id<?4 ORDER BY id {order} LIMIT ?5"))?;
+             WHERE project_path=?1 AND topic_id=?2 AND id>?3 AND id<?4 ORDER BY id {order} LIMIT ?5"
+        ))?;
         let mut replies = stmt
             .query_map(
                 params![
@@ -135,10 +138,12 @@ impl ReadTransaction<'_> {
                     last as i64 + 1
                 ],
                 |r| {
-                    Ok(
-                        json!({"id": r.get::<_,i64>(0)?, "author": r.get::<_,String>(1)?,
-                "created_at": r.get::<_,String>(2)?, "message": r.get::<_,String>(3)?}),
-                    )
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "author": r.get::<_, String>(1)?,
+                        "created_at": r.get::<_, String>(2)?,
+                        "message": r.get::<_, String>(3)?,
+                    }))
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -147,8 +152,11 @@ impl ReadTransaction<'_> {
         if after.is_none() {
             replies.reverse();
         }
-        Ok(Some(
-            json!({"topic":topic_summary,"message":message,"replies":replies,"has_more":more}),
-        ))
+        Ok(Some(json!({
+            "topic": topic_summary,
+            "message": message,
+            "replies": replies,
+            "has_more": more,
+        })))
     }
 }
