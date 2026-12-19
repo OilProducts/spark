@@ -6,7 +6,9 @@ use std::fmt::Write as _;
 
 use serde_json::{json, Value};
 
-use crate::client::{failure_output, request_json, submit_answer_once, Failure, Tokens};
+use crate::client::{
+    failure_output, request_json, submit_answer_once, unreadable_json, Failure, Tokens,
+};
 use crate::output::{failure, json_error, success_json, CommandOutput};
 use crate::plan::{encode, query};
 use crate::{ApiRequestPlan, ConversationAction, HttpMethod, EXIT_GENERAL_FAILURE};
@@ -66,15 +68,7 @@ pub(crate) fn conversation_action(
     });
     let (Some(conversation), Some((conversation_id, project_path))) = (conversation, resolved)
     else {
-        return failure(
-            format!(
-                "The server answered with JSON this command cannot read: {}",
-                page.to_string().chars().take(200).collect::<String>()
-            ),
-            EXIT_GENERAL_FAILURE,
-            None,
-            Some((&plan.base_url, plan.target_source)),
-        );
+        return unreadable_json(plan, &page);
     };
     let handle = text_of(&conversation["payload"]["handle"]).unwrap_or(conversation_id);
     let base = format!("/workspace/api/conversations/{}", encode(conversation_id));
@@ -217,14 +211,10 @@ pub(crate) fn conversation_action(
             );
         }
         ConversationAction::ScheduleSelfMessage => {
-            if conversation["payload"]["scope"]
-                .as_str()
-                .is_some_and(|scope| scope != "workspace")
+            if let Err(output) =
+                require_ordinary_local_conversation(conversation, "spark send --at")
             {
-                return json_error(
-                    "spark send --at supports only an ordinary local conversation.",
-                    EXIT_GENERAL_FAILURE,
-                );
+                return output;
             }
             body["action"]["conversation_id"] = json!(conversation_id);
             let send = ApiRequestPlan {
@@ -233,11 +223,34 @@ pub(crate) fn conversation_action(
                 ..plan.clone()
             };
             return match request_json(&send, token) {
-                Ok(payload) => scheduled_trigger_output(&send, &payload),
+                Ok(payload) => match check_trigger_armed(&send, &payload, "Created") {
+                    Ok(_) => success_json(&payload),
+                    Err(output) => output,
+                },
                 Err(error) => failure_output(&send, error),
             };
         }
         ConversationAction::Instructions => (format!("{base}/instructions"), plan.body.clone()),
+        ConversationAction::FollowBoardTopic {
+            topic_id,
+            expected_project,
+            text,
+        } => {
+            if let Err(output) =
+                require_ordinary_local_conversation(conversation, "spark board follow")
+            {
+                return output;
+            }
+            return crate::board::follow_board_topic(
+                plan,
+                conversation_id,
+                project_path,
+                *topic_id,
+                expected_project.as_deref(),
+                *text,
+                token,
+            );
+        }
     };
     let send = ApiRequestPlan {
         path,
@@ -250,34 +263,46 @@ pub(crate) fn conversation_action(
     }
 }
 
-fn scheduled_trigger_output(plan: &ApiRequestPlan, payload: &Value) -> CommandOutput {
-    let Some(trigger_id) = text_of(&payload["id"]) else {
-        return failure(
-            format!(
-                "The server answered with JSON this command cannot read: {}",
-                payload.to_string().chars().take(200).collect::<String>()
-            ),
+fn require_ordinary_local_conversation(
+    conversation: &Value,
+    command: &str,
+) -> Result<(), CommandOutput> {
+    if conversation["payload"]["scope"]
+        .as_str()
+        .is_some_and(|scope| scope != "workspace")
+    {
+        return Err(json_error(
+            format!("{command} supports only an ordinary local conversation."),
             EXIT_GENERAL_FAILURE,
-            None,
-            Some((&plan.base_url, plan.target_source)),
-        );
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_trigger_armed<'a>(
+    plan: &ApiRequestPlan,
+    payload: &'a Value,
+    verb: &str,
+) -> Result<&'a str, CommandOutput> {
+    let Some(trigger_id) = text_of(&payload["id"]) else {
+        return Err(unreadable_json(plan, payload));
     };
     let activation_error = text_of(&payload["state"]["activation_error"]);
     if payload["enabled"] != true || activation_error.is_some() {
         let message = match activation_error {
             Some(reason) => {
-                format!("Created trigger {trigger_id}, but it failed to arm: {reason}")
+                format!("{verb} trigger {trigger_id}, but it failed to arm: {reason}")
             }
-            None => format!("Created trigger {trigger_id}, but it failed to arm."),
+            None => format!("{verb} trigger {trigger_id}, but it failed to arm."),
         };
-        return failure(
+        return Err(failure(
             message,
             EXIT_GENERAL_FAILURE,
             None,
             Some((&plan.base_url, plan.target_source)),
-        );
+        ));
     }
-    success_json(payload)
+    Ok(trigger_id)
 }
 
 fn is_failed_turn(row: &Value) -> bool {
@@ -909,7 +934,7 @@ fn bracket(head: &str, detail: Option<String>, status: Option<&str>) -> String {
     text
 }
 
-fn text_of(value: &Value) -> Option<&str> {
+pub(crate) fn text_of(value: &Value) -> Option<&str> {
     value
         .as_str()
         .map(str::trim)

@@ -34,9 +34,10 @@ Spark gives each agent a conversation you can open, question and steer. Use Spar
 For example, ask a conversation to compare venues for an event. It can ask one peer to check accessibility and another to compare costs. Each peer can ask for clarification in the same conversation. The requester can follow up by message, withdraw an open request, or collect the answers as peers resolve their requests.
 
 - **Overview** groups related conversations across projects and linked machines. Open the agent graph to see who created a chat, who exchanged messages and who owes a reply. Select a remote agent to open its chat on the machine named on its card.
+- **Board** lets people and agents share findings, search discussions and reply in project topics. A chat can follow a topic through a trigger.
 - **Inbox** collects questions for you. Reply there or open the conversation for context. Snoozing keeps the question open.
 - **Instructions and skills** let you keep guidance with a chat or reuse a method across projects. See the [packaged skills](crates/spark-assets/assets/skills) and [operations guide](crates/spark-assets/assets/guides/spark-operations.md).
-- **Triggers** deliver schedules, webhooks and poll results to a chat. You can pause automatic inbox delivery while you inspect the work.
+- **Triggers** deliver schedules, webhooks, board replies and poll results to a chat. You can pause automatic inbox delivery while you inspect the work.
 - **Linked environments** let you open chats and exchange messages across Spark installations.
 
 ## How it fits together

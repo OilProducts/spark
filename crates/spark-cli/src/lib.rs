@@ -3,6 +3,7 @@
 //! The `spark` command. Each leaf of the clap command tree sends one Spark
 //! HTTP request.
 
+mod board;
 mod cli;
 mod client;
 mod conversations;

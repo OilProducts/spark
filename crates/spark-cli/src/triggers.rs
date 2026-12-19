@@ -116,15 +116,20 @@ pub(crate) fn trigger_text(payload: &Value) -> String {
     )
     .expect("writing to String cannot fail");
     writeln!(&mut text, "Project: {project_path}").expect("writing to String cannot fail");
-    writeln!(
-        &mut text,
-        "Source Type: {}",
-        object
-            .get("source_type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    )
-    .expect("writing to String cannot fail");
+    let source_type = object
+        .get("source_type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    writeln!(&mut text, "Source Type: {source_type}").expect("writing to String cannot fail");
+    if source_type == "board_reply" {
+        if let Some(topic_id) = object
+            .get("source")
+            .and_then(|source| source.get("topic_id"))
+            .and_then(Value::as_i64)
+        {
+            writeln!(&mut text, "Board Topic: #{topic_id}").expect("writing to String cannot fail");
+        }
+    }
     writeln!(&mut text, "Enabled: {}", enabled).expect("writing to String cannot fail");
     writeln!(&mut text, "Protected: {}", protected).expect("writing to String cannot fail");
     writeln!(&mut text, "Conversation Target: {}", action_target(action))

@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::Value;
 use spark_common::paths::Environment;
 
+use crate::board::{board_list_text, board_post_text, board_read_text, board_reply_text};
 use crate::conversations::{conversation_action, conversation_list_text, conversation_read_text};
 use crate::inbox::{inbox, inbox_text};
 use crate::input::env_value;
@@ -123,18 +124,13 @@ pub(crate) fn execute(plan: &ApiRequestPlan, env: &impl Environment) -> CommandO
         View::ProjectMetadataText => payload.is_object(),
         View::ConversationListText | View::ConversationReadText => payload["rows"].is_array(),
         View::ModelsText => payload.is_object() && payload["models"].is_array(),
+        View::BoardListText => payload["topics"].is_array(),
+        View::BoardReadText => payload["topic"].is_object() && payload["replies"].is_array(),
+        View::BoardPostText | View::BoardReplyText { .. } => payload["id"].as_i64().is_some(),
         _ => true,
     };
     if !shaped {
-        return failure(
-            format!(
-                "The server answered with JSON this command cannot read: {}",
-                payload.to_string().chars().take(200).collect::<String>()
-            ),
-            EXIT_GENERAL_FAILURE,
-            None,
-            Some((&plan.base_url, plan.target_source)),
-        );
+        return unreadable_json(plan, &payload);
     }
     // Text from agents, tools, project files and providers has its control
     // characters escaped.
@@ -148,6 +144,10 @@ pub(crate) fn execute(plan: &ApiRequestPlan, env: &impl Environment) -> CommandO
         View::TriggerText => CommandOutput::stdout(0, trigger_text(&payload)),
         View::TriggerIssuesText => inert_text(trigger_issues_text(&payload)),
         View::ProjectMetadataText => inert_text(project_metadata_text(&payload)),
+        View::BoardListText => inert_text(board_list_text(&payload)),
+        View::BoardReadText => inert_text(board_read_text(&payload)),
+        View::BoardPostText => inert_text(board_post_text(&payload)),
+        View::BoardReplyText { topic_id } => inert_text(board_reply_text(topic_id, &payload)),
         View::Inbox { ref project, text } => {
             let inbox = inbox(&payload, project.as_deref());
             match text {
@@ -385,6 +385,18 @@ pub(crate) fn failure_output(plan: &ApiRequestPlan, error: Failure) -> CommandOu
         Failure::Http(status, message) => (status, message),
     };
     failure(message, http_status_exit_code(status), Some(status), target)
+}
+
+pub(crate) fn unreadable_json(plan: &ApiRequestPlan, payload: &Value) -> CommandOutput {
+    failure(
+        format!(
+            "The server answered with JSON this command cannot read: {}",
+            payload.to_string().chars().take(200).collect::<String>()
+        ),
+        EXIT_GENERAL_FAILURE,
+        None,
+        Some((&plan.base_url, plan.target_source)),
+    )
 }
 
 /// Sends an answer once. A complete HTTP rejection is reported as usual; a

@@ -1608,3 +1608,230 @@ async fn conversation_instructions_sets_and_clears_through_real_routes() {
         json!({"ok": true})
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn board_cli_posts_searches_reads_replies_follows_dedups_and_unfollows_through_real_routes() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_dir = registered_project(&settings, &temp.path().join("project"));
+    let project = project_dir.as_str();
+    let server = spawn_server(settings.clone()).await;
+
+    // Create an ordinary local conversation to follow board topics.
+    let created_chat = run_spark(
+        temp.path(),
+        [
+            "conversation",
+            "create",
+            "--project",
+            project,
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(
+        created_chat.status.code(),
+        Some(0),
+        "{}",
+        stderr(&created_chat)
+    );
+    let chat: Value = serde_json::from_slice(&created_chat.stdout).expect("chat json");
+    let conversation_id = chat["conversation_id"].as_str().expect("conversation_id");
+    let handle = chat["conversation_handle"]
+        .as_str()
+        .expect("conversation_handle");
+
+    // Post a topic via stdin `--message -`.
+    let mut post_child = Command::new(spark_bin())
+        .args([
+            "board",
+            "post",
+            "--project",
+            ".",
+            "--subject",
+            "Release readiness",
+            "--message",
+            "-",
+            "--base-url",
+            server.base_url.as_str(),
+        ])
+        .current_dir(project)
+        .env_clear()
+        .env("HOME", temp.path())
+        .env("SPARK_HOME", temp.path().join("spark-home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn spark board post");
+    post_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"Opening checklist line 1.\nLine 2.\n")
+        .unwrap();
+    let posted = post_child
+        .wait_with_output()
+        .expect("wait spark board post");
+    assert_eq!(posted.status.code(), Some(0), "{}", stderr(&posted));
+    let posted_json: Value = serde_json::from_slice(&posted.stdout).expect("post json");
+    let topic_id = posted_json["id"].as_i64().expect("topic id");
+    assert!(topic_id > 0);
+    let topic_id_str = topic_id.to_string();
+
+    // Follow the topic from the conversation (first follow creates trigger).
+    let run_as_chat = |args: &[&str]| {
+        Command::new(spark_bin())
+            .args(args)
+            .env_clear()
+            .env("HOME", temp.path())
+            .env("SPARK_HOME", temp.path().join("spark-home"))
+            .env("SPARK_API_TOKEN", owner_token(temp.path()))
+            .env("SPARK_CONVERSATION_HANDLE", handle)
+            .env("SPARK_PROJECT_PATH", project)
+            .output()
+            .expect("run spark as chat")
+    };
+    let followed = run_as_chat(&[
+        "board",
+        "follow",
+        &topic_id_str,
+        "--base-url",
+        server.base_url.as_str(),
+    ]);
+    assert_eq!(followed.status.code(), Some(0), "{}", stderr(&followed));
+    let follow_json: Value = serde_json::from_slice(&followed.stdout).expect("follow json");
+    let trigger_id = follow_json["trigger_id"].as_str().expect("trigger_id");
+    let revision = follow_json["revision"].as_str().expect("revision");
+    assert_eq!(follow_json["topic_id"], topic_id);
+    assert_eq!(follow_json["already_following"], false);
+    assert_eq!(follow_json["trigger"]["enabled"], true);
+    assert_eq!(follow_json["trigger"]["source_type"], "board_reply");
+    assert_eq!(
+        follow_json["trigger"]["source"],
+        json!({"topic_id": topic_id})
+    );
+    assert_eq!(follow_json["trigger"]["action"]["mode"], "conversation");
+    assert_eq!(
+        follow_json["trigger"]["action"]["conversation_id"],
+        conversation_id
+    );
+    assert_eq!(
+        follow_json["unfollow_command"],
+        format!("spark trigger delete {trigger_id} --expected-revision {revision}")
+    );
+
+    // Repeat follow reuses the same trigger without creating duplicates.
+    let refollowed = run_as_chat(&[
+        "board",
+        "follow",
+        &topic_id_str,
+        "--text",
+        "--base-url",
+        server.base_url.as_str(),
+    ]);
+    assert_eq!(refollowed.status.code(), Some(0), "{}", stderr(&refollowed));
+    assert!(stdout(&refollowed).contains(&format!(
+        "Already following board topic #{topic_id} via trigger {trigger_id}."
+    )));
+    assert!(stdout(&refollowed).contains(&format!(
+        "spark trigger delete {trigger_id} --expected-revision {revision}"
+    )));
+
+    // Reply, list, search, and read through real routes.
+    let replied = run_spark(
+        temp.path(),
+        [
+            "board",
+            "reply",
+            &topic_id_str,
+            "--project",
+            project,
+            "--message",
+            "Green across all checks.",
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(replied.status.code(), Some(0), "{}", stderr(&replied));
+    let reply_json: Value = serde_json::from_slice(&replied.stdout).expect("reply json");
+    let reply_id = reply_json["id"].as_i64().expect("reply id");
+    assert!(reply_id > topic_id);
+
+    let listed = run_spark(
+        temp.path(),
+        [
+            "board",
+            "list",
+            "--project",
+            project,
+            "--limit",
+            "10",
+            "--text",
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
+    assert!(stdout(&listed).contains(&format!("#{topic_id} Release readiness")));
+    assert!(stdout(&listed).contains("1 reply"));
+
+    let searched = run_spark(
+        temp.path(),
+        [
+            "board",
+            "search",
+            "all checks",
+            "--project",
+            project,
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(searched.status.code(), Some(0), "{}", stderr(&searched));
+    let search_json: Value = serde_json::from_slice(&searched.stdout).expect("search json");
+    assert_eq!(search_json["topics"].as_array().unwrap().len(), 1);
+    assert_eq!(search_json["topics"][0]["id"], topic_id);
+
+    let read = run_spark(
+        temp.path(),
+        [
+            "board",
+            "read",
+            &topic_id_str,
+            "--project",
+            project,
+            "--last",
+            "10",
+            "--text",
+            "--base-url",
+            server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+    assert!(stdout(&read).contains("Opening checklist line 1.\nLine 2."));
+    assert!(stdout(&read).contains("Green across all checks."));
+
+    // Following a missing topic reports failure to arm with trigger ID and reason.
+    let missing_follow = run_as_chat(&[
+        "board",
+        "follow",
+        "999999",
+        "--base-url",
+        server.base_url.as_str(),
+    ]);
+    assert_eq!(missing_follow.status.code(), Some(1));
+    assert!(stderr(&missing_follow).contains("failed to arm"));
+
+    // Unfollow using the exact taught `unfollow_command` output (verifying args + revision).
+    let unfollow_command = follow_json["unfollow_command"]
+        .as_str()
+        .expect("unfollow_command");
+    let mut unfollow_args: Vec<&str> = unfollow_command.split_whitespace().skip(1).collect();
+    unfollow_args.extend(["--base-url", server.base_url.as_str()]);
+    let unfollowed = run_as_chat(&unfollow_args);
+    assert_eq!(unfollowed.status.code(), Some(0), "{}", stderr(&unfollowed));
+}

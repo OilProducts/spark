@@ -10,6 +10,7 @@ const TREE: &[(&str, &[&str])] = &[
             "conversation",
             "send",
             "request",
+            "board",
             "inbox",
             "models",
             "usage",
@@ -35,6 +36,10 @@ const TREE: &[(&str, &[&str])] = &[
         ],
     ),
     ("request", &["create", "resolve", "withdraw", "list"]),
+    (
+        "board",
+        &["list", "search", "read", "post", "reply", "follow"],
+    ),
     (
         "project",
         &["list", "register", "delete", "metadata", "state"],
@@ -174,6 +179,49 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["--to", "user", "self"][..],
         ),
         (
+            &["board", "list", "--help"][..],
+            &[
+                "--project",
+                "--limit",
+                "--before",
+                "--text",
+                "SPARK_PROJECT_PATH",
+            ][..],
+        ),
+        (
+            &["board", "search", "--help"][..],
+            &["<QUERY>", "--project", "--limit", "--before", "--text"][..],
+        ),
+        (
+            &["board", "read", "--help"][..],
+            &[
+                "<ID>",
+                "--project",
+                "--last",
+                "--before",
+                "--after",
+                "--text",
+            ][..],
+        ),
+        (
+            &["board", "post", "--help"][..],
+            &["--project", "--subject", "--message", "stdin", "--text"][..],
+        ),
+        (
+            &["board", "reply", "--help"][..],
+            &["<ID>", "--project", "--message", "stdin", "--text"][..],
+        ),
+        (
+            &["board", "follow", "--help"][..],
+            &[
+                "<ID>",
+                "--project",
+                "--text",
+                "SPARK_CONVERSATION_HANDLE",
+                "spark trigger delete",
+            ][..],
+        ),
+        (
             &["conversation", "retry", "--help"][..],
             &["--turn", "latest failed turn"][..],
         ),
@@ -288,6 +336,11 @@ fn help_examples_build_valid_request_plans() {
         &["conversation", "settings", "--help"],
         &["conversation", "answer", "--help"],
         &["conversation", "instructions", "--help"],
+        &["board", "list", "--help"],
+        &["board", "search", "--help"],
+        &["board", "read", "--help"],
+        &["board", "post", "--help"],
+        &["board", "reply", "--help"],
         &["project", "state", "--help"],
     ];
     let mut checked = 0usize;

@@ -3555,3 +3555,587 @@ fn conversation_instructions_resolves_handle_and_puts_or_clears_instructions() {
     assert_eq!(stderr_json(&forbidden)["status_code"], 403);
     assert!(forbidden.stderr.contains("Local owner only."));
 }
+
+#[test]
+fn board_commands_plan_validate_and_render_json_and_text() {
+    let env = BTreeMap::from([
+        ("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into()),
+        ("SPARK_PROJECT_PATH".into(), "/repo/app".into()),
+        ("SPARK_CONVERSATION_HANDLE".into(), "amber-owl".into()),
+    ]);
+    let no_project = BTreeMap::from([("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into())]);
+
+    // Project defaults from SPARK_PROJECT_PATH, or requires --project when unset.
+    for cmd in [
+        &["spark", "board", "list"][..],
+        &["spark", "board", "search", "release"][..],
+        &["spark", "board", "read", "5"][..],
+        &[
+            "spark",
+            "board",
+            "post",
+            "--subject",
+            "Hi",
+            "--message",
+            "Body",
+        ][..],
+        &["spark", "board", "reply", "5", "--message", "Body"][..],
+    ] {
+        let err = request_plan_with_args_env_and_stdin(cmd, &no_project, "").unwrap_err();
+        assert_eq!(err.exit_code, 2, "{cmd:?}");
+        assert!(err.stderr.contains("--project"), "{}", err.stderr);
+    }
+
+    // Usage validation: page sizes, positive IDs, cursor exclusivity, length caps, follow env.
+    let long_161 = "a".repeat(161);
+    let huge_msg = "b".repeat(16 * 1024 + 1);
+    for (args, stdin) in [
+        (vec!["spark", "board", "list", "--limit", "0"], ""),
+        (vec!["spark", "board", "list", "--limit", "101"], ""),
+        (vec!["spark", "board", "list", "--before", "0"], ""),
+        (vec!["spark", "board", "search", long_161.as_str()], ""),
+        (vec!["spark", "board", "read", "0"], ""),
+        (vec!["spark", "board", "read", "abc"], ""),
+        (vec!["spark", "board", "read", "5", "--last", "0"], ""),
+        (vec!["spark", "board", "read", "5", "--last", "101"], ""),
+        (
+            vec![
+                "spark", "board", "read", "5", "--before", "10", "--after", "2",
+            ],
+            "",
+        ),
+        (
+            vec![
+                "spark",
+                "board",
+                "post",
+                "--subject",
+                long_161.as_str(),
+                "--message",
+                "hi",
+            ],
+            "",
+        ),
+        (
+            vec![
+                "spark",
+                "board",
+                "post",
+                "--subject",
+                "line1\nline2",
+                "--message",
+                "hi",
+            ],
+            "",
+        ),
+        (
+            vec![
+                "spark",
+                "board",
+                "post",
+                "--subject",
+                "ok",
+                "--message",
+                huge_msg.as_str(),
+            ],
+            "",
+        ),
+        (
+            vec![
+                "spark",
+                "board",
+                "post",
+                "--subject",
+                "ok",
+                "--message",
+                "-",
+            ],
+            "   \n",
+        ),
+        (
+            vec![
+                "spark",
+                "board",
+                "reply",
+                "5",
+                "--message",
+                huge_msg.as_str(),
+            ],
+            "",
+        ),
+        (vec!["spark", "board", "reply", "5", "--message", "-"], ""),
+    ] {
+        let err = request_plan_with_args_env_and_stdin(args.clone(), &env, stdin).unwrap_err();
+        assert_eq!(err.exit_code, 2, "{args:?}: {}", err.stderr);
+    }
+
+    let missing_handle =
+        request_plan_with_args_env_and_stdin(["spark", "board", "follow", "5"], &no_project, "")
+            .unwrap_err();
+    assert_eq!(missing_handle.exit_code, 2);
+    assert!(missing_handle.stderr.contains("SPARK_CONVERSATION_HANDLE"));
+
+    let remote_env = BTreeMap::from([
+        ("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into()),
+        ("SPARK_CONVERSATION_HANDLE".into(), "amber-owl@Desk".into()),
+    ]);
+    let remote_follow =
+        request_plan_with_args_env_and_stdin(["spark", "board", "follow", "5"], &remote_env, "")
+            .unwrap_err();
+    assert_eq!(remote_follow.exit_code, 2);
+
+    // Exact request plans for list, search, read, post, reply (including stdin `-`).
+    let list_plan = request_plan_with_args_env_and_stdin(
+        ["spark", "board", "list", "--limit", "10", "--before", "42"],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(list_plan.method, HttpMethod::Get);
+    assert_eq!(
+        list_plan.path,
+        "/workspace/api/board?project_path=%2Frepo%2Fapp&limit=10&before=42"
+    );
+
+    let search_plan = request_plan_with_args_env_and_stdin(
+        ["spark", "board", "search", "release notes", "--limit", "5"],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(search_plan.method, HttpMethod::Get);
+    assert_eq!(
+        search_plan.path,
+        "/workspace/api/board?project_path=%2Frepo%2Fapp&q=release%20notes&limit=5"
+    );
+
+    let read_plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark", "board", "read", "12", "--last", "15", "--after", "14",
+        ],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(read_plan.method, HttpMethod::Get);
+    assert_eq!(
+        read_plan.path,
+        "/workspace/api/board/12?project_path=%2Frepo%2Fapp&last=15&after=14"
+    );
+
+    let post_plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "board",
+            "post",
+            "--subject",
+            "Release checklist",
+            "--message",
+            "-",
+        ],
+        &env,
+        "First line\nSecond line\n",
+    )
+    .unwrap();
+    assert_eq!(post_plan.method, HttpMethod::Post);
+    assert_eq!(post_plan.path, "/workspace/api/board");
+    assert_eq!(
+        post_plan.body,
+        Some(serde_json::json!({
+            "project_path": "/repo/app",
+            "subject": "Release checklist",
+            "message": "First line\nSecond line"
+        }))
+    );
+
+    let reply_plan = request_plan_with_args_env_and_stdin(
+        ["spark", "board", "reply", "12", "--message", "-"],
+        &env,
+        "Looks good!\n",
+    )
+    .unwrap();
+    assert_eq!(reply_plan.method, HttpMethod::Post);
+    assert_eq!(reply_plan.path, "/workspace/api/board/12/replies");
+    assert_eq!(
+        reply_plan.body,
+        Some(serde_json::json!({
+            "project_path": "/repo/app",
+            "message": "Looks good!"
+        }))
+    );
+
+    // End-to-end text rendering + control-character escaping for list, read, post, reply.
+    let (base, _) = serve_sequence(vec![
+        HttpResponse::json(200, r#"{"topics":[],"has_more":false}"#),
+        HttpResponse::json(
+            200,
+            r#"{"topics":[{"id":10,"subject":"Plan\u001b[31m","author":"amber-owl","created_at":"2026-12-19T10:00:00Z","updated_at":"2026-12-19T11:00:00Z","reply_count":1,"last_id":14}],"has_more":true}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"topic":{"id":10,"subject":"Plan","author":"user","created_at":"2026-12-19T10:00:00Z","updated_at":"2026-12-19T11:00:00Z","reply_count":1,"last_id":14},"message":"Opening\u001b[2J text","replies":[{"id":14,"author":"amber-owl","created_at":"2026-12-19T11:00:00Z","message":"Reply body"}],"has_more":true}"#,
+        ),
+        HttpResponse::json(200, r#"{"id":15}"#),
+        HttpResponse::json(
+            200,
+            r#"{"id":16,"notification_errors":["trigger-1: failed\u001b[31m"]}"#,
+        ),
+    ]);
+    let run_board = |args: &[&str]| {
+        run_with_args_and_env(
+            [&["spark", "--base-url", base.as_str()][..], args].concat(),
+            &env,
+        )
+    };
+    let empty_list = run_board(&["board", "list", "--text"]);
+    assert_eq!(empty_list.exit_code, 0, "{}", empty_list.stderr);
+    assert_eq!(empty_list.stdout, "No board topics found.\n");
+
+    let list_text = run_board(&["board", "list", "--text"]);
+    assert_eq!(list_text.exit_code, 0, "{}", list_text.stderr);
+    assert!(list_text.stdout.contains("#10 Plan\\u{1b}[31m"));
+    assert!(list_text
+        .stdout
+        .contains("by amber-owl | 1 reply | updated 2026-12-19T11:00:00Z | last_id 14"));
+    assert!(list_text
+        .stdout
+        .contains("More topics available; pass --before 14 for older topics."));
+
+    let read_text = run_board(&["board", "read", "10", "--text"]);
+    assert_eq!(read_text.exit_code, 0, "{}", read_text.stderr);
+    assert!(read_text.stdout.contains("#10 Plan\n"));
+    assert!(read_text.stdout.contains("Opening\\u{1b}[2J text"));
+    assert!(read_text
+        .stdout
+        .contains("[#14 2026-12-19T11:00:00Z] amber-owl:\nReply body"));
+    assert!(read_text
+        .stdout
+        .contains("pass --before 14 for older or --after 14 for newer."));
+
+    let post_text = run_board(&[
+        "board",
+        "post",
+        "--subject",
+        "New",
+        "--message",
+        "Body",
+        "--text",
+    ]);
+    assert_eq!(post_text.exit_code, 0, "{}", post_text.stderr);
+    assert_eq!(post_text.stdout, "Posted topic #15.\n");
+
+    let reply_text = run_board(&["board", "reply", "15", "--message", "Hi", "--text"]);
+    assert_eq!(reply_text.exit_code, 0, "{}", reply_text.stderr);
+    assert!(reply_text
+        .stdout
+        .contains("Posted reply #16 to topic #15.\n"));
+    assert!(reply_text
+        .stdout
+        .contains("Notification errors:\n  - trigger-1: failed\\u{1b}[31m\n"));
+}
+
+#[test]
+fn board_follow_creates_reuses_reenables_and_reports_activation_errors() {
+    let env = BTreeMap::from([("SPARK_CONVERSATION_HANDLE".into(), "amber-owl".into())]);
+    let conv_page = serde_json::json!({
+        "rows": [{
+            "kind": "conversation",
+            "id": "conversation-repo-abc",
+            "payload": {
+                "handle": "amber-owl",
+                "project_path": "/repo/app",
+                "scope": "workspace"
+            }
+        }]
+    })
+    .to_string();
+
+    // 1. Fresh follow creates an enabled board_reply trigger and prints unfollow guidance.
+    let created = serde_json::json!({
+        "id": "trigger-112233445566",
+        "revision": "rev-1",
+        "name": "Follow board topic #42",
+        "project_path": "/repo/app",
+        "enabled": true,
+        "source_type": "board_reply",
+        "source": {"topic_id": 42},
+        "action": {"mode": "conversation", "conversation_id": "conversation-repo-abc"},
+        "state": {}
+    })
+    .to_string();
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(200, conv_page.clone()),
+        HttpResponse::json(200, "[]"),
+        HttpResponse::json(200, created.clone()),
+    ]);
+    let out = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "board",
+            "follow",
+            "42",
+        ],
+        &env,
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let json_out: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(json_out["topic_id"], 42);
+    assert_eq!(json_out["trigger_id"], "trigger-112233445566");
+    assert_eq!(json_out["revision"], "rev-1");
+    assert_eq!(json_out["already_following"], false);
+    assert_eq!(
+        json_out["unfollow_command"],
+        "spark trigger delete trigger-112233445566 --expected-revision rev-1"
+    );
+    let r1 = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(r1.method, "GET");
+    assert_eq!(r1.path, "/workspace/api/conversations/by-handle/amber-owl");
+    let r2 = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(r2.method, "GET");
+    assert_eq!(
+        r2.path,
+        "/workspace/api/triggers?project_path=%2Frepo%2Fapp"
+    );
+    let r3 = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(r3.method, "POST");
+    assert_eq!(r3.path, "/workspace/api/triggers");
+    let posted: Value = serde_json::from_str(&r3.body).unwrap();
+    assert_eq!(posted["project_path"], "/repo/app");
+    assert_eq!(posted["enabled"], true);
+    assert_eq!(posted["source_type"], "board_reply");
+    assert_eq!(posted["source"], serde_json::json!({"topic_id": 42}));
+    assert_eq!(
+        posted["action"],
+        serde_json::json!({
+            "mode": "conversation",
+            "conversation_id": "conversation-repo-abc"
+        })
+    );
+    assert!(!posted["name"].as_str().unwrap().contains("amber-owl"));
+
+    // 2. Repeat follow reuses existing enabled trigger without POST or PATCH.
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(200, conv_page.clone()),
+        HttpResponse::json(200, format!("[{created}]")),
+    ]);
+    let repeat = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "board",
+            "follow",
+            "42",
+            "--text",
+        ],
+        &env,
+    );
+    assert_eq!(repeat.exit_code, 0, "{}", repeat.stderr);
+    assert_eq!(
+        repeat.stdout,
+        "Already following board topic #42 via trigger trigger-112233445566.\n\
+         Unfollow with: spark trigger delete trigger-112233445566 --expected-revision rev-1\n"
+    );
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(requests.try_recv().is_err());
+
+    // 3. Existing disabled match is re-enabled via PATCH instead of creating a duplicate.
+    let disabled = serde_json::json!({
+        "id": "trigger-112233445566",
+        "revision": "rev-2",
+        "name": "Follow board topic #42",
+        "project_path": "/repo/app",
+        "enabled": false,
+        "source_type": "board_reply",
+        "source": {"topic_id": 42},
+        "action": {"mode": "conversation", "conversation_id": "conversation-repo-abc"},
+        "state": {}
+    })
+    .to_string();
+    let reenabled = serde_json::json!({
+        "id": "trigger-112233445566",
+        "revision": "rev-2",
+        "name": "Follow board topic #42",
+        "project_path": "/repo/app",
+        "enabled": true,
+        "source_type": "board_reply",
+        "source": {"topic_id": 42},
+        "action": {"mode": "conversation", "conversation_id": "conversation-repo-abc"},
+        "state": {}
+    })
+    .to_string();
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(200, conv_page.clone()),
+        HttpResponse::json(200, format!("[{disabled}]")),
+        HttpResponse::json(200, reenabled),
+    ]);
+    let patch_out = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "board",
+            "follow",
+            "42",
+            "--text",
+        ],
+        &env,
+    );
+    assert_eq!(patch_out.exit_code, 0, "{}", patch_out.stderr);
+    assert_eq!(
+        patch_out.stdout,
+        "Following board topic #42 via trigger trigger-112233445566.\n\
+         Unfollow with: spark trigger delete trigger-112233445566 --expected-revision rev-2\n"
+    );
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let r3 = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(r3.method, "PATCH");
+    assert_eq!(
+        r3.path,
+        "/workspace/api/triggers/trigger-112233445566?project_path=%2Frepo%2Fapp"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&r3.body).unwrap(),
+        serde_json::json!({"expected_revision": "rev-2", "enabled": true})
+    );
+
+    // 3b. Disabled custom trigger (with action.message) is NOT auto-reenabled; returns diagnostic.
+    let disabled_custom = serde_json::json!({
+        "id": "trigger-custom123456",
+        "revision": "rev-custom",
+        "name": "Custom board watcher",
+        "project_path": "/repo/app",
+        "enabled": false,
+        "source_type": "board_reply",
+        "source": {"topic_id": 42},
+        "action": {
+            "mode": "conversation",
+            "conversation_id": "conversation-repo-abc",
+            "message": "Run full release checklist on every reply."
+        },
+        "state": {}
+    })
+    .to_string();
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(200, conv_page.clone()),
+        HttpResponse::json(200, format!("[{disabled_custom}]")),
+    ]);
+    let custom_err = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "board",
+            "follow",
+            "42",
+        ],
+        &env,
+    );
+    assert_eq!(custom_err.exit_code, 1);
+    assert!(custom_err.stderr.contains("trigger-custom123456"));
+    assert!(custom_err.stderr.contains("action.message"));
+    assert!(!custom_err.stderr.contains("trigger delete"));
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(requests.try_recv().is_err());
+
+    // A custom trigger already listening should be disabled, preserving the message.
+    let mut active_custom: Value = serde_json::from_str(&disabled_custom).unwrap();
+    active_custom["enabled"] = Value::Bool(true);
+    let (base, _) = serve_sequence(vec![
+        HttpResponse::json(200, conv_page.clone()),
+        HttpResponse::json(200, format!("[{active_custom}]")),
+    ]);
+    let active = run_with_args_and_env(
+        ["spark", "--base-url", &base, "board", "follow", "42"],
+        &env,
+    );
+    let result: Value = serde_json::from_str(&active.stdout).unwrap();
+    assert_eq!(result["already_following"], true);
+    let update = result["unfollow_command"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("spark trigger update trigger-custom123456 --json '")
+        .unwrap()
+        .strip_suffix('\'')
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(update).unwrap(),
+        serde_json::json!({"enabled":false,"expected_revision":"rev-custom"})
+    );
+
+    // 4. Activation failure exits 1 naming the trigger ID and activation_error.
+    let failed_arm = serde_json::json!({
+        "id": "trigger-999999999999",
+        "revision": "rev-1",
+        "name": "Follow board topic #999",
+        "project_path": "/repo/app",
+        "enabled": false,
+        "source_type": "board_reply",
+        "source": {"topic_id": 999},
+        "action": {"mode": "conversation", "conversation_id": "conversation-repo-abc"},
+        "state": {"activation_error": "Board topic #999 was not found."}
+    })
+    .to_string();
+    let (base, _) = serve_sequence(vec![
+        HttpResponse::json(200, conv_page.clone()),
+        HttpResponse::json(200, "[]"),
+        HttpResponse::json(200, failed_arm),
+    ]);
+    let failed = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "board",
+            "follow",
+            "999",
+        ],
+        &env,
+    );
+    assert_eq!(failed.exit_code, 1);
+    assert!(failed.stderr.contains("trigger-999999999999"));
+    assert!(failed.stderr.contains("Board topic #999 was not found."));
+
+    // 5. Rejects mismatched explicit --project and non-workspace scope.
+    let (base, _) = serve_sequence(vec![HttpResponse::json(200, conv_page)]);
+    let mismatch = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "board",
+            "follow",
+            "42",
+            "--project",
+            "/repo/other",
+        ],
+        &env,
+    );
+    assert_eq!(mismatch.exit_code, 1);
+    assert!(mismatch.stderr.contains("/repo/app"));
+
+    // 6. Trigger text detail shows Board Topic for board_reply triggers.
+    let (base, _) = serve_sequence(vec![HttpResponse::json(200, created)]);
+    let trigger_detail = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "trigger",
+            "get",
+            "trigger-112233445566",
+            "--project",
+            "/repo/app",
+            "--text",
+        ],
+        &BTreeMap::new(),
+    );
+    assert_eq!(trigger_detail.exit_code, 0, "{}", trigger_detail.stderr);
+    assert!(trigger_detail.stdout.contains("Source Type: board_reply\n"));
+    assert!(trigger_detail.stdout.contains("Board Topic: #42\n"));
+}

@@ -42,6 +42,12 @@ pub enum View {
     TriggerText,
     TriggerIssuesText,
     ProjectMetadataText,
+    BoardListText,
+    BoardReadText,
+    BoardPostText,
+    BoardReplyText {
+        topic_id: i64,
+    },
     /// The attention items in `project` (every project's when `None`).
     Inbox {
         project: Option<String>,
@@ -85,6 +91,13 @@ pub enum ConversationAction {
     /// Sets or clears the conversation's custom instructions via
     /// `PUT /workspace/api/conversations/{conversation_id}/instructions`.
     Instructions,
+    /// Follows a project board topic from the current ordinary local
+    /// conversation via an enabled `board_reply` trigger.
+    FollowBoardTopic {
+        topic_id: i64,
+        expected_project: Option<String>,
+        text: bool,
+    },
 }
 
 /// `?key=value&...` for the pairs that have a value.

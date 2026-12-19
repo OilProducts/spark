@@ -4,6 +4,7 @@ use clap::ArgMatches;
 use serde_json::{json, Map, Value};
 use spark_common::paths::Environment;
 
+use crate::board::{BOARD_MAX_MESSAGE_BYTES, BOARD_MAX_TEXT_CHARS};
 use crate::cli::{CONNECTION_PROVIDERS, USAGE_PROVIDERS};
 use crate::conversations::new_conversation_id;
 use crate::input::{
@@ -47,7 +48,17 @@ pub(crate) fn route(
         id = handle;
     }
     let enc_id = encode(&id);
-    let explicit_project = value_of(m, "project");
+    // Local filters and board writes must resolve relative paths at the caller.
+    let explicit_project = match (names, value_of(m, "project")) {
+        (["board", _] | ["request", "list"], Some(path)) => Some(
+            spark_common::paths::normalize_path_with_env(path, env)
+                .map_err(|e| usage_error(e.to_string()))?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| usage_error("Project path must be valid UTF-8."))?,
+        ),
+        (_, path) => path,
+    };
     let defaulted_project = explicit_project.clone().or_else(|| {
         environment
             .is_none()
@@ -88,6 +99,12 @@ pub(crate) fn route(
     let by_handle =
         |handle: &str| format!("/workspace/api/conversations/by-handle/{}", encode(handle));
     let text_or_json = |view: View| if text { view } else { View::Json };
+    let i64_opt = |key: &str| {
+        m.try_get_one::<i64>(key)
+            .ok()
+            .flatten()
+            .map(|value| value.to_string())
+    };
     let providers = |endpoint: &'static str, all: &[&str]| ApiRequestPlan {
         view: View::Providers {
             providers: value_of(m, "provider")
@@ -266,6 +283,93 @@ pub(crate) fn route(
                 ..request(Get, format!("/workspace/api/projects/chat-models{q}"))
             }
         }
+        ["board", command @ ("list" | "search")] => {
+            let project = require_project(&format!("spark board {command}"))?;
+            if id.chars().count() > BOARD_MAX_TEXT_CHARS || id.contains('\0') {
+                return Err(usage_error(format!(
+                    "Board search query must be at most {BOARD_MAX_TEXT_CHARS} characters without null characters."
+                )));
+            }
+            let q = query(&[
+                ("project_path", Some(project)),
+                ("q", (*command == "search").then_some(id)),
+                ("limit", i64_opt("limit")),
+                ("before", i64_opt("before")),
+            ]);
+            ApiRequestPlan {
+                view: text_or_json(View::BoardListText),
+                ..request(Get, format!("/workspace/api/board{q}"))
+            }
+        }
+        ["board", "read"] => {
+            let board_project = require_project("spark board read")?;
+            let topic_id = *m.get_one::<i64>("id").expect("clap validated topic id");
+            let q = query(&[
+                ("project_path", Some(board_project)),
+                ("last", i64_opt("last")),
+                ("before", i64_opt("before")),
+                ("after", i64_opt("after")),
+            ]);
+            ApiRequestPlan {
+                view: text_or_json(View::BoardReadText),
+                ..request(Get, format!("/workspace/api/board/{topic_id}{q}"))
+            }
+        }
+        ["board", command @ ("post" | "reply")] => {
+            let project = require_project(&format!("spark board {command}"))?;
+            let message = message_input(m, stdin)?.expect("clap requires --message");
+            if message.len() > BOARD_MAX_MESSAGE_BYTES || message.contains('\0') {
+                return Err(usage_error(format!(
+                    "Board message must be at most {BOARD_MAX_MESSAGE_BYTES} bytes of UTF-8 without null characters."
+                )));
+            }
+            let mut fields = json!({"project_path": project, "message": message});
+            let (path, view) = if *command == "post" {
+                let subject = value_of(m, "subject").expect("clap requires --subject");
+                if subject.chars().count() > BOARD_MAX_TEXT_CHARS
+                    || subject.chars().any(char::is_control)
+                {
+                    return Err(usage_error(format!(
+                        "Board topic subject must be a single line of 1 to {BOARD_MAX_TEXT_CHARS} characters."
+                    )));
+                }
+                fields["subject"] = json!(subject);
+                ("/workspace/api/board".to_string(), View::BoardPostText)
+            } else {
+                let topic_id = *m.get_one::<i64>("id").expect("clap validated topic id");
+                (
+                    format!("/workspace/api/board/{topic_id}/replies"),
+                    View::BoardReplyText { topic_id },
+                )
+            };
+            ApiRequestPlan {
+                body: Some(fields),
+                view: text_or_json(view),
+                ..request(Post, path)
+            }
+        }
+        ["board", "follow"] => {
+            let topic_id = *m.get_one::<i64>("id").expect("clap validated topic id");
+            let Some(handle) = env_conversation_handle(env) else {
+                return Err(usage_error(format!(
+                    "spark board follow requires {}.",
+                    spark_common::project::CONVERSATION_HANDLE_ENV
+                )));
+            };
+            if handle.contains('@') {
+                return Err(usage_error(
+                    "spark board follow supports only a local conversation.",
+                ));
+            }
+            ApiRequestPlan {
+                view: View::Conversation(ConversationAction::FollowBoardTopic {
+                    topic_id,
+                    expected_project: explicit_project.clone(),
+                    text,
+                }),
+                ..request(Post, by_handle(&handle))
+            }
+        }
         ["inbox"] => ApiRequestPlan {
             view: View::Inbox {
                 project: explicit_project.clone(),
@@ -352,19 +456,10 @@ pub(crate) fn route(
             {
                 return Err(usage_error("Requests support only local conversations."));
             }
-            let project = explicit_project
-                .map(|path| {
-                    spark_common::paths::normalize_path_with_env(path, env)
-                        .map_err(|e| usage_error(e.to_string()))?
-                        .into_os_string()
-                        .into_string()
-                        .map_err(|_| usage_error("Project path must be valid UTF-8."))
-                })
-                .transpose()?;
             let filters = query(&[
                 ("from", from),
                 ("to", to),
-                ("project_path", project),
+                ("project_path", explicit_project),
                 ("conversation_handle", conversation),
                 ("all", switch_of(m, "all").then(|| "true".to_string())),
             ]);

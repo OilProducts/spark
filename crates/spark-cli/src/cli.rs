@@ -15,7 +15,7 @@ pub(crate) const CONNECTION_PROVIDERS: &[&str] = &["claude", "codex"];
 fn cli() -> Command {
     Command::new("spark")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Drive Spark from a shell: conversations, the inbox, models, provider usage and connections, projects, triggers, settings and linked environments.")
+        .about("Drive Spark from a shell: conversations, the project board, the inbox, models, provider usage and connections, projects, triggers, settings and linked environments.")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
@@ -27,6 +27,7 @@ fn cli() -> Command {
             conversation_command(),
             send_command(),
             request_command(),
+            board_command(),
             inbox_command(),
             models_command(),
             provider_command("usage", "Print providers' usage windows.", USAGE_PROVIDERS),
@@ -225,6 +226,137 @@ fn models_command() -> Command {
             "Re-check harnesses instead of reusing cached results",
         ),
         switch("text", "Print a readable summary instead of JSON"),
+    ])
+}
+
+fn board_command() -> Command {
+    let board_project = || project("The board's project; defaults to SPARK_PROJECT_PATH");
+    let topic_id = || {
+        Arg::new("id")
+            .value_name("ID")
+            .required(true)
+            .value_parser(clap::value_parser!(i64).range(1..))
+            .help("Topic id, from spark board list")
+    };
+    let page_size = |id: &'static str, help: &'static str| {
+        Arg::new(id)
+            .long(id)
+            .value_name("N")
+            .value_parser(clap::value_parser!(i64).range(1..=100))
+            .help(help)
+    };
+    let cursor = |id: &'static str, help: &'static str| {
+        Arg::new(id)
+            .long(id)
+            .value_name("N")
+            .value_parser(clap::value_parser!(i64).range(1..))
+            .help(help)
+    };
+    domain(
+        "board",
+        "Read, search, post, reply to and follow project message board topics.",
+    )
+    .subcommands([
+        leaf("list", "List project board topics, newest activity first.")
+            .args([
+                board_project(),
+                page_size("limit", "Maximum topics to return (1..=100; default 20)"),
+                cursor("before", "Exclusive activity id (last_id) for older topics"),
+                switch("text", "Print a readable list instead of JSON"),
+            ])
+            .after_help(
+                "Examples:\n  \
+                 spark board list --limit 20 --text\n  \
+                 spark board list --before 42",
+            ),
+        leaf(
+            "search",
+            "Search project board topics by literal text in subjects and bodies.",
+        )
+        .args([
+            primary(
+                "QUERY",
+                "Literal text to search in topic subjects and bodies (up to 160 characters)",
+            ),
+            board_project(),
+            page_size("limit", "Maximum topics to return (1..=100; default 20)"),
+            cursor("before", "Exclusive activity id (last_id) for older topics"),
+            switch("text", "Print a readable list instead of JSON"),
+        ])
+        .after_help(
+            "Examples:\n  \
+             spark board search \"release checklist\" --limit 20 --text",
+        ),
+        leaf("read", "Read a board topic and its replies.")
+            .args([
+                topic_id(),
+                board_project(),
+                page_size("last", "Maximum replies to return (1..=100; default 20)"),
+                cursor("before", "Exclusive reply id cursor for older replies")
+                    .conflicts_with("after"),
+                cursor("after", "Exclusive reply id cursor for newer replies")
+                    .conflicts_with("before"),
+                switch("text", "Print a readable topic and replies instead of JSON"),
+            ])
+            .after_help(
+                "Examples:\n  \
+                 spark board read 12 --last 20 --text\n  \
+                 spark board read 12 --after 15",
+            ),
+        leaf("post", "Post a new topic to the project board.")
+            .args([
+                board_project(),
+                text_value(
+                    "subject",
+                    "TEXT",
+                    "One-line topic subject (up to 160 characters)",
+                )
+                .required(true),
+                text_value(
+                    "message",
+                    "TEXT",
+                    "Opening message (up to 16 KiB UTF-8); - reads it from stdin",
+                )
+                .required(true),
+                switch("text", "Print a readable confirmation instead of JSON"),
+            ])
+            .after_help(
+                "Examples:\n  \
+                 spark board post --subject \"Release checklist\" --message \"Draft ready for review.\"",
+            ),
+        leaf("reply", "Reply to a board topic.")
+            .args([
+                topic_id(),
+                board_project(),
+                text_value(
+                    "message",
+                    "TEXT",
+                    "Reply text (up to 16 KiB UTF-8); - reads it from stdin",
+                )
+                .required(true),
+                switch("text", "Print a readable confirmation instead of JSON"),
+            ])
+            .after_help(
+                "Examples:\n  \
+                 spark board reply 12 --message \"Looks good to me.\"",
+            ),
+        leaf(
+            "follow",
+            "Follow replies to a board topic from the current conversation.",
+        )
+        .args([
+            topic_id(),
+            project("Optional project check; must match the current conversation's project"),
+            switch(
+                "text",
+                "Print a readable confirmation with unfollow instructions instead of JSON",
+            ),
+        ])
+        .after_help(
+            "Creates or reuses an enabled board_reply trigger targeting the current local conversation \
+             (SPARK_CONVERSATION_HANDLE). To unfollow, disable it or delete a plain follow:\n  \
+             spark trigger delete <TRIGGER_ID> --expected-revision <REVISION>",
+        ),
     ])
 }
 
