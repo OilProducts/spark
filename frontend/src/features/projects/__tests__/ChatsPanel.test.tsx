@@ -134,7 +134,7 @@ it('names the project a first message starts a chat in, and opens the group of a
     renderChats()
     expect(screen.getByTestId('chat-title')).toHaveTextContent('New chat')
     expect(screen.getByText('New chat in busy')).toBeVisible()
-    expect(screen.getByTestId('project-ai-conversation-input')).toHaveAttribute('placeholder', 'Start a new chat in busy')
+    expect(screen.getByTestId('project-ai-conversation-input')).toHaveAttribute('placeholder', expect.stringContaining('busy'))
     // Its newest chat opens once the list loads; collapsing its group then hides it.
     await waitFor(() => expect(useStore.getState().projectSessionsByPath['/work/busy']?.conversationId).toBe('busy-6'))
     await user.click(within(group('/work/busy')).getByTestId('chats-project-toggle'))

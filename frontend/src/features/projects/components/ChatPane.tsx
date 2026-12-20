@@ -1,8 +1,9 @@
 import { useRef, useState, type ClipboardEvent, type DragEvent, type MouseEvent, type ReactNode } from 'react'
-import { ArrowUp, Paperclip } from 'lucide-react'
+import { ArrowUp, Paperclip, SquareSlash } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
+import { useSlashPicker } from '../hooks/useSlashPicker'
 import type { useScrollFollow } from '../hooks/useScrollFollow'
 import type { ComposerAttachment } from '../model/types'
 import { ComposerAttachments } from './ComposerAttachments'
@@ -56,6 +57,7 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
 }) {
     const fileInputRef = useRef<HTMLInputElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
+    const picker = useSlashPicker(composer, textareaRef)
     const [isDraggingFiles, setIsDraggingFiles] = useState(false)
     const attachments = composer?.attachments
     const canAttach = Boolean(attachments) && !attachments?.disabled
@@ -133,7 +135,7 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
                                 onDragLeave={onComposerDragLeave}
                                 onDrop={onComposerDrop}
                                 className={cn(
-                                    'flex flex-col rounded-xl border bg-muted/35 transition-[color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30',
+                                    'relative flex flex-col rounded-xl border bg-muted/35 transition-[color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30',
                                     composer.tone === 'accent' ? 'border-primary/40' : 'border-input',
                                     isDraggingFiles && 'border-ring ring-2 ring-ring/30',
                                 )}
@@ -141,18 +143,34 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
                                 {attachments ? (
                                     <ComposerAttachments attachments={attachments.items} onRetry={attachments.onRetry} onRemove={attachments.onRemove} isSending={attachments.isSending} />
                                 ) : null}
+                                {picker.active && (
+                                    <div className="absolute inset-x-0 bottom-full z-20 mb-2 rounded-xl border bg-popover p-1 text-popover-foreground shadow-md"
+                                        onMouseDown={event => event.preventDefault()}>
+                                        <p id={`${picker.id}-hint`} className="px-2 py-1.5 text-xs text-muted-foreground">
+                                            <span className="sm:hidden">Tap a command to insert it, then send.</span>
+                                            <span className="hidden sm:inline">{picker.exact ? 'Enter to run' : '↑ ↓ to choose'} · Tab to insert · Esc to close</span>
+                                        </p>
+                                        <div id={picker.id} role="listbox" aria-label="Slash commands" className="max-h-[min(36dvh,20rem)] overflow-y-auto overscroll-contain">
+                                            {picker.options.map(command => (
+                                                <button key={command.name} id={`${picker.id}-${command.name}`} role="option" type="button" tabIndex={-1}
+                                                    aria-selected={picker.active === command} onClick={() => picker.complete(command)}
+                                                    className="block w-full rounded-lg px-2 py-2 text-left text-sm hover:bg-muted aria-selected:bg-accent aria-selected:text-accent-foreground">
+                                                    <span className="flex flex-wrap items-baseline justify-between gap-x-2">
+                                                        <span className="font-mono font-medium">{command.usage}</span>
+                                                        <span className="text-xs text-muted-foreground">{command.group}</span>
+                                                    </span>
+                                                    <span className="block text-xs text-muted-foreground">{command.description}</span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
                                 <Textarea
                                     ref={textareaRef}
                                     id="project-ai-conversation-input"
                                     data-testid="project-ai-conversation-input"
                                     value={composer.draft}
-                                    onChange={(event) => composer.onDraftChange(event.target.value)}
-                                    onKeyDown={(event) => {
-                                        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                                            event.preventDefault()
-                                            event.currentTarget.form?.requestSubmit()
-                                        }
-                                    }}
+                                    {...picker.input}
                                     onPaste={onComposerPaste}
                                     aria-label={composer.label ?? 'Message'}
                                     placeholder={composer.placeholder}
@@ -189,6 +207,11 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
                                                 </Button>
                                             </>
                                         ) : null}
+                                        <Button type="button" variant="ghost" size="icon-sm" aria-label="Slash commands"
+                                            title="Slash commands (/)" aria-haspopup="listbox"
+                                            onMouseDown={event => event.preventDefault()} {...picker.button}>
+                                            <SquareSlash />
+                                        </Button>
                                         {composer.controls}
                                     </div>
                                     <div className="flex shrink-0 items-center gap-1.5 self-end">

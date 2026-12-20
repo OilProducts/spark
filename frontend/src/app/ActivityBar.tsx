@@ -34,7 +34,7 @@ import { cn } from '@/lib/utils'
 import { triggerProblem } from '@/features/triggers/model/triggerForm'
 import { formatDate } from '@/lib/format'
 import type { TriggerResponse } from '@/lib/api/triggersApi'
-import type { UsageHarness } from '@/lib/api/usageApi'
+import { UsageLimits, usageTone } from './UsageLimits'
 import { useUsage, type HarnessUsage } from './useUsage'
 
 type ActivityItem = { mode: ViewMode; label: string; icon: LucideIcon; testId: string }
@@ -434,52 +434,21 @@ function AttentionBell({
     )
 }
 
-const USAGE_HARNESSES: { harness: UsageHarness; name: string; optional?: boolean }[] = [
-    { harness: 'claude', name: 'Claude Code' },
-    { harness: 'codex', name: 'Codex' },
-    { harness: 'antigravity', name: 'Antigravity', optional: true },
-]
-const USAGE_HARNESS_IDS = USAGE_HARNESSES.map(({ harness }) => harness)
-const usageTone = (percent: number) => percent >= 90 ? 'bg-destructive' : percent >= 70 ? 'bg-warning' : 'bg-primary'
-
-/** "3d 4h", "2h 5m" or "12m" until `at`. */
-export function untilText(at: string, now: number): string {
-    const minutes = Math.max(0, Math.round((Date.parse(at) - now) / 60_000))
-    const days = Math.floor(minutes / 1440)
-    const hours = Math.floor((minutes % 1440) / 60)
-    if (days > 0) return `${days}d ${hours}h`
-    if (hours > 0) return `${hours}h ${minutes % 60}m`
-    return `${minutes}m`
-}
-
 /**
  * How much of each signed-in harness account's plan limits is used: a bar per harness for its
  * tightest window, and every window with its reset time in the list, which checks again as it opens.
  */
 function UsageMeter() {
     const { open, setOpen, containerRef, buttonRef, listId } = usePopover()
-    const { usage, check } = useUsage(USAGE_HARNESS_IDS)
+    const { accounts, check } = useUsage()
 
-    const visibleHarnesses = USAGE_HARNESSES.filter(({ harness, optional }) => {
-        if (!optional) return true
-        const entry = usage[harness]
-        return Boolean(entry && ('error' in entry || entry.registered))
-    })
-    const labelOf = (harness: UsageHarness, fallback: string) => {
-        const entry = usage[harness]
-        return entry && 'windows' in entry && entry.name ? entry.name : fallback
-    }
     const tightest = (entry: HarnessUsage | undefined) => entry && 'windows' in entry && entry.windows.length > 0
         ? entry.windows.reduce((most, window) => window.used_percent > most.used_percent ? window : most)
         : null
-    const summary = visibleHarnesses.map(({ name, harness }) => {
-        const entry = usage[harness]
-        const label = labelOf(harness, name)
+    const summary = accounts.map(({ name: label, entry }) => {
         const most = tightest(entry)
         return most ? `${label} ${Math.round(most.used_percent)}% used` : entry && 'error' in entry ? `${label} unavailable` : null
     }).filter(Boolean).join(', ')
-    // eslint-disable-next-line react-hooks/purity -- render-time clock for reset countdowns; the list re-renders as it opens
-    const now = Date.now()
 
     return (
         <div ref={containerRef} onBlur={closeOnFocusLeaving(() => setOpen(false))} className="relative max-sm:hidden">
@@ -498,9 +467,9 @@ function UsageMeter() {
                 }}
                 className={ITEM_CLASS}
             >
-                <span aria-hidden="true" className={cn('flex h-4.5 w-6 flex-col justify-center', visibleHarnesses.length > 2 ? 'gap-0.5' : 'gap-1')}>
-                    {visibleHarnesses.map(({ harness }) => {
-                        const most = tightest(usage[harness])
+                <span aria-hidden="true" className={cn('flex h-4.5 w-6 flex-col justify-center', accounts.length > 2 ? 'gap-0.5' : 'gap-1')}>
+                    {accounts.map(({ harness, entry }) => {
+                        const most = tightest(entry)
                         return (
                             <span key={harness} className="h-1 w-full overflow-hidden rounded-full bg-muted">
                                 {most ? <span className={cn('block h-full', usageTone(most.used_percent))} style={{ width: `${Math.min(100, most.used_percent)}%` }} /> : null}
@@ -512,33 +481,7 @@ function UsageMeter() {
             </button>
             {open && (
                 <div id={listId} data-testid="usage-meter-list" className="absolute bottom-0 left-full z-50 ml-2 w-80 rounded-lg border bg-background p-2 shadow-md">
-                    {visibleHarnesses.map(({ harness, name }) => {
-                        const entry = usage[harness]
-                        return (
-                            <section key={harness} data-testid="usage-meter-harness" data-harness={harness} className="px-1 py-1.5">
-                                <h3 className="text-xs font-semibold">{labelOf(harness, name)}</h3>
-                                {!entry ? (
-                                    <p className="text-xs text-muted-foreground">Checking…</p>
-                                ) : 'error' in entry ? (
-                                    <p role="alert" className="text-xs text-destructive">{entry.error}</p>
-                                ) : entry.windows.length === 0 ? (
-                                    <p className="text-xs text-muted-foreground">No plan limits: not signed in with a subscription plan.</p>
-                                ) : entry.windows.map((window) => (
-                                    <div key={window.label} data-testid="usage-meter-window" className="mt-1.5">
-                                        <div className="flex items-baseline justify-between gap-2 text-xs">
-                                            <span>{window.label}</span>
-                                            <span className="text-muted-foreground">
-                                                {Math.round(window.used_percent)}% used{window.resets_at ? ` · resets in ${untilText(window.resets_at, now)}` : ''}
-                                            </span>
-                                        </div>
-                                        <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-muted">
-                                            <div className={cn('h-full', usageTone(window.used_percent))} style={{ width: `${Math.min(100, window.used_percent)}%` }} />
-                                        </div>
-                                    </div>
-                                ))}
-                            </section>
-                        )
-                    })}
+                    <UsageLimits accounts={accounts} />
                 </div>
             )}
         </div>

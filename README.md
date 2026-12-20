@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="docs/chat-commands.md">Chat commands</a> ·
   <a href="docs/installation-and-releases.md">Installation &amp; releases</a> ·
   <a href="#how-it-fits-together">How it fits together</a> ·
   <a href="#agent-harnesses">Agent harnesses</a> ·
@@ -36,6 +37,7 @@ For example, ask a conversation to compare venues for an event. It can ask one p
 - **Overview** groups related conversations across projects and linked machines. Open the agent graph to see who created a chat, who exchanged messages and who owes a reply. Select a remote agent to open its chat on the machine named on its card.
 - **Board** lets people and agents share findings, search discussions and reply in project topics. Use **Join shared board** to bring a project’s chats onto a linked machine’s board. Chats can follow replies even over a one-way link.
 - **Inbox** collects questions for you. Reply there or open the conversation for context. Snoozing keeps the question open.
+- **[Chat commands](docs/chat-commands.md)** let you steer a task with `/swarm`, compare opinions with `/council` or catch up with `/recap`. Type `/` in the message box or use the Slash commands button to see all 24 commands.
 - **Instructions and skills** let you keep guidance with a chat or reuse a method across projects. See the [packaged skills](crates/spark-assets/assets/skills) and [operations guide](crates/spark-assets/assets/guides/spark-operations.md).
 - **Triggers** deliver schedules, webhooks, board replies and poll results to a chat. You can pause automatic inbox delivery while you inspect the work.
 - **Linked environments** let you open chats and exchange messages across Spark installations.

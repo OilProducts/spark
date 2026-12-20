@@ -62,6 +62,11 @@ pub(super) fn router() -> Router<HttpAppState> {
             "/conversations/{conversation_id}/settings",
             put(update_conversation_settings),
         )
+        .route(
+            "/conversations/{conversation_id}/fork",
+            post(fork_conversation),
+        )
+        .route("/conversations/{conversation_id}/title", put(update_title))
         .route("/conversations/{conversation_id}/inbox", put(update_inbox))
         .route(
             "/conversations/{conversation_id}/instructions",
@@ -397,6 +402,60 @@ async fn create_conversation(
         );
     }
     Ok(Json(created))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForkConversation {
+    project_path: String,
+}
+
+async fn fork_conversation(
+    Extension(principal): Extension<Principal>,
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Json<ForkConversation>, JsonRejection>,
+) -> ApiResult<ConversationCreateResponse> {
+    if !matches!(principal, Principal::LocalOwner) {
+        return Err(super::forbidden_caller().into());
+    }
+    let request = json_payload(payload)?;
+    blocking_json(move || {
+        WorkspaceConversationService::new((*settings).clone(), store)
+            .fork_conversation(&conversation_id, &request.project_path)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationTitle {
+    project_path: String,
+    title: String,
+}
+
+async fn update_title(
+    Extension(principal): Extension<Principal>,
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Json<ConversationTitle>, JsonRejection>,
+) -> ApiResult<Value> {
+    if !matches!(principal, Principal::LocalOwner) {
+        return Err(super::forbidden_caller().into());
+    }
+    let request = json_payload(payload)?;
+    blocking_json(move || {
+        let service = WorkspaceConversationService::new((*settings).clone(), store);
+        let ack = service.set_conversation_title(
+            &conversation_id,
+            &request.project_path,
+            &request.title,
+        )?;
+        mutation_ack_wire(&service, ack)
+    })
+    .await
 }
 
 #[derive(Deserialize, serde::Serialize)]

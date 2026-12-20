@@ -1691,6 +1691,18 @@ fn acp_fresh_session_bounds_replayed_history_and_preserves_current_prompt() {
 }
 
 #[test]
+fn compact_never_summarizes_truncated_acp_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request(dir.path(), json!({}), json!({}));
+    req.metadata.get_mut("spark.execution.settings").unwrap()["compact"] = json!(true);
+    req.history
+        .push(HistoryTurn::User(UserTurn::new("long ".repeat(8000))));
+    let err = run(&req, |_| {}).0.err().expect("oversized replay refused");
+    assert!(err.contains("/compact"), "{err}");
+    assert!(received(dir.path(), "session/prompt").is_empty());
+}
+
+#[test]
 fn acp_harnesses_cannot_run_utility_calls() {
     use spark_agent_adapter::{run_utility_call, UtilityCall};
     let error = run_utility_call(&UtilityCall {

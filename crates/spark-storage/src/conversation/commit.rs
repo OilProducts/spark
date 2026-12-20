@@ -55,6 +55,99 @@ pub(crate) struct Finished {
 }
 
 impl ConversationRepository {
+    /// Import only completed message text, never executions or their side effects.
+    /// The source must still be the idle chat whose history the caller read.
+    pub fn fork_conversation(
+        &self,
+        source_id: &str,
+        source_revision: i64,
+        project_path: &str,
+        conversation_id: &str,
+        messages: Vec<Value>,
+    ) -> Result<ConversationCommit> {
+        let (commit, ()) = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceCreate,
+            |op| {
+                if !op.created {
+                    return Err(commit_rejected(
+                        conversation_id,
+                        "Conversation already exists.",
+                    ));
+                }
+                let source = Op::open(
+                    op.tx,
+                    op.store,
+                    source_id,
+                    &op.meta.project_path,
+                    Open::WorkspaceExisting,
+                )?;
+                // Child row changes can advance the row revision without rewriting metadata.
+                let (current, idle): (bool, bool) = op.connection().query_row(
+                    "SELECT revision = ?2, NOT running AND NOT needs_attention
+                     AND NOT EXISTS (SELECT 1 FROM turns WHERE conversation_id = ?1
+                         AND deleted = 0 AND status = 'queued')
+                     AND NOT EXISTS (SELECT 1 FROM segments WHERE conversation_id = ?1
+                         AND deleted = 0 AND status = 'delivery_pending')
+                     FROM conversations WHERE id = ?1",
+                    params![source_id, source_revision],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                if !current {
+                    return Err(commit_rejected(
+                        source_id,
+                        "Chat changed. Try forking again.",
+                    ));
+                }
+                if !idle || source.meta.revision == 0 || source.active_assistant_turn()?.is_some() {
+                    return Err(commit_rejected(
+                        source_id,
+                        "Wait for the chat to finish before forking.",
+                    ));
+                }
+                let meta = source.meta;
+                op.meta.title = format!("Fork of {}", meta.title)
+                    .chars()
+                    .take(160)
+                    .collect();
+                op.meta.chat_mode = meta.chat_mode;
+                op.meta.instructions = meta.instructions;
+                op.meta.model_settings = meta.model_settings;
+                op.meta.provider = meta.provider;
+                op.meta.model = meta.model;
+                op.meta.reasoning_effort = meta.reasoning_effort;
+                op.settings_changed();
+                for (position, message) in messages.into_iter().enumerate() {
+                    let (Some(role @ ("user" | "assistant")), Some(content), Some(timestamp)) = (
+                        message["role"].as_str(),
+                        message["content"].as_str(),
+                        message["timestamp"].as_str(),
+                    ) else {
+                        return Err(commit_rejected(source_id, "Invalid chat message."));
+                    };
+                    let id = format!("turn-{}", uuid::Uuid::new_v4().simple());
+                    op.tx.put_turn(&TurnRow {
+                        conversation_id: conversation_id.to_owned(),
+                        payload: serde_json::json!({
+                            "id": id, "role": role, "kind": "message", "status": "complete",
+                            "timestamp": timestamp, "content": content, "forked": true,
+                        }),
+                        id,
+                        role: role.to_owned(),
+                        kind: "message".into(),
+                        position: position as i64,
+                        settled: true,
+                        status: "complete".into(),
+                        updated_at: op.now.clone(),
+                    })?;
+                }
+                Ok(())
+            },
+        )?;
+        commit.ok_or_else(|| commit_rejected(conversation_id, "Fork produced no commit."))
+    }
+
     /// Run one operation on one conversation. `project_path` names the
     /// project the conversation must belong to; without it the
     /// conversation's own project is used and it must exist.
@@ -310,7 +403,7 @@ impl<'a> Op<'a> {
         self.meta.updated_at = self.now.clone();
         let summary = summary(self.connection(), &self.conversation_id)?;
         let title = self.meta.title.trim();
-        if title.is_empty() || title == "New thread" {
+        if !self.meta.manual_title && (title.is_empty() || title == "New thread") {
             self.meta.title = derived_title(self.connection(), &self.conversation_id)?;
         }
         if self.settings_changed {

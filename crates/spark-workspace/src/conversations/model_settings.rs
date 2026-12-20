@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 use spark_common::segments::non_empty_string;
 use spark_common::settings::ModelSettings;
-use spark_storage::conversation::{ChangeBatch, ConversationMetadataPatch};
+use spark_storage::conversation::{ChangeBatch, ConversationCommit, ConversationMetadataPatch};
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
 use crate::projects::normalize_project_path_or_400;
@@ -325,41 +325,12 @@ impl WorkspaceConversationService {
                     event,
                 )?
             };
-            let mut row = commit
-                .changes
-                .rows
-                .into_iter()
-                .find(|row| {
-                    row.kind == spark_storage::conversation::EntityKind::Conversation
-                        && row.id == conversation_id
-                })
-                .ok_or_else(|| {
-                    WorkspaceError::Internal(
-                        "Conversation creation commit contained no conversation row.".to_string(),
-                    )
-                })?;
-            self.decorate_conversation_row(&mut row)?;
-            let payload = row.payload.unwrap_or(Value::Null);
-            ConversationCreateResponse {
+            self.creation_response(
                 conversation_id,
-                conversation_handle: payload["handle"].as_str().unwrap_or_default().to_string(),
-                project_path: payload["project_path"]
-                    .as_str()
-                    .unwrap_or(&project_path)
-                    .to_string(),
-                chat_mode: payload["metadata"]["chat_mode"]
-                    .as_str()
-                    .unwrap_or("chat")
-                    .to_string(),
-                settings: payload["settings"].clone(),
-                effective: payload["effective"].clone(),
-                revision: commit.revision,
-                message_accepted: (peer_opening || request.detached).then_some(true),
-                environment_id: None,
-                environment_label: None,
-                can_reply: None,
-                recipient: None,
-            }
+                &project_path,
+                commit,
+                peer_opening || request.detached,
+            )?
         };
 
         if peer_opening {
@@ -382,6 +353,120 @@ impl WorkspaceConversationService {
         }
 
         Ok(created)
+    }
+
+    fn creation_response(
+        &self,
+        conversation_id: String,
+        project_path: &str,
+        commit: ConversationCommit,
+        accepted: bool,
+    ) -> WorkspaceResult<ConversationCreateResponse> {
+        let mut row = commit
+            .changes
+            .rows
+            .into_iter()
+            .find(|row| {
+                row.kind == spark_storage::conversation::EntityKind::Conversation
+                    && row.id == conversation_id
+            })
+            .ok_or_else(|| {
+                WorkspaceError::Internal(
+                    "Conversation creation commit contained no conversation row.".to_string(),
+                )
+            })?;
+        self.decorate_conversation_row(&mut row)?;
+        let payload = row.payload.unwrap_or(Value::Null);
+        Ok(ConversationCreateResponse {
+            conversation_id,
+            conversation_handle: payload["handle"].as_str().unwrap_or_default().to_string(),
+            project_path: payload["project_path"]
+                .as_str()
+                .unwrap_or(project_path)
+                .to_string(),
+            chat_mode: payload["metadata"]["chat_mode"]
+                .as_str()
+                .unwrap_or("chat")
+                .to_string(),
+            settings: payload["settings"].clone(),
+            effective: payload["effective"].clone(),
+            revision: commit.revision,
+            message_accepted: accepted.then_some(true),
+            environment_id: None,
+            environment_label: None,
+            can_reply: None,
+            recipient: None,
+        })
+    }
+
+    pub fn fork_conversation(
+        &self,
+        source_id: &str,
+        project_path: &str,
+    ) -> WorkspaceResult<ConversationCreateResponse> {
+        let project = normalize_project_path_or_400(project_path)?;
+        let repository = self.repository();
+        let mut snapshot = repository
+            .read_snapshot(source_id, Some(&project))?
+            .ok_or_else(|| {
+                WorkspaceError::NotFound(format!("Unknown conversation: {source_id}"))
+            })?;
+        let revision = snapshot["revision"]
+            .as_i64()
+            .ok_or_else(|| WorkspaceError::Internal("Missing conversation revision.".into()))?;
+
+        // Files belong to their original chat. Make omissions explicit for both
+        // the reader and the next agent, including attachment-only messages.
+        for key in ["turns", "segments"] {
+            for item in snapshot[key].as_array_mut().into_iter().flatten() {
+                if let Some(files) = item["attachments"].as_array().filter(|a| !a.is_empty()) {
+                    let mut content = item["content"].as_str().unwrap_or_default().to_owned();
+                    for file in files {
+                        let name = file["filename"].as_str().unwrap_or("file");
+                        content.push_str(&format!("\n[Attachment omitted from fork: {name}]"));
+                    }
+                    item["content"] = json!(content.trim());
+                    item["attachments"] = Value::Null;
+                }
+            }
+        }
+        // Delivered mid-turn messages are reconstructed from segments, so
+        // exclude unfinished turns before expanding their segments.
+        if let Some(turns) = snapshot["turns"].as_array_mut() {
+            turns.retain(|turn| turn["status"] == "complete");
+        }
+        let history = super::history::agent_history_from_snapshot(&repository, &snapshot, &[])?;
+        drop(snapshot);
+        let id = new_conversation_id(&project);
+        let commit = repository.fork_conversation(
+            source_id,
+            revision,
+            &project,
+            &id,
+            history.into_iter().map(|message| json!(message)).collect(),
+        )?;
+        self.creation_response(id, &project, commit, false)
+    }
+
+    pub fn set_conversation_title(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        title: &str,
+    ) -> WorkspaceResult<MutationAck> {
+        let project = normalize_project_path_or_400(project_path)?;
+        let repository = self.repository();
+        if repository
+            .conversation_project_path(conversation_id)?
+            .is_none()
+        {
+            return Err(WorkspaceError::NotFound(format!(
+                "Unknown conversation: {conversation_id}"
+            )));
+        }
+        let (commit, revision) =
+            repository.set_conversation_title(conversation_id, &project, title)?;
+        self.metadata_ack(conversation_id, commit, revision)
     }
 
     pub fn update_conversation_settings(
@@ -493,6 +578,15 @@ impl WorkspaceConversationService {
             .map(|value| value.trim().parse::<i64>().unwrap_or(-1));
         let (commit, revision) =
             repository.update_settings(conversation_id, &project_path, expected, patch)?;
+        self.metadata_ack(conversation_id, commit, revision)
+    }
+
+    fn metadata_ack(
+        &self,
+        conversation_id: &str,
+        commit: Option<ConversationCommit>,
+        revision: i64,
+    ) -> WorkspaceResult<MutationAck> {
         if let Some(commit) = commit {
             return Ok(MutationAck {
                 revision: commit.revision,
@@ -500,7 +594,8 @@ impl WorkspaceConversationService {
             });
         }
         // No change: the current row at its existing revision.
-        let (watermark, row) = repository
+        let (watermark, row) = self
+            .repository()
             .store()
             .database()
             .read(|read| Ok((read.watermark(), read.conversation_row(conversation_id)?)))?;

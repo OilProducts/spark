@@ -1342,3 +1342,132 @@ fn chat_reasoning_settings_are_validated_and_captured_for_turns() {
         assert_eq!(captured[field], group[field]);
     }
 }
+
+#[test]
+fn compact_keeps_the_transcript_and_starts_the_next_turn_at_the_checkpoint() {
+    let h = Harness::new();
+    let chat = "compact";
+    let to = h.chat(chat, &h.project);
+    let from = h.chat("other", &h.project);
+    let service = crate::conversations_with_backend(h.settings.clone(), h.agent.clone());
+    let request = |text: &str| ConversationTurnRequest {
+        project_path: h.project.clone(),
+        message: text.into(),
+        ..Default::default()
+    };
+    let with_file = ConversationTurnRequest {
+        attachment_ids: vec!["upload".into()],
+        ..request("/compact")
+    };
+    assert!(matches!(
+        service.send_turn(chat, with_file),
+        Err(WorkspaceError::Validation(_))
+    ));
+    let first = service
+        .start_turn(chat, request("Original goal"))
+        .unwrap()
+        .0;
+    assert!(matches!(
+        service.send_turn(chat, request("/compact")),
+        Err(WorkspaceError::Conflict(_))
+    ));
+    let mut answer = final_answer("Earlier reply");
+    answer.app_thread_id = Some("old-thread".into());
+    service
+        .ingest_agent_turn_output(
+            chat,
+            &h.project,
+            &first.assistant_turn_id,
+            &first.chat_mode,
+            answer,
+        )
+        .unwrap();
+
+    let compact = service
+        .send_turn(chat, request("/compact"))
+        .unwrap()
+        .0
+        .unwrap();
+    let summary = service.prepare_agent_turn_request(&compact).unwrap();
+    assert!(summary.prompt.contains("checkpoint"));
+    assert_eq!(
+        summary.metadata["spark.runtime.codex_app_server.thread_id"],
+        "old-thread"
+    );
+    h.agent.live.store(true, Ordering::SeqCst);
+    h.send(&from, &to, "Peer update").unwrap();
+    assert_eq!(h.repository().pending_inbox_events(chat).unwrap().len(), 1);
+    assert_eq!(
+        service
+            .send_turn(chat, request("Next question"))
+            .unwrap()
+            .1
+            .status,
+        "queued"
+    );
+    assert!(h.agent.taken.lock().unwrap().is_empty());
+
+    h.agent.release(3);
+    service
+        .complete_started_turn_with_progress_payloads(compact, |_| {})
+        .unwrap();
+    let next = h.wait_prompt(chat, "Next question");
+    assert!(!next
+        .metadata
+        .contains_key("spark.runtime.codex_app_server.thread_id"));
+    assert!(matches!(
+        next.history.as_slice(),
+        [spark_agent_adapter::HistoryTurn::Assistant(turn)] if turn.replay && turn.content == "Noted."
+    ));
+    h.wait_prompt(chat, "Peer update");
+    let snapshot = service.get_snapshot(chat, Some(&h.project)).unwrap();
+    assert_eq!(snapshot["turns"][0]["content"], "Original goal");
+    assert_eq!(snapshot["turns"][1]["content"], "Earlier reply");
+    assert_eq!(snapshot["turns"][2]["content"], "/compact");
+    assert_eq!(snapshot["turns"][3]["content"], "Noted.");
+}
+
+#[test]
+fn failed_and_interrupted_compaction_do_not_shorten_history() {
+    let h = Harness::new();
+    let service = crate::conversations_with_backend(h.settings.clone(), h.agent.clone());
+    let start = |text: &str| {
+        service
+            .start_turn(
+                "chat",
+                ConversationTurnRequest {
+                    project_path: h.project.clone(),
+                    message: text.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0
+    };
+    for (text, output) in [
+        ("Keep this", final_answer("Full answer")),
+        ("/compact", AgentTurnOutput::default()),
+        ("/compact", final_answer("Shortened output")),
+    ] {
+        let prepared = start(text);
+        if output.final_assistant_text.as_deref() == Some("Shortened output") {
+            assert!(service.interrupt_turn("chat", &h.project).unwrap());
+        }
+        service
+            .ingest_agent_turn_output(
+                "chat",
+                &h.project,
+                &prepared.assistant_turn_id,
+                &prepared.chat_mode,
+                output,
+            )
+            .unwrap();
+    }
+    let next = service
+        .prepare_agent_turn_request(&start("Continue"))
+        .unwrap();
+    let history = serde_json::to_value(next.history).unwrap();
+    assert_eq!(history[0]["content"], "Keep this");
+    assert_eq!(history[1]["content"], "Full answer");
+    assert!(!history.to_string().contains("Shortened output"));
+}

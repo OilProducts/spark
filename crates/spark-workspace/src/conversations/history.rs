@@ -12,12 +12,43 @@ use crate::errors::{WorkspaceError, WorkspaceResult};
 
 use super::snapshot::snapshot_project_path;
 
+/// Only provider requests start at the last successful checkpoint. A fork
+/// still copies the full conversation, and the stored transcript never changes.
+pub(super) fn provider_history_from_snapshot(
+    repository: &ConversationRepository,
+    snapshot: &Value,
+    excluded_turn_ids: &[&str],
+) -> WorkspaceResult<Vec<HistoryTurn>> {
+    let turns = snapshot["turns"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let start = turns
+        .iter()
+        .rposition(|turn| turn["checkpoint"] == true)
+        .unwrap_or(0);
+    history_from_turns(repository, snapshot, &turns[start..], excluded_turn_ids)
+}
+
 /// Text history plus each user turn's attachments, resolved from storage so
 /// they survive provider restarts and provider switches. A referenced
 /// attachment that is missing or unreadable is an error, never dropped.
 pub(super) fn agent_history_from_snapshot(
     repository: &ConversationRepository,
     snapshot: &Value,
+    excluded_turn_ids: &[&str],
+) -> WorkspaceResult<Vec<HistoryTurn>> {
+    let turns = snapshot["turns"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    history_from_turns(repository, snapshot, turns, excluded_turn_ids)
+}
+
+fn history_from_turns(
+    repository: &ConversationRepository,
+    snapshot: &Value,
+    turns: &[Value],
     excluded_turn_ids: &[&str],
 ) -> WorkspaceResult<Vec<HistoryTurn>> {
     let conversation_id = snapshot["conversation_id"].as_str().unwrap_or_default();
@@ -40,12 +71,7 @@ pub(super) fn agent_history_from_snapshot(
         }
     }
     let mut history = Vec::new();
-    for turn in snapshot
-        .get("turns")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for turn in turns {
         if let Some(split) = delivered_message_history(&turn_segments, turn, excluded_turn_ids) {
             history.extend(split);
             continue;
@@ -165,11 +191,13 @@ fn agent_history_turn_from_persisted_turn(
         Some(role) if role.eq_ignore_ascii_case("user") => {
             let mut user_turn = UserTurn::new(content);
             user_turn.timestamp = timestamp;
+            user_turn.replay = turn["forked"] == true;
             Some(HistoryTurn::User(user_turn))
         }
         Some(role) if role.eq_ignore_ascii_case("assistant") => {
             let mut assistant_turn = AssistantTurn::new(content);
             assistant_turn.timestamp = timestamp;
+            assistant_turn.replay = turn["checkpoint"] == true || turn["forked"] == true;
             Some(HistoryTurn::Assistant(assistant_turn))
         }
         _ => None,

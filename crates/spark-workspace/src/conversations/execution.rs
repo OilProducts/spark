@@ -16,7 +16,7 @@ use spark_storage::{ConversationRepository, StorageError};
 use crate::errors::{WorkspaceError, WorkspaceResult};
 use crate::projects::normalize_project_path_or_400;
 
-use super::history::agent_history_from_snapshot;
+use super::history::provider_history_from_snapshot;
 use super::snapshot::snapshot_revision;
 use super::turns::conversation_turn_lock;
 use super::types::{ConversationTurnRequest, PreparedConversationTurn};
@@ -79,7 +79,7 @@ impl WorkspaceConversationService {
                     WorkspaceError::NotFound(format!("Conversation {conversation_id} was deleted."))
                 })?;
             // Queued messages are not complete, so they are not history yet.
-            agent_history_from_snapshot(
+            provider_history_from_snapshot(
                 &repository,
                 &snapshot,
                 &[&prepared.user_turn_id, &prepared.assistant_turn_id],
@@ -564,7 +564,7 @@ impl WorkspaceConversationService {
                         retryable: false,
                         raw: None,
                     })?;
-                agent_history_from_snapshot(
+                provider_history_from_snapshot(
                     &repository,
                     &snapshot,
                     &[user_turn_id.as_str(), assistant_turn_id.as_str()],
@@ -581,6 +581,12 @@ impl WorkspaceConversationService {
         let output = self
             .agent_turn_backend
             .run_turn_with_event_sink_and_history_loader(request, Some(sink), history_loader);
+        // Discard a parked ACP worker before settlement lets another turn
+        // or an unsolicited continuation start on this chat.
+        if prepared.execution_settings["compact"] == true {
+            self.agent_turn_backend
+                .close_session(&prepared.project_path, &prepared.conversation_id);
+        }
         // The sink's lock order: its error, then the execution.
         let sink_error = sink_error.lock().unwrap_or_else(|p| p.into_inner()).take();
         let mut execution = execution.lock().unwrap_or_else(|p| p.into_inner());
@@ -624,6 +630,8 @@ impl WorkspaceConversationService {
                 "Unknown conversation: {conversation_id}"
             )));
         }
+        self.repository()
+            .interrupt_compaction(conversation_id, &project_path)?;
         Ok(self
             .agent_turn_backend
             .interrupt_turn(&project_path, conversation_id))

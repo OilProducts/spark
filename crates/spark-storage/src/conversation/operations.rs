@@ -382,6 +382,27 @@ impl ConversationRepository {
         )
     }
 
+    /// A provider may report its shortened output as a successful answer.
+    /// Record the stop before signaling it so that cannot become a checkpoint.
+    pub fn interrupt_compaction(&self, conversation_id: &str, project_path: &str) -> Result<()> {
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| {
+                if let Some(mut turn) = op
+                    .active_assistant_turn()?
+                    .filter(|turn| turn["execution_settings"]["compact"] == true)
+                {
+                    set(&mut turn, "compact_interrupted", true);
+                    op.put_turn(turn)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
     /// Record whether a message accepted into a running turn reached it.
     /// Queue an undelivered message behind the current turn.
     pub fn record_message_delivery(
@@ -493,6 +514,9 @@ impl ConversationRepository {
                     .flatten()
                     .and_then(|raw| serde_json::from_str(&raw).ok())
                     .unwrap_or_else(|| json!({}));
+                if execution_settings["compact"] == true {
+                    return Ok(false);
+                }
                 op.put_turn(json!({
                     "id": assistant_turn_id,
                     "role": "assistant",
@@ -834,6 +858,9 @@ impl Op<'_> {
     }
 
     fn has_stored_title(&self) -> Result<bool> {
+        if self.meta.manual_title {
+            return Ok(true);
+        }
         let title = self.meta.title.trim();
         Ok(!title.is_empty()
             && title != "New thread"
@@ -864,7 +891,10 @@ impl Op<'_> {
         // Only a pending or streaming turn takes a message: one sent after a
         // provider error failed the turn, before its execution settles,
         // queues behind it.
+        // A checkpoint summarizes a fixed prefix. Sends queue behind it and
+        // inbox events wait for the next turn, never joining the summary.
         let running = active
+            .filter(|turn| turn["execution_settings"]["compact"] != true)
             .filter(|turn| matches!(turn["status"].as_str(), Some("pending" | "streaming")))
             .and_then(|turn| text(&turn, "id"));
         // A provider can accept a live message and later report it unread. Keep
@@ -1178,6 +1208,15 @@ impl Op<'_> {
                 ) && self
                     .turn(turn_id)?
                     .is_none_or(|turn| turn["status"] != "failed");
+                if !successful || event.status.as_deref() == Some("interrupted") {
+                    if let Some(mut turn) = self
+                        .turn(turn_id)?
+                        .filter(|t| t["execution_settings"]["compact"] == true)
+                    {
+                        set(&mut turn, "compact_interrupted", true);
+                        self.put_turn(turn)?;
+                    }
+                }
                 self.finalize_open(turn_id, successful)?;
                 let sequence = self.next_segment_order(turn_id)? as u64;
                 self.materialize(turn_id, event, Some(sequence))?;
@@ -1745,12 +1784,34 @@ impl Op<'_> {
             self.fail_turn(turn_id, MISSING_FINAL_ANSWER_ERROR, None, None)?;
             return Ok(true);
         }
+        let answer = answer.as_ref().and_then(|segment| text(segment, "content"));
+        let compact = self
+            .turn(turn_id)?
+            .filter(|t| t["execution_settings"]["compact"] == true);
+        if let Some(turn) = &compact {
+            if turn["compact_interrupted"] == true || answer.is_none() {
+                return self
+                    .fail_turn(
+                        turn_id,
+                        "Compaction did not finish. The previous history is still in use.",
+                        None,
+                        None,
+                    )
+                    .map(|_| true);
+            }
+            // Invalidate the latest resumable session atomically with the checkpoint.
+            if let Some(mut session) = self.runtime_session()? {
+                session.thread_id = None;
+                self.write_session(&session)?;
+            }
+        }
         let content = answer
-            .as_ref()
-            .and_then(|segment| text(segment, "content"))
             .or_else(|| plan.as_ref().and_then(|segment| text(segment, "content")))
             .unwrap_or_default();
         self.update_turn(turn_id, |turn| {
+            if compact.is_some() {
+                set(turn, "checkpoint", true);
+            }
             set(turn, "content", content);
             set(turn, "status", "complete");
             for key in ["error", "error_code", "details"] {
@@ -1922,7 +1983,10 @@ impl Op<'_> {
                 .iter()
                 .any(|segment| segment["category"] == "processing");
             let (answer, plan) = self.results(&turn_id)?;
-            if turn_completed
+            if turn["execution_settings"]["compact"] == true {
+                // A crash before settlement cannot certify the final summary.
+                self.fail_turn(&turn_id, RESTARTED_TURN_ERROR, None, None)?;
+            } else if turn_completed
                 && answer.is_none()
                 && plan.is_none()
                 && self.failed_state(&turn_id)?.is_none()
@@ -2133,6 +2197,7 @@ impl ConversationRepository {
         self.update_chat_metadata(conversation_id, project_path, |meta| {
             meta.inbox_paused = paused
         })
+        .map(drop)
     }
 
     pub fn set_conversation_instructions(
@@ -2148,6 +2213,28 @@ impl ConversationRepository {
         self.update_chat_metadata(conversation_id, project_path, |meta| {
             meta.instructions = (!instructions.is_empty()).then(|| instructions.to_owned());
         })
+        .map(drop)
+    }
+
+    pub fn set_conversation_title(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        title: &str,
+    ) -> Result<(Option<ConversationCommit>, i64)> {
+        if title.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+            return Err(invalid("A title must fit on one line."));
+        }
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 160 || title.contains(char::is_control) {
+            return Err(invalid(
+                "A title must contain 1 to 160 printable characters.",
+            ));
+        }
+        self.update_chat_metadata(conversation_id, project_path, |meta| {
+            meta.title = title.to_owned();
+            meta.manual_title = true;
+        })
     }
 
     fn update_chat_metadata(
@@ -2155,7 +2242,7 @@ impl ConversationRepository {
         conversation_id: &str,
         project_path: &str,
         update: impl FnOnce(&mut ConversationMeta),
-    ) -> Result<()> {
+    ) -> Result<(Option<ConversationCommit>, i64)> {
         self.operate(
             conversation_id,
             Some(project_path),
@@ -2168,10 +2255,9 @@ impl ConversationRepository {
                     ));
                 }
                 update(&mut op.meta);
-                Ok(())
+                Ok(op.meta.revision)
             },
-        )?;
-        Ok(())
+        )
     }
 
     /// Append an event to a live conversation's inbox. Returns its sequence

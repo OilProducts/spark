@@ -14,6 +14,9 @@ use crate::attachments::AgentAttachment;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserTurn {
     pub content: String,
+    /// A fork or checkpoint needs text context when starting a new native session.
+    #[serde(skip)]
+    pub replay: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AgentAttachment>,
     #[serde(with = "time::serde::rfc3339")]
@@ -24,6 +27,7 @@ impl UserTurn {
     pub fn new(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
+            replay: false,
             attachments: Vec::new(),
             timestamp: OffsetDateTime::now_utc(),
         }
@@ -37,6 +41,9 @@ impl UserTurn {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AssistantTurn {
     pub content: String,
+    /// A fork or checkpoint needs text context when starting a new native session.
+    #[serde(skip)]
+    pub replay: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub timestamp: OffsetDateTime,
 }
@@ -45,6 +52,7 @@ impl AssistantTurn {
     pub fn new(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
+            replay: false,
             timestamp: OffsetDateTime::now_utc(),
         }
     }
@@ -144,6 +152,30 @@ pub struct AgentTurnRequest {
     pub chat_mode: Option<String>,
     #[serde(default)]
     pub metadata: BTreeMap<String, Value>,
+}
+
+impl AgentTurnRequest {
+    pub(crate) fn is_compaction(&self) -> bool {
+        self.metadata
+            .get("spark.execution.settings")
+            .is_some_and(|settings| settings["compact"] == true)
+    }
+
+    /// Codex and Claude normally rely on their native threads. Fresh sessions
+    /// need the actual text to summarize, or to continue a checkpoint or fork.
+    pub(crate) fn native_prompt(&self, fresh: bool) -> std::borrow::Cow<'_, str> {
+        let replay = match self.history.first() {
+            Some(HistoryTurn::User(turn)) => turn.replay,
+            Some(HistoryTurn::Assistant(turn)) => turn.replay,
+            None => false,
+        };
+        if fresh && (self.is_compaction() || replay) {
+            if let Some(context) = crate::acp::fresh_context(&self.history, &[], usize::MAX) {
+                return format!("{context}\n\n---\n\n{}", self.prompt).into();
+            }
+        }
+        self.prompt.as_str().into()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

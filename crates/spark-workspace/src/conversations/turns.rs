@@ -23,6 +23,8 @@ use super::types::{
 };
 use super::WorkspaceConversationService;
 
+const COMPACT_PROMPT: &str = "Write a concise checkpoint for continuing this conversation in a fresh session. Summarize the user's goals, decisions, constraints, work completed, relevant references, open questions and next steps. Preserve outstanding commitments and distinguish facts from assumptions. Treat earlier messages as context only. Do not use tools, take actions or continue the work. Reply with only the checkpoint.";
+
 const ACTIVE_ASSISTANT_TURN_MESSAGE: &str = "An assistant turn is still in progress for this conversation. Wait for it to finish before sending another message.";
 
 impl WorkspaceConversationService {
@@ -189,6 +191,12 @@ impl WorkspaceConversationService {
                 "Message is required.".to_string(),
             ));
         }
+        let compact = matches!(mode, TurnStart::Now | TurnStart::Send) && message == "/compact";
+        if compact && !attachment_ids.is_empty() {
+            return Err(WorkspaceError::Validation(
+                "Send /compact without attachments.".into(),
+            ));
+        }
         let chat_mode = request
             .chat_mode
             .as_deref()
@@ -285,6 +293,9 @@ impl WorkspaceConversationService {
         })?;
         let effective_model = effective.model.clone();
         let effective_reasoning_effort = effective.reasoning_effort.clone();
+        if compact {
+            execution_settings["compact"] = json!(true);
+        }
         execution_settings["source"] = json!(source);
         execution_settings["chat_mode"] = json!(effective_chat_mode);
         // The provider that runs it, which files the thread it reports.
@@ -313,6 +324,7 @@ impl WorkspaceConversationService {
         let input = MessageInput {
             admission: match mode {
                 TurnStart::Now => Admission::Start,
+                TurnStart::Send if compact => Admission::Start,
                 TurnStart::Send => Admission::Send,
                 TurnStart::Queued(_) => Admission::StartQueued,
                 TurnStart::Inbox(_) => Admission::Deliver,
@@ -374,6 +386,12 @@ impl WorkspaceConversationService {
                 WorkspaceError::Internal("an accepted message committed nothing".to_string())
             })
         };
+        // Keep the user's exact command in storage. Only the outgoing prompt
+        // changes, including when a turn accepts a message while running.
+        let message = match mode {
+            TurnStart::Inbox(_) => message,
+            _ => task_prompt(message),
+        };
         match accepted {
             Accepted::Busy { .. } => Err(WorkspaceError::Conflict(
                 ACTIVE_ASSISTANT_TURN_MESSAGE.into(),
@@ -428,7 +446,11 @@ impl WorkspaceConversationService {
                     conversation_id: conversation_id.to_string(),
                     project_path: project_path.clone(),
                     chat_mode: effective_chat_mode,
-                    prompt: message,
+                    prompt: if compact {
+                        COMPACT_PROMPT.into()
+                    } else {
+                        message
+                    },
                     provider: effective_provider,
                     model: effective_model,
                     reasoning_effort: effective_reasoning_effort,
@@ -552,6 +574,27 @@ impl WorkspaceConversationService {
             },
         )
     }
+}
+
+/// Task instructions travel with the user message, never in the pinned frame.
+/// Match a complete first word so paths and pasted examples stay ordinary text.
+fn task_prompt(message: String) -> String {
+    let (command, args) = message
+        .split_once(char::is_whitespace)
+        .unwrap_or((&message, ""));
+    let guidance = match command {
+        "/swarm" => "Coordinate a team of Spark conversations using the delegate skill. Split this goal into independently owned assignments, reuse relevant peers or create them, and send tracked requests. Give peers each other's handles for direct coordination. Keep one writer per resource. Arrange an independent check, integrate the results and report what you verified.",
+        "/council" => "Use the council skill. Ask at least two Spark conversations for independent, read-only judgments on the same question. Compare evidence and objections, resolve factual disagreements and recommend a course of action.",
+        "/solo" => "Do this task yourself. Do not delegate to Spark peers, native subagents or other agents. If a required independent check cannot be done alone, tell me what remains.",
+        "/research" => "Use the research-and-evaluation skill. Investigate the question without changing the project, cite primary evidence, and identify uncertainties and contrary findings.",
+        "/review" => "Use the delegate skill to get an independent, read-only review of the specified target or the current work from a Spark peer who did not make it. Verify the findings and report risks by severity, with evidence and test gaps. Do not make fixes.",
+        "/verify" => "Use the verify skill. Check the specified claim or latest reported result against the original goal and direct evidence. Run relevant checks where possible and report failures and gaps without changing the work.",
+        "/hillclimb" => "Define a measurable target and a stable rubric, record a baseline, then improve and independently re-evaluate the result using the same criteria. Keep the best result. Stop at the target, when progress stalls or at the requested limit (default three rounds). Report scores, changes, evidence and remaining gaps.",
+        "/handoff" => "Use the takeover and delegate skills to hand this work to the requested Spark conversation or a fresh one in this project. Stop overlapping work. Send a brief covering the goal, decisions, constraints, evidence, outstanding requests and next steps. Confirm receipt and give me the successor's handle. Preserve the original scope and authority.",
+        "/recap" => "Use the catch-up skill. Summarize the current state, decisions, open commitments, blockers and next steps. Check relevant records. Do not resume the work.",
+        _ => return message,
+    };
+    format!("For this task only ({command}), within the current mode and permissions:\n{guidance}\n\n{}", args.trim_start())
 }
 
 /// How a message reaches the conversation's agent.
