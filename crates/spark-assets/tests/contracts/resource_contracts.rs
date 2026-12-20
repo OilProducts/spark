@@ -142,8 +142,9 @@ fn guides_are_packaged_and_workflow_free() {
 
     let assistant_asset = guides::assistant_guide().expect("assistant guide");
     let assistant = assistant_asset.text().expect("utf-8");
-    assert!(assistant.starts_with("You are the Spark workspace assistant."));
+    assert!(assistant.starts_with("You are a member of a community of agents"));
     for expected in [
+        "Conversations, project materials and shared discussions",
         "a consequential trade-off requires their judgment",
         "When the user challenges a conclusion",
         "Usage alone",
