@@ -16,7 +16,7 @@ use spark_storage::{ConversationRepository, StorageError};
 use crate::errors::{WorkspaceError, WorkspaceResult};
 use crate::projects::normalize_project_path_or_400;
 
-use super::history::agent_history_from_snapshot;
+use super::history::provider_history_from_snapshot;
 use super::snapshot::snapshot_revision;
 use super::turns::conversation_turn_lock;
 use super::types::{ConversationTurnRequest, PreparedConversationTurn};
@@ -79,7 +79,7 @@ impl WorkspaceConversationService {
                     WorkspaceError::NotFound(format!("Conversation {conversation_id} was deleted."))
                 })?;
             // Queued messages are not complete, so they are not history yet.
-            agent_history_from_snapshot(
+            provider_history_from_snapshot(
                 &repository,
                 &snapshot,
                 &[&prepared.user_turn_id, &prepared.assistant_turn_id],
@@ -90,6 +90,8 @@ impl WorkspaceConversationService {
             project_path,
             &prepared.assistant_turn_id,
             &instructions_sha256,
+            prepared.execution_settings["compact"] != true
+                && history.first().is_some_and(|turn| turn.requires_replay()),
         )?;
 
         let mut metadata = BTreeMap::from([
@@ -564,7 +566,7 @@ impl WorkspaceConversationService {
                         retryable: false,
                         raw: None,
                     })?;
-                agent_history_from_snapshot(
+                provider_history_from_snapshot(
                     &repository,
                     &snapshot,
                     &[user_turn_id.as_str(), assistant_turn_id.as_str()],
@@ -624,6 +626,8 @@ impl WorkspaceConversationService {
                 "Unknown conversation: {conversation_id}"
             )));
         }
+        self.repository()
+            .interrupt_compaction(conversation_id, &project_path)?;
         Ok(self
             .agent_turn_backend
             .interrupt_turn(&project_path, conversation_id))
@@ -661,6 +665,11 @@ fn resume_runtime_session(
     project_path: &str,
     prepared: &PreparedConversationTurn,
 ) -> Option<(String, BTreeMap<String, Value>)> {
+    // A resumed thread may only contain the tail since a provider switch
+    // or bounded replay. Summarize the full stored history instead.
+    if prepared.execution_settings["compact"] == true {
+        return None;
+    }
     let identity = HarnessIdentity::parse(&prepared.provider).ok().flatten()?;
     let session = repository
         .read_runtime_session(conversation_id, Some(project_path))

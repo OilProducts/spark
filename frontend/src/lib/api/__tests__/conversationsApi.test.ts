@@ -125,6 +125,16 @@ describe('conversationsApi parsing', () => {
                     content: 'Done.',
                     timestamp: '2026-04-16T18:00:01Z',
                     token_usage: tokenUsage,
+                    checkpoint: true,
+                },
+                {
+                    id: 'turn-assistant-2',
+                    role: 'assistant',
+                    kind: 'message',
+                    status: 'complete',
+                    content: 'Next.',
+                    timestamp: '2026-04-16T18:00:05Z',
+                    checkpoint: false,
                 },
             ],
             segments: [],
@@ -134,6 +144,8 @@ describe('conversationsApi parsing', () => {
         })
 
         expect(snapshot.turns[0].token_usage).toEqual(tokenUsage)
+        expect(snapshot.turns[0].checkpoint).toBe(true)
+        expect(snapshot.turns[1].checkpoint).toBeUndefined()
     })
 
     it('parses plan segments from snapshots', () => {

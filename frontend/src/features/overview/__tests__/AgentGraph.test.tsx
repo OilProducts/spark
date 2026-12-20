@@ -100,3 +100,26 @@ it('keeps delivery read-only for linked environments', async () => {
     expect(screen.getByLabelText('Focus conversation')).toHaveValue('editor')
     expect(screen.queryByRole('button', { name: 'Chat controls' })).toBeNull()
 })
+
+it('supports controlled open state without rendering a trigger button', async () => {
+    const chats = [{
+        conversation_id: 'solo', title: 'Solo chat', created_by_conversation_id: null,
+        project_path: '/museum', revision: '1', created_at: '', updated_at: '', inbox_paused: false, running: false,
+    }]
+    const onOpenChange = vi.fn()
+    render(<AgentGraph
+        conversationId="solo"
+        open
+        onOpenChange={onOpenChange}
+        showTrigger={false}
+        data={{
+            chats, network: agentNetwork(agentsById(chats), []), links: [], error: false, requestsFailed: false,
+            requestsLoading: false, loaded: true, failed: false, retry: vi.fn(), unavailable: [], machinesLoading: false,
+        }}
+    />)
+    expect(screen.queryByRole('button', { name: /Agent graph/ })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Agent graph' })).toBeVisible()
+    expect(screen.getByLabelText('Focus conversation')).toHaveValue('solo')
+    await userEvent.keyboard('{Escape}')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+})

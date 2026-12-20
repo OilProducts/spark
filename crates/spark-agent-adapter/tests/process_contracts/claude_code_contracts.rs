@@ -121,6 +121,7 @@ fn claude_code_lazy_history_loader_runs_only_on_resume_fallback_and_supplies_ear
             Some(Arc::new(move || {
                 fallback_counter.fetch_add(1, Ordering::SeqCst);
                 let mut turn = UserTurn::new("Earlier question");
+                turn.replay = true;
                 turn.attachments.push(attachment.clone());
                 Ok(vec![HistoryTurn::User(turn)])
             })),
@@ -142,7 +143,9 @@ fn claude_code_lazy_history_loader_runs_only_on_resume_fallback_and_supplies_ear
         fail_output
             .raw_log_lines
             .iter()
-            .any(|line| line.direction == "stdin" && line.line.contains("earlier-notes.txt")),
+            .any(|line| line.direction == "stdin"
+                && line.line.contains("earlier-notes.txt")
+                && line.line.contains("Earlier question")),
         "fresh fallback prompt must include earlier attachment reference from lazy history: {:?}",
         fail_output.raw_log_lines
     );

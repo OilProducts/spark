@@ -42,6 +42,8 @@ pub struct ConversationMeta {
     pub model_settings: Option<spark_common::settings::ModelSettings>,
     #[serde(default = "default_title")]
     pub title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_title: bool,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -78,6 +80,7 @@ impl ConversationMeta {
             reasoning_effort: None,
             model_settings: None,
             title: default_title(),
+            manual_title: false,
             created_at: String::new(),
             updated_at: String::new(),
         }

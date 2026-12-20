@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -148,6 +148,9 @@ describe('ConversationInstructionsEditor on ordinary local chats', () => {
 
         await user.click(screen.getByTestId('chat-instructions-toggle'))
         const input = screen.getByTestId('chat-instructions-input')
+        expect(input).toHaveFocus()
+        fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+        expect(input).toHaveFocus()
         expect(input).toHaveValue('Initial rule.')
         expect(screen.getByTestId('chat-instructions-save')).toBeDisabled()
 

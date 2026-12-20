@@ -1919,6 +1919,21 @@ fn turn(
     let history_budget = TARGET_FRESH_PROMPT_BYTES
         .saturating_sub(fixed_bytes)
         .min(MAX_FRESH_CONTEXT_BYTES);
+    // /compact always supplies full history up front. Reject overflow before
+    // replacing a warm worker or starting a session with a truncated tail.
+    let compact = request.is_compaction();
+    let context = if compact {
+        let context = fresh_context(&request.history, &earlier, usize::MAX);
+        if context
+            .as_ref()
+            .is_some_and(|text| text.len() > history_budget)
+        {
+            return Err("The full history does not fit a fresh ACP prompt. Use a different provider for /compact.".into());
+        }
+        context
+    } else {
+        fresh_context(&request.history, &earlier, history_budget)
+    };
     let plan = Plan {
         harness_id: harness_id.to_string(),
         harness_label: harness.name.clone(),
@@ -1935,7 +1950,7 @@ fn turn(
         harness_default_model,
         saved: AcpSessionRecord::from_metadata(&request.metadata),
         prompt,
-        fresh_context: fresh_context(&request.history, &earlier, history_budget),
+        fresh_context: context,
         history_budget,
         history_loader,
         cwd: cwd.clone(),
@@ -1949,7 +1964,7 @@ fn turn(
         interrupts,
         stop: Mutex::new(None),
         terminated: AtomicBool::new(false),
-        do_not_pool: AtomicBool::new(false),
+        do_not_pool: AtomicBool::new(compact),
         closed: AtomicBool::new(false),
         replies,
         messages: messages_tx,
@@ -2256,7 +2271,7 @@ fn launch_command(
 /// fresh. Pinned instructions are never part of it. Keeps the newest turns
 /// within `max_bytes` so replayed history cannot push the new user message
 /// past a harness prompt cap.
-fn fresh_context(
+pub(crate) fn fresh_context(
     history: &[HistoryTurn],
     earlier: &[crate::attachments::AgentAttachment],
     max_bytes: usize,

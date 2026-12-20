@@ -14,6 +14,8 @@ import {
     compareRevisions,
     conversationAttachmentUrl,
     fetchConversationPageValidated,
+    forkConversationValidated,
+    renameConversationValidated,
     submitConversationRequestUserInputValidated,
     interruptConversationTurnValidated,
     updateConversationSettingsValidated,
@@ -141,7 +143,6 @@ export function useProjectsHomeController() {
         activeConversationId,
         activeConversationRecord,
         activeProjectPath,
-        activeProjectScope,
         pendingConversationTurn,
         pendingMessages,
         projectGitMetadata,
@@ -417,6 +418,7 @@ export function useProjectsHomeController() {
         }
     }, [])
 
+    const threadCommandPending = useRef(new Set<string>())
     const {
         onChatComposerSubmit,
         onRetryTurn,
@@ -433,6 +435,49 @@ export function useProjectsHomeController() {
         modelDiscovery: discovery,
         onModelSettingsChange: (value: ModelSettings) => { void persistChatSettings(value) },
         onOpenModelPicker: () => setModelPickerOpen(true),
+        canEditInstructions: !!conversationInstructions,
+        onThreadCommand: async ({ name, arg }) => {
+            if (!activeProjectPath) return
+            if (name === 'new') {
+                setChatDraft('')
+                onCreateConversationThread(activeProjectPath)
+                return
+            }
+            if (!activeConversationId || !activeConversationRecord || isConversationUnavailable) {
+                setPanelError(`Open a saved chat before using /${name}.`)
+                return
+            }
+            if (getActiveEnvironmentId() !== null) {
+                setPanelError(`Only the local owner can ${name} a chat.`)
+                return
+            }
+            if (threadCommandPending.current.has(activeConversationId)) return
+            threadCommandPending.current.add(activeConversationId)
+            setPanelError(null)
+            const stillHere = () => {
+                const state = useStore.getState()
+                return getActiveEnvironmentId() === null && state.activeProjectPath === activeProjectPath
+                    && state.projectSessionsByPath[activeProjectPath]?.conversationId === activeConversationId
+                    && state.homeProjectSessionsByPath[activeProjectPath]?.chatDraft === chatDraft
+            }
+            try {
+                if (name === 'rename') {
+                    const ack = await renameConversationValidated(activeConversationId, activeProjectPath, arg)
+                    applyConversationBatch(activeProjectPath, activeConversationId, ack.changes, 'mutation', 'rename')
+                    if (stillHere()) setChatDraft('')
+                } else {
+                    if (!(await waitForPendingSettingsSave(activeConversationId)) || !stillHere()) return
+                    const fork = await forkConversationValidated(activeConversationId, activeProjectPath)
+                    if (!stillHere()) return
+                    setChatDraft('')
+                    onSelectConversationThread(activeProjectPath, fork)
+                }
+            } catch (error) {
+                if (stillHere()) setPanelError(extractApiErrorMessage(error, `Could not ${name} this chat.`))
+            } finally {
+                threadCommandPending.current.delete(activeConversationId)
+            }
+        },
         waitForPendingSettingsSave,
         planModeUnsupportedReason,
         ensureConversationId,

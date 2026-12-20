@@ -17,10 +17,19 @@ use spark_workspace::ConversationTurnRequest;
 use tokio::time::{sleep, Duration};
 use tower::ServiceExt;
 
+fn install_assistant_guide(settings: &SparkSettings) -> &'static str {
+    let guides = settings.bundled_dir().join("guides");
+    std::fs::create_dir_all(&guides).unwrap();
+    let guide = "test-assistant-guide";
+    std::fs::write(guides.join("assistant.md"), guide).unwrap();
+    guide
+}
+
 #[tokio::test]
 async fn conversation_turn_route_executes_injected_backend_and_preserves_validation() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
+    let guide = install_assistant_guide(&settings);
     let backend = ScriptedAgentTurnBackend::new(vec![
         AgentTurnOutput {
             final_assistant_text: Some("Previous route answer.".to_string()),
@@ -233,7 +242,7 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
         backend_request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
             .as_str()
             .expect("pinned frame")
-            .starts_with("You are the Spark workspace assistant."),
+            .starts_with(guide),
         "turns pin the assistant frame as instructions"
     );
     assert_eq!(backend_request.provider.as_deref(), Some("codex"));
@@ -357,7 +366,7 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
 async fn conversation_turn_route_rejects_direct_api_provider_and_routes_harness_turns() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    std::fs::create_dir_all(&settings.config_dir).unwrap();
+    let guide = install_assistant_guide(&settings);
     let backend = ScriptedAgentTurnBackend::new(vec![AgentTurnOutput {
         events: vec![TurnStreamEvent::content_delta(
             TurnStreamChannel::Assistant,
@@ -457,10 +466,7 @@ async fn conversation_turn_route_rejects_direct_api_provider_and_routes_harness_
     let instructions = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
         .as_str()
         .expect("pinned instructions");
-    assert!(
-        instructions.contains("You are the Spark workspace assistant."),
-        "{instructions}"
-    );
+    assert!(instructions.starts_with(guide), "{instructions}");
 }
 
 #[tokio::test]

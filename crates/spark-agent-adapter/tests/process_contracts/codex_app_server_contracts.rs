@@ -4727,3 +4727,35 @@ fn app_server_turn_state_bounds_command_chunks_and_prunes_completed_buffers() {
     assert_eq!(state.agent_chunks, ["Latest reply"]);
     assert_eq!(state.resolved_agent_text(), "Latest reply");
 }
+
+#[test]
+fn compact_replays_text_on_cold_codex_turns_only() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let _env = fake_codex(temp.path(), "default");
+    let mut request = turn_request(temp.path(), "compact");
+    request.history = vec![HistoryTurn::User(UserTurn::new("Original goal"))];
+    request
+        .metadata
+        .insert("spark.execution.settings".into(), json!({"compact":true}));
+    let backend = CodexAppServerBackend::new();
+    backend.run_agent_turn(request.clone()).unwrap();
+    request.metadata.clear();
+    let mut checkpoint = spark_agent_adapter::AssistantTurn::new("Saved checkpoint");
+    checkpoint.replay = true;
+    request.history = vec![HistoryTurn::Assistant(checkpoint)];
+    backend.run_agent_turn(request.clone()).unwrap();
+    request.metadata.insert(
+        "spark.runtime.codex_app_server.thread_id".into(),
+        json!("thread-test"),
+    );
+    backend.run_agent_turn(request).unwrap();
+    let prompts = read_jsonrpc_log(&temp.path().join("codex-rpc.jsonl"))
+        .into_iter()
+        .filter(|message| message["method"] == "turn/start")
+        .map(|m| m["params"]["input"][0]["text"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert!(prompts[0].contains("Original goal"));
+    assert!(prompts[1].contains("Saved checkpoint") && prompts[1].ends_with("Work"));
+    assert_eq!(prompts[2], "Work");
+}

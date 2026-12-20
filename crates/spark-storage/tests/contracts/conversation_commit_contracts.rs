@@ -157,6 +157,22 @@ fn settle(repo: &ConversationRepository, conversation_id: &str, project_path: &s
 }
 
 #[test]
+fn a_stale_fork_cannot_create_a_partial_chat() {
+    let project = "/projects/fork";
+    let (_temp, repo) = setup(project);
+    let source = repo
+        .create_conversation("source", project, Default::default())
+        .unwrap();
+    repo.set_conversation_instructions("source", project, "Changed")
+        .unwrap();
+    assert!(matches!(
+        repo.fork_conversation("source", source.revision, project, "copy", vec![]),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+    assert!(repo.read_snapshot("copy", None).unwrap().is_none());
+}
+
+#[test]
 fn a_first_message_titles_its_chat_by_its_first_paragraph_of_prose() {
     use spark_storage::conversation::title_from_first_message;
     assert_eq!(

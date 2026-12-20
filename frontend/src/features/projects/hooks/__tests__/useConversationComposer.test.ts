@@ -70,6 +70,9 @@ describe('parseConversationComposerCommand', () => {
             chatMode: 'chat',
             message: 'Send the concise answer.',
         })
+        expect(parseConversationComposerCommand('/plan /review/notes.txt')).toMatchObject({
+            kind: 'switch_and_send', message: '/review/notes.txt',
+        })
     })
 
     it('leaves unknown slash commands alone', () => {
@@ -96,7 +99,7 @@ describe('onChatComposerSubmit', () => {
         pending = typeof value === 'function' ? value(pending) : value
     })
 
-    const composer = (overrides: Partial<Parameters<typeof useConversationComposer>[0]> = {}) => useConversationComposer({
+    const composer = (overrides: Partial<Parameters<typeof useConversationComposer>[0]> = {}) => renderHook(() => useConversationComposer({
         activeProjectPath: projectPath,
         chatDraft: 'Hello there',
         attachments: [],
@@ -111,7 +114,7 @@ describe('onChatComposerSubmit', () => {
         setPanelError: vi.fn(),
         setPendingConversationTurn: setPending,
         ...overrides,
-    })
+    })).result.current
     const draft = () => useStore.getState().homeProjectSessionsByPath[projectPath]?.chatDraft
     const pendingMessages = () => useStore.getState().homeConversationSessionsById['conversation-1']?.pendingMessages ?? []
 
@@ -125,6 +128,46 @@ describe('onChatComposerSubmit', () => {
         setPending.mockClear()
         vi.mocked(sendConversationTurnValidated).mockReset()
         vi.mocked(updateConversationSettingsValidated).mockReset()
+    })
+
+    it('opens local panels without a model, a new chat or a turn', () => {
+        const open = vi.fn()
+        const ensureConversationId = vi.fn()
+        const setChatDraft = vi.fn()
+        for (const name of ['agents', 'skills', 'usage', 'context', 'status', 'instructions', 'help']) {
+            composer({ chatDraft: '/' + name, ensureConversationId, setChatDraft, canEditInstructions: true, isChatInputDisabled: true })
+                .onChatComposerSubmit(open)
+            expect(open).toHaveBeenLastCalledWith(name)
+            expect(setChatDraft).toHaveBeenLastCalledWith(name === 'help' ? '/' : '')
+        }
+        expect(ensureConversationId).not.toHaveBeenCalled()
+        expect(sendConversationTurnValidated).not.toHaveBeenCalled()
+    })
+
+    it.each(['/rename', '/fork extra', '/swarm', '/council', '/research', '/hillclimb', '/solo', '/compact now', '/instructions',
+        '/chat /compact', '/chat /swarm', '/plan\n/council Should we proceed?'])(
+        'keeps the draft and explains invalid or unavailable %s without starting anything', (chatDraft) => {
+            const setPanelError = vi.fn()
+            const onThreadCommand = vi.fn()
+            const setChatDraft = vi.fn()
+            const ensureConversationId = vi.fn()
+            composer({ chatDraft, setPanelError, setChatDraft, ensureConversationId, onThreadCommand }).onChatComposerSubmit()
+            expect(setPanelError).toHaveBeenCalledWith(expect.any(String))
+            expect(setChatDraft).not.toHaveBeenCalled()
+            expect(onThreadCommand).not.toHaveBeenCalled()
+            expect(ensureConversationId).not.toHaveBeenCalled()
+            expect(sendConversationTurnValidated).not.toHaveBeenCalled()
+        },
+    )
+
+    it('sends a work command with the task intact and no persistent mode change', async () => {
+        const chatDraft = '/council Which design?\nInclude tradeoffs.'
+        vi.mocked(sendConversationTurnValidated).mockImplementation(async (_id, payload) =>
+            parseConversationAcceptanceResponse(conversationAcceptance(thread(4), payload.client_turn_id!)))
+        composer({ chatDraft }).onChatComposerSubmit()
+        await vi.waitFor(() => expect(sendConversationTurnValidated).toHaveBeenCalled())
+        expect(vi.mocked(sendConversationTurnValidated).mock.calls[0][1]).toMatchObject({ message: chatDraft, chat_mode: null })
+        expect(updateConversationSettingsValidated).not.toHaveBeenCalled()
     })
 
     it('shows the message as pending under the id it sends, before the server answers', async () => {
@@ -999,7 +1042,7 @@ describe('onChatComposerSubmit', () => {
 
 describe('switchChatMode', () => {
     const projectPath = '/tmp/project'
-    const composer = () => useConversationComposer({
+    const composer = () => renderHook(() => useConversationComposer({
         activeProjectPath: projectPath,
         chatDraft: '',
         attachments: [],
@@ -1013,7 +1056,7 @@ describe('switchChatMode', () => {
         setChatDraft: vi.fn(),
         setPanelError: vi.fn(),
         setPendingConversationTurn: vi.fn(),
-    })
+    })).result.current
 
     beforeEach(() => {
         useStore.setState(useStore.getInitialState(), true)
@@ -1122,7 +1165,7 @@ describe('/model and /effort slash commands', () => {
         const setPanelError = vi.fn()
         const onModelSettingsChange = vi.fn()
         const onOpenModelPicker = vi.fn()
-        const result = useConversationComposer({
+        const result = renderHook(() => useConversationComposer({
             activeProjectPath: projectPath,
             chatDraft: '',
             attachments: [],
@@ -1142,7 +1185,7 @@ describe('/model and /effort slash commands', () => {
             setPanelError,
             setPendingConversationTurn: vi.fn(),
             ...overrides,
-        })
+        })).result.current
         return { ...result, setChatDraft, setPanelError, onModelSettingsChange, onOpenModelPicker }
     }
 

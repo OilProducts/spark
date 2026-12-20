@@ -24,6 +24,7 @@ import { useStore, whenEnvironmentShown } from '@/store'
 import type { AppState } from '@/state/store-types'
 import type { PendingConversationTurnState, PendingUserMessage } from '../model/conversationState'
 import type { NormalizedConversationRecord } from '../model/projectsHomeState'
+import { slashCommands } from '../model/slashCommands'
 import type { ComposerAttachment } from '../model/types'
 import { clearSentAttachments, keptAttachments, refusedAttachmentsFit, restoreRefusedAttachments } from './useComposerAttachments'
 
@@ -85,7 +86,15 @@ function whenShownAndReady(environmentId: string | null, ready: () => boolean, a
     })
 }
 
+export type ChatPanel = 'agents' | 'usage' | 'context' | 'status' | 'skills' | 'instructions' | 'help'
+type OpenPanel = (panel: ChatPanel) => void
+type ThreadCommand = { kind: 'thread'; name: 'new' | 'rename' | 'fork'; arg: string }
+
 export type ConversationComposerCommand =
+    | ThreadCommand
+    | { kind: 'open'; name: ChatPanel }
+    | { kind: 'invalid'; error: string }
+    | { kind: 'task'; name: string }
     | {
         kind: 'switch_mode'
         chatMode: ConversationChatMode
@@ -109,11 +118,12 @@ export type ConversationComposerCommand =
 
 export function parseConversationComposerCommand(value: string): ConversationComposerCommand | null {
     const trimmed = value.trim()
-    const match = trimmed.match(/^\/(plan|chat|model|effort)(?:\s+([\s\S]*))?$/)
-    if (!match) {
-        return null
-    }
-    const command = match[1]
+    if (trimmed === '/') return { kind: 'open', name: 'help' }
+    const match = trimmed.match(/^\/(\w+)(?:\s+([\s\S]*))?$/)
+    if (!match) return null
+    const spec = slashCommands.find(entry => entry.name === match[1])
+    if (!spec) return null
+    const command = spec.name
     const arg = (match[2] || '').trim()
     if (command === 'model') {
         return arg ? { kind: 'set_model', query: arg } : { kind: 'open_model_picker' }
@@ -121,7 +131,27 @@ export function parseConversationComposerCommand(value: string): ConversationCom
     if (command === 'effort') {
         return { kind: 'set_effort', effort: arg }
     }
-    const chatMode = command === 'plan' ? 'plan' : 'chat'
+    if ((!arg && 'required' in spec) || (arg && !spec.acceptsArgument)) {
+        return { kind: 'invalid', error: `Use ${spec.usage}` }
+    }
+    switch (command) {
+        case 'skills': case 'agents': case 'context': case 'usage':
+        case 'status': case 'help': case 'instructions':
+            return { kind: 'open', name: command }
+        case 'new': case 'fork': case 'rename':
+            return { kind: 'thread', name: command, arg }
+        case 'plan': case 'chat':
+            break
+        default:
+            // Work commands travel as the user's original text, including on retry.
+            return { kind: 'task', name: command }
+    }
+    // Stripping a mode prefix must not turn an unvalidated message into a command.
+    const firstWord = arg.split(/\s/, 1)[0]
+    if (slashCommands.some(entry => '/' + entry.name === firstWord)) {
+        return { kind: 'invalid', error: `Run /${command} first, then send ${firstWord} separately.` }
+    }
+    const chatMode = command
     if (!arg) {
         return {
             kind: 'switch_mode',
@@ -133,13 +163,6 @@ export function parseConversationComposerCommand(value: string): ConversationCom
         chatMode,
         message: arg,
     }
-}
-
-export function isModelComposerCommand(value: string): boolean {
-    const parsed = parseConversationComposerCommand(value)
-    return parsed?.kind === 'open_model_picker'
-        || parsed?.kind === 'set_model'
-        || parsed?.kind === 'set_effort'
 }
 
 type UseConversationComposerArgs = {
@@ -155,6 +178,8 @@ type UseConversationComposerArgs = {
     modelDiscovery?: ModelDiscoveryState | null
     onModelSettingsChange?: (value: ModelSettings) => void
     onOpenModelPicker?: () => void
+    onThreadCommand?: (command: ThreadCommand) => void
+    canEditInstructions?: boolean
     /**
      * Awaits any in-flight model settings save so a competing send uses acknowledged settings without
      * 409 conflicts: false when one failed, else the settings revision they acknowledged (true when none ran).
@@ -192,6 +217,8 @@ export function useConversationComposer({
     modelDiscovery = null,
     onModelSettingsChange,
     onOpenModelPicker,
+    onThreadCommand,
+    canEditInstructions,
     waitForPendingSettingsSave,
     planModeUnsupportedReason = null,
     ensureConversationId,
@@ -272,7 +299,7 @@ export function useConversationComposer({
         }
     }
 
-    const onSendChatMessage = async () => {
+    const onSendChatMessage = async (open?: OpenPanel) => {
         if (!activeProjectPath) {
             return
         }
@@ -282,6 +309,33 @@ export function useConversationComposer({
             return
         }
         const parsedCommand = parseConversationComposerCommand(trimmed)
+        if (parsedCommand?.kind === 'invalid') {
+            setPanelError(parsedCommand.error)
+            return
+        }
+        if (parsedCommand?.kind === 'open') {
+            if (parsedCommand.name === 'instructions' && !canEditInstructions) {
+                setPanelError('Open a saved chat on this machine to edit its instructions.')
+                return
+            }
+            setPanelError(null)
+            setChatDraft(parsedCommand.name === 'help' ? '/' : '')
+            open?.(parsedCommand.name)
+            return
+        }
+        if (parsedCommand?.kind === 'thread') {
+            if (attachments.length && parsedCommand.name !== 'rename') {
+                setPanelError('Send or remove attached files before switching chats.')
+                return
+            }
+            onThreadCommand?.(parsedCommand)
+            return
+        }
+        if (parsedCommand?.kind === 'task' && parsedCommand.name === 'compact'
+            && (attachments.length || !getCurrentConversationId(activeProjectPath))) {
+            setPanelError('Use /compact in an existing idle chat without attaching files.')
+            return
+        }
         if (
             parsedCommand?.kind === 'open_model_picker'
             || parsedCommand?.kind === 'set_model'
@@ -392,7 +446,8 @@ export function useConversationComposer({
             })
         }
 
-        if (parsedCommand?.chatMode === 'plan' && planModeUnsupportedReason) {
+        const chatMode = parsedCommand && 'chatMode' in parsedCommand ? parsedCommand.chatMode : null
+        if (chatMode === 'plan' && planModeUnsupportedReason) {
             setPanelError(planModeUnsupportedReason)
             return
         }
@@ -420,7 +475,6 @@ export function useConversationComposer({
         if (!messageToSend && kept.length === 0) return
         // Switched away while settings saved: the message still goes, but nothing here shows it.
         if (live()) setPanelError(null)
-        const chatMode = parsedCommand?.chatMode ?? null
         const sentAttachments = kept.map((entry) => entry.attachment!)
         const attachmentIds = sentAttachments.map((attachment) => attachment.id)
         // The server records the message under this id, so the pending entry is
@@ -547,8 +601,8 @@ export function useConversationComposer({
         }
     }
 
-    const onChatComposerSubmit = () => {
-        void onSendChatMessage()
+    const onChatComposerSubmit = (open?: OpenPanel) => {
+        void onSendChatMessage(open)
     }
 
     return {

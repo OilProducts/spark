@@ -6,9 +6,16 @@ export interface ContextUsage {
     window_tokens: number
 }
 
-/** The context the latest assistant turn recorded, or null when that turn recorded none. */
+export function latestAssistantTurn(turns: Array<ConversationTurnResponse | undefined>) {
+    for (let i = turns.length - 1; i >= 0; i--) {
+        if (turns[i]?.role === 'assistant') return turns[i]
+    }
+}
+
+/** The context the latest assistant turn recorded, or null when none applies (including right after `/compact`). */
 export function latestContextUsage(turns: Array<ConversationTurnResponse | undefined>): ContextUsage | null {
-    const turn = [...turns].reverse().find((candidate) => candidate?.role === 'assistant')
+    const turn = latestAssistantTurn(turns)
+    if (turn?.checkpoint === true) return null
     const context = turn?.token_usage?.context as Partial<ContextUsage> | undefined
     if (typeof context?.window_tokens !== 'number' || context.window_tokens <= 0) return null
     return {

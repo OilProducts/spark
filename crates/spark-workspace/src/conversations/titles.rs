@@ -110,22 +110,24 @@ fn first_exchange(snapshot: &Value) -> Option<(String, String)> {
 
 /// A title other than the one derived from the first message was stored.
 fn has_stored_title(snapshot: &Value) -> bool {
-    snapshot["title"]
-        .as_str()
-        .and_then(non_empty_string)
-        .is_some_and(|title| {
-            title != "New thread"
-                && title != derive_conversation_title(snapshot["turns"].as_array())
-        })
+    snapshot["manual_title"] == true
+        || snapshot["title"]
+            .as_str()
+            .and_then(non_empty_string)
+            .is_some_and(|title| {
+                title != "New thread"
+                    && title != derive_conversation_title(snapshot["turns"].as_array())
+            })
 }
 
 /// `has_stored_title` for a head, which carries the derived title instead
 /// of the turns it is derived from.
 fn has_stored_head_title(head: &Value) -> bool {
-    head["title"]
-        .as_str()
-        .and_then(non_empty_string)
-        .is_some_and(|title| title != "New thread" && head["derived_title"] != json!(title))
+    head["manual_title"] == true
+        || head["title"]
+            .as_str()
+            .and_then(non_empty_string)
+            .is_some_and(|title| title != "New thread" && head["derived_title"] != json!(title))
 }
 
 pub(super) fn derive_conversation_title(turns: Option<&Vec<Value>>) -> String {

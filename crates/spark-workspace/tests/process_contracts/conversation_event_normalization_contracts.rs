@@ -5239,12 +5239,15 @@ fn assert_delivered_history(plan: bool) {
         assert!(waited.elapsed() < Duration::from_secs(10), "turn running");
         std::thread::sleep(Duration::from_millis(5));
     }
-    send(&service, "history", project, "Use the docs.");
+    send(&service, "history", project, "/solo Use the docs.");
     send(&service, "history", project, "Never mind.");
     *backend.released.0.lock().unwrap() = true;
     backend.released.1.notify_all();
     turn.join().unwrap().unwrap();
 
+    // The provider gets task guidance, but delivery and history retain the original message.
+    let sent = backend.delivered.lock().unwrap()[0].1.clone();
+    assert!(sent.ends_with("Use the docs.") && sent != "/solo Use the docs.");
     // Each block is stored once, where it happened.
     let snapshot = service.get_snapshot("history", Some(project)).unwrap();
     let running_turn = &snapshot["turns"][1]["id"];
@@ -5269,7 +5272,7 @@ fn assert_delivered_history(plan: bool) {
         vec![
             ("reasoning", "Checking."),
             ("assistant_message", "Looking."),
-            ("user_message", "Use the docs."),
+            ("user_message", "/solo Use the docs."),
             ("user_message", "Never mind."),
             (
                 if plan { "plan" } else { "assistant_message" },
@@ -5301,7 +5304,7 @@ fn assert_delivered_history(plan: bool) {
         &vec![
             pair("user", "Start"),
             pair("assistant", "Looking."),
-            pair("user", "Use the docs."),
+            pair("user", "/solo Use the docs."),
             pair("assistant", "Done with the docs."),
         ],
         "plan: {plan}"
@@ -5397,6 +5400,50 @@ fn message(project_path: &str, message: &str) -> ConversationTurnRequest {
         message: message.to_string(),
         ..ConversationTurnRequest::default()
     }
+}
+
+#[test]
+fn slash_commands_scope_work_to_the_requested_task_without_rewriting_the_transcript() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = "/projects/work-styles";
+    let styles = [
+        "swarm",
+        "council",
+        "solo",
+        "review",
+        "research",
+        "verify",
+        "recap",
+        "handoff",
+        "hillclimb",
+    ];
+    let backend = scripted_answers(&["OK"; 10]);
+    let requests = backend.requests();
+    let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
+    let mut prompts = std::collections::HashSet::new();
+    for name in styles {
+        let text = format!("/{name} First line\nSecond line");
+        service
+            .execute_turn("styles", message(project, &text))
+            .unwrap();
+        let snapshot = service.get_snapshot("styles", Some(project)).unwrap();
+        let turns = snapshot["turns"].as_array().unwrap();
+        assert_eq!(turns[turns.len() - 2]["content"], text);
+        let prompt = requests.lock().unwrap().last().unwrap().prompt.clone();
+        assert!(prompt.ends_with("First line\nSecond line"));
+        assert_ne!(prompt, text);
+        assert!(prompts.insert(prompt));
+    }
+    let path = "/review/notes.txt for /solo";
+    service
+        .execute_turn("styles", message(project, path))
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.last().unwrap().prompt, path);
+    let key = spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY;
+    assert!(requests
+        .iter()
+        .all(|request| request.metadata[key] == requests[0].metadata[key]));
 }
 
 #[test]
