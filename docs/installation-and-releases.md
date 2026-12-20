@@ -167,12 +167,15 @@ Store the generated keypair safely (never commit the private key):
 
 ### 3. Cutting a release
 
-1. Bump `[workspace.package].version` in the root `Cargo.toml` (for example, `0.2.0`). `apps/spark-desktop/tauri.conf.json` reads this single version automatically, and `spark --version` / `spark-server --version` inherit it.
-2. Commit the version bump on a feature branch based on `dev`. Merge it into `dev` and run `just test`.
-3. Merge `dev` into `main`. Every such merge is a release. On `main`, tag the resulting commit and push both the branch and the matching tag:
+1. On a feature branch from `dev`, bump `[workspace.package].version` in the root `Cargo.toml` (for example, `0.2.0`). `apps/spark-desktop/tauri.conf.json` reads this single version automatically, and `spark --version` / `spark-server --version` inherit it. Merge the preparation PR into `dev` after automated checks and independent review under the [Git policy](../AGENTS.md#git-policy).
+2. Open a GitHub release PR from `dev` into `main`. Record the version, candidate commit and `just test` result on the PR. If the candidate tree changes, repeat the gate. Every merge into `main` is a release and requires explicit authorization from the user.
+3. Once the user authorizes the release and checks pass, merge the release PR on GitHub. Set `merge_sha` to the resulting commit on `main` and `candidate_sha` to the tested commit. Verify the workspace version and replace the example tag below. Push only the tag.
    ```bash
-   git tag v0.2.0
-   git push origin main v0.2.0
+   git fetch origin main &&
+   git merge-base --is-ancestor "$merge_sha" origin/main &&
+   git diff --quiet "$candidate_sha" "$merge_sha" &&
+   git tag v0.2.0 "$merge_sha" &&
+   git push origin refs/tags/v0.2.0
    ```
 4. Wait for the **Release** workflow to finish:
    - `prepare-release` verifies `Cargo.toml` matches the tag, checks signing inputs, and creates (or reuses) a single draft release with generated release notes.
