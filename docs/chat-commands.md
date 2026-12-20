@@ -29,7 +29,7 @@ These commands send a turn to the active agent. Spark keeps the command visible 
 /hillclimb Make the first-run experience score at least 9/10 for clarity on a phone.
 ```
 
-The two mode commands change this chat until you switch again. With no message they only change the mode. Include a message to send it in that mode right away.
+The two mode commands change this chat until you switch again. Include an ordinary message to send it in that mode right away. To use another slash command, switch modes first and send the command separately.
 
 | Command | What changes |
 | --- | --- |

@@ -74,7 +74,7 @@ export function readConversationUsage(turns: Array<ConversationTurnResponse | un
         if (codexTotal || codexLast) {
             hasCodex = true
             latest = codexLast
-                ? { label: 'Latest request', counts: codexLast, threadTotal: codexTotal ?? undefined }
+                ? { label: 'Latest reported request', counts: codexLast, threadTotal: codexTotal ?? undefined }
                 : { label: 'Latest reported thread total', counts: codexTotal! }
             continue
         }
@@ -82,7 +82,7 @@ export function readConversationUsage(turns: Array<ConversationTurnResponse | un
         if (!flat) continue
         flatTotal += flat.total
         flatTurns += 1
-        latest = { label: 'Latest turn', counts: flat }
+        latest = { label: 'Latest reported turn', counts: flat }
     }
 
     return {
@@ -266,7 +266,7 @@ export function ChatCommandDialog(props: ChatCommandDialogProps) {
                                         <Row label={usage.latest.label}><span className="tabular-nums">{formatCounts(usage.latest.counts)}</span></Row>
                                         {usage.latest.threadTotal ? <Row label="Reported thread total"><span className="tabular-nums">{formatCounts(usage.latest.threadTotal)}</span></Row> : null}
                                         {usage.loadedFlatTotal ? (
-                                            <Row label={hasOlderMessages ? `Loaded turns (${usage.loadedFlatTotal.turns})` : `Chat total (${usage.loadedFlatTotal.turns} ${usage.loadedFlatTotal.turns === 1 ? 'turn' : 'turns'})`}>
+                                            <Row label={`Reported turns (${usage.loadedFlatTotal.turns})`}>
                                                 <span className="tabular-nums">{formatCompactCount(usage.loadedFlatTotal.total)} tokens</span>
                                             </Row>
                                         ) : null}

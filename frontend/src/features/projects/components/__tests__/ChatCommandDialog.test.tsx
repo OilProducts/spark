@@ -56,8 +56,9 @@ describe('readConversationUsage', () => {
         const flat = readConversationUsage([
             makeTurn('a1', 'assistant', { token_usage: { input_tokens: 1_000, output_tokens: 200, total_tokens: 1_200 } }),
             makeTurn('a2', 'assistant', { token_usage: { input_tokens: 2_000, output_tokens: 500, total_tokens: 2_500 } }),
+            makeTurn('a3', 'assistant', {}),
         ])
-        expect(flat.latest).toEqual({ label: 'Latest turn', counts: { input: 2_000, cached: undefined, output: 500, total: 2_500 } })
+        expect(flat.latest?.counts).toEqual({ input: 2_000, cached: undefined, output: 500, total: 2_500 })
         expect(flat.loadedFlatTotal).toEqual({ total: 3_700, turns: 2 })
 
         const codex = readConversationUsage([
@@ -65,7 +66,7 @@ describe('readConversationUsage', () => {
             makeTurn('a2', 'assistant', { token_usage: { total: { inputTokens: 25_000, outputTokens: 2_500, totalTokens: 27_500 }, last: { inputTokens: 15_000, outputTokens: 1_500, totalTokens: 16_500 } } }),
         ])
         expect(codex.loadedFlatTotal).toBeNull()
-        expect(codex.latest?.label).toBe('Latest request')
+        expect(codex.latest?.threadTotal?.input).toBe(25_000)
         expect(codex.latest?.counts.total).toBe(16_500)
         expect(codex.latest?.threadTotal?.total).toBe(27_500)
     })
@@ -151,7 +152,10 @@ describe('ChatCommandDialog', () => {
         useStore.setState({
             homeConversationCache: {
                 conversationsById: {
-                    'c3': makeRecord('c3', [makeTurn('a1', 'assistant', { token_usage: { input_tokens: 15_000, output_tokens: 2_500, total_tokens: 17_500 } })], { olderCursor: 'p2' }),
+                    'c3': makeRecord('c3', [
+                        makeTurn('a1', 'assistant', { token_usage: { input_tokens: 15_000, output_tokens: 2_500, total_tokens: 17_500 } }),
+                        makeTurn('a2', 'assistant', {}),
+                    ]),
                 },
                 summariesByProjectPath: {},
             },
@@ -159,7 +163,7 @@ describe('ChatCommandDialog', () => {
 
         render(<ChatCommandDialog command="usage" onClose={vi.fn()} hasOpenChat activeConversationId="c3" />)
         const dialog = screen.getByRole('dialog', { name: 'Usage' })
-        expect(within(dialog).getByTestId('chat-command-history-scope')).toHaveAttribute('data-scope', 'partial')
+        expect(within(dialog).getByTestId('chat-usage-tokens')).toHaveTextContent('Reported turns (1)')
         expect(within(dialog).getByTestId('chat-usage-tokens')).toHaveTextContent(/17\.5k/)
         await vi.waitFor(() => expect(within(dialog).getByTestId('chat-usage-quotas')).toHaveTextContent('Weekly'))
         expect(within(dialog).getByRole('alert')).toHaveTextContent('Sign in to Codex.')

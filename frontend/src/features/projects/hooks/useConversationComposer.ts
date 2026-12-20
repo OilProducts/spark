@@ -93,7 +93,7 @@ type ThreadCommand = { kind: 'thread'; name: 'new' | 'rename' | 'fork'; arg: str
 export type ConversationComposerCommand =
     | ThreadCommand
     | { kind: 'open'; name: ChatPanel }
-    | { kind: 'invalid'; usage: string }
+    | { kind: 'invalid'; error: string }
     | { kind: 'task'; name: string }
     | {
         kind: 'switch_mode'
@@ -132,7 +132,7 @@ export function parseConversationComposerCommand(value: string): ConversationCom
         return { kind: 'set_effort', effort: arg }
     }
     if ((!arg && 'required' in spec) || (arg && !spec.acceptsArgument)) {
-        return { kind: 'invalid', usage: spec.usage }
+        return { kind: 'invalid', error: `Use ${spec.usage}` }
     }
     switch (command) {
         case 'skills': case 'agents': case 'context': case 'usage':
@@ -146,7 +146,12 @@ export function parseConversationComposerCommand(value: string): ConversationCom
             // Work commands travel as the user's original text, including on retry.
             return { kind: 'task', name: command }
     }
-    const chatMode = command === 'plan' ? 'plan' : 'chat'
+    // Stripping a mode prefix must not turn an unvalidated message into a command.
+    const firstWord = arg.split(/\s/, 1)[0]
+    if (slashCommands.some(entry => '/' + entry.name === firstWord)) {
+        return { kind: 'invalid', error: `Run /${command} first, then send ${firstWord} separately.` }
+    }
+    const chatMode = command
     if (!arg) {
         return {
             kind: 'switch_mode',
@@ -305,7 +310,7 @@ export function useConversationComposer({
         }
         const parsedCommand = parseConversationComposerCommand(trimmed)
         if (parsedCommand?.kind === 'invalid') {
-            setPanelError(`Use ${parsedCommand.usage}`)
+            setPanelError(parsedCommand.error)
             return
         }
         if (parsedCommand?.kind === 'open') {

@@ -17,6 +17,8 @@ const openGate = (name: string) => {
     writeFileSync(path.join(tmpRoot, 'gates', name), '')
 }
 
+test.use({ hasTouch: true })
+
 test('slash commands are discoverable on desktop and mobile and run existing and new chat actions', async ({ page }, testInfo) => {
     const project = testInfo.outputPath('slash-commands')
     mkdirSync(project, { recursive: true })
@@ -173,10 +175,20 @@ test('slash commands are discoverable on desktop and mobile and run existing and
         await expect(history).toContainText('All done.')
         await expect(chatsProjectGroup(page, project).locator('[data-testid="chats-chat-row"]')).toHaveCount(2)
 
+        // The fork can compact and continue without losing the visible earlier exchange.
+        await runCommand('/compact')
+        await expect(history).toContainText('/compact')
+        await expect(history.getByText(/All done\./)).toHaveCount(2)
+        await expect(page.getByTestId('project-chat-stop')).toHaveCount(0)
+        await runCommand('Continue from the checkpoint.')
+        await expect(history.getByText(/All done\./)).toHaveCount(3)
+        await expect(page.getByTestId('project-chat-stop')).toHaveCount(0)
+        await expect(history).toContainText('Draft the launch notes.')
+
         // Mobile touch discovery via the "/" toolbar button, tap-to-insert without auto-send, and /new.
-        await page.setViewportSize({ width: 390, height: 844 })
+        await page.setViewportSize({ width: 320, height: 844 })
         await expect(page.getByTestId('chats-view')).toHaveAttribute('data-responsive-layout', 'stacked')
-        await slashButton.click()
+        await slashButton.tap()
         await expect(input).toBeFocused()
         await expect(input).toHaveValue('/')
         await expect(picker).toBeVisible()
@@ -184,17 +196,17 @@ test('slash commands are discoverable on desktop and mobile and run existing and
         const pickerBox = await picker.boundingBox()
         expect(pickerBox).not.toBeNull()
         expect(pickerBox!.x).toBeGreaterThanOrEqual(0)
-        expect(pickerBox!.x + pickerBox!.width).toBeLessThanOrEqual(390)
+        expect(pickerBox!.x + pickerBox!.width).toBeLessThanOrEqual(320)
         expect(
             await page.getByTestId('project-ai-conversation-surface').evaluate((node) => node.scrollWidth <= node.clientWidth),
         ).toBe(true)
 
-        await picker.getByRole('option', { name: /\/new\b/ }).click()
+        await picker.getByRole('option', { name: /\/new\b/ }).tap()
         await expect(input).toHaveValue('/new')
         await expect(picker).toHaveCount(0)
         await expect(page.getByTestId('chat-title')).toHaveText('Fork of Launch checklist')
 
-        await page.getByTestId('project-ai-conversation-send-button').click()
+        await page.getByTestId('project-ai-conversation-send-button').tap()
         await expect(page.getByTestId('chat-title')).toHaveText('New chat')
         await expect(page.getByTestId('chat-handle')).toHaveCount(0)
         await expect(page.getByTestId('chat-project')).toContainText('slash-commands')

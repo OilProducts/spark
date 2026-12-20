@@ -70,6 +70,9 @@ describe('parseConversationComposerCommand', () => {
             chatMode: 'chat',
             message: 'Send the concise answer.',
         })
+        expect(parseConversationComposerCommand('/plan /review/notes.txt')).toMatchObject({
+            kind: 'switch_and_send', message: '/review/notes.txt',
+        })
     })
 
     it('leaves unknown slash commands alone', () => {
@@ -141,7 +144,8 @@ describe('onChatComposerSubmit', () => {
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
     })
 
-    it.each(['/rename', '/fork extra', '/swarm', '/council', '/research', '/hillclimb', '/solo', '/compact now', '/instructions'])(
+    it.each(['/rename', '/fork extra', '/swarm', '/council', '/research', '/hillclimb', '/solo', '/compact now', '/instructions',
+        '/chat /compact', '/chat /swarm', '/plan\n/council Should we proceed?'])(
         'keeps the draft and explains invalid or unavailable %s without starting anything', (chatDraft) => {
             const setPanelError = vi.fn()
             const onThreadCommand = vi.fn()
@@ -152,6 +156,7 @@ describe('onChatComposerSubmit', () => {
             expect(setChatDraft).not.toHaveBeenCalled()
             expect(onThreadCommand).not.toHaveBeenCalled()
             expect(ensureConversationId).not.toHaveBeenCalled()
+            expect(sendConversationTurnValidated).not.toHaveBeenCalled()
         },
     )
 
