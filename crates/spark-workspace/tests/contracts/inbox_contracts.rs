@@ -1484,6 +1484,33 @@ fn failed_and_interrupted_compaction_do_not_shorten_history() {
     original.app_thread_id = Some("original".into());
     finish(start("Keep this"), original);
 
+    // Crash after the provider's completion event but before Spark settles the turn.
+    let crashed = start("/compact");
+    let repo = h.repository();
+    let answer = final_answer("Unsettled summary").events.remove(0);
+    let boundary = serde_json::from_value(json!({
+        "kind": "turn_completed", "status": "completed",
+        "source": {"app_turn_id": answer.source.app_turn_id, "raw_kind": "turn_completed"}
+    }))
+    .unwrap();
+    for event in [answer, boundary] {
+        repo.record_provider_event(
+            "chat",
+            &h.project,
+            &crashed.assistant_turn_id,
+            &event,
+            &Default::default(),
+        )
+        .unwrap();
+    }
+    repo.recover_interrupted("chat", &h.project, true).unwrap();
+    let turn = repo
+        .read_turn("chat", &crashed.assistant_turn_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn["status"], "failed");
+    assert!(turn.get("checkpoint").is_none());
+
     let failed = AgentTurnOutput {
         app_thread_id: Some("failed-summary".into()),
         thread_resume_failure: Some(spark_agent_adapter::AgentThreadResumeFailure {
@@ -1514,4 +1541,60 @@ fn failed_and_interrupted_compaction_do_not_shorten_history() {
         next.metadata["spark.runtime.codex_app_server.thread_id"],
         "original"
     );
+}
+
+#[test]
+fn a_failed_first_replay_cannot_replace_the_checkpoint_with_an_empty_session() {
+    let h = Harness::new();
+    let service = crate::conversations_with_backend(h.settings.clone(), h.agent.clone());
+    let start = |message: &str| {
+        service
+            .start_turn(
+                "chat",
+                ConversationTurnRequest {
+                    project_path: h.project.clone(),
+                    message: message.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0
+    };
+    for (message, answer) in [("Task", "Result"), ("/compact", "Saved summary")] {
+        let turn = start(message);
+        service
+            .ingest_agent_turn_output(
+                "chat",
+                &h.project,
+                &turn.assistant_turn_id,
+                &turn.chat_mode,
+                final_answer(answer),
+            )
+            .unwrap();
+    }
+    let turn = start("Continue");
+    let request = service.prepare_agent_turn_request(&turn).unwrap();
+    assert_eq!(request.history.len(), 1);
+    // A provider can announce a fresh session ID even if submitting the prompt fails.
+    service
+        .ingest_agent_turn_output(
+            "chat",
+            &h.project,
+            &turn.assistant_turn_id,
+            &turn.chat_mode,
+            AgentTurnOutput {
+                app_thread_id: Some("unconfirmed".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let next = service
+        .prepare_agent_turn_request(&start("Try again"))
+        .unwrap();
+    assert!(!next
+        .metadata
+        .contains_key("spark.runtime.codex_app_server.thread_id"));
+    assert!(matches!(next.history.first(),
+        Some(spark_agent_adapter::HistoryTurn::Assistant(turn)) if turn.replay && turn.content == "Saved summary"
+    ));
 }

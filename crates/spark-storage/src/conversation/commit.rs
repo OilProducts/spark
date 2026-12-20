@@ -127,12 +127,16 @@ impl ConversationRepository {
                         return Err(commit_rejected(source_id, "Invalid chat message."));
                     };
                     let id = format!("turn-{}", uuid::Uuid::new_v4().simple());
+                    let mut payload = serde_json::json!({
+                        "id": id, "role": role, "kind": "message", "status": "complete",
+                        "timestamp": timestamp, "content": content, "forked": true,
+                    });
+                    if role == "assistant" && message["checkpoint"] == true {
+                        payload["checkpoint"] = Value::Bool(true);
+                    }
                     op.tx.put_turn(&TurnRow {
                         conversation_id: conversation_id.to_owned(),
-                        payload: serde_json::json!({
-                            "id": id, "role": role, "kind": "message", "status": "complete",
-                            "timestamp": timestamp, "content": content, "forked": true,
-                        }),
+                        payload,
                         id,
                         role: role.to_owned(),
                         kind: "message".into(),

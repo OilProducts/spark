@@ -163,10 +163,68 @@ describe('ChatCommandDialog', () => {
 
         render(<ChatCommandDialog command="usage" onClose={vi.fn()} hasOpenChat activeConversationId="c3" />)
         const dialog = screen.getByRole('dialog', { name: 'Usage' })
-        expect(within(dialog).getByTestId('chat-usage-tokens')).toHaveTextContent('Reported turns (1)')
+        expect(within(dialog).getByTestId('chat-command-history-scope')).toHaveTextContent('Full loaded history (2 messages).')
+        expect(within(dialog).getByTestId('chat-usage-tokens')).toHaveTextContent('Reported assistant turns (1)')
         expect(within(dialog).getByTestId('chat-usage-tokens')).toHaveTextContent(/17\.5k/)
         await vi.waitFor(() => expect(within(dialog).getByTestId('chat-usage-quotas')).toHaveTextContent('Weekly'))
         expect(within(dialog).getByRole('alert')).toHaveTextContent('Sign in to Codex.')
+    })
+
+    it('hides pre-reset occupancy after /compact in /context and /status while keeping /usage token records', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => json({ providers: {}, models: [], windows: [] })))
+        useStore.setState({
+            homeConversationCache: {
+                conversationsById: {
+                    'c-compact': makeRecord('c-compact', [
+                        makeTurn('u1', 'user', { content: '/compact' }),
+                        makeTurn('a1', 'assistant', {
+                            checkpoint: true,
+                            token_usage: {
+                                input_tokens: 180_000,
+                                output_tokens: 1_200,
+                                total_tokens: 181_200,
+                                context: { used_tokens: 180_000, window_tokens: 200_000 },
+                            },
+                        }),
+                    ]),
+                },
+                summariesByProjectPath: {},
+            },
+        })
+
+        const { rerender } = render(
+            <ChatCommandDialog
+                command="context"
+                onClose={vi.fn()}
+                hasOpenChat
+                activeConversationId="c-compact"
+                contextUsage={{ used_tokens: 180_000, window_tokens: 200_000 }}
+            />,
+        )
+        const contextDialog = screen.getByRole('dialog', { name: 'Context' })
+        expect(within(contextDialog).getByText(/Compacted into a checkpoint\. The next turn will start with fresh context/)).toBeVisible()
+        expect(within(contextDialog).queryByRole('progressbar')).toBeNull()
+        expect(within(contextDialog).queryByText(/180k/)).toBeNull()
+        expect(within(contextDialog).queryByText(/\/compact/)).toBeNull()
+
+        rerender(
+            <ChatCommandDialog
+                command="status"
+                onClose={vi.fn()}
+                hasOpenChat
+                activeConversationId="c-compact"
+                contextUsage={{ used_tokens: 180_000, window_tokens: 200_000 }}
+            />,
+        )
+        const statusDialog = screen.getByRole('dialog', { name: 'Chat status' })
+        expect(within(statusDialog).getByText('Fresh on next turn (compacted)')).toBeVisible()
+        expect(within(statusDialog).queryByText(/180k/)).toBeNull()
+
+        rerender(<ChatCommandDialog command="usage" onClose={vi.fn()} hasOpenChat activeConversationId="c-compact" />)
+        const usageDialog = screen.getByRole('dialog', { name: 'Usage' })
+        expect(within(usageDialog).getByTestId('chat-command-history-scope')).toHaveTextContent('Full loaded history (2 messages).')
+        expect(within(usageDialog).getByTestId('chat-usage-tokens')).toHaveTextContent('Reported assistant turns (1)')
+        expect(within(usageDialog).getByTestId('chat-usage-tokens')).toHaveTextContent('181.2k')
     })
 
     it('lists all bundled skills without leading slashes for /skills', () => {

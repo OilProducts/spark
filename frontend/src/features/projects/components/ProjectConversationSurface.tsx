@@ -185,15 +185,18 @@ export function ProjectConversationSurface({
     const hasProject = Boolean(activeProjectPath && activeProjectLabel)
     const [uncontrolledModelPickerOpen, setUncontrolledModelPickerOpen] = useState(false)
     const [openInstructionsId, setOpenInstructionsId] = useState<string | null>(null)
+    const instructionsInput = useRef<HTMLTextAreaElement>(null)
+    const focusComposer = () => document.getElementById('project-ai-conversation-input')?.focus()
     const [dialog, setDialog] = useState<ChatCommandDialogKind | null>(null)
     const command = parseConversationComposerCommand(chatDraft)
     const local = command?.kind === 'open' || command?.kind === 'thread' || command?.kind === 'invalid'
     const modelCommand = command?.kind === 'open_model_picker' || command?.kind === 'set_model' || command?.kind === 'set_effort'
     const openPanel = (panel: ChatPanel) => {
         if (panel === 'help') {
-            document.getElementById('project-ai-conversation-input')?.focus()
+            focusComposer()
         } else if (panel === 'instructions') {
             setOpenInstructionsId(activeConversationId)
+            instructionsInput.current?.focus()
         } else {
             setDialog(panel)
         }
@@ -309,7 +312,11 @@ export function ProjectConversationSurface({
             {conversationInstructions && isInstructionsOpen ? (
                 <ConversationInstructionsPanel
                     instructions={conversationInstructions}
-                    onClose={() => setOpenInstructionsId(null)}
+                    inputRef={instructionsInput}
+                    onClose={() => {
+                        setOpenInstructionsId(null)
+                        focusComposer()
+                    }}
                 />
             ) : null}
             <div className="flex min-h-0 flex-1 flex-col">

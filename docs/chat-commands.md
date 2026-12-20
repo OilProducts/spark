@@ -51,7 +51,9 @@ Use `/recap` when **you** need to catch up. Use `/compact` when **the model** ne
 
 Spark uses a fresh session to summarize the saved messages since the last checkpoint, including messages from earlier providers. If there is no checkpoint, it starts at the beginning. The history must fit the provider's input limit. If compaction fails or you interrupt it, the previous history stays in use. After success, the next turn starts a new provider session with the summary. Check it for missing details before continuing.
 
-A fork gets a fresh handle, completed message text, model settings, chat mode and pinned instructions. It marks omitted attachments by name. Files, provider sessions, tool calls, requests and triggers stay with the original. Send or remove draft attachments before using `/fork` or `/new`.
+After compaction, `/context` shows the checkpoint until the next turn. If Spark needs to start a fresh ACP session later, its replay limit can exclude older messages, including a checkpoint. Spark refuses `/compact` if it would have to omit part of the history being summarized.
+
+A fork gets a fresh handle, completed message text, model settings, chat mode and pinned instructions. The full copied transcript stays visible and the model starts from the latest checkpoint if there is one. A fork marks omitted attachments by name. Files, provider sessions, tool calls, requests and triggers stay with the original. Send or remove draft attachments before using `/fork` or `/new`.
 
 ```text
 /recap Which decisions are still waiting on me?
@@ -65,7 +67,7 @@ A fork gets a fresh handle, completed message text, model settings, chat mode an
 | --- | --- |
 | `/model [name]` | Open the picker or select a matching model by ID, display name or `provider/model`. |
 | `/effort <level>` | Choose a supported reasoning level such as `high`. Use `default` to clear the override. |
-| `/instructions` | View or edit instructions pinned to this chat. |
+| `/instructions` | Edit instructions pinned to this chat. Save with Ctrl+Enter or ⌘+Enter. Escape closes the editor and keeps your draft in the open chat. |
 | `/context` | See the latest reported context window and occupancy, when available. |
 | `/usage` | See reported token counts and provider plan limits. Spark labels partial history and keeps cumulative provider totals separate from per-turn counts. |
 

@@ -69,6 +69,15 @@ pub enum HistoryTurn {
     Assistant(AssistantTurn),
 }
 
+impl HistoryTurn {
+    pub fn requires_replay(&self) -> bool {
+        match self {
+            Self::User(turn) => turn.replay,
+            Self::Assistant(turn) => turn.replay,
+        }
+    }
+}
+
 /// Metadata key for system instructions pinned to every turn of a
 /// conversation. Backends pass them as system instructions, never as prompt
 /// text, so compaction cannot drop them.
@@ -164,11 +173,10 @@ impl AgentTurnRequest {
     /// Codex and Claude normally rely on their native threads. Fresh sessions
     /// need the actual text to summarize, or to continue a checkpoint or fork.
     pub(crate) fn native_prompt(&self, fresh: bool) -> std::borrow::Cow<'_, str> {
-        let replay = match self.history.first() {
-            Some(HistoryTurn::User(turn)) => turn.replay,
-            Some(HistoryTurn::Assistant(turn)) => turn.replay,
-            None => false,
-        };
+        let replay = self
+            .history
+            .first()
+            .is_some_and(HistoryTurn::requires_replay);
         if fresh && (self.is_compaction() || replay) {
             if let Some(context) = crate::acp::fresh_context(&self.history, &[], usize::MAX) {
                 return format!("{context}\n\n---\n\n{}", self.prompt).into();

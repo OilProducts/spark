@@ -121,9 +121,16 @@ test('slash commands are discoverable on desktop and mobile and run existing and
 
         // /instructions panel and /agents graph dialog.
         await runCommand('/instructions')
-        await expect(page.getByTestId('chat-instructions-panel')).toBeVisible()
-        await page.getByTestId('chat-instructions-close').click()
+        const instructions = page.getByTestId('chat-instructions-input')
+        await expect(instructions).toBeFocused()
+        await instructions.fill('Keep this draft.')
+        await instructions.press('Escape')
         await expect(page.getByTestId('chat-instructions-panel')).toHaveCount(0)
+        await expect(input).toBeFocused()
+        await runCommand('/instructions')
+        await expect(instructions).toHaveValue('Keep this draft.')
+        await page.getByTestId('chat-instructions-revert').click()
+        await page.getByTestId('chat-instructions-close').click()
 
         await runCommand('/agents')
         const agentGraph = page.getByRole('dialog', { name: 'Agent graph' })
@@ -180,6 +187,9 @@ test('slash commands are discoverable on desktop and mobile and run existing and
         await expect(history).toContainText('/compact')
         await expect(history.getByText(/All done\./)).toHaveCount(2)
         await expect(page.getByTestId('project-chat-stop')).toHaveCount(0)
+        await runCommand('/context')
+        await expect(page.getByTestId('chat-context-summary')).toContainText(/checkpoint/i)
+        await page.keyboard.press('Escape')
         await runCommand('Continue from the checkpoint.')
         await expect(history.getByText(/All done\./)).toHaveCount(3)
         await expect(page.getByTestId('project-chat-stop')).toHaveCount(0)

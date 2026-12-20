@@ -90,6 +90,8 @@ impl WorkspaceConversationService {
             project_path,
             &prepared.assistant_turn_id,
             &instructions_sha256,
+            prepared.execution_settings["compact"] != true
+                && history.first().is_some_and(|turn| turn.requires_replay()),
         )?;
 
         let mut metadata = BTreeMap::from([

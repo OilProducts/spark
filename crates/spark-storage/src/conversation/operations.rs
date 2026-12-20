@@ -550,6 +550,7 @@ impl ConversationRepository {
         project_path: &str,
         assistant_turn_id: &str,
         instructions_sha256: &str,
+        replaying_history: bool,
     ) -> Result<()> {
         self.operate(
             conversation_id,
@@ -558,6 +559,9 @@ impl ConversationRepository {
             |op| {
                 if let Some(mut turn) = op.turn(assistant_turn_id)? {
                     set(&mut turn, "instructions_sha256", instructions_sha256);
+                    if replaying_history {
+                        set(&mut turn, "replaying_history", true);
+                    }
                     op.put_turn(turn)?;
                 }
                 Ok(())
@@ -1634,7 +1638,16 @@ impl Op<'_> {
             }
             self.put_segment(segment)?;
         }
-        self.update_turn(turn_id, fail)
+        if let Some(mut turn) = self.turn(turn_id)? {
+            // A new session ID alone doesn't establish that the provider
+            // accepted the fork or checkpoint. Retry with the saved text.
+            if turn["replaying_history"] == true && text(&turn, "app_thread_id").is_some() {
+                self.mark_session_resume_failed()?;
+            }
+            fail(&mut turn);
+            self.put_turn(turn)?;
+        }
+        Ok(())
     }
 
     /// Whether a turn without output waits for a question's answer: its
@@ -1798,7 +1811,9 @@ impl Op<'_> {
             .turn(turn_id)?
             .filter(|t| t["execution_settings"]["compact"] == true);
         if let Some(turn) = &compact {
-            if turn["compact_interrupted"] == true || answer.is_none() {
+            // In Plan mode the provider can return its entire answer as a plan.
+            let plan_summary = turn["execution_settings"]["chat_mode"] == "plan" && plan.is_some();
+            if turn["compact_interrupted"] == true || (answer.is_none() && !plan_summary) {
                 return self
                     .fail_turn(
                         turn_id,

@@ -1,4 +1,4 @@
-import { useId, type FormEvent, type KeyboardEvent } from 'react'
+import { useId, type FormEvent, type KeyboardEvent, type Ref } from 'react'
 import { FileText } from 'lucide-react'
 
 import { InlineError } from '@/components/app/inline-error'
@@ -55,9 +55,11 @@ export function ConversationInstructionsToggle({
 
 export function ConversationInstructionsPanel({
     instructions,
+    inputRef,
     onClose,
 }: {
     instructions: ConversationInstructionsController
+    inputRef: Ref<HTMLTextAreaElement>
     onClose: () => void
 }) {
     const inputId = useId()
@@ -70,8 +72,12 @@ export function ConversationInstructionsPanel({
         void instructions.save()
     }
 
-    const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+        if (event.key === 'Escape' && !instructions.saving) {
+            event.preventDefault()
+            onClose()
+        } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault()
             if (!instructions.saving && !instructions.isOverLimit && instructions.isDirty) {
                 void instructions.save()
@@ -84,12 +90,14 @@ export function ConversationInstructionsPanel({
     return (
         <section
             aria-label="Pinned instructions"
+            data-escape-pane
             data-testid="chat-instructions-panel"
             className="border-b border-border bg-muted/20 px-6 py-3"
         >
             <form
                 data-testid="chat-instructions-form"
                 onSubmit={onSubmit}
+                onKeyDown={onKeyDown}
                 className="mx-auto flex w-full max-w-3xl flex-col gap-2"
             >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -102,6 +110,8 @@ export function ConversationInstructionsPanel({
                 </div>
                 <Textarea
                     id={inputId}
+                    ref={inputRef}
+                    autoFocus
                     data-testid="chat-instructions-input"
                     rows={3}
                     value={instructions.draft}
@@ -109,7 +119,6 @@ export function ConversationInstructionsPanel({
                     aria-invalid={errorMessage ? true : undefined}
                     placeholder="Add persistent instructions for this chat…"
                     onChange={(event) => instructions.setDraft(event.target.value)}
-                    onKeyDown={onKeyDown}
                     className="max-h-48 min-h-18 resize-y bg-background px-3 py-2 text-sm"
                 />
                 {errorMessage ? (

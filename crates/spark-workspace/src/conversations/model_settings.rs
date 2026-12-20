@@ -435,16 +435,10 @@ impl WorkspaceConversationService {
         if let Some(turns) = snapshot["turns"].as_array_mut() {
             turns.retain(|turn| turn["status"] == "complete");
         }
-        let history = super::history::agent_history_from_snapshot(&repository, &snapshot, &[])?;
+        let messages = super::history::fork_messages_from_snapshot(&repository, &snapshot)?;
         drop(snapshot);
         let id = new_conversation_id(&project);
-        let commit = repository.fork_conversation(
-            source_id,
-            revision,
-            &project,
-            &id,
-            history.into_iter().map(|message| json!(message)).collect(),
-        )?;
+        let commit = repository.fork_conversation(source_id, revision, &project, &id, messages)?;
         self.creation_response(id, &project, commit, false)
     }
 

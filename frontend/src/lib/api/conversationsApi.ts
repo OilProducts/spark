@@ -76,6 +76,8 @@ export interface ConversationTurnResponse {
     parent_turn_id?: string | null
     error?: string | null
     token_usage?: Record<string, unknown> | null
+    /** Completed `/compact` summary turn: the next turn starts fresh from this checkpoint. */
+    checkpoint?: boolean
     attachments?: ConversationAttachmentResponse[]
     inbox_events?: ConversationInboxEventResponse[]
 }
@@ -481,6 +483,7 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
         parent_turn_id: asOptionalNullableString(record.parent_turn_id),
         error: asOptionalNullableString(record.error),
         token_usage: asUnknownRecord(record.token_usage),
+        ...(record.checkpoint === true ? { checkpoint: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(inboxEvents.length > 0 ? { inbox_events: inboxEvents } : {}),
     }

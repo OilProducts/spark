@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use spark_agent_adapter::{AssistantTurn, HistoryTurn, UserTurn};
 use spark_common::segments::{is_subagent_segment, non_empty_string};
 use spark_storage::ConversationRepository;
@@ -27,30 +27,44 @@ pub(super) fn provider_history_from_snapshot(
         .iter()
         .rposition(|turn| turn["checkpoint"] == true)
         .unwrap_or(0);
-    history_from_turns(repository, snapshot, &turns[start..], excluded_turn_ids)
+    history_from_turns(
+        repository,
+        snapshot,
+        &turns[start..],
+        excluded_turn_ids,
+        |message, _| message,
+    )
+}
+
+/// A turn can expand into several messages. Carry checkpoint markers through
+/// conversion instead of assuming source and destination positions match.
+pub(super) fn fork_messages_from_snapshot(
+    repository: &ConversationRepository,
+    snapshot: &Value,
+) -> WorkspaceResult<Vec<Value>> {
+    let turns = snapshot["turns"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    history_from_turns(repository, snapshot, turns, &[], |message, checkpoint| {
+        let mut value = json!(message);
+        if checkpoint {
+            value["checkpoint"] = json!(true);
+        }
+        value
+    })
 }
 
 /// Text history plus each user turn's attachments, resolved from storage so
 /// they survive provider restarts and provider switches. A referenced
 /// attachment that is missing or unreadable is an error, never dropped.
-pub(super) fn agent_history_from_snapshot(
-    repository: &ConversationRepository,
-    snapshot: &Value,
-    excluded_turn_ids: &[&str],
-) -> WorkspaceResult<Vec<HistoryTurn>> {
-    let turns = snapshot["turns"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    history_from_turns(repository, snapshot, turns, excluded_turn_ids)
-}
-
-fn history_from_turns(
+fn history_from_turns<T>(
     repository: &ConversationRepository,
     snapshot: &Value,
     turns: &[Value],
     excluded_turn_ids: &[&str],
-) -> WorkspaceResult<Vec<HistoryTurn>> {
+    map_message: impl Fn(HistoryTurn, bool) -> T,
+) -> WorkspaceResult<Vec<T>> {
     let conversation_id = snapshot["conversation_id"].as_str().unwrap_or_default();
     let project_path = snapshot_project_path(snapshot).unwrap_or_default();
     // Index the history-bearing segments by turn once, so each turn reads its
@@ -73,7 +87,7 @@ fn history_from_turns(
     let mut history = Vec::new();
     for turn in turns {
         if let Some(split) = delivered_message_history(&turn_segments, turn, excluded_turn_ids) {
-            history.extend(split);
+            history.extend(split.into_iter().map(|message| map_message(message, false)));
             continue;
         }
         let Some(mut history_turn) =
@@ -97,7 +111,7 @@ fn history_from_turns(
                 user_turn.attachments.push(attachment);
             }
         }
-        history.push(history_turn);
+        history.push(map_message(history_turn, turn["checkpoint"] == true));
     }
     Ok(history)
 }

@@ -20,7 +20,7 @@ import { useStore } from '@/store'
 import type { ConversationInstructionsController } from '../hooks/useConversationInstructions'
 import { formatConversationAgeShort, formatConversationTimestamp, type NormalizedConversationRecord } from '../model/projectsHomeState'
 import { bundledSkills } from '../model/slashCommands'
-import { latestContextUsage, type ContextUsage } from './ContextMeter'
+import { latestAssistantTurn, latestContextUsage, type ContextUsage } from './ContextMeter'
 
 export type ChatCommandDialogKind = 'agents' | 'usage' | 'context' | 'status' | 'skills'
 
@@ -107,19 +107,19 @@ function Row({ label, children, mono = false }: { label: string; children: React
     )
 }
 
-function ScopeNote({ hasOpenChat, hasOlderMessages, loadedTurns }: { hasOpenChat: boolean; hasOlderMessages: boolean; loadedTurns: number }) {
-    if (!hasOpenChat) return <p data-testid="chat-command-history-scope" data-scope="new" className="text-xs text-muted-foreground">New chat — no turns sent yet.</p>
+function ScopeNote({ hasOpenChat, hasOlderMessages, loadedMessages }: { hasOpenChat: boolean; hasOlderMessages: boolean; loadedMessages: number }) {
+    if (!hasOpenChat) return <p data-testid="chat-command-history-scope" data-scope="new" className="text-xs text-muted-foreground">New chat — no messages sent yet.</p>
     if (hasOlderMessages) {
         return (
             <div data-testid="chat-command-history-scope" data-scope="partial" className="flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-warning/5 px-2.5 py-1.5 text-xs">
                 <StatusPill tone="warning">Partial history</StatusPill>
-                <span>Only the latest {loadedTurns} loaded {loadedTurns === 1 ? 'turn is' : 'turns are'} shown. Older messages are not loaded.</span>
+                <span>Only the latest {loadedMessages} loaded {loadedMessages === 1 ? 'message is' : 'messages are'} shown. Older messages are not loaded.</span>
             </div>
         )
     }
     return (
         <p data-testid="chat-command-history-scope" data-scope="full" className="text-xs text-muted-foreground">
-            Full loaded history ({loadedTurns} {loadedTurns === 1 ? 'turn' : 'turns'}).
+            Full loaded history ({loadedMessages} {loadedMessages === 1 ? 'message' : 'messages'}).
         </p>
     )
 }
@@ -144,6 +144,7 @@ function StatusBody(props: Omit<ChatCommandDialogProps, 'command' | 'onClose'> &
     isUnavailable: boolean
     orderedTurns: ConversationTurnResponse[]
     effectiveContext: ContextUsage | null
+    postCompact: boolean
 }) {
     const machine = selectActiveMachineName(useActiveEnvironment())
     const discovery = useModelOptions(props.activeProjectPath ?? null)
@@ -184,10 +185,10 @@ function StatusBody(props: Omit<ChatCommandDialogProps, 'command' | 'onClose'> &
                 {props.activeProjectPath ? <Row label="Path" mono>{props.activeProjectPath}</Row> : null}
                 {gitText ? <Row label="Git" mono>{gitText}</Row> : null}
                 <Row label="Machine">{machine.isRemote ? `${machine.name} (linked)` : `${machine.name} (this machine)`}</Row>
-                <Row label="Context">{props.effectiveContext ? (props.effectiveContext.used_tokens !== undefined ? `${formatCompactCount(props.effectiveContext.used_tokens)} / ${formatCompactCount(props.effectiveContext.window_tokens)} (${Math.round((props.effectiveContext.used_tokens / props.effectiveContext.window_tokens) * 100)}%)` : `Window ${formatCompactCount(props.effectiveContext.window_tokens)}`) : 'Not reported yet'}</Row>
+                <Row label="Context">{props.postCompact ? 'Fresh on next turn (compacted)' : props.effectiveContext ? (props.effectiveContext.used_tokens !== undefined ? `${formatCompactCount(props.effectiveContext.used_tokens)} / ${formatCompactCount(props.effectiveContext.window_tokens)} (${Math.round((props.effectiveContext.used_tokens / props.effectiveContext.window_tokens) * 100)}%)` : `Window ${formatCompactCount(props.effectiveContext.window_tokens)}`) : 'Not reported yet'}</Row>
                 {updatedAt ? <Row label="Updated">{formatConversationTimestamp(updatedAt)}{formatConversationAgeShort(updatedAt) ? ` (${formatConversationAgeShort(updatedAt)})` : ''}</Row> : null}
             </dl>
-            <ScopeNote hasOpenChat={Boolean(props.hasOpenChat)} hasOlderMessages={Boolean(props.record?.olderCursor)} loadedTurns={props.orderedTurns.length} />
+            <ScopeNote hasOpenChat={Boolean(props.hasOpenChat)} hasOlderMessages={Boolean(props.record?.olderCursor)} loadedMessages={props.orderedTurns.length} />
         </div>
     )
 }
@@ -216,7 +217,8 @@ export function ChatCommandDialog(props: ChatCommandDialogProps) {
     }
 
     const meta = META[command]
-    const effectiveContext = props.contextUsage ?? latestContextUsage(orderedTurns)
+    const postCompact = latestAssistantTurn(orderedTurns)?.checkpoint === true
+    const effectiveContext = postCompact ? null : (props.contextUsage ?? latestContextUsage(orderedTurns))
     const hasOlderMessages = Boolean(record?.olderCursor)
     const pct = effectiveContext?.used_tokens !== undefined ? Math.min(100, Math.round((effectiveContext.used_tokens / effectiveContext.window_tokens) * 100)) : null
     const usage = command === 'usage' ? readConversationUsage(orderedTurns) : null
@@ -231,11 +233,13 @@ export function ChatCommandDialog(props: ChatCommandDialogProps) {
 
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
                     {command === 'status' ? (
-                        <StatusBody {...props} record={record} isUnavailable={isUnavailable} orderedTurns={orderedTurns} effectiveContext={effectiveContext} />
+                        <StatusBody {...props} record={record} isUnavailable={isUnavailable} orderedTurns={orderedTurns} effectiveContext={effectiveContext} postCompact={postCompact} />
                     ) : command === 'context' ? (
                         <div data-testid="chat-context-summary" className="space-y-3">
                             <div className="rounded-md border border-border bg-muted/20 p-3">
-                                {effectiveContext ? (
+                                {postCompact ? (
+                                    <p className="text-sm">Compacted into a checkpoint. The next turn will start with fresh context from this summary.</p>
+                                ) : effectiveContext ? (
                                     effectiveContext.used_tokens !== undefined && pct !== null ? (
                                         <div className="space-y-2">
                                             <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
@@ -253,26 +257,28 @@ export function ChatCommandDialog(props: ChatCommandDialogProps) {
                                     <p className="text-sm text-muted-foreground">{hasOpenChat ? 'No context window data reported by an assistant turn yet.' : 'No context data yet. Send a message to start this chat.'}</p>
                                 )}
                             </div>
-                            <ScopeNote hasOpenChat={hasOpenChat} hasOlderMessages={hasOlderMessages} loadedTurns={orderedTurns.length} />
-                            <p className="text-xs text-muted-foreground">Use <code className="rounded bg-muted px-1 py-0.5 font-mono">/compact</code> to summarize context for future turns while keeping the visible transcript.</p>
+                            <ScopeNote hasOpenChat={hasOpenChat} hasOlderMessages={hasOlderMessages} loadedMessages={orderedTurns.length} />
+                            {!postCompact ? (
+                                <p className="text-xs text-muted-foreground">Use <code className="rounded bg-muted px-1 py-0.5 font-mono">/compact</code> to summarize context for future turns while keeping the visible transcript.</p>
+                            ) : null}
                         </div>
                     ) : command === 'usage' ? (
                         <div className="space-y-4">
                             <section data-testid="chat-usage-tokens" className="space-y-2">
                                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">This chat</h3>
-                                <ScopeNote hasOpenChat={hasOpenChat} hasOlderMessages={hasOlderMessages} loadedTurns={orderedTurns.length} />
+                                <ScopeNote hasOpenChat={hasOpenChat} hasOlderMessages={hasOlderMessages} loadedMessages={orderedTurns.length} />
                                 {usage?.latest ? (
                                     <dl>
                                         <Row label={usage.latest.label}><span className="tabular-nums">{formatCounts(usage.latest.counts)}</span></Row>
                                         {usage.latest.threadTotal ? <Row label="Reported thread total"><span className="tabular-nums">{formatCounts(usage.latest.threadTotal)}</span></Row> : null}
                                         {usage.loadedFlatTotal ? (
-                                            <Row label={`Reported turns (${usage.loadedFlatTotal.turns})`}>
+                                            <Row label={`Reported assistant turns (${usage.loadedFlatTotal.turns})`}>
                                                 <span className="tabular-nums">{formatCompactCount(usage.loadedFlatTotal.total)} tokens</span>
                                             </Row>
                                         ) : null}
                                     </dl>
                                 ) : (
-                                    <p className="text-sm text-muted-foreground">{hasOpenChat ? 'No token usage reported for loaded turns yet.' : 'No token usage yet.'}</p>
+                                    <p className="text-sm text-muted-foreground">{hasOpenChat ? 'No token usage reported for loaded assistant turns yet.' : 'No token usage yet.'}</p>
                                 )}
                             </section>
                             <UsageQuotas />

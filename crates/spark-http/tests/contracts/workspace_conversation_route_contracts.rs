@@ -196,6 +196,15 @@ async fn fork_rejects_unfinished_or_wrong_project_sources_without_creating_a_cha
 
 #[tokio::test]
 async fn fork_copies_only_completed_messages_and_settings_into_an_independent_usable_chat() {
+    check_independent_fork(false).await;
+}
+
+#[tokio::test]
+async fn fork_keeps_visible_messages_but_replays_only_from_the_latest_checkpoint() {
+    check_independent_fork(true).await;
+}
+
+async fn check_independent_fork(compacted: bool) {
     use super::workspace_conversation_turn_route_contracts::{
         wait_for_conversation_snapshot, ScriptedAgentTurnBackend,
     };
@@ -209,25 +218,37 @@ async fn fork_copies_only_completed_messages_and_settings_into_an_independent_us
     }]);
     let requests = backend.requests();
     let app = crate::store_app(settings.clone(), std::sync::Arc::new(backend));
-    crate::write_conversation_snapshot(
-        &settings.data_dir,
-        &json!({
-            "schema_version":5,"revision":1,"conversation_id":"source","conversation_handle":"amber-anchor",
-            "project_path":project,"chat_mode":"plan","title":"Draft","instructions":"Prefer silver.",
-            "model_settings":{"provider":"codex","model":"gpt-route-agent"},
-            "inbox_paused":true,"created_by_conversation_id":"ancestor",
-            "turns":[
-                {"id":"u","role":"user","status":"complete","content":"","attachments":[{"id":"att","filename":"photo.jpg"}]},
-                {"id":"a","role":"assistant","status":"complete","content":"Done","app_thread_id":"old","token_usage":{"total":42},"execution_settings":{"compact":true},"checkpoint":true},
-                {"id":"oops","role":"assistant","status":"failed","content":"Failure"}
-            ],
-            "segments":[
-                {"id":"tool","turn_id":"a","kind":"tool_call","status":"complete","content":"private"},
-                {"id":"m","turn_id":"a","kind":"user_message","status":"complete","content":"Use blue","order":2},
-                {"id":"answer","turn_id":"a","kind":"assistant_message","status":"complete","content":"Done","order":3}
-            ]
-        }),
-    );
+    let mut source = json!({
+        "schema_version":5,"revision":1,"conversation_id":"source","conversation_handle":"amber-anchor",
+        "project_path":project,"chat_mode":"plan","title":"Draft","instructions":"Prefer silver.",
+        "model_settings":{"provider":"codex","model":"gpt-route-agent"},
+        "inbox_paused":true,"created_by_conversation_id":"ancestor",
+        "turns":[
+            {"id":"u","role":"user","status":"complete","content":"","attachments":[{"id":"att","filename":"photo.jpg"}]},
+            {"id":"a","role":"assistant","status":"complete","content":"Done","app_thread_id":"old","token_usage":{"total":42}}
+        ],
+        "segments":[
+            {"id":"tool","turn_id":"a","kind":"tool_call","status":"complete","content":"private"},
+            {"id":"m","turn_id":"a","kind":"user_message","status":"complete","content":"Use blue","order":2},
+            {"id":"answer","turn_id":"a","kind":"assistant_message","status":"complete","content":"Done","order":3}
+        ]
+    });
+    let source_turns = source["turns"].as_array_mut().unwrap();
+    if compacted {
+        source_turns.extend([
+            history_turn("c1", "complete", "/compact"),
+            json!({"id":"s1","role":"assistant","status":"complete","content":"First summary","execution_settings":{"compact":true},"checkpoint":true}),
+            history_turn("u2", "complete", "Use navy"),
+            json!({"id":"a2","role":"assistant","status":"complete","content":"Updated"}),
+            history_turn("c2", "complete", "/compact"),
+            json!({"id":"s2","role":"assistant","status":"complete","content":"Latest summary","execution_settings":{"compact":true},"checkpoint":true}),
+            history_turn("u3", "complete", "Add silver"),
+            json!({"id":"a3","role":"assistant","status":"complete","content":"Added"}),
+        ]);
+    }
+    source_turns
+        .push(json!({"id":"oops","role":"assistant","status":"failed","content":"Failure"}));
+    crate::write_conversation_snapshot(&settings.data_dir, &source);
     let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
     let original = repo.read_snapshot("source", None).unwrap();
     let (status, created, _) = request_json(
@@ -251,20 +272,26 @@ async fn fork_copies_only_completed_messages_and_settings_into_an_independent_us
     assert!(copy["created_by_conversation_id"].is_null());
     assert_eq!(copy["segments"], json!([]));
     let turns = copy["turns"].as_array().unwrap();
-    assert_eq!(turns.len(), 3);
+    assert_eq!(turns.len(), if compacted { 11 } else { 3 });
     assert_eq!(
         turns[0]["content"],
         "[Attachment omitted from fork: photo.jpg]"
     );
     assert_eq!(turns[1]["content"], "Use blue");
     assert_eq!(turns[2]["content"], "Done");
-    for turn in turns {
+    if compacted {
+        assert_eq!(turns[4]["content"], "First summary");
+        assert_eq!(turns[8]["content"], "Latest summary");
+        assert_eq!(turns[9]["content"], "Add silver");
+        assert_eq!(turns[10]["content"], "Added");
+    }
+    for (i, turn) in turns.iter().enumerate() {
         assert_eq!(turn["forked"], true);
+        assert_eq!(turn["checkpoint"] == true, matches!(i, 4 | 8));
         for key in [
             "app_thread_id",
             "token_usage",
             "execution_settings",
-            "checkpoint",
             "attachments",
         ] {
             assert!(turn.get(key).is_none(), "{turn}");
@@ -281,18 +308,26 @@ async fn fork_copies_only_completed_messages_and_settings_into_an_independent_us
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
     wait_for_conversation_snapshot(&settings, id, project, |s| {
-        s["turns"][4]["content"] == "Continued"
+        s["turns"][turns.len() + 1]["content"] == "Continued"
     })
     .await;
     let captured = requests.lock().unwrap();
     assert_eq!(captured.len(), 1);
-    assert!(matches!(
-        captured[0].history.first(),
-        Some(spark_agent_adapter::HistoryTurn::User(turn)) if turn.replay
-    ));
+    use spark_agent_adapter::HistoryTurn;
+    let expected = if compacted {
+        assert!(
+            matches!(captured[0].history.first(), Some(HistoryTurn::Assistant(turn)) if turn.replay)
+        );
+        &turns[8..]
+    } else {
+        assert!(
+            matches!(captured[0].history.first(), Some(HistoryTurn::User(turn)) if turn.replay)
+        );
+        &turns[..]
+    };
     let history = json!(captured[0].history);
-    assert_eq!(history.as_array().unwrap().len(), turns.len());
-    for (i, turn) in turns.iter().enumerate() {
+    assert_eq!(history.as_array().unwrap().len(), expected.len());
+    for (i, turn) in expected.iter().enumerate() {
         assert_eq!(history[i]["content"], turn["content"]);
         assert_eq!(history[i]["role"], turn["role"]);
     }
