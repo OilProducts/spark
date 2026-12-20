@@ -82,6 +82,9 @@ pub fn snapshot_from_record(record: &ConversationRecord) -> Value {
         optional_string(&meta.reasoning_effort),
     );
     object.insert("title".to_string(), json!(meta.title.clone()));
+    if meta.manual_title {
+        object.insert("manual_title".into(), json!(true));
+    }
     object.insert("created_at".to_string(), json!(meta.created_at.clone()));
     object.insert("updated_at".to_string(), json!(meta.updated_at.clone()));
     object.insert(

@@ -76,6 +76,8 @@ export interface ConversationTurnResponse {
     parent_turn_id?: string | null
     error?: string | null
     token_usage?: Record<string, unknown> | null
+    /** Completed `/compact` summary turn: the next turn starts fresh from this checkpoint. */
+    checkpoint?: boolean
     attachments?: ConversationAttachmentResponse[]
     inbox_events?: ConversationInboxEventResponse[]
 }
@@ -481,6 +483,7 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
         parent_turn_id: asOptionalNullableString(record.parent_turn_id),
         error: asOptionalNullableString(record.error),
         token_usage: asUnknownRecord(record.token_usage),
+        ...(record.checkpoint === true ? { checkpoint: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(inboxEvents.length > 0 ? { inbox_events: inboxEvents } : {}),
     }
@@ -1424,6 +1427,43 @@ export async function updateConversationSettingsValidated(
         '/workspace/api/conversations/{id}/settings',
         parseConversationMutationAckResponse,
         environmentId,
+    )
+}
+
+export async function renameConversationValidated(conversationId: string, projectPath: string, title: string) {
+    if (getActiveEnvironmentId() !== null) throw new Error('Only the local owner can rename a chat.')
+    return fetchWorkspaceJsonValidated(
+        `/conversations/${encodeURIComponent(conversationId)}/title`,
+        {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_path: projectPath, title }),
+        },
+        '/workspace/api/conversations/{id}/title',
+        parseConversationMutationAckResponse,
+        null,
+    )
+}
+
+export async function forkConversationValidated(conversationId: string, projectPath: string) {
+    if (getActiveEnvironmentId() !== null) throw new Error('Only the local owner can fork a chat.')
+    return fetchWorkspaceJsonValidated(
+        `/conversations/${encodeURIComponent(conversationId)}/fork`,
+        {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_path: projectPath }),
+        },
+        '/workspace/api/conversations/{id}/fork',
+        (payload, endpoint) => {
+            const record = expectObjectRecord(payload, endpoint)
+            const id = expectString(record.conversation_id, endpoint, 'conversation_id')
+            if (!id || id === conversationId || record.project_path !== projectPath) {
+                throw new ApiSchemaError(endpoint, 'Expected a new chat in the same project.')
+            }
+            return id
+        },
+        null,
     )
 }
 

@@ -59,6 +59,37 @@ fn completed_plan_segments_stay_transcript_segments_without_artifacts() {
     assert_eq!(assistant["content"], plan);
     assert!(snapshot.get("proposed_plans").is_none());
     assert!(service.pending_attention().expect("attention").is_empty());
+
+    let (compact, _) = service
+        .start_turn(
+            "conversation-plan",
+            ConversationTurnRequest {
+                project_path: project.to_string(),
+                message: "/compact".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(compact.chat_mode, "plan");
+    let mut summary = plan_completed("Plan summary");
+    summary.source.app_turn_id = Some("app-turn-compact".into());
+    let compacted = service
+        .ingest_agent_turn_output(
+            "conversation-plan",
+            project,
+            &compact.assistant_turn_id,
+            &compact.chat_mode,
+            AgentTurnOutput {
+                events: vec![summary],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(compacted["chat_mode"], "plan");
+    let checkpoint = compacted["turns"].as_array().unwrap().last().unwrap();
+    assert_eq!(checkpoint["id"], compact.assistant_turn_id);
+    assert_eq!(checkpoint["checkpoint"], true);
+    assert_eq!(checkpoint["content"], "Plan summary");
 }
 
 pub(super) fn seed_conversation(

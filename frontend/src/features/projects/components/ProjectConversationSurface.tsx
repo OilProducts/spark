@@ -23,7 +23,8 @@ import { useStore } from '@/store'
 import { CHAT_HEADING_ID } from '@/app/useAttention'
 import { cn } from '@/lib/utils'
 import { formatConversationAgeShort, formatConversationTimestamp } from '../model/projectsHomeState'
-import { isModelComposerCommand } from '../hooks/useConversationComposer'
+import { parseConversationComposerCommand, type ChatPanel } from '../hooks/useConversationComposer'
+import { ChatCommandDialog, type ChatCommandDialogKind } from './ChatCommandDialog'
 import type { useScrollFollow } from '../hooks/useScrollFollow'
 import type { ComposerAttachment, ConversationTimelineEntry } from '../model/types'
 import { ChatPane } from './ChatPane'
@@ -82,7 +83,7 @@ interface ProjectConversationSurfaceProps {
     panelError: string | null
     historyContent: ReactNode
     onStopTurn?: () => void
-    onChatComposerSubmit: () => void
+    onChatComposerSubmit: (open: (panel: ChatPanel) => void) => void
     onChatDraftChange: (value: string) => void
     modelSettingsSource?: 'workspace' | 'conversation'
     modelPickerOpen?: boolean
@@ -184,6 +185,22 @@ export function ProjectConversationSurface({
     const hasProject = Boolean(activeProjectPath && activeProjectLabel)
     const [uncontrolledModelPickerOpen, setUncontrolledModelPickerOpen] = useState(false)
     const [openInstructionsId, setOpenInstructionsId] = useState<string | null>(null)
+    const instructionsInput = useRef<HTMLTextAreaElement>(null)
+    const focusComposer = () => document.getElementById('project-ai-conversation-input')?.focus()
+    const [dialog, setDialog] = useState<ChatCommandDialogKind | null>(null)
+    const command = parseConversationComposerCommand(chatDraft)
+    const local = command?.kind === 'open' || command?.kind === 'thread' || command?.kind === 'invalid'
+    const modelCommand = command?.kind === 'open_model_picker' || command?.kind === 'set_model' || command?.kind === 'set_effort'
+    const openPanel = (panel: ChatPanel) => {
+        if (panel === 'help') {
+            focusComposer()
+        } else if (panel === 'instructions') {
+            setOpenInstructionsId(activeConversationId)
+            instructionsInput.current?.focus()
+        } else {
+            setDialog(panel)
+        }
+    }
     const isInstructionsOpen = Boolean(conversationInstructions && openInstructionsId === conversationInstructions.conversationId)
     const isModelPickerOpen = modelPickerOpen ?? uncontrolledModelPickerOpen
     const setModelPickerOpen = (next: boolean) => {
@@ -280,10 +297,26 @@ export function ProjectConversationSurface({
                     {hasThinking ? <ShowThinkingToggle pressed={showThinking} onPressedChange={onShowThinkingChange} className="shrink-0" /> : null}
                 </div>
             </header>
+            {dialog && (
+                <ChatCommandDialog
+                    command={dialog}
+                    onClose={() => setDialog(null)}
+                    {...{
+                        activeProjectLabel, activeProjectPath, activeConversationId, activeConversationTitle,
+                        activeConversationHandle, activeConversationUpdatedAt, hasOpenChat, inboxPaused,
+                        activeChatMode, contextUsage, modelSettings, inheritedModelSettings, modelSettingsSource,
+                        chatModelAvailabilityMessage, conversationInstructions,
+                    }}
+                />
+            )}
             {conversationInstructions && isInstructionsOpen ? (
                 <ConversationInstructionsPanel
                     instructions={conversationInstructions}
-                    onClose={() => setOpenInstructionsId(null)}
+                    inputRef={instructionsInput}
+                    onClose={() => {
+                        setOpenInstructionsId(null)
+                        focusComposer()
+                    }}
                 />
             ) : null}
             <div className="flex min-h-0 flex-1 flex-col">
@@ -323,15 +356,13 @@ export function ProjectConversationSurface({
                                 <InlineError data-testid="project-chat-model-availability" dense>{chatModelAvailabilityMessage}</InlineError>
                             ) : null}
                             composer={{
-                                placeholder: hasOpenChat ? 'Reply, or describe a change to work on' : `Start a new chat in ${activeProjectLabel}`,
+                                placeholder: hasOpenChat ? 'Reply or type / for commands' : `Start a new chat in ${activeProjectLabel} or type / for commands`,
                                 draft: chatDraft,
                                 onDraftChange: onChatDraftChange,
-                                onSubmit: onChatComposerSubmit,
+                                onSubmit: () => onChatComposerSubmit(openPanel),
                                 inputDisabled: false,
-                                sendDisabled: isModelComposerCommand(chatDraft)
-                                    ? (!activeProjectPath || isModelSettingsLocked)
-                                    : isChatSendDisabled,
-                                allowSubmitWhileUploadBlocking: isModelComposerCommand(chatDraft),
+                                sendDisabled: modelCommand ? isModelSettingsLocked : !local && isChatSendDisabled,
+                                allowSubmitWhileUploadBlocking: local || modelCommand,
                                 sendLabel: chatSendButtonLabel,
                                 attachments: onAddAttachments ? {
                                     items: attachments,

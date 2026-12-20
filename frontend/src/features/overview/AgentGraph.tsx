@@ -293,20 +293,39 @@ function AgentNetwork({ initial, open, data }: { initial?: string; open: Open; d
     )
 }
 
-export function AgentGraph({ conversationId, data }: { conversationId?: string; data?: AgentData }) {
+export function AgentGraph({
+    conversationId,
+    data,
+    open: controlledOpen,
+    onOpenChange,
+    showTrigger = true,
+}: {
+    conversationId?: string
+    data?: AgentData
+    open?: boolean
+    onOpenChange?: (open: boolean) => void
+    showTrigger?: boolean
+}) {
     const label = conversationId && data ? `Agent graph for ${data.network.agents.get(conversationId)?.title}` : 'Agent graph'
-    const [shown, setShown] = useState(false)
+    const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+    const shown = controlledOpen ?? uncontrolledOpen
+    const setShown = (next: boolean) => {
+        if (controlledOpen === undefined) setUncontrolledOpen(next)
+        onOpenChange?.(next)
+    }
     const open = (agent: Agent) => {
         setShown(false)
         openAgent(agent)
     }
     return (
         <Dialog open={shown} onOpenChange={setShown}>
-            <DialogTrigger asChild>
-                <Button type="button" className={data ? 'max-sm:min-h-11 max-sm:min-w-11' : undefined} size={conversationId ? data ? 'icon' : 'icon-xs' : 'default'} variant={conversationId ? 'ghost' : 'outline'} aria-label={label} title={label}>
-                    <Network aria-hidden />{!conversationId && 'Agent graph'}
-                </Button>
-            </DialogTrigger>
+            {showTrigger ? (
+                <DialogTrigger asChild>
+                    <Button type="button" className={data ? 'max-sm:min-h-11 max-sm:min-w-11' : undefined} size={conversationId ? data ? 'icon' : 'icon-xs' : 'default'} variant={conversationId ? 'ghost' : 'outline'} aria-label={label} title={label}>
+                        <Network aria-hidden />{!conversationId && 'Agent graph'}
+                    </Button>
+                </DialogTrigger>
+            ) : null}
             <DialogContent className="flex h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(94vw,80rem)]">
                 <DialogTitle className="px-5 pt-4 font-semibold">Agent graph</DialogTitle>
                 <DialogDescription className="px-5 pb-3 pt-1">Connected conversations across linked machines. Open a card to join the conversation on its machine.</DialogDescription>

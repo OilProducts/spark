@@ -1342,3 +1342,259 @@ fn chat_reasoning_settings_are_validated_and_captured_for_turns() {
         assert_eq!(captured[field], group[field]);
     }
 }
+
+#[test]
+fn compact_keeps_the_transcript_and_starts_the_next_turn_at_the_checkpoint() {
+    let h = Harness::new();
+    let chat = "compact";
+    let to = h.chat(chat, &h.project);
+    let from = h.chat("other", &h.project);
+    let service = crate::conversations_with_backend(h.settings.clone(), h.agent.clone());
+    let request = |text: &str| ConversationTurnRequest {
+        project_path: h.project.clone(),
+        message: text.into(),
+        ..Default::default()
+    };
+    for id in ["missing", chat] {
+        assert!(matches!(
+            service.send_turn(id, request("/compact")),
+            Err(WorkspaceError::Validation(_))
+        ));
+    }
+    assert!(h.repository().read_head("missing", None).unwrap().is_none());
+    let with_file = ConversationTurnRequest {
+        attachment_ids: vec!["upload".into()],
+        ..request("/compact")
+    };
+    assert!(matches!(
+        service.send_turn(chat, with_file),
+        Err(WorkspaceError::Validation(_))
+    ));
+    let first = service
+        .start_turn(chat, request("Original goal"))
+        .unwrap()
+        .0;
+    assert!(matches!(
+        service.send_turn(chat, request("/compact")),
+        Err(WorkspaceError::Conflict(_))
+    ));
+    service
+        .ingest_agent_turn_output(
+            chat,
+            &h.project,
+            &first.assistant_turn_id,
+            &first.chat_mode,
+            final_answer("Earlier reply"),
+        )
+        .unwrap();
+    // Only the most recent exchange belongs to the saved session.
+    let second = service.start_turn(chat, request("More detail")).unwrap().0;
+    let mut answer = final_answer("Latest reply");
+    answer.app_thread_id = Some("old-thread".into());
+    service
+        .ingest_agent_turn_output(
+            chat,
+            &h.project,
+            &second.assistant_turn_id,
+            &second.chat_mode,
+            answer,
+        )
+        .unwrap();
+
+    let compact = service
+        .send_turn(chat, request("/compact"))
+        .unwrap()
+        .0
+        .unwrap();
+    h.agent.live.store(true, Ordering::SeqCst);
+    h.send(&from, &to, "Peer update").unwrap();
+    assert_eq!(h.repository().pending_inbox_events(chat).unwrap().len(), 1);
+    assert_eq!(
+        service
+            .send_turn(chat, request("Next question"))
+            .unwrap()
+            .1
+            .status,
+        "queued"
+    );
+    assert!(h.agent.taken.lock().unwrap().is_empty());
+
+    h.agent.release(3);
+    service
+        .complete_started_turn_with_progress_payloads(compact, |_| {})
+        .unwrap();
+    let summary = &h.requests()[0];
+    assert_eq!(
+        summary.metadata["spark.execution.settings"]["compact"],
+        true
+    );
+    assert_ne!(summary.prompt, "/compact");
+    assert!(!summary
+        .metadata
+        .contains_key("spark.runtime.codex_app_server.thread_id"));
+    let history = serde_json::to_value(&summary.history).unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 4);
+    assert_eq!(history[0]["content"], "Original goal");
+    assert_eq!(history[3]["content"], "Latest reply");
+    let next = h.wait_prompt(chat, "Next question");
+    assert!(!next
+        .metadata
+        .contains_key("spark.runtime.codex_app_server.thread_id"));
+    assert!(matches!(
+        next.history.as_slice(),
+        [spark_agent_adapter::HistoryTurn::Assistant(turn)] if turn.replay && turn.content == "Noted."
+    ));
+    h.wait_prompt(chat, "Peer update");
+    let snapshot = service.get_snapshot(chat, Some(&h.project)).unwrap();
+    assert_eq!(snapshot["turns"][0]["content"], "Original goal");
+    assert_eq!(snapshot["turns"][1]["content"], "Earlier reply");
+    assert_eq!(snapshot["turns"][4]["content"], "/compact");
+    assert_eq!(snapshot["turns"][5]["content"], "Noted.");
+}
+
+#[test]
+fn failed_and_interrupted_compaction_do_not_shorten_history() {
+    let h = Harness::new();
+    let service = crate::conversations_with_backend(h.settings.clone(), h.agent.clone());
+    let start = |text: &str| {
+        service
+            .start_turn(
+                "chat",
+                ConversationTurnRequest {
+                    project_path: h.project.clone(),
+                    message: text.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0
+    };
+    let finish = |turn: spark_workspace::PreparedConversationTurn, output| {
+        service
+            .ingest_agent_turn_output(
+                "chat",
+                &h.project,
+                &turn.assistant_turn_id,
+                &turn.chat_mode,
+                output,
+            )
+            .unwrap();
+    };
+    let mut original = final_answer("Full answer");
+    original.app_thread_id = Some("original".into());
+    finish(start("Keep this"), original);
+
+    // Crash after the provider's completion event but before Spark settles the turn.
+    let crashed = start("/compact");
+    let repo = h.repository();
+    let answer = final_answer("Unsettled summary").events.remove(0);
+    let boundary = serde_json::from_value(json!({
+        "kind": "turn_completed", "status": "completed",
+        "source": {"app_turn_id": answer.source.app_turn_id, "raw_kind": "turn_completed"}
+    }))
+    .unwrap();
+    for event in [answer, boundary] {
+        repo.record_provider_event(
+            "chat",
+            &h.project,
+            &crashed.assistant_turn_id,
+            &event,
+            &Default::default(),
+        )
+        .unwrap();
+    }
+    repo.recover_interrupted("chat", &h.project, true).unwrap();
+    let turn = repo
+        .read_turn("chat", &crashed.assistant_turn_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn["status"], "failed");
+    assert!(turn.get("checkpoint").is_none());
+
+    let failed = AgentTurnOutput {
+        app_thread_id: Some("failed-summary".into()),
+        thread_resume_failure: Some(spark_agent_adapter::AgentThreadResumeFailure {
+            message: "Stopped".into(),
+            error_code: Some("thread_resume_failure".into()),
+            details: None,
+        }),
+        ..Default::default()
+    };
+    finish(start("/compact"), failed);
+    let active = start("/compact");
+    assert!(service.interrupt_turn("chat", &h.project).unwrap());
+    let mut interrupted = final_answer("Shortened output");
+    interrupted.events[0].source.app_thread_id = Some("interrupted-summary".into());
+    finish(active, interrupted);
+
+    let retry = start("/compact");
+    let request = service.prepare_agent_turn_request(&retry).unwrap();
+    let history = serde_json::to_value(request.history).unwrap();
+    assert_eq!(history[0]["content"], "Keep this");
+    assert_eq!(history[1]["content"], "Full answer");
+    assert!(!history.to_string().contains("Shortened output"));
+    finish(retry, AgentTurnOutput::default());
+    let next = service
+        .prepare_agent_turn_request(&start("Continue"))
+        .unwrap();
+    assert_eq!(
+        next.metadata["spark.runtime.codex_app_server.thread_id"],
+        "original"
+    );
+}
+
+#[test]
+fn a_failed_first_replay_cannot_replace_the_checkpoint_with_an_empty_session() {
+    let h = Harness::new();
+    let service = crate::conversations_with_backend(h.settings.clone(), h.agent.clone());
+    let start = |message: &str| {
+        service
+            .start_turn(
+                "chat",
+                ConversationTurnRequest {
+                    project_path: h.project.clone(),
+                    message: message.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0
+    };
+    for (message, answer) in [("Task", "Result"), ("/compact", "Saved summary")] {
+        let turn = start(message);
+        service
+            .ingest_agent_turn_output(
+                "chat",
+                &h.project,
+                &turn.assistant_turn_id,
+                &turn.chat_mode,
+                final_answer(answer),
+            )
+            .unwrap();
+    }
+    let turn = start("Continue");
+    let request = service.prepare_agent_turn_request(&turn).unwrap();
+    assert_eq!(request.history.len(), 1);
+    // A provider can announce a fresh session ID even if submitting the prompt fails.
+    service
+        .ingest_agent_turn_output(
+            "chat",
+            &h.project,
+            &turn.assistant_turn_id,
+            &turn.chat_mode,
+            AgentTurnOutput {
+                app_thread_id: Some("unconfirmed".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let next = service
+        .prepare_agent_turn_request(&start("Try again"))
+        .unwrap();
+    assert!(!next
+        .metadata
+        .contains_key("spark.runtime.codex_app_server.thread_id"));
+    assert!(matches!(next.history.first(),
+        Some(spark_agent_adapter::HistoryTurn::Assistant(turn)) if turn.replay && turn.content == "Saved summary"
+    ));
+}

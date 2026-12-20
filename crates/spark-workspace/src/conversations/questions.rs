@@ -14,7 +14,7 @@ use crate::errors::{WorkspaceError, WorkspaceResult};
 use crate::projects::normalize_project_path_or_400;
 
 use super::backend::agent_turn_backend_error;
-use super::history::agent_history_from_snapshot;
+use super::history::provider_history_from_snapshot;
 use super::model_settings::{normalize_chat_mode, validate_provider};
 use super::types::{ConversationRequestUserInputAnswerRequest, MutationAck};
 use super::WorkspaceConversationService;
@@ -101,7 +101,7 @@ impl WorkspaceConversationService {
             .and_then(Value::as_str)
             .and_then(non_empty_string);
         let history =
-            agent_history_from_snapshot(&repository, &snapshot, &[&answered.assistant_turn_id])?;
+            provider_history_from_snapshot(&repository, &snapshot, &[&answered.assistant_turn_id])?;
         let answer_strings = request_user_input_answer_strings(
             answered
                 .request

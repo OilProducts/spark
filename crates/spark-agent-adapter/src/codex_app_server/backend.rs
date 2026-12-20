@@ -107,7 +107,7 @@ impl CodexAppServerBackend {
             crate::attachments::history_attachments(&request.history)
         };
         let prompt = crate::attachments::prompt_with_attachment_references(
-            &request.prompt,
+            &request.native_prompt(resume_thread_id.is_none()),
             &attachments,
             &earlier_attachments,
         );

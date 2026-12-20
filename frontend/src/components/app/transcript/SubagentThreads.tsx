@@ -296,6 +296,10 @@ export function SubagentThreads({
             const target = event.target instanceof Node ? event.target : null
             const fromPane = target === document.body ? Boolean(pane?.getClientRects().length) : Boolean(target && pane?.contains(target))
             if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !fromPane) return
+            // A nested pane or a composer with suggestions gets the first Escape.
+            const focusedPane = target instanceof Element && target.closest('[data-escape-pane]')
+            if (focusedPane && focusedPane !== pane) return
+            if (target instanceof HTMLTextAreaElement && target.hasAttribute('aria-activedescendant')) return
             event.preventDefault()
             select(null)
         }

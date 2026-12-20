@@ -717,7 +717,7 @@ fn user_message_content(
         Vec::new()
     };
     let text = crate::attachments::prompt_with_attachment_references(
-        &request.prompt,
+        &request.native_prompt(fresh_session),
         &attachments,
         &earlier,
     );
