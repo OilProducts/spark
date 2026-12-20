@@ -40,7 +40,7 @@ pub use codecs::{
     append_jsonl, read_json, read_json_optional, read_jsonl, write_json_atomic, JsonLinesOptions,
     JsonLinesPolicy, JsonWriteOptions,
 };
-pub use conversation::{ConversationStore, StateDatabase};
+pub use conversation::{BoardBinding, ConversationStore, StateDatabase};
 pub use error::{Result, StorageError};
 pub use workspace_conversations::{
     normalize_conversation_handle, split_conversation_address, ConversationHandleMatch,

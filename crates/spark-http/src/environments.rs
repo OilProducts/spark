@@ -340,6 +340,13 @@ async fn proxy_linked_environment(
         .filter(|path| allowed_proxy_path(path))
         .ok_or_else(not_found)?
         .to_string();
+    // A direct peer token may only access boards hosted here. Forwarding
+    // through our proxy would attribute the other machine's posts to us.
+    if matches!(principal, Principal::Peer { .. })
+        && (path == "workspace/api/board" || path.starts_with("workspace/api/board/"))
+    {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
     // The linked server sees our peer token, not the agent's identity.
     if path == "workspace/api/environment/tokens"
         || path.starts_with("workspace/api/environment/tokens/")

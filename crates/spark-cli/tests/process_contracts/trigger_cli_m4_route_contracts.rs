@@ -1835,3 +1835,156 @@ async fn board_cli_posts_searches_reads_replies_follows_dedups_and_unfollows_thr
     let unfollowed = run_as_chat(&unfollow_args);
     assert_eq!(unfollowed.status.code(), Some(0), "{}", stderr(&unfollowed));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn board_cli_joins_hosts_retries_idempotently_and_leaves_through_real_routes() {
+    let host_temp = tempfile::tempdir().expect("host tempdir");
+    let host_settings = settings(host_temp.path());
+    let host_project = registered_project(&host_settings, &host_temp.path().join("shared-host"));
+    let host_server = spawn_server(host_settings.clone()).await;
+
+    let client_temp = tempfile::tempdir().expect("client tempdir");
+    let client_settings = settings(client_temp.path());
+    let local_project = registered_project(&client_settings, &client_temp.path().join("local-app"));
+    let client_server = spawn_server(client_settings.clone()).await;
+
+    // Pair client -> host via real CLI environment pairing commands.
+    let pair = run_spark(
+        host_temp.path(),
+        [
+            "environment",
+            "pair-code",
+            "--label",
+            "host-link",
+            "--base-url",
+            host_server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(pair.status.code(), Some(0), "{}", stderr(&pair));
+    let pair_json: Value = serde_json::from_slice(&pair.stdout).expect("pair json");
+    let host_env_id = pair_json["environment_id"]
+        .as_str()
+        .expect("host environment_id")
+        .to_string();
+    let code = pair_json["code"].as_str().expect("pair code");
+
+    let linked = run_spark(
+        client_temp.path(),
+        [
+            "environment",
+            "link",
+            "add",
+            "--origin",
+            host_server.base_url.as_str(),
+            "--expected-id",
+            host_env_id.as_str(),
+            "--code",
+            code,
+            "--label",
+            "host-box",
+            "--base-url",
+            client_server.base_url.as_str(),
+        ],
+    );
+    assert_eq!(linked.status.code(), Some(0), "{}", stderr(&linked));
+
+    let board = |args: &[&str]| {
+        let base = ["board", "--base-url", &client_server.base_url];
+        run_spark(
+            client_temp.path(),
+            [base.as_slice(), args, &["--project", &local_project]].concat(),
+        )
+    };
+    let ok = |args: &[&str]| {
+        let result = board(args);
+        assert!(result.status.success(), "{args:?}: {}", stderr(&result));
+        stdout(&result)
+    };
+    let parsed = |args: &[&str]| serde_json::from_str::<Value>(&ok(args)).unwrap();
+    let conflict = |args: &[&str]| {
+        let result = board(args);
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stderr).unwrap()["status_code"],
+            409
+        );
+    };
+
+    let local = parsed(&["status"]);
+    assert!(local["binding"].is_null());
+    let local_post = [
+        "post",
+        "--subject",
+        "Local only",
+        "--message",
+        "Stays local",
+        "--client-post-id",
+        "local-topic-1",
+    ];
+    let topic = parsed(&local_post);
+    let retry = parsed(&local_post);
+    assert_eq!(retry["id"], topic["id"]);
+    assert_eq!(retry["duplicate"], true);
+    conflict(&[
+        "post",
+        "--subject",
+        "Local only",
+        "--message",
+        "Different",
+        "--client-post-id",
+        "local-topic-1",
+    ]);
+
+    let host = format!("{host_project}@{host_env_id}");
+    assert!(ok(&["join", "shared-host@host-box", "--text"]).contains(&host));
+    assert!(ok(&["status", "--text"]).contains(&host));
+
+    // Both boards have topic #1. A draft pinned to the old one must not land on the new one.
+    let opening = parsed(&[
+        "post",
+        "--subject",
+        "Hosted thread",
+        "--message",
+        "Posted across link",
+        "--client-post-id",
+        "remote-post-1",
+    ]);
+    assert_eq!(opening["id"], topic["id"]);
+    let id = opening["id"].to_string();
+    conflict(&[
+        "reply",
+        &id,
+        "--message",
+        "Stale",
+        "--board-key",
+        local["board_key"].as_str().unwrap(),
+    ]);
+    let page = parsed(&["read", &id]);
+    assert_eq!(page["replies"], json!([]));
+    let reply = [
+        "reply",
+        &id,
+        "--message",
+        "First remote reply",
+        "--client-post-id",
+        "remote-reply-1",
+        "--board-key",
+        page["board_key"].as_str().unwrap(),
+        "--text",
+    ];
+    ok(&reply);
+    assert!(ok(&reply).contains("already posted (duplicate retry)."));
+
+    let listed = ok(&["list", "--text"]);
+    assert!(listed.starts_with(&format!("Shared board: {host}\n")));
+    assert!(listed.contains("Hosted thread") && !listed.contains("Local only"));
+    let read = ok(&["read", &id, "--text"]);
+    assert!(read.starts_with(&format!("Shared board: {host}\n")));
+    assert!(read.contains("Posted across link") && read.contains("First remote reply"));
+
+    assert!(ok(&["leave", "--text"]).contains("local board"));
+    conflict(&reply);
+    let restored = ok(&["list", "--text"]);
+    assert!(!restored.contains("Shared board:"));
+    assert!(restored.contains("Local only") && !restored.contains("Hosted thread"));
+}

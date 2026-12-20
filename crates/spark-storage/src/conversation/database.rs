@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/015_to_016.sql"),
     include_str!("migrations/016_to_017.sql"),
     BOARD_SCHEMA,
+    SHARED_BOARD_SCHEMA,
 ];
 /// Schema version written to `store_meta` on both creation and upgrade.
 pub const STATE_DATABASE_SCHEMA_VERSION: i64 = BASELINE + MIGRATIONS.len() as i64;
@@ -41,6 +42,7 @@ pub const CATCH_UP_MAX_ROWS: usize = 1000;
 pub const CATCH_UP_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 const BOARD_SCHEMA: &str = include_str!("migrations/017_to_018.sql");
+const SHARED_BOARD_SCHEMA: &str = include_str!("migrations/018_to_019.sql");
 const SCHEMA: &str = r#"
 CREATE TABLE store_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -1221,6 +1223,7 @@ fn open_state_database_with_path(
             None => {
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(BOARD_SCHEMA)?;
+                tx.execute_batch(SHARED_BOARD_SCHEMA)?;
                 tx.execute(
                     "INSERT INTO store_meta (singleton, schema_version, generation, next_revision) \
                      VALUES (1, ?1, ?2, 1)",

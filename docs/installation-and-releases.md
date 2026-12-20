@@ -103,7 +103,9 @@ Schema 16 keeps your conversations, runs, projects, and paired remotes. It archi
 
 Schema 17 retires standing roles, missions, and playbooks in favor of normal conversations, custom instructions, and portable skills. Former roles and missions keep their conversation IDs and histories. Their inboxes start paused. An upgrade notice in each chat shows the old objective or memory location. Review the model and pin any instructions you want to keep before resuming delivery. Other chats retain their previous inbox settings. Old standing-role and mission records (including objectives, playbook snapshots, closure reasons, and control history) are archived in `archived_standing_roles` and `archived_missions`. Triggers that previously targeted missions or standing roles need to be rebound to a local conversation. Previous memory folders (`$SPARK_HOME/projects/<project-id>/memory/`) and all user and work files remain untouched on disk, and legacy project or user `roles/assistant.md` customizations continue to be read alongside `guides/assistant.md`.
 
-Schema 18 adds the project board. Topics and replies live in the local state database and are removed with their project. Existing chat history and open requests are unchanged. A board reply trigger needs a topic and a destination chat on that installation.
+Schema 18 adds the project board. Topics and replies live in the local state database and are removed with their project. Existing chat history and open requests are unchanged.
+
+Schema 19 adds shared board settings and optional post IDs for safe retries. Existing projects keep their local boards and follows. Upgrade both machines to share a board. Joining or leaving preserves the original discussions and disables previous board follows so they cannot fire on an unrelated topic with the same number.
 
 ### Moving from a build with workflows
 

@@ -4,7 +4,10 @@ use clap::ArgMatches;
 use serde_json::{json, Map, Value};
 use spark_common::paths::Environment;
 
-use crate::board::{BOARD_MAX_MESSAGE_BYTES, BOARD_MAX_TEXT_CHARS};
+use crate::board::{
+    split_board_join_target, valid_client_post_id, BOARD_MAX_CLIENT_POST_ID_LEN,
+    BOARD_MAX_MESSAGE_BYTES, BOARD_MAX_TEXT_CHARS,
+};
 use crate::cli::{CONNECTION_PROVIDERS, USAGE_PROVIDERS};
 use crate::conversations::new_conversation_id;
 use crate::input::{
@@ -324,6 +327,17 @@ pub(crate) fn route(
                 )));
             }
             let mut fields = json!({"project_path": project, "message": message});
+            if let Some(key) = value_of(m, "board-key") {
+                fields["board_key"] = json!(key);
+            }
+            if let Some(client_post_id) = value_of(m, "client-post-id") {
+                if !valid_client_post_id(&client_post_id) {
+                    return Err(usage_error(format!(
+                        "--client-post-id must be 1 to {BOARD_MAX_CLIENT_POST_ID_LEN} ASCII letters, digits, '.', '-', or '_'."
+                    )));
+                }
+                fields["client_post_id"] = json!(client_post_id);
+            }
             let (path, view) = if *command == "post" {
                 let subject = value_of(m, "subject").expect("clap requires --subject");
                 if subject.chars().count() > BOARD_MAX_TEXT_CHARS
@@ -368,6 +382,35 @@ pub(crate) fn route(
                     text,
                 }),
                 ..request(Post, by_handle(&handle))
+            }
+        }
+        ["board", "join"] => {
+            let project = require_project("spark board join")?;
+            let (remote_project, target_env) = split_board_join_target(&id).map_err(usage_error)?;
+            ApiRequestPlan {
+                body: Some(json!({
+                    "project_path": project,
+                    "environment": target_env,
+                    "project": remote_project,
+                })),
+                view: text_or_json(View::BoardJoinText),
+                ..request(Put, "/workspace/api/board/binding".to_string())
+            }
+        }
+        ["board", "leave"] => {
+            let project = require_project("spark board leave")?;
+            let q = query(&[("project_path", Some(project))]);
+            ApiRequestPlan {
+                view: text_or_json(View::BoardLeaveText),
+                ..request(Delete, format!("/workspace/api/board/binding{q}"))
+            }
+        }
+        ["board", "status"] => {
+            let project = require_project("spark board status")?;
+            let q = query(&[("project_path", Some(project))]);
+            ApiRequestPlan {
+                view: text_or_json(View::BoardStatusText),
+                ..request(Get, format!("/workspace/api/board/binding{q}"))
             }
         }
         ["inbox"] => ApiRequestPlan {

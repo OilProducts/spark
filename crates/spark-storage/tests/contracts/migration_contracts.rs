@@ -13,6 +13,7 @@ fn v15(home: &Path) -> Connection {
     // so a backup that just copies the main file will fail this test.
     db.execute_batch(
         "PRAGMA wal_autocheckpoint = 0;
+         DROP TABLE board_bindings;
          DROP TABLE board_posts;
          DROP TABLE remote_owners;
          ALTER TABLE archived_missions RENAME TO missions;
@@ -166,6 +167,7 @@ fn v16_upgrade_preserves_records_and_pauses_only_bound_conversations() {
     drop(StateDatabase::open(home.path()).unwrap());
     let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
     db.execute_batch(r#"
+        DROP TABLE board_bindings;
         DROP TABLE board_posts;
         UPDATE store_meta SET schema_version = 16, generation = 'old';
         ALTER TABLE archived_missions RENAME TO missions;
@@ -254,7 +256,8 @@ fn v17_board_upgrade_is_atomic_and_posts_survive_reopen() {
     drop(StateDatabase::open(home.path()).unwrap());
     let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
     db.execute_batch(
-        "DROP TABLE board_posts;
+        "DROP TABLE board_bindings;
+         DROP TABLE board_posts;
          UPDATE store_meta SET schema_version=17, generation='saved', next_revision=42;
          INSERT INTO projects(project_id,project_path,display_name,created_at,last_opened_at)
          VALUES ('p','/project','Saved','then','then');
@@ -297,6 +300,69 @@ fn v17_board_upgrade_is_atomic_and_posts_survive_reopen() {
                     .get::<_, i64>(0))?,
                 0
             );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn v18_shared_board_upgrade_rolls_back_and_preserves_local_threads() {
+    let home = tempfile::tempdir().unwrap();
+    drop(StateDatabase::open(home.path()).unwrap());
+    let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
+    db.execute_batch(
+        "DROP TABLE board_bindings;
+         DROP INDEX board_by_client_post;
+         ALTER TABLE board_posts DROP COLUMN client_post_id;
+         UPDATE store_meta SET schema_version=18, generation='saved', next_revision=42;
+         INSERT INTO projects(project_id,project_path,display_name,created_at,last_opened_at)
+         VALUES ('p','/project','Saved','then','then');
+         INSERT INTO board_posts(id,project_path,subject,author,created_at,message)
+         VALUES (10,'/project','Catalogue','user','then','Draft');
+         CREATE INDEX board_by_client_post ON projects(display_name);",
+    )
+    .unwrap();
+
+    let error = StateDatabase::open(home.path()).err().unwrap();
+    assert!(
+        error.to_string().contains("board_by_client_post"),
+        "{error}"
+    );
+    assert!(db
+        .query_row(
+            "SELECT schema_version=18
+         AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name='board_bindings')
+         AND NOT EXISTS (SELECT 1 FROM pragma_table_info('board_posts') WHERE name='client_post_id')
+         FROM store_meta",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+    // The old schema must remain writable after failure.
+    db.execute_batch(
+        "INSERT INTO board_posts(project_path,topic_id,author,created_at,message)
+         VALUES ('/project',10,'user','later','Reviewed');
+         DROP INDEX board_by_client_post;",
+    )
+    .unwrap();
+    let store = StateDatabase::open(home.path()).unwrap();
+    assert_eq!(store.generation(), "saved");
+    let reply = || {
+        store
+            .reply_to_board_topic_once("/project", 10, "user", "Reviewed", Some("key"))
+            .unwrap()
+    };
+    assert_eq!(reply(), Some((12, true)));
+    assert_eq!(reply(), Some((12, false)));
+    store
+        .read(|r| {
+            assert_eq!(r.watermark(), 41);
+            assert_eq!(r.board_binding("/project")?, None);
+            let page = r.board_thread("/project", 10, None, None, 20)?.unwrap();
+            assert_eq!(page["topic"]["subject"], "Catalogue");
+            assert_eq!(page["topic"]["reply_count"], 2);
+            assert_eq!(page["replies"][0]["id"], 11);
+            assert_eq!(page["replies"][0]["message"], "Reviewed");
             Ok(())
         })
         .unwrap();

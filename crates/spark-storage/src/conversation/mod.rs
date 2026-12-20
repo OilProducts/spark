@@ -24,6 +24,7 @@ mod store;
 mod tool_output;
 mod transient;
 
+pub(crate) use board::board_binding_in;
 pub(crate) use commit::{
     completed_replies, derived_title, parse_json, parse_meta, payload, payloads, Open,
 };
@@ -31,6 +32,7 @@ pub(crate) use store::remove_dir_if_exists;
 pub(crate) use store::{open_executions, EVENT_LOG_COLLECTION};
 
 pub use attachments::{turn_attachment_ids, ConversationAttachment, ATTACHMENTS_DIR_NAME};
+pub use board::BoardBinding;
 pub use commit::{title_from_first_message, ConversationCommit};
 pub use database::{
     CatchUp, ChangeBatch, ChangeScope, CheckpointFault, CheckpointedView, ConversationScope,

@@ -6,7 +6,10 @@ use std::time::Duration;
 use serde_json::Value;
 use spark_common::paths::Environment;
 
-use crate::board::{board_list_text, board_post_text, board_read_text, board_reply_text};
+use crate::board::{
+    board_join_text, board_leave_text, board_list_text, board_post_text, board_read_text,
+    board_reply_text, board_status_text,
+};
 use crate::conversations::{conversation_action, conversation_list_text, conversation_read_text};
 use crate::inbox::{inbox, inbox_text};
 use crate::input::env_value;
@@ -127,6 +130,14 @@ pub(crate) fn execute(plan: &ApiRequestPlan, env: &impl Environment) -> CommandO
         View::BoardListText => payload["topics"].is_array(),
         View::BoardReadText => payload["topic"].is_object() && payload["replies"].is_array(),
         View::BoardPostText | View::BoardReplyText { .. } => payload["id"].as_i64().is_some(),
+        View::BoardStatusText | View::BoardJoinText | View::BoardLeaveText => {
+            payload.get("binding").is_some()
+                && (payload["binding"].is_null()
+                    || (payload["binding"]["environment_id"].is_string()
+                        && payload["binding"]["project_path"].is_string()))
+                && payload["can_post"].is_boolean()
+                && payload["board_key"].is_string()
+        }
         _ => true,
     };
     if !shaped {
@@ -148,6 +159,9 @@ pub(crate) fn execute(plan: &ApiRequestPlan, env: &impl Environment) -> CommandO
         View::BoardReadText => inert_text(board_read_text(&payload)),
         View::BoardPostText => inert_text(board_post_text(&payload)),
         View::BoardReplyText { topic_id } => inert_text(board_reply_text(topic_id, &payload)),
+        View::BoardStatusText => inert_text(board_status_text(&payload)),
+        View::BoardJoinText => inert_text(board_join_text(&payload)),
+        View::BoardLeaveText => inert_text(board_leave_text(&payload)),
         View::Inbox { ref project, text } => {
             let inbox = inbox(&payload, project.as_deref());
             match text {

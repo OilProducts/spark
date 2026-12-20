@@ -4,6 +4,7 @@
 //! and settings, behind the HTTP routes.
 
 pub mod attachments;
+pub mod board;
 pub mod conversations;
 pub mod environments;
 pub mod errors;

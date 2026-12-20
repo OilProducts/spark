@@ -48,6 +48,9 @@ pub enum View {
     BoardReplyText {
         topic_id: i64,
     },
+    BoardStatusText,
+    BoardJoinText,
+    BoardLeaveText,
     /// The attention items in `project` (every project's when `None`).
     Inbox {
         project: Option<String>,

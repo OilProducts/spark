@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use spark_common::settings::SparkSettings;
-use spark_workspace::WorkspaceTriggerService;
+use spark_workspace::{triggers::BoardPoll, WorkspaceTriggerService};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Duration};
 use tokio_util::sync::CancellationToken;
@@ -23,11 +23,16 @@ impl TriggerSourceLoop {
         };
         let cancellation = CancellationToken::new();
         let task_cancellation = cancellation.clone();
-        let handle = handle.spawn(run_trigger_source_loop(
-            settings,
-            live_hub,
-            task_cancellation,
-        ));
+        let handle = handle.spawn(async move {
+            tokio::join!(
+                run_board_loop(
+                    settings.clone(),
+                    live_hub.clone(),
+                    task_cancellation.clone()
+                ),
+                run_trigger_source_loop(settings, live_hub, task_cancellation)
+            );
+        });
         Some(Arc::new(Self {
             cancellation,
             handle,
@@ -53,6 +58,49 @@ pub(crate) fn log_trigger_issues(
             issue.project_path,
             issue.error
         );
+    }
+}
+
+// Separate from schedule and HTTP poll ticks. Never retain the conversation
+// store (and its server lock) while waiting on a remote host.
+async fn run_board_loop(
+    settings: Arc<SparkSettings>,
+    hub: Arc<WorkspaceLiveHub>,
+    cancellation: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            _ = cancellation.cancelled() => return,
+            _ = time::sleep(Duration::from_secs(15)) => {}
+        }
+        let settings = settings.clone();
+        let hub = hub.clone();
+        let cancellation = cancellation.clone();
+        let task = tokio::task::spawn_blocking(move || -> spark_workspace::WorkspaceResult<()> {
+            for poll in BoardPoll::pending(&settings)? {
+                if cancellation.is_cancelled() {
+                    break;
+                }
+                let page = poll.fetch(&settings);
+                if cancellation.is_cancelled() {
+                    break;
+                }
+                let Some(store) = hub.conversation_store() else {
+                    break;
+                };
+                let service = WorkspaceTriggerService::new((*settings).clone(), store);
+                match service.finish_board_poll(poll, page) {
+                    Ok(outcomes) => publish_trigger_upserts(&hub, outcomes),
+                    Err(error) => eprintln!("Board follow delivery failed: {error}"),
+                }
+            }
+            Ok(())
+        });
+        match task.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("Board follow failed: {error}"),
+            Err(error) => eprintln!("Board follow task failed: {error}"),
+        }
     }
 }
 

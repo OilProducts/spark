@@ -4138,4 +4138,426 @@ fn board_follow_creates_reuses_reenables_and_reports_activation_errors() {
     assert_eq!(trigger_detail.exit_code, 0, "{}", trigger_detail.stderr);
     assert!(trigger_detail.stdout.contains("Source Type: board_reply\n"));
     assert!(trigger_detail.stdout.contains("Board Topic: #42\n"));
+
+    // 7. Old-board safety: a disarmed plain follow (enabled: false + activation_error)
+    // is NOT treated as already following; follow PATCHes enabled: true to re-arm on the
+    // current board, and surfaces failure if the topic is missing there.
+    let disarmed_old_board = serde_json::json!({
+        "id": "trigger-oldboard1234",
+        "revision": "rev-old",
+        "name": "Follow board topic #42",
+        "project_path": "/repo/app",
+        "enabled": false,
+        "source_type": "board_reply",
+        "source": {"topic_id": 42},
+        "action": {"mode": "conversation", "conversation_id": "conversation-repo-abc"},
+        "state": {"activation_error": "Board mapping changed; re-enable to follow on the current board."}
+    })
+    .to_string();
+    let rearmed_new_board = serde_json::json!({
+        "id": "trigger-oldboard1234",
+        "revision": "rev-old",
+        "name": "Follow board topic #42",
+        "project_path": "/repo/app",
+        "enabled": true,
+        "source_type": "board_reply",
+        "source": {"topic_id": 42},
+        "action": {"mode": "conversation", "conversation_id": "conversation-repo-abc"},
+        "state": {}
+    })
+    .to_string();
+    let conv_page = serde_json::json!({
+        "rows": [{
+            "kind": "conversation",
+            "id": "conversation-repo-abc",
+            "payload": {
+                "handle": "amber-owl",
+                "project_path": "/repo/app",
+                "scope": "workspace"
+            }
+        }]
+    })
+    .to_string();
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(200, conv_page.clone()),
+        HttpResponse::json(200, format!("[{disarmed_old_board}]")),
+        HttpResponse::json(200, rearmed_new_board),
+    ]);
+    let rearmed = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "board",
+            "follow",
+            "42",
+        ],
+        &env,
+    );
+    assert_eq!(rearmed.exit_code, 0, "{}", rearmed.stderr);
+    let rearmed_json: Value = serde_json::from_str(&rearmed.stdout).unwrap();
+    assert_eq!(rearmed_json["already_following"], false);
+    assert_eq!(rearmed_json["trigger_id"], "trigger-oldboard1234");
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let patch_req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(patch_req.method, "PATCH");
+    assert_eq!(
+        patch_req.path,
+        "/workspace/api/triggers/trigger-oldboard1234?project_path=%2Frepo%2Fapp"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&patch_req.body).unwrap(),
+        serde_json::json!({"expected_revision": "rev-old", "enabled": true})
+    );
+
+    let failed_rearm = serde_json::json!({
+        "id": "trigger-oldboard1234",
+        "revision": "rev-old",
+        "name": "Follow board topic #42",
+        "project_path": "/repo/app",
+        "enabled": false,
+        "source_type": "board_reply",
+        "source": {"topic_id": 42},
+        "action": {"mode": "conversation", "conversation_id": "conversation-repo-abc"},
+        "state": {"activation_error": "Board topic #42 was not found on the joined board."}
+    })
+    .to_string();
+    let (base, _) = serve_sequence(vec![
+        HttpResponse::json(200, conv_page),
+        HttpResponse::json(200, format!("[{disarmed_old_board}]")),
+        HttpResponse::json(200, failed_rearm),
+    ]);
+    let failed_rearm_out = run_with_args_and_env(
+        [
+            "spark",
+            "--base-url",
+            base.as_str(),
+            "board",
+            "follow",
+            "42",
+        ],
+        &env,
+    );
+    assert_eq!(failed_rearm_out.exit_code, 1);
+    assert!(failed_rearm_out.stderr.contains("trigger-oldboard1234"));
+    assert!(failed_rearm_out
+        .stderr
+        .contains("Board topic #42 was not found on the joined board."));
+}
+
+#[test]
+fn board_shared_binding_and_client_post_id_plans_and_text_views() {
+    let no_project = BTreeMap::from([("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into())]);
+    let env = BTreeMap::from([
+        ("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into()),
+        ("SPARK_PROJECT_PATH".into(), "/repo/local".into()),
+    ]);
+
+    // Missing project fails with usage error for join, leave, status.
+    for args in [
+        vec!["spark", "board", "join", "remote@mac"],
+        vec!["spark", "board", "leave"],
+        vec!["spark", "board", "status"],
+    ] {
+        let err = request_plan_with_args_env_and_stdin(args.clone(), &no_project, "").unwrap_err();
+        assert_eq!(err.exit_code, 2, "{args:?}: {}", err.stderr);
+    }
+
+    // Invalid join targets and --environment bypass flags fail with usage error.
+    for target in ["missing-at", "@mac", "proj@", "   @mac", "proj@   ", "@"] {
+        let args = ["spark", "board", "join", target];
+        let err = request_plan_with_args_env_and_stdin(args, &env, "").unwrap_err();
+        assert_eq!(err.exit_code, 2, "{args:?}: {}", err.stderr);
+    }
+    let post = &[
+        "spark",
+        "board",
+        "post",
+        "--subject",
+        "Hi",
+        "--message",
+        "Body",
+    ][..];
+    let reply = &["spark", "board", "reply", "1", "--message", "Body"][..];
+    for command in [post, reply] {
+        for key in ["bad id", "bad/id", "bad@id", "café", &"a".repeat(129)] {
+            let args = [command, &["--client-post-id", key]].concat();
+            let err = request_plan_with_args_env_and_stdin(args, &env, "").unwrap_err();
+            assert_eq!(err.exit_code, 2, "{key}: {}", err.stderr);
+        }
+    }
+    for command in [
+        post,
+        reply,
+        &["spark", "board", "list"],
+        &["spark", "board", "read", "1"],
+        &["spark", "board", "status"],
+        &["spark", "board", "leave"],
+    ] {
+        let args = [command, &["--environment", "mac"]].concat();
+        let err = request_plan_with_args_env_and_stdin(args, &env, "").unwrap_err();
+        assert_eq!(err.exit_code, 2, "{command:?}: {}", err.stderr);
+    }
+
+    // `spark board join` splits from the right and keeps remote project & selector untouched,
+    // while normalizing explicit `--project .` locally.
+    let join_plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "board",
+            "join",
+            "/Users/alice@corp/my-repo@Office Mac",
+            "--project",
+            ".",
+        ],
+        &no_project,
+        "",
+    )
+    .unwrap();
+    assert_eq!(join_plan.method, HttpMethod::Put);
+    assert_eq!(join_plan.path, "/workspace/api/board/binding");
+    assert_eq!(
+        join_plan.body,
+        Some(serde_json::json!({
+            "project_path": std::env::current_dir().unwrap().to_string_lossy(),
+            "environment": "Office Mac",
+            "project": "/Users/alice@corp/my-repo",
+        }))
+    );
+
+    // Remote project name or relative-looking string is sent untouched.
+    let join_name_plan = request_plan_with_args_env_and_stdin(
+        ["spark", "board", "join", "spark-app@env-1234"],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        join_name_plan.body,
+        Some(serde_json::json!({
+            "project_path": "/repo/local",
+            "environment": "env-1234",
+            "project": "spark-app",
+        }))
+    );
+
+    let leave_plan =
+        request_plan_with_args_env_and_stdin(["spark", "board", "leave"], &env, "").unwrap();
+    assert_eq!(leave_plan.method, HttpMethod::Delete);
+    assert_eq!(
+        leave_plan.path,
+        "/workspace/api/board/binding?project_path=%2Frepo%2Flocal"
+    );
+    assert_eq!(leave_plan.body, None);
+
+    let status_plan =
+        request_plan_with_args_env_and_stdin(["spark", "board", "status"], &env, "").unwrap();
+    assert_eq!(status_plan.method, HttpMethod::Get);
+    assert_eq!(
+        status_plan.path,
+        "/workspace/api/board/binding?project_path=%2Frepo%2Flocal"
+    );
+    assert_eq!(status_plan.body, None);
+
+    // Valid `--client-post-id` (128 ASCII alnum/./-/_) is forwarded on post & reply.
+    let max_id = format!("post_1.2-{}", "z".repeat(119));
+    assert_eq!(max_id.len(), 128);
+    let post_idempotent = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "board",
+            "post",
+            "--subject",
+            "Retryable",
+            "--message",
+            "Body",
+            "--client-post-id",
+            max_id.as_str(),
+        ],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        post_idempotent.body,
+        Some(serde_json::json!({
+            "project_path": "/repo/local",
+            "subject": "Retryable",
+            "message": "Body",
+            "client_post_id": max_id,
+        }))
+    );
+
+    let reply_idempotent = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "board",
+            "reply",
+            "12",
+            "--message",
+            "Retry reply",
+            "--client-post-id",
+            "reply.retry_01-a",
+            "--board-key",
+            "host:/apps/shared",
+        ],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        reply_idempotent.body,
+        Some(serde_json::json!({
+            "project_path": "/repo/local",
+            "message": "Retry reply",
+            "client_post_id": "reply.retry_01-a",
+            "board_key": "host:/apps/shared",
+        }))
+    );
+
+    // End-to-end HTTP + `--text` rendering for join, status, leave, joined list/read, and duplicate replays.
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            r#"{"binding":{"environment_id":"env-host-1","project_path":"/srv/app\u001b[31m"},"can_post":true,"board_key":"remote:env-host-1:/srv/app"}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"binding":{"environment_id":"env-host-1","project_path":"/srv/app"},"can_post":true,"board_key":"remote:env-host-1:/srv/app"}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"binding":null,"can_post":true,"board_key":"local:/repo/local"}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"binding":null,"can_post":true,"board_key":"local:/repo/local"}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"topics":[],"has_more":false,"binding":{"environment_id":"env-host-1","project_path":"/srv/app"},"can_post":false,"board_key":"remote:env-host-1:/srv/app"}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"topics":[{"id":10,"subject":"Shared plan","author":"amber-owl@env-host-1","created_at":"2026-12-19T10:00:00Z","updated_at":"2026-12-19T11:00:00Z","reply_count":1,"last_id":14}],"has_more":false,"binding":{"environment_id":"env-host-1","project_path":"/srv/app"},"can_post":true,"board_key":"remote:env-host-1:/srv/app"}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"topic":{"id":10,"subject":"Shared plan","author":"user@env-host-1","created_at":"2026-12-19T10:00:00Z","updated_at":"2026-12-19T11:00:00Z","reply_count":1,"last_id":14},"message":"Opening","replies":[{"id":14,"author":"amber-owl@env-peer-2","created_at":"2026-12-19T11:00:00Z","message":"Reply"}],"has_more":false,"binding":{"environment_id":"env-host-1","project_path":"/srv/app"},"can_post":true,"board_key":"remote:env-host-1:/srv/app"}"#,
+        ),
+        HttpResponse::json(200, r#"{"id":15,"duplicate":true}"#),
+        HttpResponse::json(
+            200,
+            r#"{"id":16,"notification_errors":[],"duplicate":true}"#,
+        ),
+    ]);
+    let run_board = |args: &[&str]| {
+        run_with_args_and_env(
+            [&["spark", "--base-url", base.as_str()][..], args].concat(),
+            &env,
+        )
+    };
+
+    let joined = run_board(&["board", "join", "app@mac", "--text"]);
+    assert_eq!(joined.exit_code, 0, "{}", joined.stderr);
+    assert_eq!(
+        joined.stdout,
+        "Joined shared board /srv/app\\u{1b}[31m@env-host-1. Check topic IDs and re-enable any board follows.\n"
+    );
+    let join_req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(join_req.method, "PUT");
+    assert_eq!(join_req.path, "/workspace/api/board/binding");
+
+    let status_shared = run_board(&["board", "status", "--text"]);
+    assert_eq!(status_shared.exit_code, 0, "{}", status_shared.stderr);
+    assert_eq!(
+        status_shared.stdout,
+        "Board: shared (/srv/app@env-host-1)\nCan Post: true\nBoard Key: remote:env-host-1:/srv/app\n"
+    );
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let left = run_board(&["board", "leave", "--text"]);
+    assert_eq!(left.exit_code, 0, "{}", left.stderr);
+    assert_eq!(
+        left.stdout,
+        "Returned to the local board. Check topic IDs and re-enable any board follows.\n"
+    );
+    let leave_req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(leave_req.method, "DELETE");
+    assert_eq!(
+        leave_req.path,
+        "/workspace/api/board/binding?project_path=%2Frepo%2Flocal"
+    );
+
+    let status_local = run_board(&["board", "status", "--text"]);
+    assert_eq!(status_local.exit_code, 0, "{}", status_local.stderr);
+    assert_eq!(
+        status_local.stdout,
+        "Board: local\nCan Post: true\nBoard Key: local:/repo/local\n"
+    );
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let empty_joined_list = run_board(&["board", "list", "--text"]);
+    assert_eq!(
+        empty_joined_list.exit_code, 0,
+        "{}",
+        empty_joined_list.stderr
+    );
+    assert_eq!(
+        empty_joined_list.stdout,
+        "Shared board: /srv/app@env-host-1 (read-only)\nNo board topics found.\n"
+    );
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let joined_list = run_board(&["board", "list", "--text"]);
+    assert_eq!(joined_list.exit_code, 0, "{}", joined_list.stderr);
+    assert!(joined_list
+        .stdout
+        .starts_with("Shared board: /srv/app@env-host-1\n#10 Shared plan\n"));
+    assert!(joined_list.stdout.contains("by amber-owl@env-host-1"));
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let joined_read = run_board(&["board", "read", "10", "--text"]);
+    assert_eq!(joined_read.exit_code, 0, "{}", joined_read.stderr);
+    assert!(joined_read
+        .stdout
+        .starts_with("Shared board: /srv/app@env-host-1\n#10 Shared plan\n"));
+    assert!(joined_read.stdout.contains("by user@env-host-1"));
+    assert!(joined_read.stdout.contains("amber-owl@env-peer-2:"));
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let dup_post = run_board(&[
+        "board",
+        "post",
+        "--subject",
+        "Retryable",
+        "--message",
+        "Body",
+        "--client-post-id",
+        "post-1",
+        "--text",
+    ]);
+    assert_eq!(dup_post.exit_code, 0, "{}", dup_post.stderr);
+    assert_eq!(
+        dup_post.stdout,
+        "Topic #15 already posted (duplicate retry).\n"
+    );
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let dup_reply = run_board(&[
+        "board",
+        "reply",
+        "15",
+        "--message",
+        "Body",
+        "--client-post-id",
+        "reply-1",
+        "--text",
+    ]);
+    assert_eq!(dup_reply.exit_code, 0, "{}", dup_reply.stderr);
+    assert_eq!(
+        dup_reply.stdout,
+        "Reply #16 to topic #15 already posted (duplicate retry).\n"
+    );
 }

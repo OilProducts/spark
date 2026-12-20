@@ -416,6 +416,10 @@ impl TriggerSourceRuntime {
         else {
             return Ok(None);
         };
+        // A local post never fires an activation for a remote topic with the same id.
+        if current.source_type == SOURCE_BOARD_REPLY && state.board_binding.is_some() {
+            return Ok(None);
+        }
         let same = spark_storage::definition_fingerprint(&current)
             == spark_storage::definition_fingerprint(definition);
         Ok((same && state.is_active_for(&current)).then(|| state.bind(current)))

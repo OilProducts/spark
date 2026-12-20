@@ -187,6 +187,7 @@ impl TriggerService {
                 != spark_storage::definition_fingerprint(&existing)
             {
                 states.update_existing(trigger_id, |state| {
+                    state.board_generation = None;
                     if state.enabled {
                         state.enabled = false;
                         state.activation_error = Some(spark_storage::DEFINITION_CHANGED.into());
@@ -199,6 +200,9 @@ impl TriggerService {
         let mut webhook_secret = None;
         if rebound || regenerate || enabled == Some(false) {
             states.update(trigger_id, |state| {
+                if rebound || enabled == Some(false) {
+                    state.board_generation = None;
+                }
                 if rebound {
                     state.mission_id = None;
                     (
@@ -233,12 +237,20 @@ impl TriggerService {
         project_path: &str,
         trigger_id: &str,
     ) -> TriggerResult<SerializedTrigger> {
-        self.activate_trigger_with(project_path, trigger_id, |_| Ok(()))
+        self.activate_trigger_with(project_path, trigger_id, |definition| {
+            if definition.source_type == SOURCE_BOARD_REPLY {
+                return Err(TriggerError::Validation(
+                    "Activate board follows in the workspace.".into(),
+                ));
+            }
+            Ok(None)
+        })
     }
 
     /// The explicit installation action that arms a trigger. Reconciles the
     /// project first, then validates the readable definition with its
-    /// private bindings, and `validate` (conversation target).
+    /// private bindings, and `validate` (conversation target and, for a
+    /// joined board, its host and current last reply).
     /// Success records the definition's fingerprint; failure leaves the
     /// trigger inactive with the reason in `state.activation_error`. A
     /// webhook trigger without credentials gets new ones, returned once.
@@ -246,7 +258,9 @@ impl TriggerService {
         &self,
         project_path: &str,
         trigger_id: &str,
-        validate: impl FnOnce(&TriggerDefinition) -> TriggerResult<()>,
+        validate: impl FnOnce(
+            &TriggerDefinition,
+        ) -> TriggerResult<Option<(spark_storage::BoardBinding, i64)>>,
     ) -> TriggerResult<SerializedTrigger> {
         self.repositories.reconcile_project(project_path)?;
         let definition = self
@@ -255,7 +269,17 @@ impl TriggerService {
             .get(trigger_id)?
             .ok_or(TriggerError::UnknownTrigger)?;
         let states = self.repositories.runtime_state(project_path)?;
-        let bound = states.load(trigger_id)?.bind(definition.clone());
+        // Mark the attempt before looking up the host. A concurrent disable,
+        // edit or board change invalidates the token even if reverted.
+        let board = definition.source_type == SOURCE_BOARD_REPLY;
+        let initial = if board {
+            states.update(trigger_id, |state| {
+                state.board_generation = Some(format!("{:032x}", rand::random::<u128>()));
+            })?
+        } else {
+            states.load(trigger_id)?
+        };
+        let bound = initial.bind(definition.clone());
         let validation = if let Some(error) = bound.retired_error() {
             Err(TriggerError::Validation(error.into()))
         } else if bound.action.mode == "conversation" && bound.action.conversation_id.is_none() {
@@ -267,7 +291,8 @@ impl TriggerService {
         };
         let fingerprint = spark_storage::definition_fingerprint(&definition);
         let mut webhook_secret = None;
-        let state = states.update(trigger_id, |state| match &validation {
+        let apply = |state: &mut TriggerState| match &validation {
+            _ if board && state.board_generation != initial.board_generation => {}
             // A concurrent edit disarmed or revalidated a different private target.
             _ if bound.action.mode == "conversation"
                 && (bound.action.conversation_id != state.conversation_id
@@ -278,7 +303,15 @@ impl TriggerService {
                         Some("Conversation binding changed. Activate again.".into());
                 }
             }
-            Ok(()) => {
+            Ok(remote) => {
+                if board {
+                    let binding = remote.as_ref().map(|(b, _)| b.clone());
+                    // Saving an already enabled follow must not skip pending replies.
+                    if !state.is_active_for(&definition) || state.board_binding != binding {
+                        state.board_cursor = remote.as_ref().map(|(_, id)| *id);
+                    }
+                    state.board_binding = binding;
+                }
                 state.enabled = true;
                 state.fingerprint = Some(fingerprint);
                 state.activation_error = None;
@@ -290,8 +323,27 @@ impl TriggerService {
             Err(error) => {
                 state.enabled = false;
                 state.activation_error = Some(error.to_string());
+                state.board_generation = None;
             }
-        })?;
+        };
+        let state = if board {
+            if self
+                .repositories
+                .definitions(project_path)?
+                .get(trigger_id)?
+                .as_ref()
+                != Some(&definition)
+            {
+                return Err(TriggerError::Validation(
+                    "Board follow changed during activation. Refresh and try again.".into(),
+                ));
+            }
+            states
+                .update_existing(trigger_id, apply)?
+                .ok_or(TriggerError::UnknownTrigger)?
+        } else {
+            states.update(trigger_id, apply)?
+        };
         Ok(serialize_trigger(definition, state, webhook_secret))
     }
 
@@ -345,7 +397,7 @@ impl TriggerService {
         let mut state = self
             .repositories
             .runtime_state(&definition.project_path)?
-            .load(&definition.id)?;
+            .load_for(&definition)?;
         if state.is_active_for(&definition) {
             state::refresh_next_run_at(&definition, &mut state);
         } else {
@@ -426,6 +478,9 @@ pub fn serialize_trigger(
     let definition = state.bind(definition);
     let mut source = definition.source.clone();
     state.secret_hash = None;
+    state.board_generation = None;
+    state.board_binding = None;
+    state.board_cursor = None;
     state.fingerprint = None;
     state.flow_event_deliveries.clear();
     state.poll_headers.clear();

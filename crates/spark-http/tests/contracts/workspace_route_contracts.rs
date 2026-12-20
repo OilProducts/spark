@@ -870,7 +870,7 @@ fn write_default_model(settings: &SparkSettings) {
     .expect("spark.toml");
 }
 
-fn settings(root: &Path) -> SparkSettings {
+pub(super) fn settings(root: &Path) -> SparkSettings {
     crate::isolate_home();
     SparkSettings {
         startup_sources: Default::default(),
@@ -2527,10 +2527,19 @@ async fn board_authors_and_follows_use_authenticated_conversations() {
     let mut foreign = post.clone();
     foreign["project_path"] = json!(other);
     api(&app, &agent, "POST", board, foreign, StatusCode::FORBIDDEN).await;
+    let binding = format!(
+        "{board}/binding?project_path={}",
+        crate::encode_query(&other)
+    );
+    assert_eq!(
+        api(&app, &agent, "GET", &binding, Value::Null, ok).await["can_post"],
+        false
+    );
     let topic = api(&app, &agent, "POST", board, post, ok).await;
     assert_eq!(topic["id"], 1);
     let path = format!("{board}/1?project_path={}", crate::encode_query(&project));
     let read = api(&app, &peer, "GET", &path, Value::Null, ok).await;
+    assert_eq!(read["can_post"], false);
     assert_eq!(
         read["topic"]["author"],
         repo.find_conversation_handle("reader").unwrap().unwrap()
@@ -2554,6 +2563,39 @@ async fn board_authors_and_follows_use_authenticated_conversations() {
     assert_eq!(trigger["enabled"], true, "{trigger}");
     let replies = format!("{board}/1/replies");
     let body = json!({"project_path":project,"message":"Discussion only"});
+    let (code, _) = env.create_pairing_code("paired").unwrap();
+    let (_, paired) = env
+        .pair_environment(
+            &code,
+            "paired",
+            Some("04773d11-5c42-45cd-8790-c8192bd33135".into()),
+        )
+        .unwrap()
+        .unwrap();
+    for invalid in ["user", "guest-name@elsewhere", "", "Not a handle"] {
+        let mut claimed = body.clone();
+        claimed["sender_handle"] = json!(invalid);
+        api(
+            &app,
+            &paired,
+            "POST",
+            &replies,
+            claimed,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let mut claimed = body.clone();
+    claimed["environment_id"] = json!("elsewhere");
+    api(
+        &app,
+        &paired,
+        "POST",
+        &replies,
+        claimed,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     api(
         &app,
         &peer,
@@ -2579,5 +2621,18 @@ async fn board_authors_and_follows_use_authenticated_conversations() {
     assert_eq!(
         api(&app, &owner, "GET", &path, Value::Null, ok).await["topic"]["reply_count"],
         3
+    );
+    let result = api(
+        &app,
+        &paired,
+        "POST",
+        &replies,
+        json!({"project_path":project,"message":"Hello"}),
+        ok,
+    )
+    .await;
+    assert_eq!(
+        result["notification_errors"],
+        json!(["Check the board host's triggers for details."])
     );
 }

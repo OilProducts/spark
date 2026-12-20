@@ -320,3 +320,147 @@ fn settings(root: &Path) -> SparkSettings {
     }
     settings
 }
+
+#[test]
+fn board_follow_activation_and_paged_delivery_recheck_private_state() {
+    use spark_storage::{BoardBinding, TriggerRepositories};
+    use spark_triggers::TriggerService;
+    use spark_workspace::{triggers::BoardPoll, WorkspaceError};
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let here = project(&settings, "here");
+    let store = crate::shared_store(&settings.data_dir);
+    let db = store.database();
+    let chats = spark_storage::ConversationRepository::new(store.clone());
+    chats.touch_conversation("reader", &here).unwrap();
+    let handle = chats.find_conversation_handle("reader").unwrap().unwrap();
+    let me = format!("{handle}@{}", store.environment_id());
+    let topic = db
+        .create_board_topic(&here, "user", "Topic", "Opening")
+        .unwrap();
+    let service = crate::triggers(settings.clone());
+    let states = TriggerRepositories::from_settings(&settings)
+        .runtime_state(&here)
+        .unwrap();
+    let follow = || {
+        let request = json!({
+            "project_path": here, "name": "Updates", "source_type": "board_reply",
+            "source": {"topic_id": topic}, "action": {"mode":"conversation","conversation_id":"reader"}
+        });
+        service
+            .create_trigger(serde_json::from_value(request).unwrap())
+            .unwrap()
+            .id
+    };
+    let first = follow();
+    let second = follow();
+    // A pre-join release only stored a fingerprint and a chat binding.
+    states
+        .update(&first, |s| s.board_generation = None)
+        .unwrap();
+    let host = BoardBinding {
+        environment_id: "linked".into(),
+        project_path: "/host".into(),
+    };
+    let join = || assert!(db.set_board_binding(&here, None, Some(&host)).unwrap());
+    let leave = || assert!(db.set_board_binding(&here, Some(&host), None).unwrap());
+    join();
+    for id in [&first, &second] {
+        let trigger = service.get_trigger(&here, id).unwrap();
+        assert!(!trigger.enabled && trigger.state.activation_error.unwrap().contains("board"));
+    }
+    let triggers = TriggerService::new(settings.clone());
+    let stale = triggers
+        .activate_trigger_with(&here, &first, |_| {
+            leave();
+            join();
+            Ok(Some((host.clone(), 5)))
+        })
+        .unwrap();
+    assert!(!stale.enabled);
+    let arm = |id: &str, cursor| {
+        let trigger = triggers
+            .activate_trigger_with(&here, id, |_| Ok(Some((host.clone(), cursor))))
+            .unwrap();
+        assert!(trigger.enabled);
+        assert!(!serde_json::to_string(&trigger)
+            .unwrap()
+            .contains("board_cursor"));
+    };
+    arm(&first, 5);
+    arm(&second, 7);
+    // Re-saving an active follow must not discard replies still awaiting delivery.
+    arm(&first, 10);
+    assert!(service
+        .dispatch_board_reply(&here, topic, 6, None, "user")
+        .unwrap()
+        .is_empty());
+    let poll = || {
+        let mut pending = BoardPoll::pending(&settings).unwrap();
+        assert_eq!(pending.len(), 1);
+        pending.pop().unwrap()
+    };
+    let cursor = |id: &str| states.load(id).unwrap().board_cursor.unwrap();
+    let failed = service
+        .finish_board_poll(
+            poll(),
+            Err(WorkspaceError::ServiceUnavailable("offline".into())),
+        )
+        .unwrap();
+    assert_eq!(failed.len(), 2);
+    assert_eq!((cursor(&first), cursor(&second)), (5, 7));
+    let page = json!({"topic":{"id":topic,"last_id":10},"has_more":true,
+        "replies":[{"id":6,"author":"user"},{"id":7,"author":me},{"id":8,"author":me}]});
+    let retry = poll();
+    service.finish_board_poll(poll(), Ok(page.clone())).unwrap();
+    assert_eq!((cursor(&first), cursor(&second)), (8, 8));
+    let events = chats.inbox_events("reader").unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload["source_payload"]["reply_id"], 6);
+    assert_eq!(events[0].source, first);
+    let next = json!({"topic":{"id":topic,"last_id":10},"has_more":false,
+        "replies":[{"id":9,"author":"user"},{"id":10,"author":"user"}]});
+    let restarted = crate::triggers(settings.clone());
+    restarted.finish_board_poll(poll(), Ok(next)).unwrap();
+    restarted.finish_board_poll(retry, Ok(page)).unwrap();
+    assert_eq!((cursor(&first), cursor(&second)), (10, 10));
+    assert_eq!(chats.inbox_events("reader").unwrap().len(), 2);
+
+    // Fail the insert after the transaction has tentatively advanced the cursor.
+    db.write_connection(|conn| {
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_wake BEFORE INSERT ON inbox_events
+                             BEGIN SELECT RAISE(ABORT,'inbox unavailable'); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let page = json!({"topic":{"id":topic,"last_id":11},"has_more":false,
+        "replies":[{"id":11,"author":"user"}]});
+    let failed = service.finish_board_poll(poll(), Ok(page.clone())).unwrap();
+    assert_eq!(failed.len(), 2);
+    assert!(failed
+        .iter()
+        .all(|o| o.status == "failed" && o.trigger.state.last_error.is_some()));
+    assert_eq!((cursor(&first), cursor(&second)), (10, 10));
+    db.write_connection(|conn| {
+        conn.execute_batch("DROP TRIGGER fail_wake")?;
+        Ok(())
+    })
+    .unwrap();
+
+    let stale = poll();
+    leave();
+    join();
+    arm(&first, 10);
+    assert!(service
+        .finish_board_poll(stale, Ok(page.clone()))
+        .unwrap()
+        .is_empty());
+    assert_eq!(cursor(&first), 10);
+    assert_eq!(chats.inbox_events("reader").unwrap().len(), 2);
+    service.finish_board_poll(poll(), Ok(page)).unwrap();
+    assert_eq!(cursor(&first), 11);
+    assert_eq!(chats.inbox_events("reader").unwrap().len(), 3);
+}

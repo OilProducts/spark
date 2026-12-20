@@ -125,6 +125,13 @@ pub struct TriggerState {
     pub conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_message: Option<String>,
+    /// Private activation token, host (absent for local) and last delivered reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_binding: Option<crate::BoardBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_cursor: Option<i64>,
     /// Why the last activation attempt left the trigger inactive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_error: Option<String>,
@@ -152,6 +159,42 @@ pub struct TriggerState {
     pub flow_event_deliveries: Vec<String>,
 }
 
+pub const BOARD_CHANGED: &str =
+    "The project board changed. Check the topic and enable this follow again.";
+
+/// Called in the transaction that changes the board, including during a remote activation.
+/// Pre-join releases had no board marker, so identify legacy local follows by definition.
+pub(crate) fn disarm_board_follows(db: &Connection, project: &str) -> Result<()> {
+    let definitions = TriggerDefinitionRepository {
+        project_path: project.into(),
+        lock_dir: PathBuf::new(), // read only
+    };
+    let mut query = db.prepare(
+        "SELECT trigger_id, json_extract(state, '$.board_generation') IS NOT NULL
+         FROM trigger_activations JOIN projects USING(project_id)
+         WHERE project_path=?1 AND json_valid(state)
+         AND (json_extract(state, '$.enabled') OR json_extract(state, '$.board_generation') IS NOT NULL)"
+    )?;
+    let rows = query
+        .query_map([project], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, marked) in rows {
+        if marked
+            || matches!(definitions.get(&id), Ok(Some(d)) if d.source_type == SOURCE_BOARD_REPLY)
+        {
+            db.execute(
+                "UPDATE trigger_activations SET state=json_set(json_remove(state, '$.board_generation'),
+                 '$.enabled', json('false'), '$.activation_error', ?3)
+                 WHERE project_id=(SELECT project_id FROM projects WHERE project_path=?1) AND trigger_id=?2",
+                params![project, id, BOARD_CHANGED],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl TriggerState {
     /// Armed for exactly this definition's operational content.
     pub fn is_active_for(&self, definition: &TriggerDefinition) -> bool {
@@ -162,6 +205,7 @@ impl TriggerState {
 
     fn disarm(&mut self, definition: &TriggerDefinition) {
         self.enabled = false;
+        self.board_generation = None;
         let reason = definition.retired_error().unwrap_or(DEFINITION_CHANGED);
         self.activation_error = Some(reason.into());
     }
@@ -425,6 +469,56 @@ impl TriggerRuntimeStateRepository {
         Ok(())
     }
 
+    /// Commit the delivery cursor inside append_inbox_event_with. Neither a stale
+    /// page nor a stale private target may deliver to a newer activation.
+    pub fn update_board_in(
+        &self,
+        db: &Connection,
+        definition: &TriggerDefinition,
+        expected: &TriggerState,
+        update: impl FnOnce(&mut TriggerState),
+    ) -> Result<Option<TriggerState>> {
+        let Some(mut state) = self.read_in(db, &definition.id)? else {
+            return Ok(None);
+        };
+        // Concurrent local posts may legitimately have recorded other history.
+        if !state.is_active_for(definition)
+            || state.board_generation != expected.board_generation
+            || state.board_binding != expected.board_binding
+            || state.board_cursor != expected.board_cursor
+            || state.conversation_id != expected.conversation_id
+            || state.conversation_message != expected.conversation_message
+            || state.board_binding
+                != crate::conversation::board_binding_in(db, &definition.project_path)?
+        {
+            return Ok(None);
+        }
+        update(&mut state);
+        if state.board_cursor != expected.board_cursor {
+            self.write_in(db, &definition.id, &state)?;
+        }
+        Ok(Some(state))
+    }
+
+    /// Also check legacy local definitions that were unreadable during a join.
+    pub fn load_for(&self, definition: &TriggerDefinition) -> Result<TriggerState> {
+        if definition.source_type != SOURCE_BOARD_REPLY {
+            return self.load(&definition.id);
+        }
+        self.database()?.read(|read| {
+            let mut state = self
+                .read_in(read.connection(), &definition.id)?
+                .unwrap_or_default();
+            if state.enabled
+                && state.board_binding != read.board_binding(&definition.project_path)?
+            {
+                state.enabled = false;
+                state.activation_error = Some(BOARD_CHANGED.into());
+            }
+            Ok(state)
+        })
+    }
+
     /// The stored state, or `None` when the trigger has no activation row.
     pub fn get(&self, trigger_id: &str) -> Result<Option<TriggerState>> {
         self.database()?
@@ -563,6 +657,50 @@ impl TriggerRepositories {
             definitions.extend(self.definitions(&project.project_path)?.list()?);
         }
         Ok(definitions)
+    }
+
+    /// Only live followers of joined projects can hold back a shared page.
+    pub fn remote_board_follows(&self) -> Result<Vec<(TriggerDefinition, TriggerState, String)>> {
+        let rows = StateDatabase::open_shared(&self.data_dir)?.read_connection(|db| {
+            let mut query = db.prepare(
+                "SELECT p.project_path, t.trigger_id, c.handle, t.state FROM board_bindings b
+                 JOIN projects p ON p.project_path=b.local_project_path
+                 JOIN trigger_activations t ON t.project_id=p.project_id
+                 JOIN conversations c ON c.id=json_extract(t.state,'$.conversation_id')
+                 WHERE json_valid(t.state) AND json_extract(t.state,'$.enabled')
+                 AND json_extract(t.state,'$.board_binding.environment_id')=b.environment_id
+                 AND json_extract(t.state,'$.board_binding.project_path')=b.project_path
+                 AND c.project_path=p.project_path AND c.scope='workspace' AND c.deleted=0
+                 AND c.handle IS NOT NULL ORDER BY p.project_path, t.trigger_id",
+            )?;
+            let rows = query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })?;
+        let mut follows = Vec::new();
+        for (project, id, handle, raw) in rows {
+            // Definition errors are reported by the normal reconciliation loop.
+            let Ok(Some(definition)) = self.definitions(&project)?.get(&id) else {
+                continue;
+            };
+            let state = self.runtime_state(&project)?.parse(&raw)?;
+            if definition.source_type == SOURCE_BOARD_REPLY
+                && state.is_active_for(&definition)
+                && state.board_binding.is_some()
+                && state.board_cursor.is_some()
+            {
+                follows.push((definition, state, handle));
+            }
+        }
+        Ok(follows)
     }
 
     /// The project and trigger whose webhook key is `webhook_key`.

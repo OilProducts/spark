@@ -252,9 +252,23 @@ fn board_command() -> Command {
             .value_parser(clap::value_parser!(i64).range(1..))
             .help(help)
     };
+    let board_key = || {
+        value(
+            "board-key",
+            "KEY",
+            "Require the board_key returned by list, read or status",
+        )
+    };
+    let client_post_id = || {
+        value(
+            "client-post-id",
+            "ID",
+            "Optional idempotency key for safe retries (1..=128 ASCII letters, digits, '.', '-', '_')",
+        )
+    };
     domain(
         "board",
-        "Read, search, post, reply to and follow project message board topics.",
+        "Read, search, post, reply to, follow and join project message boards.",
     )
     .subcommands([
         leaf("list", "List project board topics, newest activity first.")
@@ -318,6 +332,8 @@ fn board_command() -> Command {
                     "Opening message (up to 16 KiB UTF-8); - reads it from stdin",
                 )
                 .required(true),
+                board_key(),
+                client_post_id(),
                 switch("text", "Print a readable confirmation instead of JSON"),
             ])
             .after_help(
@@ -334,6 +350,8 @@ fn board_command() -> Command {
                     "Reply text (up to 16 KiB UTF-8); - reads it from stdin",
                 )
                 .required(true),
+                board_key(),
+                client_post_id(),
                 switch("text", "Print a readable confirmation instead of JSON"),
             ])
             .after_help(
@@ -356,6 +374,48 @@ fn board_command() -> Command {
             "Creates or reuses an enabled board_reply trigger targeting the current local conversation \
              (SPARK_CONVERSATION_HANDLE). To unfollow, disable it or delete a plain follow:\n  \
              spark trigger delete <TRIGGER_ID> --expected-revision <REVISION>",
+        ),
+        leaf(
+            "join",
+            "Join this local project's board to a hosted board on a linked environment.",
+        )
+        .args([
+            Arg::new("id")
+                .value_name("PROJECT@ENVIRONMENT")
+                .required(true)
+                .value_parser(board_join_target)
+                .help("Remote project (name, id, or path) and linked environment selector, split at the last '@'"),
+            board_project(),
+            switch("text", "Print a readable confirmation instead of JSON"),
+        ])
+        .after_help(
+            "Examples:\n  \
+             spark board join my-project@mac --text\n  \
+             spark board join /path/on/host@build-box --project /local/project",
+        ),
+        leaf(
+            "leave",
+            "Leave the joined shared board and return to this project's local board.",
+        )
+        .args([
+            board_project(),
+            switch("text", "Print a readable confirmation instead of JSON"),
+        ])
+        .after_help(
+            "Examples:\n  \
+             spark board leave --text",
+        ),
+        leaf(
+            "status",
+            "Show whether this project uses its local board or a joined shared board.",
+        )
+        .args([
+            board_project(),
+            switch("text", "Print a readable summary instead of JSON"),
+        ])
+        .after_help(
+            "Examples:\n  \
+             spark board status --text",
         ),
     ])
 }
@@ -764,6 +824,11 @@ fn non_blank(value: &str) -> Result<String, String> {
     if value.is_empty() {
         return Err("must not be empty".to_string());
     }
+    Ok(value.to_string())
+}
+
+fn board_join_target(value: &str) -> Result<String, String> {
+    crate::board::split_board_join_target(value)?;
     Ok(value.to_string())
 }
 

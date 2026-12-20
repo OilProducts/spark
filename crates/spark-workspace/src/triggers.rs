@@ -1,3 +1,6 @@
+mod board;
+pub use board::BoardPoll;
+
 use serde_json::Value;
 use spark_common::settings::SparkSettings;
 use spark_storage::{ConversationStore, TriggerRepositories};
@@ -100,29 +103,30 @@ impl WorkspaceTriggerService {
     ) -> WorkspaceResult<SerializedTrigger> {
         TriggerService::new(self.settings.clone())
             .activate_trigger_with(project_path, trigger_id, |definition| {
-                if definition.source_type == spark_triggers::SOURCE_BOARD_REPLY {
-                    let topic_id = definition.source["topic_id"].as_i64().ok_or_else(|| {
-                        TriggerError::Validation(
-                            "A board reply trigger requires a topic ID.".into(),
-                        )
-                    })?;
-                    if !self
-                        .store
-                        .database()
-                        .read(|read| read.board_topic_exists(&definition.project_path, topic_id))?
-                    {
-                        return Err(TriggerError::Validation(
-                            "Choose an existing board topic in this trigger's project.".into(),
-                        ));
-                    }
-                }
                 conversation_target(
                     &self.store,
                     &definition.project_path,
                     definition.action.conversation_id.as_deref(),
                 )
-                .map(|_| ())
-                .map_err(|error| TriggerError::Validation(error.detail()))
+                .map_err(|error| TriggerError::Validation(error.detail()))?;
+                if definition.source_type != spark_triggers::SOURCE_BOARD_REPLY {
+                    return Ok(None);
+                }
+                let topic = definition.source["topic_id"].as_i64().unwrap();
+                let project = &definition.project_path;
+                let db = self.store.database();
+                if let Some(host) = db.board_binding(project)? {
+                    let page =
+                        crate::board::remote_thread(&self.settings, &host, topic, 1, None, None)
+                            .map_err(|error| TriggerError::Validation(error.detail()))?;
+                    return Ok(Some((host, page["topic"]["last_id"].as_i64().unwrap())));
+                }
+                if !db.read(|read| read.board_topic_exists(project, topic))? {
+                    return Err(TriggerError::Validation(
+                        "Choose an existing board topic in this trigger's project.".into(),
+                    ));
+                }
+                Ok(None)
             })
             .map_err(Into::into)
     }
@@ -281,11 +285,15 @@ impl WorkspaceTriggerActivationSink {
                 .as_str()
                 .map(str::to_owned);
         }
-        let mut post = inbox::trigger_post(&request);
-        if let Some(message) = request.action.message {
-            post.payload["message"] = Value::String(message);
-        }
-        let inserted = inbox::append(&self.store, id, post, "trigger")?;
+        let inserted = if request.source_type == spark_triggers::SOURCE_BOARD_REPLY {
+            self.append_local_reply(id, &request)?
+        } else {
+            let mut post = inbox::trigger_post(&request);
+            if let Some(message) = request.action.message {
+                post.payload["message"] = Value::String(message);
+            }
+            inbox::append(&self.store, id, post, "trigger")?
+        };
         if inserted {
             inbox::process_conversation(&self.settings, &self.store, id)?;
         }

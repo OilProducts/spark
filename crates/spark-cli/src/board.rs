@@ -12,16 +12,61 @@ use crate::{ApiRequestPlan, HttpMethod, EXIT_GENERAL_FAILURE};
 
 pub(crate) const BOARD_MAX_TEXT_CHARS: usize = 160;
 pub(crate) const BOARD_MAX_MESSAGE_BYTES: usize = 16 * 1024;
+pub(crate) const BOARD_MAX_CLIENT_POST_ID_LEN: usize = 128;
+
+/// Splits `<project>@<environment>` at the rightmost `@`, keeping both sides untouched.
+pub(crate) fn split_board_join_target(raw: &str) -> Result<(&str, &str), String> {
+    let Some((project, environment)) = raw.rsplit_once('@') else {
+        return Err("Expected <project>@<environment> (split at the last '@').".to_string());
+    };
+    if project.trim().is_empty() || environment.trim().is_empty() {
+        return Err(
+            "Both <project> and <environment> in <project>@<environment> must be non-empty."
+                .to_string(),
+        );
+    }
+    Ok((project, environment))
+}
+
+pub(crate) fn valid_client_post_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= BOARD_MAX_CLIENT_POST_ID_LEN
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
+fn binding_host(payload: &Value) -> Option<String> {
+    let binding = payload.get("binding")?.as_object()?;
+    let env_id = binding.get("environment_id")?.as_str()?.trim();
+    let project = binding.get("project_path")?.as_str()?.trim();
+    if env_id.is_empty() || project.is_empty() {
+        return None;
+    }
+    Some(format!("{project}@{env_id}"))
+}
+
+fn write_shared_board_header(text: &mut String, payload: &Value) {
+    if let Some(host) = binding_host(payload) {
+        if payload["can_post"] == false {
+            let _ = writeln!(text, "Shared board: {host} (read-only)");
+        } else {
+            let _ = writeln!(text, "Shared board: {host}");
+        }
+    }
+}
 
 pub(crate) fn board_list_text(payload: &Value) -> String {
+    let mut text = String::new();
+    write_shared_board_header(&mut text, payload);
     let topics = payload["topics"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     if topics.is_empty() {
-        return "No board topics found.\n".to_string();
+        text.push_str("No board topics found.\n");
+        return text;
     }
-    let mut text = String::new();
     let mut oldest_last_id = None;
     for topic in topics {
         let Some(topic) = topic.as_object() else {
@@ -83,6 +128,7 @@ pub(crate) fn board_read_text(payload: &Value) -> String {
     let message = payload["message"].as_str().unwrap_or_default();
 
     let mut text = String::new();
+    write_shared_board_header(&mut text, payload);
     let _ = writeln!(text, "#{id} {subject}");
     let _ = writeln!(
         text,
@@ -140,12 +186,20 @@ pub(crate) fn board_read_text(payload: &Value) -> String {
 
 pub(crate) fn board_post_text(payload: &Value) -> String {
     let id = payload["id"].as_i64().unwrap_or_default();
-    format!("Posted topic #{id}.\n")
+    if payload["duplicate"] == true {
+        format!("Topic #{id} already posted (duplicate retry).\n")
+    } else {
+        format!("Posted topic #{id}.\n")
+    }
 }
 
 pub(crate) fn board_reply_text(topic_id: i64, payload: &Value) -> String {
     let id = payload["id"].as_i64().unwrap_or_default();
-    let mut text = format!("Posted reply #{id} to topic #{topic_id}.\n");
+    let mut text = if payload["duplicate"] == true {
+        format!("Reply #{id} to topic #{topic_id} already posted (duplicate retry).\n")
+    } else {
+        format!("Posted reply #{id} to topic #{topic_id}.\n")
+    };
     if let Some(errors) = payload["notification_errors"].as_array() {
         let messages = errors
             .iter()
@@ -161,6 +215,50 @@ pub(crate) fn board_reply_text(topic_id: i64, payload: &Value) -> String {
         }
     }
     text
+}
+
+pub(crate) fn board_status_text(payload: &Value) -> String {
+    let mut text = String::new();
+    match binding_host(payload) {
+        Some(host) => {
+            let _ = writeln!(text, "Board: shared ({host})");
+        }
+        None => {
+            let _ = writeln!(text, "Board: local");
+        }
+    }
+    if let Some(can_post) = payload["can_post"].as_bool() {
+        let _ = writeln!(text, "Can Post: {can_post}");
+    }
+    if let Some(board_key) = payload["board_key"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let _ = writeln!(text, "Board Key: {board_key}");
+    }
+    text
+}
+
+pub(crate) fn board_join_text(payload: &Value) -> String {
+    let mut text = match binding_host(payload) {
+        Some(host) => format!(
+            "Joined shared board {host}. Check topic IDs and re-enable any board follows.\n"
+        ),
+        None => "Updated board binding.\n".to_string(),
+    };
+    if payload["can_post"] == false {
+        text.push_str("Posting: disabled (read-only).\n");
+    }
+    text
+}
+
+pub(crate) fn board_leave_text(payload: &Value) -> String {
+    match binding_host(payload) {
+        Some(host) => format!("Board is still joined to {host}.\n"),
+        None => "Returned to the local board. Check topic IDs and re-enable any board follows.\n"
+            .to_string(),
+    }
 }
 
 /// Follows a board topic from the current ordinary local conversation by

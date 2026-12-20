@@ -1,3 +1,5 @@
+#[path = "contracts/board_contracts.rs"]
+mod board_contracts;
 #[path = "contracts/conversation_commit_contracts.rs"]
 mod conversation_commit_contracts;
 #[path = "contracts/conversation_runtime_session_contracts.rs"]

@@ -133,7 +133,11 @@ fn the_drift_guard_rejects_a_command_that_does_not_parse() {
     );
     for taught in taught_commands(
         "Use `spark board list --limit <n>`, `spark board read <id> --last <n>`, \
-         `spark board reply <id> --message -`, and `spark board follow <id>`.",
+         `spark board post --subject <text> --message - --client-post-id <id>`, \
+         `spark board reply <id> --message - --client-post-id <id>`, \
+         `spark board follow <id>`, `spark board join <project>@<environment>`, \
+         `spark board join <project@environment>`, `spark board leave --text`, \
+         and `spark board status --text`.",
     ) {
         assert!(
             request_plan_with_args_env_and_stdin(sample_arguments(&taught), &board_env, "Hello")
@@ -142,10 +146,17 @@ fn the_drift_guard_rejects_a_command_that_does_not_parse() {
             taught.text
         );
     }
-    let bad_board = taught_commands("Use `spark board read nope`.");
-    let err = request_plan_with_args_env_and_stdin(sample_arguments(&bad_board[0]), &board_env, "")
-        .expect_err("non-numeric board topic id must fail");
-    assert_eq!(err.exit_code, EXIT_USAGE_ERROR);
+    for taught in taught_commands("Use `spark board leave` or `spark board status`.") {
+        let help = request_plan_with_args_env_and_stdin(sample_arguments(&taught), &board_env, "")
+            .expect_err("bare prose command checks --help");
+        assert_eq!(help.exit_code, 0, "{}", taught.text);
+    }
+    for bad_board in taught_commands("Use `spark board read nope` or `spark board join missing`.") {
+        let err =
+            request_plan_with_args_env_and_stdin(sample_arguments(&bad_board), &board_env, "")
+                .expect_err("invalid board command must fail");
+        assert_eq!(err.exit_code, EXIT_USAGE_ERROR, "{}", bad_board.text);
+    }
 }
 
 #[test]
@@ -289,6 +300,8 @@ fn sample_arguments(command: &TaughtCommand) -> Vec<String> {
                 let lower = placeholder.to_ascii_lowercase();
                 if lower.contains("timestamp") || lower.contains("rfc3339") {
                     sample.push_str("2030-01-01T10:00:00Z");
+                } else if lower.contains('@') {
+                    sample.push_str("x@x");
                 } else if command.starts_with("spark board ")
                     && matches!(lower.as_str(), "id" | "n")
                 {

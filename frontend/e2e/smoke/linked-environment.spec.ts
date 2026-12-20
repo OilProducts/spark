@@ -29,9 +29,11 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
     let peer: ChildProcess | undefined
     let peerApi: APIRequestContext | undefined
     let peerId = ''
-    // Only a link or local chat made here is removed, so an earlier failure reports itself.
+    // Only links, local chats or projects made here are removed, so an earlier failure reports itself.
     let paired = false
     let localChat: { id: string; projectPath: string } | undefined
+    let localBoardProject: string | undefined
+    let localBoardBound = false
     try {
         const port = await freePort()
         const origin = `http://127.0.0.1:${port}`
@@ -194,20 +196,157 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         await graph.getByRole('list').getByRole('button').filter({ hasText: localHandle }).click()
         await expect(page.getByTestId('remote-environment-indicator')).toHaveCount(0)
         await expect(page.locator(`[data-testid="chats-chat-row"][data-conversation-id="${localChatId}"]`)).toHaveAttribute('aria-current', 'true')
+
+        // Shared board: register an isolated local project on A with its own local topic, post directly
+        // to Peer B's hosted board through Peer B's tab, then join the local project to Peer B's board,
+        // read and reply locally, and verify leaving restores the original local board.
+        const boardProjectPath = path.join(peerRoot, 'local-board-project')
+        mkdirSync(boardProjectPath)
+        const registeredLocalBoard = await page.request.post('/workspace/api/projects/register', {
+            data: { project_path: boardProjectPath },
+        })
+        expect(registeredLocalBoard.ok(), await registeredLocalBoard.text()).toBe(true)
+        localBoardProject = boardProjectPath
+
+        const localTopic = await page.request.post('/workspace/api/board', {
+            data: {
+                project_path: boardProjectPath,
+                subject: 'Local gallery notes',
+                message: 'Original local board content.',
+            },
+        })
+        expect(localTopic.ok(), await localTopic.text()).toBe(true)
+
+        // Remote user posts directly to Peer B's hosted board via Peer B's tab.
+        const peerBoardProjectsLoaded = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === `${proxy}/workspace/api/projects` && response.ok(),
+        )
+        await page.getByTestId(`environment-tab-${peerId}`).click()
+        await expect(page.getByTestId('remote-environment-indicator')).toHaveText('Remote · Peer B')
+        await peerBoardProjectsLoaded
+
+        await page.getByTestId('activity-board').click()
+        const board = page.getByTestId('board-view')
+        await expect(board).toBeVisible()
+        const projectPicker = board.getByLabel('Project', { exact: true })
+        await projectPicker.selectOption(projectPath)
+        await expect(board.getByTestId('board-host')).toHaveText('Hosted by Peer B')
+        await expect(board.getByRole('button', { name: 'Join shared board' })).toHaveCount(0)
+
+        await board.getByRole('button', { name: 'New topic' }).click()
+        await board.getByLabel('Subject').fill('Peer hosted launch plan')
+        await board.getByLabel('Message').fill('Posted directly from A through Peer B tab.')
+        await board.getByRole('button', { name: 'Post topic' }).click()
+        await expect(board.getByRole('heading', { name: 'Peer hosted launch plan' })).toBeVisible()
+        await expect(board.getByText('Posted directly from A through Peer B tab.')).toBeVisible()
+        await expect(board.locator(`[title="user@${local.environment_id}"]`).first()).toBeVisible()
+        await expect(board.getByText(/To follow replies/)).toHaveCount(0)
+
+        // Switch back to A, join the isolated local project to Peer B's hosted board, and reply locally.
+        const localBoardProjectsLoaded = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === '/workspace/api/projects' && response.ok(),
+        )
+        await page.getByTestId('environment-tab-local').click()
+        await expect(page.getByTestId('remote-environment-indicator')).toHaveCount(0)
+        await localBoardProjectsLoaded
+
+        await page.getByTestId('activity-board').click()
+        await expect(board).toBeVisible()
+        await projectPicker.selectOption(boardProjectPath)
+        await expect(board.getByRole('button', { name: /Local gallery notes/ })).toBeVisible()
+
+        await board.getByRole('button', { name: 'Join shared board' }).click()
+        await board.getByLabel('Host machine').selectOption(peerId)
+        await board.getByLabel('Host project').fill(projectPath)
+        localBoardBound = true
+        await board.getByRole('button', { name: 'Join board' }).click()
+
+        await expect(board.getByTestId('board-host')).toHaveText(`Hosted by Peer B · ${projectPath}`)
+        await expect(board.getByRole('button', { name: /Local gallery notes/ })).toHaveCount(0)
+        await expect(board.getByRole('button', { name: /Peer hosted launch plan/ })).toBeVisible()
+
+        // Other local projects on A remain isolated on their own local boards.
+        const otherBinding = await page.request.get(
+            `/workspace/api/board/binding?project_path=${encodeURIComponent(localProjectPath)}`,
+        )
+        expect(otherBinding.ok(), await otherBinding.text()).toBe(true)
+        expect((await otherBinding.json()).binding).toBeNull()
+
+        await board.getByRole('button', { name: /Peer hosted launch plan/ }).click()
+        await expect(board.getByText('Posted directly from A through Peer B tab.')).toBeVisible()
+        await expect(board.getByText(/To follow replies/)).toContainText(/topic ID \d+/)
+        await board.getByLabel('Reply', { exact: true }).fill('Replying locally through the joined project.')
+        await board.getByRole('button', { name: 'Post reply' }).click()
+        await expect(board.getByText('Replying locally through the joined project.')).toBeVisible()
+        await expect(board.getByRole('heading', { name: 'Replies (1)', exact: true })).toBeVisible()
+
+        // Confirm Peer B stores the reply with A's qualified author.
+        const peerTopics = await peerApi.get(`/workspace/api/board?project_path=${encodeURIComponent(projectPath)}`)
+        expect(peerTopics.ok(), await peerTopics.text()).toBe(true)
+        const hostedTopic = (await peerTopics.json()).topics.find(
+            (item: { subject: string }) => item.subject === 'Peer hosted launch plan',
+        )
+        expect(hostedTopic).toBeDefined()
+        expect(hostedTopic.reply_count).toBe(1)
+        const peerThread = await peerApi.get(
+            `/workspace/api/board/${hostedTopic.id}?project_path=${encodeURIComponent(projectPath)}`,
+        )
+        expect(peerThread.ok(), await peerThread.text()).toBe(true)
+        expect((await peerThread.json()).replies).toEqual([
+            expect.objectContaining({
+                author: `user@${local.environment_id}`,
+                message: 'Replying locally through the joined project.',
+            }),
+        ])
+
+        // Leaving restores the original local board without moving hosted topics or replies.
+        await board.getByRole('button', { name: 'Leave shared board' }).click()
+        await page.getByRole('alertdialog').getByRole('button', { name: 'Leave board' }).click()
+        await expect(board.getByRole('button', { name: 'Join shared board' })).toBeVisible()
+        const leftBinding = await page.request.get(
+            `/workspace/api/board/binding?project_path=${encodeURIComponent(boardProjectPath)}`,
+        )
+        expect(leftBinding.ok(), await leftBinding.text()).toBe(true)
+        expect((await leftBinding.json()).binding).toBeNull()
+        localBoardBound = false
+        await expect(board.getByTestId('board-host')).not.toContainText('Peer B')
+        await expect(board.getByRole('button', { name: /Peer hosted launch plan/ })).toHaveCount(0)
+        await expect(board.getByRole('button', { name: /Local gallery notes/ })).toBeVisible()
+        await board.getByRole('button', { name: /Local gallery notes/ }).click()
+        await expect(board.getByText('Original local board content.')).toBeVisible()
     } finally {
         try {
-            // Later specs share A, so the local chat and link go first; B and its home go whatever happens here.
+            // Later specs share A, so the local board binding/project, local chat and link go first;
+            // B and its home go whatever happens here.
             try {
-                if (localChat) {
-                    const deleted = await page.request.delete(
-                        `/workspace/api/conversations/${encodeURIComponent(localChat.id)}?project_path=${encodeURIComponent(localChat.projectPath)}`,
-                    )
-                    expect(deleted.ok(), await deleted.text()).toBe(true)
+                if (localBoardProject) {
+                    try {
+                        if (localBoardBound) {
+                            const unbound = await page.request.delete(
+                                `/workspace/api/board/binding?project_path=${encodeURIComponent(localBoardProject)}`,
+                            )
+                            expect(unbound.ok(), await unbound.text()).toBe(true)
+                        }
+                    } finally {
+                        const deletedProject = await page.request.delete(
+                            `/workspace/api/projects?project_path=${encodeURIComponent(localBoardProject)}`,
+                        )
+                        expect(deletedProject.ok(), await deletedProject.text()).toBe(true)
+                    }
                 }
             } finally {
-                if (paired) {
-                    const unlinked = await page.request.delete(`/workspace/api/environments/links/${encodeURIComponent(peerId)}`)
-                    expect(unlinked.ok(), await unlinked.text()).toBe(true)
+                try {
+                    if (localChat) {
+                        const deleted = await page.request.delete(
+                            `/workspace/api/conversations/${encodeURIComponent(localChat.id)}?project_path=${encodeURIComponent(localChat.projectPath)}`,
+                        )
+                        expect(deleted.ok(), await deleted.text()).toBe(true)
+                    }
+                } finally {
+                    if (paired) {
+                        const unlinked = await page.request.delete(`/workspace/api/environments/links/${encodeURIComponent(peerId)}`)
+                        expect(unlinked.ok(), await unlinked.text()).toBe(true)
+                    }
                 }
             }
         } finally {

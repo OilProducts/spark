@@ -116,7 +116,7 @@ fn conversation_trigger_keeps_private_bindings_out_of_shared_definitions_and_rec
     let raced = service
         .activate_trigger_with(&project, &created.id, |_| {
             patch(json!({"conversation_id":"chat-next"}))?;
-            Ok(())
+            Ok(None)
         })
         .unwrap();
     assert!(!raced.enabled);
