@@ -1355,6 +1355,13 @@ fn compact_keeps_the_transcript_and_starts_the_next_turn_at_the_checkpoint() {
         message: text.into(),
         ..Default::default()
     };
+    for id in ["missing", chat] {
+        assert!(matches!(
+            service.send_turn(id, request("/compact")),
+            Err(WorkspaceError::Validation(_))
+        ));
+    }
+    assert!(h.repository().read_head("missing", None).unwrap().is_none());
     let with_file = ConversationTurnRequest {
         attachment_ids: vec!["upload".into()],
         ..request("/compact")
@@ -1371,14 +1378,25 @@ fn compact_keeps_the_transcript_and_starts_the_next_turn_at_the_checkpoint() {
         service.send_turn(chat, request("/compact")),
         Err(WorkspaceError::Conflict(_))
     ));
-    let mut answer = final_answer("Earlier reply");
-    answer.app_thread_id = Some("old-thread".into());
     service
         .ingest_agent_turn_output(
             chat,
             &h.project,
             &first.assistant_turn_id,
             &first.chat_mode,
+            final_answer("Earlier reply"),
+        )
+        .unwrap();
+    // Only the most recent exchange belongs to the saved session.
+    let second = service.start_turn(chat, request("More detail")).unwrap().0;
+    let mut answer = final_answer("Latest reply");
+    answer.app_thread_id = Some("old-thread".into());
+    service
+        .ingest_agent_turn_output(
+            chat,
+            &h.project,
+            &second.assistant_turn_id,
+            &second.chat_mode,
             answer,
         )
         .unwrap();
@@ -1388,12 +1406,6 @@ fn compact_keeps_the_transcript_and_starts_the_next_turn_at_the_checkpoint() {
         .unwrap()
         .0
         .unwrap();
-    let summary = service.prepare_agent_turn_request(&compact).unwrap();
-    assert!(summary.prompt.contains("checkpoint"));
-    assert_eq!(
-        summary.metadata["spark.runtime.codex_app_server.thread_id"],
-        "old-thread"
-    );
     h.agent.live.store(true, Ordering::SeqCst);
     h.send(&from, &to, "Peer update").unwrap();
     assert_eq!(h.repository().pending_inbox_events(chat).unwrap().len(), 1);
@@ -1411,6 +1423,19 @@ fn compact_keeps_the_transcript_and_starts_the_next_turn_at_the_checkpoint() {
     service
         .complete_started_turn_with_progress_payloads(compact, |_| {})
         .unwrap();
+    let summary = &h.requests()[0];
+    assert_eq!(
+        summary.metadata["spark.execution.settings"]["compact"],
+        true
+    );
+    assert_ne!(summary.prompt, "/compact");
+    assert!(!summary
+        .metadata
+        .contains_key("spark.runtime.codex_app_server.thread_id"));
+    let history = serde_json::to_value(&summary.history).unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 4);
+    assert_eq!(history[0]["content"], "Original goal");
+    assert_eq!(history[3]["content"], "Latest reply");
     let next = h.wait_prompt(chat, "Next question");
     assert!(!next
         .metadata
@@ -1423,8 +1448,8 @@ fn compact_keeps_the_transcript_and_starts_the_next_turn_at_the_checkpoint() {
     let snapshot = service.get_snapshot(chat, Some(&h.project)).unwrap();
     assert_eq!(snapshot["turns"][0]["content"], "Original goal");
     assert_eq!(snapshot["turns"][1]["content"], "Earlier reply");
-    assert_eq!(snapshot["turns"][2]["content"], "/compact");
-    assert_eq!(snapshot["turns"][3]["content"], "Noted.");
+    assert_eq!(snapshot["turns"][4]["content"], "/compact");
+    assert_eq!(snapshot["turns"][5]["content"], "Noted.");
 }
 
 #[test]
@@ -1444,30 +1469,49 @@ fn failed_and_interrupted_compaction_do_not_shorten_history() {
             .unwrap()
             .0
     };
-    for (text, output) in [
-        ("Keep this", final_answer("Full answer")),
-        ("/compact", AgentTurnOutput::default()),
-        ("/compact", final_answer("Shortened output")),
-    ] {
-        let prepared = start(text);
-        if output.final_assistant_text.as_deref() == Some("Shortened output") {
-            assert!(service.interrupt_turn("chat", &h.project).unwrap());
-        }
+    let finish = |turn: spark_workspace::PreparedConversationTurn, output| {
         service
             .ingest_agent_turn_output(
                 "chat",
                 &h.project,
-                &prepared.assistant_turn_id,
-                &prepared.chat_mode,
+                &turn.assistant_turn_id,
+                &turn.chat_mode,
                 output,
             )
             .unwrap();
-    }
-    let next = service
-        .prepare_agent_turn_request(&start("Continue"))
-        .unwrap();
-    let history = serde_json::to_value(next.history).unwrap();
+    };
+    let mut original = final_answer("Full answer");
+    original.app_thread_id = Some("original".into());
+    finish(start("Keep this"), original);
+
+    let failed = AgentTurnOutput {
+        app_thread_id: Some("failed-summary".into()),
+        thread_resume_failure: Some(spark_agent_adapter::AgentThreadResumeFailure {
+            message: "Stopped".into(),
+            error_code: Some("thread_resume_failure".into()),
+            details: None,
+        }),
+        ..Default::default()
+    };
+    finish(start("/compact"), failed);
+    let active = start("/compact");
+    assert!(service.interrupt_turn("chat", &h.project).unwrap());
+    let mut interrupted = final_answer("Shortened output");
+    interrupted.events[0].source.app_thread_id = Some("interrupted-summary".into());
+    finish(active, interrupted);
+
+    let retry = start("/compact");
+    let request = service.prepare_agent_turn_request(&retry).unwrap();
+    let history = serde_json::to_value(request.history).unwrap();
     assert_eq!(history[0]["content"], "Keep this");
     assert_eq!(history[1]["content"], "Full answer");
     assert!(!history.to_string().contains("Shortened output"));
+    finish(retry, AgentTurnOutput::default());
+    let next = service
+        .prepare_agent_turn_request(&start("Continue"))
+        .unwrap();
+    assert_eq!(
+        next.metadata["spark.runtime.codex_app_server.thread_id"],
+        "original"
+    );
 }

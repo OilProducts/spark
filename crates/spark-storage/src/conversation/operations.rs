@@ -1502,9 +1502,15 @@ impl Op<'_> {
         thread_id: &str,
         established: Option<&Value>,
     ) -> Result<()> {
-        let provider = self
-            .turn(turn_id)?
-            .and_then(|turn| text(&turn["execution_settings"], "provider"));
+        let Some(turn) = self.turn(turn_id)? else {
+            return Ok(());
+        };
+        // A summary runs on a disposable thread. Keep the previous session
+        // until a successful checkpoint invalidates it at settlement.
+        if turn["execution_settings"]["compact"] == true {
+            return Ok(());
+        }
+        let provider = text(&turn["execution_settings"], "provider");
         let existing = self.runtime_session()?;
         let same_thread = existing.as_ref().filter(|session| {
             !session.resume_failed && session.thread_id.as_deref() == Some(thread_id)
@@ -1692,6 +1698,9 @@ impl Op<'_> {
                                 | "thread_resume_failure"
                         )
                     })
+                    && self
+                        .turn(turn_id)?
+                        .is_some_and(|turn| turn["execution_settings"]["compact"] != true)
                 {
                     self.mark_session_resume_failed()?;
                 }

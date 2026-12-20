@@ -594,7 +594,6 @@ struct Plan {
     prompt: String,
     /// Earlier context for a session that starts fresh.
     fresh_context: Option<String>,
-    compact_limit: Option<usize>,
     /// Byte budget for lazily built `fresh_context` on in-call resume fallback.
     history_budget: usize,
     /// Deferred history loader called only when a saved session cannot resume.
@@ -1920,12 +1919,20 @@ fn turn(
     let history_budget = TARGET_FRESH_PROMPT_BYTES
         .saturating_sub(fixed_bytes)
         .min(MAX_FRESH_CONTEXT_BYTES);
-    // For /compact measure the whole replay before sending, never a trimmed tail.
-    let compact_limit = request.is_compaction().then_some(history_budget);
-    let history_budget = if compact_limit.is_some() {
-        usize::MAX
+    // /compact always supplies full history up front. Reject overflow before
+    // replacing a warm worker or starting a session with a truncated tail.
+    let compact = request.is_compaction();
+    let context = if compact {
+        let context = fresh_context(&request.history, &earlier, usize::MAX);
+        if context
+            .as_ref()
+            .is_some_and(|text| text.len() > history_budget)
+        {
+            return Err("The full history does not fit a fresh ACP prompt. Use a different provider for /compact.".into());
+        }
+        context
     } else {
-        history_budget
+        fresh_context(&request.history, &earlier, history_budget)
     };
     let plan = Plan {
         harness_id: harness_id.to_string(),
@@ -1943,8 +1950,7 @@ fn turn(
         harness_default_model,
         saved: AcpSessionRecord::from_metadata(&request.metadata),
         prompt,
-        compact_limit,
-        fresh_context: fresh_context(&request.history, &earlier, history_budget),
+        fresh_context: context,
         history_budget,
         history_loader,
         cwd: cwd.clone(),
@@ -1958,7 +1964,7 @@ fn turn(
         interrupts,
         stop: Mutex::new(None),
         terminated: AtomicBool::new(false),
-        do_not_pool: AtomicBool::new(false),
+        do_not_pool: AtomicBool::new(compact),
         closed: AtomicBool::new(false),
         replies,
         messages: messages_tx,
@@ -2941,16 +2947,6 @@ impl Turn {
                 },
             };
             if let Some(context) = resolved_context {
-                if self
-                    .plan
-                    .compact_limit
-                    .is_some_and(|limit| context.len() > limit)
-                {
-                    let _ = self.out.messages.send(Message::Done(Err(
-                        "The full history does not fit a fresh ACP prompt. Use a different provider for /compact.".into(),
-                    )));
-                    return Err(());
-                }
                 text = format!("{context}\n\n---\n\n{text}");
             }
         }

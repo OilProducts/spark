@@ -581,12 +581,6 @@ impl WorkspaceConversationService {
         let output = self
             .agent_turn_backend
             .run_turn_with_event_sink_and_history_loader(request, Some(sink), history_loader);
-        // Discard a parked ACP worker before settlement lets another turn
-        // or an unsolicited continuation start on this chat.
-        if prepared.execution_settings["compact"] == true {
-            self.agent_turn_backend
-                .close_session(&prepared.project_path, &prepared.conversation_id);
-        }
         // The sink's lock order: its error, then the execution.
         let sink_error = sink_error.lock().unwrap_or_else(|p| p.into_inner()).take();
         let mut execution = execution.lock().unwrap_or_else(|p| p.into_inner());
@@ -669,6 +663,11 @@ fn resume_runtime_session(
     project_path: &str,
     prepared: &PreparedConversationTurn,
 ) -> Option<(String, BTreeMap<String, Value>)> {
+    // A resumed thread may only contain the tail since a provider switch
+    // or bounded replay. Summarize the full stored history instead.
+    if prepared.execution_settings["compact"] == true {
+        return None;
+    }
     let identity = HarnessIdentity::parse(&prepared.provider).ok().flatten()?;
     let session = repository
         .read_runtime_session(conversation_id, Some(project_path))

@@ -1694,12 +1694,24 @@ fn acp_fresh_session_bounds_replayed_history_and_preserves_current_prompt() {
 fn compact_never_summarizes_truncated_acp_history() {
     let dir = tempfile::tempdir().unwrap();
     let mut req = request(dir.path(), json!({}), json!({}));
+    run(&req, |_| {}).0.expect("warm chat");
     req.metadata.get_mut("spark.execution.settings").unwrap()["compact"] = json!(true);
     req.history
         .push(HistoryTurn::User(UserTurn::new("long ".repeat(8000))));
     let err = run(&req, |_| {}).0.err().expect("oversized replay refused");
     assert!(err.contains("/compact"), "{err}");
-    assert!(received(dir.path(), "session/prompt").is_empty());
+    assert_eq!(received(dir.path(), "session/prompt").len(), 1);
+    assert!(acp::pooled_harness(&req.project_path, &req.conversation_id).is_some());
+
+    req.history = vec![HistoryTurn::User(UserTurn::new("Before the warm session"))];
+    run(&req, |_| {}).0.expect("fresh summary");
+    assert_eq!(received(dir.path(), "session/new").len(), 2);
+    let prompts = received(dir.path(), "session/prompt");
+    assert!(prompts[1]["prompt"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Before the warm session"));
+    assert!(acp::pooled_harness(&req.project_path, &req.conversation_id).is_none());
 }
 
 #[test]

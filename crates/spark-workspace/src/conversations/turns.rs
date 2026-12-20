@@ -210,10 +210,17 @@ impl WorkspaceConversationService {
             .transpose()?;
 
         let repository = self.repository();
-        let mut snapshot = match repository.read_head(conversation_id, None)? {
-            Some(head) => head,
-            None => shell_snapshot(conversation_id, &project_path),
-        };
+        let head = repository.read_head(conversation_id, None)?;
+        if compact
+            && head.as_ref().is_none_or(|head| {
+                head["completed_replies"] == 0 && head["turns"].as_array().is_none_or(Vec::is_empty)
+            })
+        {
+            return Err(WorkspaceError::Validation(
+                "Wait for a reply before using /compact.".into(),
+            ));
+        }
+        let mut snapshot = head.unwrap_or_else(|| shell_snapshot(conversation_id, &project_path));
         let actual_project_path =
             snapshot_project_path(&snapshot).unwrap_or_else(|| project_path.clone());
         if actual_project_path != project_path {

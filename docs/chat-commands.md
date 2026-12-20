@@ -47,7 +47,9 @@ The two mode commands change this chat until you switch again. Include an ordina
 | `/compact` | Ask the model for a checkpoint that future turns use in place of the earlier history. The full transcript stays visible. |
 | `/rename <title>` | Set a title that automatic naming will leave alone. Use one line of up to 160 characters. |
 
-Use `/recap` when **you** need to catch up. Use `/compact` when **the model** needs less context. Run it on an idle chat without attaching files. A successful checkpoint starts a fresh provider session on the next turn. Check the summary for missing details. If compaction fails or you interrupt it, Spark keeps the prior history in use. A fresh provider session must have enough room to summarize the history.
+Use `/recap` when **you** need to catch up. Use `/compact` when **the model** needs less context. Wait for a completed reply and an idle chat, then send `/compact` without attachments.
+
+Spark uses a fresh session to summarize the saved messages since the last checkpoint, including messages from earlier providers. If there is no checkpoint, it starts at the beginning. The history must fit the provider's input limit. If compaction fails or you interrupt it, the previous history stays in use. After success, the next turn starts a new provider session with the summary. Check it for missing details before continuing.
 
 A fork gets a fresh handle, completed message text, model settings, chat mode and pinned instructions. It marks omitted attachments by name. Files, provider sessions, tool calls, requests and triggers stay with the original. Send or remove draft attachments before using `/fork` or `/new`.
 
