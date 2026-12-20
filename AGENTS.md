@@ -87,14 +87,14 @@ Do not write long design notes unless the user explicitly asks for explanation, 
 
 ### Git policy
 
-All changes to `dev` and `main` go through GitHub pull requests. Never commit or push directly to either branch or bypass the PR with a local merge.
+All changes to `dev` and `main` go through GitHub pull requests. Never commit or push directly to either branch or bypass the PR with a local merge. Honor any narrower limits from the user.
 
 #### Feature branches → `dev`
 
 1. Start each change from the latest `origin/dev`, including fixes, documentation and release preparation. Give each independently mergeable change one owner and one feature branch. Use separate worktrees when agents work on different branches concurrently.
-2. Push the feature branch and open a PR targeting `dev`. Describe the outcome, key decisions and risks. Run the relevant automated tests and record the commands and results on the PR.
+2. As soon as an independently mergeable change is ready for review, its owner pushes the feature branch and opens a PR targeting `dev` without waiting for a separate user request. Describe the outcome, key decisions and risks. Run the relevant automated tests and record the commands and results on the PR.
 3. Ask a Spark agent who did not implement the change to review the diff and verification evidence. Record the reviewer's handle, reviewed commit, findings and verdict on the PR. Resolve blocking findings and have the reviewer check subsequent changes.
-4. An agent may merge the PR into `dev` once the independent reviewer approves the current changes, the relevant tests pass and all required GitHub checks are green. Honor any narrower limits from the user.
+4. An agent may merge the PR into `dev` once the independent reviewer approves the current changes, the relevant tests pass and all required GitHub checks are green.
 
 #### `dev` → `main`
 
