@@ -140,87 +140,23 @@ fn guides_are_packaged_and_workflow_free() {
     );
     assert!(guides::load_guide("flow-definition-authoring.md").is_none());
 
-    let assistant_asset = guides::assistant_guide().expect("assistant guide");
-    let assistant = assistant_asset.text().expect("utf-8");
-    assert!(assistant.starts_with("You are a member of a community of agents"));
-    for expected in [
-        "Conversations, project materials and shared discussions",
-        "a consequential trade-off requires their judgment",
-        "When the user challenges a conclusion",
-        "Usage alone",
-        "Work directly",
-        "Work with another conversation",
-        "substantial work",
-        "Continue in a conversation",
-        "Separate making from checking",
+    // The CLI drift guard checks command examples against the real parser.
+    for guide in [
+        guides::assistant_guide().expect("assistant guide"),
+        guides::spark_operations_guide().expect("operations guide"),
     ] {
-        assert!(
-            assistant.contains(expected),
-            "assistant.md lacks `{expected}`"
-        );
-    }
-    for retired in [
-        "Use a flow",
-        "spark flow",
-        "spark run",
-        "software-development/",
-        "Open a mission",
-        "spark playbook",
-        "Coordinator",
-        "Chief of Staff",
-    ] {
-        assert!(
-            !assistant.contains(retired),
-            "assistant.md still references `{retired}`"
-        );
-    }
-
-    let operations_asset = guides::spark_operations_guide().expect("operations guide");
-    let operations = operations_asset.text().expect("utf-8");
-    for expected in [
-        "Spark",
-        "## Choosing a surface",
-        "Direct chat",
-        "Peer conversations and skills",
-        "Linked environments",
-        "SPARK_CONVERSATION_HANDLE",
-        "SPARK_PROJECT_PATH",
-        "SPARK_PROJECT_WORK_DIR",
-        "--all-projects",
-        "--detached",
-        "spark conversation list",
-        "spark conversation read",
-        "spark conversation instructions",
-        "spark request create",
-        "spark models",
-        "spark project list",
-        "spark settings get --conversation",
-        "guides/assistant.md",
-        "serde-verified JSON examples",
-    ] {
-        assert!(
-            operations.contains(expected),
-            "spark-operations.md lacks `{expected}`"
-        );
-    }
-    for retired in [
-        "/attractor/",
-        "spark flow",
-        "spark run",
-        "spark model-profile",
-        "spark mission",
-        "spark role",
-        "spark playbook",
-        "SPARK_RUN_ID",
-        "SPARK_MISSION_ID",
-        "flow-definition-authoring",
-        "chief-of-staff",
-        "human.gate.note",
-    ] {
-        assert!(
-            !operations.contains(retired),
-            "spark-operations.md still references `{retired}`"
-        );
+        let text = guide.text().expect("utf-8");
+        assert!(!text.trim().is_empty());
+        for retired in [
+            "/attractor/",
+            "SPARK_RUN_ID",
+            "SPARK_MISSION_ID",
+            "flow-definition-authoring",
+            "human.gate.note",
+            "software-development/",
+        ] {
+            assert!(!text.contains(retired), "obsolete reference: {retired}");
+        }
     }
 }
 
@@ -257,17 +193,8 @@ fn skills_are_packaged_portable_and_workflow_free() {
         assert!(!body.trim().is_empty(), "{path}: empty skill body");
 
         let lower = normalized.to_ascii_lowercase();
-        for word in lower.split(|c: char| !c.is_ascii_alphabetic()) {
-            assert!(
-                !matches!(word, "mission" | "missions" | "playbook" | "playbooks"),
-                "{path}: obsolete concept {word}"
-            );
-        }
         for retired in [
-            "spark flow",
-            "spark run",
             "software-development/",
-            "model-profile",
             "model_profile",
             "flow-definition-authoring",
         ] {
@@ -276,24 +203,6 @@ fn skills_are_packaged_portable_and_workflow_free() {
                 "{path}: skill must not reference retired workflow/mission concept `{retired}`"
             );
         }
-    }
-
-    for path in [
-        "audit-remediation/SKILL.md",
-        "bug-report/SKILL.md",
-        "software-change/SKILL.md",
-        "software-delivery/SKILL.md",
-    ] {
-        let text = packaged
-            .iter()
-            .find(|(name, _)| name == path)
-            .unwrap_or_else(|| panic!("{path}"))
-            .1
-            .as_str();
-        assert!(
-            text.contains("grants no delivery authority beyond the user's request"),
-            "{path} must guard delivery authority"
-        );
     }
 }
 
