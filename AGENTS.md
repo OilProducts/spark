@@ -87,9 +87,18 @@ Do not write long design notes unless the user explicitly asks for explanation, 
 
 ### Git policy
 
-- Start each change on a feature branch from `dev`. Commit all work there, including fixes, documentation and release preparation.
-- Merge completed feature branches into `dev`. Do not commit directly to `dev` or `main`, or merge feature branches directly into `main`.
-- Every merge of `dev` into `main` is a release. Run `just test` on the release candidate, merge `dev` into `main`, and tag the resulting commit on `main` as `vX.Y.Z` matching `[workspace.package].version` in the root `Cargo.toml`. Push `main` and the matching tag to publish the release.
+All changes to `dev` and `main` go through GitHub pull requests. Never commit or push directly to either branch or bypass the PR with a local merge.
+
+#### Feature branches → `dev`
+
+1. Start each change from the latest `origin/dev`, including fixes, documentation and release preparation. Give each independently mergeable change one owner and one feature branch. Use separate worktrees when agents work on different branches concurrently.
+2. Push the feature branch and open a PR targeting `dev`. Describe the outcome, key decisions and risks. Run the relevant automated tests and record the commands and results on the PR.
+3. Ask a Spark agent who did not implement the change to review the diff and verification evidence. Record the reviewer's handle, reviewed commit, findings and verdict on the PR. Resolve blocking findings and have the reviewer check subsequent changes.
+4. An agent may merge the PR into `dev` once the independent reviewer approves the current changes, the relevant tests pass and all required GitHub checks are green. Honor any narrower limits from the user.
+
+#### `dev` → `main`
+
+Every merge into `main` is a release. Only `dev` may target `main`. Open a release PR, run `just test` on the release candidate and record the result. Merge only after checks pass and the user explicitly authorizes the release. Tag the resulting commit on `main` as `vX.Y.Z` matching `[workspace.package].version` in the root `Cargo.toml`. Push the tag and verify publication using the [release guide](docs/installation-and-releases.md#3-cutting-a-release).
 
 ### Validation
 
