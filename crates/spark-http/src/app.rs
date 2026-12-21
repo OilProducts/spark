@@ -61,6 +61,7 @@ pub fn build_served_app(
     listener: std::net::SocketAddr,
     companion: Option<std::net::SocketAddr>,
     require_native_lan_enable: bool,
+    desktop_updater: Option<crate::DesktopUpdater>,
     install_agent_api: impl FnOnce(spark_agent_adapter::AgentApi) -> Result<(), String>,
 ) -> Result<
     (
@@ -85,6 +86,7 @@ pub fn build_served_app(
         Arc::new(RustLlmAgentTurnBackend::new()),
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         require_native_lan_enable,
+        desktop_updater,
     )
     .map_err(|error| error.to_string())?;
     Ok((
@@ -173,6 +175,7 @@ pub fn build_app_with_lan_share(
         agent_turn_backend,
         lan_bind_host,
         false,
+        None,
     )?;
     Ok((app, lan_share))
 }
@@ -189,6 +192,7 @@ pub(crate) fn build_app_with_live_hub(
         agent_turn_backend,
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         false,
+        None,
     )?;
     Ok((app, live_hub))
 }
@@ -199,6 +203,7 @@ fn build_app_on_store(
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
     lan_bind_host: IpAddr,
     require_native_lan_enable: bool,
+    desktop_updater: Option<crate::DesktopUpdater>,
 ) -> Result<(Router, Arc<WorkspaceLiveHub>, LanShareRuntime, String), spark_storage::StorageError> {
     let (owner, bootstrap) = environment_auth::OwnerCredentials::new(&settings.data_dir)?;
     let live_hub = Arc::new(WorkspaceLiveHub::new(&conversation_store));
@@ -263,6 +268,7 @@ fn build_app_on_store(
         agent_turn_backend,
         trigger_source_loop: None,
         lan_share: lan_share.clone(),
+        desktop_updater,
         peer_streams: Arc::new(PeerTokenStreams::default()),
     };
 
@@ -295,6 +301,10 @@ pub(crate) fn router_from_state(state: HttpAppState) -> Router {
         .route("/auth/bootstrap", get(environment_auth::bootstrap))
         .route("/auth/session", post(environment_auth::session))
         .route("/environment/pair", post(environment_auth::pair))
+        .route(
+            "/environment/desktop-update",
+            post(crate::environments::desktop_update),
+        )
         .route(
             "/environment/sharing",
             get(environment_auth::get_sharing).put(environment_auth::put_sharing),

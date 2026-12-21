@@ -25,6 +25,7 @@ pub(crate) struct HttpAppState {
     #[allow(dead_code)]
     pub(crate) trigger_source_loop: Option<Arc<TriggerSourceLoop>>,
     pub(crate) lan_share: Arc<LanShareController>,
+    pub(crate) desktop_updater: Option<crate::DesktopUpdater>,
     pub(crate) peer_streams: Arc<PeerTokenStreams>,
 }
 

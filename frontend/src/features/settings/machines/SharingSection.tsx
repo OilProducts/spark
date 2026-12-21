@@ -100,7 +100,7 @@ export function SharingSection({
         const options: ConfirmOptions = nextEnabled
             ? {
                 title: sharing?.enabled ? 'Restart network sharing?' : 'Share this machine on your network?',
-                description: 'Paired Spark machines on your local network will be able to open projects and run tasks on this machine. You can turn sharing off at any time.',
+                description: 'Paired machines can open projects and run tasks on this machine. On supported Desktop builds they can also install signed updates and restart Spark. You can turn sharing off at any time.',
                 confirmLabel: sharing?.enabled ? 'Start sharing' : 'Turn on sharing',
                 cancelLabel: 'Cancel',
             }
@@ -187,7 +187,7 @@ export function SharingSection({
                             : !available ? 'Could not check sharing. Refresh to try again.'
                                 : sharing.active ? (
                                     <>
-                                        Invite a machine on the same network to open projects and run tasks here.
+                                        Invite a trusted machine to open projects and run tasks here. On supported Desktop builds it can also install signed updates and restart Spark.
                                         {sharing.port != null ? (
                                             <> <span className="inline-block rounded-md bg-background px-1.5 py-0.5 font-medium tabular-nums text-foreground">Port {sharing.port}</span></>
                                         ) : null}

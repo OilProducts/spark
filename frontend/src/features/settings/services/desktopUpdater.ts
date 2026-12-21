@@ -104,7 +104,7 @@ function extractErrorMessage(error: unknown, fallback: string): string {
     return fallback
 }
 
-function parseUpdaterStatus(payload: unknown): DesktopUpdaterStatus | null {
+export function parseUpdaterStatus(payload: unknown): DesktopUpdaterStatus | null {
     if (!payload || typeof payload !== 'object') return null
     const record = payload as Record<string, unknown>
     if (typeof record.current_version !== 'string') return null
@@ -145,7 +145,7 @@ function parseUpdaterStatus(payload: unknown): DesktopUpdaterStatus | null {
     }
 }
 
-function parseInstallOutcome(payload: unknown): InstallUpdateOutcome | null {
+export function parseInstallOutcome(payload: unknown): InstallUpdateOutcome | null {
     if (!payload || typeof payload !== 'object') return null
     const record = payload as Record<string, unknown>
     if (record.kind === 'restarting') {
@@ -153,7 +153,7 @@ function parseInstallOutcome(payload: unknown): InstallUpdateOutcome | null {
     }
     if (record.kind === 'blocked_by_active_work' && record.active_work && typeof record.active_work === 'object') {
         const work = record.active_work as Record<string, unknown>
-        if (typeof work.active_sessions === 'number') {
+        if (typeof work.active_sessions === 'number' && Number.isSafeInteger(work.active_sessions) && work.active_sessions >= 0) {
             return {
                 kind: 'blocked_by_active_work',
                 active_work: {
@@ -278,12 +278,14 @@ export async function installDesktopUpdateAndRestart(
     confirm: ConfirmActiveWorkFn,
 ): Promise<InstallUpdateOutcome | null> {
     const invoke = getUpdaterInvoke()
-    if (!invoke || snapshot.checking || snapshot.installing) {
+    if (!invoke || snapshot.checking || snapshot.installing || snapshot.status?.state.kind !== 'available') {
         return null
     }
 
+    const expectedVersion = snapshot.status.state.version
     const runInstall = async (forceWithActiveWork: boolean): Promise<InstallUpdateOutcome> => {
         const raw = await invoke<unknown>('desktop_install_update_and_restart', {
+            expectedVersion,
             forceWithActiveWork,
         })
         const parsed = parseInstallOutcome(raw)

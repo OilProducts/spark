@@ -1,5 +1,7 @@
 //! Links to other environments, the UI proxy, and linked conversation actions.
-use std::sync::OnceLock;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -19,6 +21,85 @@ use crate::workspace::json_payload;
 use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 type ApiResult<T> = Result<Json<T>, WorkspaceApiError>;
+
+// Keep this outside workspace/api. Older proxies that lack the owner check
+// must not be able to forward a peer's request with their own credential.
+const DESKTOP_UPDATE: &str = "environment/desktop-update";
+
+#[derive(Deserialize)]
+pub(crate) struct DesktopUpdateRequest {
+    environment_id: String,
+    #[serde(flatten)]
+    action: DesktopUpdateAction,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesktopUpdateAction {
+    Status {},
+    Check {},
+    Install {
+        expected_version: String,
+        force_with_active_work: bool,
+    },
+}
+
+#[derive(Debug)]
+pub enum DesktopUpdateError {
+    Busy,
+    StaleVersion,
+    Failed,
+}
+
+type UpdateFuture = Pin<Box<dyn Future<Output = Result<Value, DesktopUpdateError>> + Send>>;
+pub type DesktopUpdater = Arc<dyn Fn(DesktopUpdateAction) -> UpdateFuture + Send + Sync>;
+
+fn bound_peer(principal: &Principal) -> bool {
+    matches!(
+        principal,
+        Principal::Peer {
+            environment_id: Some(_),
+            ..
+        }
+    )
+}
+
+pub(crate) async fn desktop_update(
+    State(state): State<HttpAppState>,
+    Extension(principal): Extension<Principal>,
+    payload: Result<Json<DesktopUpdateRequest>, JsonRejection>,
+) -> ApiResult<Value> {
+    if !bound_peer(&principal) {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
+    let update = state.desktop_updater.ok_or_else(|| {
+        WorkspaceError::NotFound("This machine does not support desktop updates.".into())
+    })?;
+    let request = json_payload(payload)?;
+    if request.environment_id != state.conversation_store.environment_id() {
+        return Err(
+            WorkspaceError::Conflict("The target machine changed. Check the link.".into()).into(),
+        );
+    }
+    if matches!(&request.action, DesktopUpdateAction::Install { expected_version, .. } if expected_version.trim().is_empty())
+    {
+        return Err(
+            WorkspaceError::Validation("An expected update version is required.".into()).into(),
+        );
+    }
+    let result = update(request.action).await.map_err(|error| match error {
+        DesktopUpdateError::Busy => WorkspaceError::Conflict(
+            "A desktop update operation is already in progress. Try again later.".into(),
+        ),
+        DesktopUpdateError::StaleVersion => WorkspaceError::Conflict(
+            "The available version changed. Check for updates again.".into(),
+        ),
+        DesktopUpdateError::Failed => WorkspaceError::Internal(
+            "Desktop update failed. Check Spark on the target machine for details.".into(),
+        ),
+    })?;
+    Ok(Json(result))
+}
 
 pub(crate) fn router() -> Router<HttpAppState> {
     // Read at startup, before an upgrade can replace the binary.
@@ -214,8 +295,8 @@ fn is_legacy_workspace_path(rest: &str) -> bool {
 /// ponytail: the fragment is dropped, not refused; refusing it would need an
 /// HTTP/1 framing scanner on the TCP listener, ahead of hyper, for all routes.
 fn allowed_proxy_path(raw: &str) -> bool {
-    let surface =
-        raw == "environment" || raw == "workspace/api" || raw.starts_with("workspace/api/");
+    let surface = matches!(raw, "environment" | DESKTOP_UPDATE | "workspace/api")
+        || raw.starts_with("workspace/api/");
     let legacy = raw
         .strip_prefix("workspace/api/")
         .is_some_and(is_legacy_workspace_path);
@@ -340,6 +421,11 @@ async fn proxy_linked_environment(
         .filter(|path| allowed_proxy_path(path))
         .ok_or_else(not_found)?
         .to_string();
+    if path == DESKTOP_UPDATE
+        && (principal != Principal::LocalOwner || request.method() != Method::POST)
+    {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
     // A direct peer token may only access boards hosted here. Forwarding
     // through our proxy would attribute the other machine's posts to us.
     if matches!(principal, Principal::Peer { .. })
@@ -361,11 +447,15 @@ async fn proxy_linked_environment(
         return Err(crate::workspace::forbidden_caller().into());
     }
     let query = request.uri().query().map(str::to_string);
-    let timeouts = request
+    let mut timeouts = request
         .extensions()
         .get::<ProxyTimeouts>()
         .copied()
         .unwrap_or_default();
+    if path == DESKTOP_UPDATE {
+        // The workstation can download and verify the whole installer before replying.
+        timeouts.headers = Duration::from_secs(600);
+    }
     let data_dir = state.settings.data_dir.clone();
     let env_id = environment_id.clone();
     let link_and_token = crate::run_blocking_result(move || {
@@ -520,7 +610,11 @@ async fn proxy_linked_environment(
 
 /// `GET /workspace/api/environment`: the public descriptor plus this build's
 /// id, for a caller holding a token.
-async fn environment(State(state): State<HttpAppState>) -> ApiResult<Value> {
+async fn environment(
+    State(state): State<HttpAppState>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult<Value> {
+    let can_update = state.desktop_updater.is_some() && bound_peer(&principal);
     let internal = |error: String| WorkspaceApiError(WorkspaceError::Internal(error));
     let descriptor = crate::environment_auth::environment_descriptor(State(state)).await;
     let bytes = axum::body::to_bytes(descriptor.into_body(), usize::MAX)
@@ -529,6 +623,9 @@ async fn environment(State(state): State<HttpAppState>) -> ApiResult<Value> {
     let mut descriptor: Value =
         serde_json::from_slice(&bytes).map_err(|error| internal(error.to_string()))?;
     descriptor["build_id"] = json!(build_id());
+    if can_update {
+        descriptor["desktop_updates"] = json!(true);
+    }
     Ok(Json(descriptor))
 }
 

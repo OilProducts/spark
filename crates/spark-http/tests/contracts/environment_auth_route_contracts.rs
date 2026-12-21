@@ -93,6 +93,7 @@ const PROTECTED: &[(&str, &str, Option<&str>)] = &[
         Some("{}"),
     ),
     ("GET", "/workspace/api/environment/tokens", None),
+    ("POST", "/environment/desktop-update", Some("{}")),
     ("GET", "/workspace", None),
     // Only the listed methods of the public routes are exempt.
     ("DELETE", "/environment", None),
@@ -201,7 +202,7 @@ async fn owner_credentials_require_direct_local_access_and_rotate_on_restart() {
     let cfg = settings(temp.path());
     let listener = crate::LISTENER.parse().unwrap();
     let (app, _, lan, url) =
-        spark_http::build_served_app(cfg.clone(), listener, None, false, |_| Ok(())).unwrap();
+        spark_http::build_served_app(cfg.clone(), listener, None, false, None, |_| Ok(())).unwrap();
     let file = cfg.data_dir.join("runtime/owner.token");
     let token = fs::read_to_string(&file).unwrap();
     assert_eq!(token.len(), 64);
@@ -2433,6 +2434,230 @@ async fn pair(app: &Router) -> (String, String) {
         paired["token_id"].as_str().expect("token id").to_string(),
         paired["token"].as_str().expect("token").to_string(),
     )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_desktop_updates_require_an_owner_and_a_direct_bound_link() {
+    use spark_http::{DesktopUpdateAction::*, DesktopUpdateError, DesktopUpdater};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const UPDATE: &str = "/environment/desktop-update";
+    let homes = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [a, b] = homes.each_ref().map(|home| settings(home.path()));
+    let client = crate::store_app_default(a.clone());
+    let store = crate::shared_store(&a.data_dir);
+    let a_id = store.environment_id();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let updater: DesktopUpdater = Arc::new(move |action| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            match action {
+                Status {} => Ok(json!({"current_version":"1.0.0","state":{"kind":"idle"}})),
+                Check {} => Ok(
+                    json!({"current_version":"1.0.0","state":{"kind":"available","version":"1.1.0"}}),
+                ),
+                Install {
+                    expected_version,
+                    force_with_active_work,
+                } => match expected_version.as_str() {
+                    "1.1.0" if force_with_active_work => Ok(json!({"kind":"restarting"})),
+                    "1.1.0" => Ok(
+                        json!({"kind":"blocked_by_active_work","active_work":{"active_sessions":2}}),
+                    ),
+                    "1.2.0" => Err(DesktopUpdateError::Busy),
+                    "1.3.0" => Err(DesktopUpdateError::Failed),
+                    _ => Err(DesktopUpdateError::StaleVersion),
+                },
+            }
+        })
+    });
+    let mut target_agent = None;
+    let (target, _, _, _) = spark_http::build_served_app(
+        b.clone(),
+        crate::LISTENER.parse().unwrap(),
+        None,
+        false,
+        Some(updater),
+        |api| {
+            target_agent = api
+                .tokens
+                .upgrade()
+                .unwrap()
+                .token(AgentSession::Conversation("target".into()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let b_id = spark_storage::environment::ensure_environment_id(&b.data_dir).unwrap();
+    let pair_to = |cfg: &SparkSettings, id: Option<String>| {
+        let peers = EnvironmentRepository::new(&cfg.data_dir);
+        let (code, _) = peers.create_pairing_code("desktop").unwrap();
+        peers
+            .pair_environment(&code, "desktop", id)
+            .unwrap()
+            .unwrap()
+    };
+    let (peer, token) = pair_to(&b, Some(a_id.to_owned()));
+    let origin = serve(target.clone()).await;
+    link(&a, &b_id, &origin, &token);
+    let prefix = format!("/workspace/api/environments/links/{b_id}/proxy");
+    let path = format!("{prefix}{UPDATE}");
+    let owner =
+        |cfg: &SparkSettings| fs::read_to_string(cfg.data_dir.join("runtime/owner.token")).unwrap();
+    let (a_owner, b_owner) = (owner(&a), owner(&b));
+    let checked = async |response: Response, expected: StatusCode| {
+        assert_sandboxed(&response);
+        assert_eq!(response.status(), expected);
+        let headers = response.headers().clone();
+        let body = text(response).await;
+        for secret in [&token, &a_owner, &b_owner] {
+            assert!(!body.contains(secret));
+            assert!(headers
+                .values()
+                .all(|v| !v.to_str().unwrap().contains(secret)));
+        }
+        let payload: Value = serde_json::from_str(&body).unwrap();
+        if expected != StatusCode::OK {
+            assert!(payload["detail"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+        payload
+    };
+    let descriptor = format!("{prefix}/workspace/api/environment");
+    let response = send(&client, "GET", &descriptor, Some(LOCAL), &[], None).await;
+    let identity = checked(response, StatusCode::OK).await;
+    assert_eq!(identity["environment_id"], b_id);
+    assert_eq!(identity["desktop_updates"], true);
+    for url in ["/environment", "/workspace/api/environment"] {
+        let identity =
+            agent_request(&target, &b_owner, "GET", url, Value::Null, StatusCode::OK).await;
+        assert!(identity.get("desktop_updates").is_none());
+    }
+
+    // Even a valid peer of A must not act as A's owner through A's link to B.
+    let (_, indirect) = pair_to(&a, Some(b_id.clone()));
+    let (_, unbound) = pair_to(&b, None);
+    let agent = store
+        .agent_tokens
+        .token(AgentSession::Conversation("client".into()))
+        .unwrap();
+    let install = |version: &str, force: bool| {
+        json!({
+            "environment_id":b_id, "action":"install", "expected_version":version, "force_with_active_work":force
+        })
+    };
+    let target_agent = target_agent.unwrap();
+    for (app, bearer, url) in [
+        (&client, &indirect, path.as_str()),
+        (&client, &agent, &path),
+        (&target, &b_owner, UPDATE),
+        (&target, &target_agent, UPDATE),
+        (&target, &unbound, UPDATE),
+    ] {
+        let body = install("1.1.0", true);
+        agent_request(app, bearer, "POST", url, body, StatusCode::FORBIDDEN).await;
+    }
+    // A has no native updater, even when reached by a bound peer.
+    let headless = agent_request(
+        &client,
+        &indirect,
+        "GET",
+        "/workspace/api/environment",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(headless.get("desktop_updates").is_none());
+    agent_request(
+        &client,
+        &indirect,
+        "POST",
+        UPDATE,
+        json!({"environment_id":a_id,"action":"status"}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    let post = async |payload: Value, expected: StatusCode| {
+        let body = payload.to_string();
+        let response = send(&client, "POST", &path, Some(LOCAL), &[], Some(&body)).await;
+        checked(response, expected).await
+    };
+    let mut stale = install("1.1.0", true);
+    stale["environment_id"] = json!(a_id);
+    post(stale, StatusCode::CONFLICT).await;
+    // A saved address now serves another identity. Even with a valid bearer,
+    // the target must reject the install before the proxy checks its reply.
+    link(&a, "old-id", &origin, &token);
+    let old_path = path.replace(&b_id, "old-id");
+    let mut moved = install("1.1.0", true);
+    moved["environment_id"] = json!("old-id");
+    let body = moved.to_string();
+    let response = send(&client, "POST", &old_path, Some(LOCAL), &[], Some(&body)).await;
+    assert_eq!(
+        checked(response, StatusCode::BAD_GATEWAY).await["answered_as"],
+        b_id
+    );
+    for bad in [
+        json!({"action":"check"}),
+        json!({"environment_id":b_id, "action":"unknown"}),
+        json!({"environment_id":b_id, "action":"check","force_with_active_work":true}),
+        json!({"environment_id":b_id, "action":"install","expected_version":"1.1.0"}),
+        json!({"environment_id":b_id, "action":"install","force_with_active_work":true}),
+        json!({"environment_id":b_id, "action":"install","expected_version":"1.1.0","force_with_active_work":"true"}),
+        install("  ", true),
+    ] {
+        post(bad, StatusCode::BAD_REQUEST).await;
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    // Browser session and owner bearer both reach the linked updater.
+    let session = send(&client, "POST", "/auth/session", Some(LOCAL), &[], None).await;
+    let cookie = header(&session, "set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let status = json!({"environment_id":b_id,"action":"status"});
+    let response = send(
+        &client,
+        "POST",
+        &path,
+        Some(LOCAL),
+        &[("cookie", cookie)],
+        Some(&status.to_string()),
+    )
+    .await;
+    assert_eq!(
+        checked(response, StatusCode::OK).await["state"]["kind"],
+        "idle"
+    );
+    let check = post(
+        json!({"environment_id":b_id,"action":"check"}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(check["state"]["version"], "1.1.0");
+    for (version, expected) in [
+        ("1.0.1", StatusCode::CONFLICT),
+        ("1.2.0", StatusCode::CONFLICT),
+        ("1.3.0", StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        post(install(version, false), expected).await;
+    }
+    assert_eq!(
+        post(install("1.1.0", false), StatusCode::OK).await,
+        json!({"kind":"blocked_by_active_work","active_work":{"active_sessions":2}})
+    );
+    assert_eq!(
+        post(install("1.1.0", true), StatusCode::OK).await,
+        json!({"kind":"restarting"})
+    );
+    assert!(EnvironmentRepository::new(&b.data_dir)
+        .revoke_token(&peer.token_id)
+        .unwrap());
+    post(install("1.1.0", true), StatusCode::UNAUTHORIZED).await;
+    assert_eq!(calls.load(Ordering::Relaxed), 7);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

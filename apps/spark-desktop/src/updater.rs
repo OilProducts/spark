@@ -240,8 +240,23 @@ pub(crate) fn launch_windows_installer(bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Hold the same lock from the version check through installation. Another
+/// window or linked machine can check for a newer release during confirmation.
+pub fn lock_install<'a>(
+    runtime: &'a tokio::sync::Mutex<UpdaterRuntime>,
+    expected_version: &str,
+) -> Result<tokio::sync::MutexGuard<'a, UpdaterRuntime>, spark_http::DesktopUpdateError> {
+    let guard = runtime
+        .try_lock()
+        .map_err(|_| spark_http::DesktopUpdateError::Busy)?;
+    if !matches!(&guard.pending_update, Some((update, _)) if update.version == expected_version) {
+        return Err(spark_http::DesktopUpdateError::StaleVersion);
+    }
+    Ok(guard)
+}
+
 pub async fn install_update_with_hooks<InstallFn, RestartFn>(
-    runtime: &tokio::sync::Mutex<UpdaterRuntime>,
+    mut guard: tokio::sync::MutexGuard<'_, UpdaterRuntime>,
     data_dir: &Path,
     force_with_active_work: bool,
     apply_install: InstallFn,
@@ -251,9 +266,6 @@ where
     InstallFn: FnOnce(&Update, Vec<u8>) -> Result<(), String>,
     RestartFn: FnOnce(),
 {
-    let mut guard = runtime
-        .try_lock()
-        .map_err(|_| "An update check or installation is already in progress.")?;
     if let DesktopUpdaterState::Unconfigured { message } = &guard.status.state {
         return Err(message.clone());
     }
