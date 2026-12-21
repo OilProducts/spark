@@ -100,7 +100,7 @@ export function SharingSection({
         const options: ConfirmOptions = nextEnabled
             ? {
                 title: sharing?.enabled ? 'Restart network sharing?' : 'Share this machine on your network?',
-                description: 'Paired machines can open projects and run tasks here. On supported Desktop builds they can also install signed updates and restart Spark. You can turn sharing off at any time.',
+                description: 'Paired machines can open projects and run tasks on this machine. On supported Desktop builds they can also install signed updates and restart Spark. You can turn sharing off at any time.',
                 confirmLabel: sharing?.enabled ? 'Start sharing' : 'Turn on sharing',
                 cancelLabel: 'Cancel',
             }
