@@ -514,6 +514,15 @@ pub(crate) async fn require_trust(
     let remote = path == "/workspace/api/conversations/remote"
         || (path.starts_with("/workspace/api/conversations/by-handle/")
             && path.ends_with("/messages/remote"));
+    let lan_peer = request
+        .extensions()
+        .get::<RequirePeerToken>()
+        .and_then(|_| {
+            request
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(peer)| peer.ip().to_canonical())
+        });
     if remote {
         request.extensions_mut().insert(RequirePeerToken);
     }
@@ -549,7 +558,16 @@ pub(crate) async fn require_trust(
     let secret = secret.to_owned();
     let data_dir = state.settings.data_dir.clone();
     let token = match crate::run_blocking(move || {
-        EnvironmentRepository::new(&data_dir).peer_token_status(&secret)
+        let repo = EnvironmentRepository::new(&data_dir);
+        let status = repo.peer_token_status(&secret)?;
+        if let (Some(ip), spark_storage::environment::PeerTokenStatus::Active(peer)) =
+            (lan_peer, &status)
+        {
+            if let Some(id) = &peer.environment_id {
+                repo.observe_peer_ip(id, ip)?;
+            }
+        }
+        Ok::<_, spark_storage::StorageError>(status)
     })
     .await
     {

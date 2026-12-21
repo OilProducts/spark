@@ -3086,6 +3086,175 @@ mod tls_proxy_pinning_contracts {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn legacy_pinned_link_finds_the_authenticated_caller_at_its_socket_ip() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let cfg_a = settings(a.path());
+        let cfg_b = settings(b.path());
+        let client = crate::store_app_default(cfg_a.clone());
+        let peer = crate::store_app_default(cfg_b.clone());
+        let id = spark_storage::environment::ensure_environment_id(&cfg_b.data_dir).unwrap();
+        let tls = ensure_environment_tls_identity(&cfg_b.data_dir).unwrap();
+        let server = TlsAppServer::start(peer, &tls).await;
+        let links = EnvironmentRepository::new(&cfg_a.data_dir);
+        let (code, _) = EnvironmentRepository::new(&cfg_b.data_dir)
+            .create_pairing_code("Desk")
+            .unwrap();
+        let (_, secret) = EnvironmentRepository::new(&cfg_b.data_dir)
+            .pair(&code, "Desk")
+            .unwrap()
+            .unwrap();
+        let link = EnvironmentLink {
+            environment_id: id.clone(),
+            origin: server.origin.replace("127.0.0.1", "127.0.0.2"),
+            label: "Old laptop".into(),
+            cert_sha256: Some(tls.cert_sha256),
+            created_at: "then".into(),
+        };
+        links.save_link(&link, &secret).unwrap();
+        let (code, _) = links.create_pairing_code("Studio").unwrap();
+        let (_, incoming) = links
+            .pair_environment(&code, "Studio", Some(id.clone()))
+            .unwrap()
+            .unwrap();
+        for (bearer, status) in [
+            ("invalid", StatusCode::UNAUTHORIZED),
+            (incoming.as_str(), StatusCode::OK),
+        ] {
+            let mut req = request(
+                "GET",
+                "/workspace/api/projects",
+                Some(LOCAL),
+                &[
+                    ("authorization", &format!("Bearer {bearer}")),
+                    ("x-forwarded-for", "192.0.2.9"),
+                ],
+                None,
+            );
+            req.extensions_mut().insert(spark_http::RequirePeerToken);
+            assert_eq!(client.clone().oneshot(req).await.unwrap().status(), status);
+            if status == StatusCode::UNAUTHORIZED {
+                assert_eq!(links.link_hints(&id).unwrap().1, None);
+            }
+        }
+        // Inbound traffic supplies a hint only. The next call must verify it first.
+        assert_eq!(links.link(&id).unwrap().unwrap().0, link);
+        let reply = send(
+            &client,
+            "GET",
+            &format!("/workspace/api/environments/links/{id}/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(
+            server.seen_paths(),
+            ["GET /environment", "GET /workspace/api/projects"]
+        );
+        assert_eq!(links.link(&id).unwrap().unwrap().0.origin, server.origin);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pinned_link_recovers_after_address_change_for_proxy_and_rpc() {
+        use spark_workspace::environments::{encode_invite, EnvironmentInvite, INVITE_VERSION};
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let cfg_a = settings(a.path());
+        let cfg_b = settings(b.path());
+        let client = crate::store_app_default(cfg_a.clone());
+        let peer = crate::store_app_default(cfg_b.clone());
+        let id = spark_storage::environment::ensure_environment_id(&cfg_b.data_dir).unwrap();
+        let tls = ensure_environment_tls_identity(&cfg_b.data_dir).unwrap();
+        let other = ensure_environment_tls_identity(&cfg_a.data_dir).unwrap();
+        let old = TlsAppServer::start(peer.clone(), &tls).await;
+        let new = TlsAppServer::start(peer, &other).await;
+        let links = EnvironmentRepository::new(&cfg_a.data_dir);
+        let (code, _) = EnvironmentRepository::new(&cfg_b.data_dir)
+            .create_pairing_code("Desk")
+            .unwrap();
+        let invite = encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: id.clone(),
+            display_name: "Studio Mac".into(),
+            cert_sha256: tls.cert_sha256.clone(),
+            code,
+            origins: vec![old.origin.clone(), new.origin.clone()],
+        })
+        .unwrap();
+        let paired = send(
+            &client,
+            "POST",
+            "/workspace/api/environments/links",
+            Some(LOCAL),
+            &[],
+            Some(&json!({"invite": invite}).to_string()),
+        )
+        .await;
+        assert_eq!(paired.status(), StatusCode::OK);
+        let (mut expected, token) = links.link(&id).unwrap().unwrap();
+        assert_eq!(expected.origin, old.origin);
+
+        // The old address now serves a different certificate. Deliver a streamed write once.
+        old.set_identity(&other);
+        new.set_identity(&tls);
+        old.clear_seen();
+        let path = format!("/workspace/api/environments/links/{id}");
+        let project = b.path().join("studio");
+        fs::create_dir(&project).unwrap();
+        let registered = send(
+            &client,
+            "POST",
+            &format!("{path}/proxy/workspace/api/projects/register"),
+            Some(LOCAL),
+            &[],
+            Some(&json!({"project_path": project}).to_string()),
+        )
+        .await;
+        assert_eq!(
+            registered.status(),
+            StatusCode::OK,
+            "{}",
+            text(registered).await
+        );
+        assert!(old.seen_paths().is_empty());
+        assert_eq!(
+            new.seen_paths(),
+            ["GET /environment", "POST /workspace/api/projects/register"]
+        );
+        expected.origin.clone_from(&new.origin);
+        assert_eq!(
+            links.link(&id).unwrap().unwrap(),
+            (expected.clone(), token.clone())
+        );
+
+        // Moving back must also work through the blocking client, without a new invite.
+        old.set_identity(&tls);
+        new.set_identity(&other);
+        new.clear_seen();
+        let projects = send(
+            &client,
+            "GET",
+            &format!("{path}/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(projects.status(), StatusCode::OK);
+        assert!(json(projects)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["display_name"] == "studio"));
+        assert!(new.seen_paths().is_empty());
+        expected.origin.clone_from(&old.origin);
+        assert_eq!(links.link(&id).unwrap().unwrap(), (expected, token));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pinned_tls_linking_and_http_proxy_enforce_per_link_pins_and_reject_cert_rotation() {
         let temp_a = tempfile::tempdir().expect("temp a");
         let temp_b = tempfile::tempdir().expect("temp b");
