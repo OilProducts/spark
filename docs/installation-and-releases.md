@@ -99,7 +99,7 @@ Each headless archive embeds the production frontend and bundled assets directly
 
 1. On the laptop, select the workstation's tab in Spark Desktop or the local browser UI. Open **Settings → System → Desktop updates** and choose **Check for updates**.
 2. Select **Restart to update** and confirm the workstation name and version. If the workstation has active sessions, wait for them to finish or explicitly choose **Interrupt and restart**.
-3. Keep the tab open while Spark reconnects and checks the workstation's installed version. A dropped connection can mean the installer has already started. Spark never repeats the installation automatically. If verification times out, check the workstation's version before trying again.
+3. Stay in **Settings** on the workstation tab until Spark reconnects and verifies the installed version. Leaving Settings clears the progress message. A dropped connection can mean the installer has already started. Spark never repeats the installation automatically. If verification times out, check the workstation's version before trying again.
 
 Both machines need a version supporting linked updates. For 0.2.7 and earlier, upgrade locally once. The controls appear only for a directly connected, compatible Desktop target with signed updates configured. Preview and headless servers cannot install updates this way.
 
