@@ -397,11 +397,12 @@ export function isRemoteEnvironmentActive(): boolean {
     return state.activeEnvironmentId !== null
 }
 
-/** Linking an environment again, even with the same origin and label, makes another row: no field changes in place. */
+/** A pinned machine can move to another address without replacing its pairing. */
 // ponytail: a listing shows a link's fields, not its credential (spark-storage's EnvironmentLink), so a relink the same
 // to the second passes as unchanged; list a credential identity if that matters.
 export const sameLink = (a: EnvironmentLink, b: EnvironmentLink) =>
-    a.environment_id === b.environment_id && a.origin === b.origin && a.label === b.label && a.cert_sha256 === b.cert_sha256 && a.created_at === b.created_at
+    a.environment_id === b.environment_id && a.label === b.label && a.created_at === b.created_at
+    && a.cert_sha256 === b.cert_sha256 && (Boolean(a.cert_sha256) || a.origin === b.origin)
 
 /** Resolves a machine's display name for tabs, gates, and fallback labels. */
 export function machineLabelFor(

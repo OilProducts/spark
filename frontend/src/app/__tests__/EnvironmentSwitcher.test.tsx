@@ -1160,6 +1160,27 @@ describe('Same-window multi-environment switching', () => {
         expect(winLive()).toBeUndefined()
     })
 
+    it('finishes Retry when the same pinned machine changed address during the check', async () => {
+        const pinned = { ...WIN_LINK, origin: 'https://192.0.2.1', cert_sha256: 'a'.repeat(64) }
+        let links = [pinned]
+        const routes: Record<string, Route> = { [LINKS]: () => json({ links }) }
+        const { user, checks } = await mountWindows(routes)
+        Object.assign(routes, gatewayDown)
+        act(() => winLive()!.onerror?.(new Event('error')))
+        const gate = await screen.findByTestId('remote-environment-gate')
+        const late = deferred<void>()
+        routes[WIN_AUTH] = () => late.promise.then(() => json(WIN_ENV))
+        const before = checks()
+        await user.click(within(gate).getByRole('button', { name: 'Retry' }))
+        await waitFor(() => expect(checks()).toBe(before + 1))
+        links = [{ ...pinned, origin: 'https://192.0.2.2' }]
+        await act(async () => { await refreshLocalLinks() })
+        expect(getActiveEnvironmentState().links).toEqual(links)
+        await act(async () => late.resolve())
+        await waitFor(() => expect(winLive()).toBeDefined())
+        expect(gate).not.toBeInTheDocument()
+    })
+
     it('keeps a remote behind its gate, its live connection closed, when the listing replaces its link while Retry checks the old one, until Retry passes for the current link', async () => {
         let links = [WIN_LINK]
         const routes: Record<string, Route> = { [LINKS]: () => json({ links }) }

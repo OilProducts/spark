@@ -341,18 +341,21 @@ enum ProbeOutcome {
     Unreachable,
 }
 
-fn probe_invite_origins(
-    invite: &EnvironmentInvite,
+fn probe_origins(
+    origins: &[String],
+    environment_id: &str,
+    pin: &str,
+    display_name: &str,
     timeout: Duration,
 ) -> WorkspaceResult<(String, Value)> {
-    let client = peer_client(Some(&invite.cert_sha256))
+    let client = peer_client(Some(pin))
         .map_err(|error| WorkspaceError::ServiceUnavailable(error.to_string()))?;
     let deadline = Instant::now() + timeout;
     let (tx, rx) = std::sync::mpsc::channel::<(usize, ProbeOutcome)>();
-    let total = invite.origins.len();
-    for (index, origin) in invite.origins.iter().cloned().enumerate() {
+    let total = origins.len();
+    for (index, origin) in origins.iter().cloned().enumerate() {
         let client = client.clone();
-        let expected_id = invite.environment_id.clone();
+        let expected_id = environment_id.to_owned();
         let tx = tx.clone();
         std::thread::spawn(move || {
             let outcome = match execute_peer_request(
@@ -444,8 +447,8 @@ fn probe_invite_origins(
         "Could not reach {} over the local network (tried {}). Check that both machines are \
          on the same LAN, LAN sharing is enabled on that machine, and no firewall is blocking \
          the port.",
-        invite.display_name,
-        invite.origins.join(", ")
+        display_name,
+        origins.join(", ")
     )))
 }
 
@@ -461,7 +464,13 @@ fn add_link_from_invite(
             "That is this environment's own ID; an environment cannot link to itself.",
         ));
     }
-    let (origin, descriptor) = probe_invite_origins(&invite, INVITE_PROBE_DEADLINE)?;
+    let (origin, descriptor) = probe_origins(
+        &invite.origins,
+        &invite.environment_id,
+        &invite.cert_sha256,
+        &invite.display_name,
+        INVITE_PROBE_DEADLINE,
+    )?;
     let pair = json!({
         "code": invite.code,
         "environment_id":store.environment_id(),
@@ -506,7 +515,7 @@ fn add_link_from_invite(
         cert_sha256: Some(invite.cert_sha256),
         created_at: now(),
     };
-    environments(settings).save_link(&link, token)?;
+    environments(settings).save_link_with_origins(&link, token, &invite.origins)?;
     Ok(link)
 }
 
@@ -552,34 +561,138 @@ fn linked_get(
     linked_request(settings, environment_id, path, None)
 }
 
+pub fn valid_mdns_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_local = trimmed
+        .strip_suffix(".local")
+        .or_else(|| trimmed.strip_suffix(".LOCAL"))
+        .unwrap_or(trimmed);
+    let label = without_local
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if label.is_empty()
+        || label.len() > 63
+        || label == "localhost"
+        || label.starts_with('-')
+        || label.ends_with('-')
+        || !label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return None;
+    }
+    Some(label)
+}
+
+/// A pre-invite-list link may still have the original hostname as its display label.
+/// Never look up arbitrary display text or send it to a public DNS domain.
+fn legacy_local_name(label: &str) -> Option<String> {
+    let label = label.trim().trim_end_matches('.').to_ascii_lowercase();
+    let host = label.strip_suffix(".local").unwrap_or(&label);
+    if host.contains('.') {
+        return None;
+    }
+    valid_mdns_label(host).map(|name| format!("{name}.local"))
+}
+
+/// Called only after connect/TLS failure. Read-only probes can race, but never
+/// forward a token or the caller's request until the pinned peer identifies itself.
+pub fn repair_link(
+    repo: &EnvironmentRepository,
+    link: &EnvironmentLink,
+    token: &str,
+) -> WorkspaceResult<Option<String>> {
+    let Some(pin) = link.cert_sha256.as_deref() else {
+        return Ok(None);
+    };
+    let (mut origins, peer_ip) = repo.link_hints(&link.environment_id)?;
+    let mut url = reqwest::Url::parse(&link.origin).map_err(internal)?;
+    if origins.is_empty() {
+        if let Some(name) = legacy_local_name(&link.label) {
+            url.set_host(Some(&name)).map_err(internal)?;
+            origins.push(url.origin().ascii_serialization());
+        }
+    }
+    if let Some(ip) = peer_ip {
+        url.set_ip_host(ip.parse().map_err(internal)?)
+            .map_err(|_| internal("Invalid peer address"))?;
+        let origin = url.origin().ascii_serialization();
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    origins.retain(|origin| *origin != link.origin && origin.starts_with("https://"));
+    if origins.is_empty() {
+        return Ok(None);
+    }
+    let Ok((origin, _)) = probe_origins(
+        &origins,
+        &link.environment_id,
+        pin,
+        &link.label,
+        Duration::from_secs(4),
+    ) else {
+        // No verified alternative. Report the transport failure at the saved address.
+        return Ok(None);
+    };
+    if repo.move_link(link, token, &origin)? {
+        return Ok(Some(origin));
+    }
+    // A concurrent repair may have won. Never revive a removed or replaced link.
+    Ok(repo
+        .link(&link.environment_id)?
+        .and_then(|(current, secret)| {
+            (secret == token && current.cert_sha256 == link.cert_sha256).then_some(current.origin)
+        }))
+}
+
 pub fn linked_request(
     settings: &SparkSettings,
     environment_id: &str,
     path: &str,
     body: Option<&Value>,
 ) -> WorkspaceResult<Value> {
-    let (link, token) = environments(settings)
-        .link(environment_id)?
-        .ok_or_else(|| {
-            WorkspaceError::NotFound(format!(
-                "No link to environment {environment_id:?}; add one with spark environment link add."
-            ))
-        })?;
+    let repo = environments(settings);
+    let (mut link, token) = repo.link(environment_id)?.ok_or_else(|| {
+        WorkspaceError::NotFound(format!(
+            "No link to environment {environment_id:?}; add one with spark environment link add."
+        ))
+    })?;
     check_route(&link.origin, path)?;
-    call_with_timeout(
-        if body.is_some() {
-            Method::POST
-        } else {
-            Method::GET
-        },
-        &link.origin,
-        path,
-        Some(&token),
-        body,
-        link.cert_sha256.as_deref(),
-        PEER_TIMEOUT,
-        Some(environment_id),
-    )
+    let deadline = Instant::now() + PEER_TIMEOUT;
+    let send = |origin: &str| {
+        call_with_timeout(
+            if body.is_some() {
+                Method::POST
+            } else {
+                Method::GET
+            },
+            origin,
+            path,
+            Some(&token),
+            body,
+            link.cert_sha256.as_deref(),
+            deadline.saturating_duration_since(Instant::now()),
+            Some(environment_id),
+        )
+    };
+    let mut result = send(&link.origin);
+    if matches!(
+        result,
+        Err(PeerError::Unreachable(_) | PeerError::TlsPinMismatch(_))
+    ) {
+        if let Some(origin) = repair_link(&repo, &link, &token)? {
+            check_route(&origin, path)?;
+            link.origin = origin;
+            result = send(&link.origin);
+        }
+    }
+    result
     .map_err(|error| match error {
         PeerError::Status(404, detail) => WorkspaceError::NotFound(detail),
         PeerError::Status(409, detail) => WorkspaceError::Conflict(detail),

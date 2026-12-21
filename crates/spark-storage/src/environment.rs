@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -625,33 +626,97 @@ impl EnvironmentRepository {
 
     /// Saves the link to `link.environment_id`, replacing any earlier one.
     pub fn save_link(&self, link: &EnvironmentLink, token: &str) -> Result<()> {
+        self.save_link_with_origins(link, token, &[])
+    }
+
+    pub fn save_link_with_origins(
+        &self,
+        link: &EnvironmentLink,
+        token: &str,
+        origins: &[String],
+    ) -> Result<()> {
         let cert_sha256 = link
             .cert_sha256
             .as_deref()
             .map(normalize_cert_sha256)
             .transpose()
             .map_err(|reason| StorageError::InvalidConversationInput { reason })?;
-        if cert_sha256.is_some() && !link.origin.starts_with("https://") {
+        if cert_sha256.is_some()
+            && (!link.origin.starts_with("https://")
+                || origins.iter().any(|o| !o.starts_with("https://")))
+        {
             return Err(StorageError::InvalidConversationInput {
                 reason: "A link with cert_sha256 must use an https:// origin.".to_string(),
             });
         }
         self.database()?.write_connection(|connection| {
             connection.execute(
-                "INSERT INTO environment_links (environment_id, origin, label, token, cert_sha256, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (environment_id) DO UPDATE SET \
+                "INSERT INTO environment_links (environment_id, origin, label, token, cert_sha256, created_at, invite_origins) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (environment_id) DO UPDATE SET \
                  origin = excluded.origin, label = excluded.label, token = excluded.token, \
-                 cert_sha256 = excluded.cert_sha256, created_at = excluded.created_at",
+                 cert_sha256 = excluded.cert_sha256, created_at = excluded.created_at, \
+                 invite_origins = excluded.invite_origins, peer_ip = NULL",
                 params![
                     link.environment_id,
                     link.origin,
                     link.label,
                     token,
                     cert_sha256,
-                    link.created_at
+                    link.created_at,
+                    serde_json::json!(origins).to_string(),
                 ],
             )?;
             Ok(())
+        })
+    }
+
+    /// The socket address of a bound, authenticated peer is only a hint for a pinned reverse link.
+    pub fn observe_peer_ip(&self, id: &str, ip: IpAddr) -> Result<()> {
+        let db = self.database()?;
+        let ip = ip.to_string();
+        let changed = db.read_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM environment_links WHERE environment_id = ?1 AND cert_sha256 IS NOT NULL AND peer_ip IS NOT ?2)",
+                params![id, ip], |row| row.get::<_, bool>(0),
+            )?)
+        })?;
+        if changed {
+            db.write_connection(|conn| {
+                conn.execute("UPDATE environment_links SET peer_ip = ?2 WHERE environment_id = ?1 AND cert_sha256 IS NOT NULL", params![id, ip])?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn link_hints(&self, id: &str) -> Result<(Vec<String>, Option<String>)> {
+        self.database()?.read_connection(|conn| {
+            let (origins, ip): (String, _) = conn.query_row(
+                "SELECT invite_origins, peer_ip FROM environment_links WHERE environment_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let origins =
+                serde_json::from_str(&origins).map_err(|source| StorageError::JsonRead {
+                    path: self.home.clone(),
+                    source,
+                })?;
+            Ok((origins, ip))
+        })
+    }
+
+    /// Update just the address. A concurrent removal or new pairing wins.
+    pub fn move_link(&self, link: &EnvironmentLink, token: &str, origin: &str) -> Result<bool> {
+        if !origin.starts_with("https://") {
+            return Err(StorageError::InvalidConversationInput {
+                reason: "A pinned link must use an https:// origin.".into(),
+            });
+        }
+        self.database()?.write_connection(|conn| {
+            Ok(conn.execute(
+                "UPDATE environment_links SET origin = ?1 WHERE environment_id = ?2 AND origin = ?3 AND cert_sha256 = ?4 AND token = ?5",
+                params![origin, link.environment_id, link.origin, link.cert_sha256, token],
+            )? == 1)
         })
     }
 

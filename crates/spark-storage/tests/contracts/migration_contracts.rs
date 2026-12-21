@@ -5,10 +5,21 @@ use rusqlite::Connection;
 use spark_storage::conversation::{STATE_DATABASE_FILE_NAME, STATE_DATABASE_SCHEMA_VERSION};
 use spark_storage::{ConversationStore, StateDatabase, StorageError};
 
-fn v15(home: &Path) -> Connection {
+fn v19(home: &Path) -> Connection {
     drop(StateDatabase::open(home).unwrap());
     assert!(!home.join("state-backups").exists());
     let db = Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
+    db.execute_batch(
+        "ALTER TABLE environment_links DROP COLUMN invite_origins;
+         ALTER TABLE environment_links DROP COLUMN peer_ip;
+         UPDATE store_meta SET schema_version=19;",
+    )
+    .unwrap();
+    db
+}
+
+fn v15(home: &Path) -> Connection {
+    let db = v19(home);
     // Restore the previous table names. Keep committed records in the WAL
     // so a backup that just copies the main file will fail this test.
     db.execute_batch(
@@ -64,7 +75,7 @@ fn startup_upgrades_once_and_keeps_a_private_standalone_v15_snapshot() {
     assert!(db
         .query_row(
             "SELECT schema_version = ?1 AND next_revision = 42
-          AND (SELECT token FROM environment_links) = 'secret'
+          AND (SELECT token = 'secret' AND invite_origins = '[]' AND peer_ip IS NULL FROM environment_links)
           AND (SELECT title FROM conversations WHERE id = 'c') = 'Saved'
           AND (SELECT result FROM archived_delegations_in) = 'result'
           AND (SELECT phase FROM archived_delegations_out) = 'accepted'
@@ -164,8 +175,7 @@ fn standalone_open_respects_an_older_servers_home_lock() {
 #[test]
 fn v16_upgrade_preserves_records_and_pauses_only_bound_conversations() {
     let home = tempfile::tempdir().unwrap();
-    drop(StateDatabase::open(home.path()).unwrap());
-    let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
+    let db = v19(home.path());
     db.execute_batch(r#"
         DROP TABLE board_bindings;
         DROP TABLE board_posts;
@@ -253,8 +263,7 @@ fn v16_upgrade_preserves_records_and_pauses_only_bound_conversations() {
 #[test]
 fn v17_board_upgrade_is_atomic_and_posts_survive_reopen() {
     let home = tempfile::tempdir().unwrap();
-    drop(StateDatabase::open(home.path()).unwrap());
-    let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
+    let db = v19(home.path());
     db.execute_batch(
         "DROP TABLE board_bindings;
          DROP TABLE board_posts;
@@ -308,8 +317,7 @@ fn v17_board_upgrade_is_atomic_and_posts_survive_reopen() {
 #[test]
 fn v18_shared_board_upgrade_rolls_back_and_preserves_local_threads() {
     let home = tempfile::tempdir().unwrap();
-    drop(StateDatabase::open(home.path()).unwrap());
-    let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
+    let db = v19(home.path());
     db.execute_batch(
         "DROP TABLE board_bindings;
          DROP INDEX board_by_client_post;
@@ -366,4 +374,22 @@ fn v18_shared_board_upgrade_rolls_back_and_preserves_local_threads() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn v19_link_upgrade_rolls_back_and_preserves_the_original_pairing() {
+    let home = tempfile::tempdir().unwrap();
+    let db = v19(home.path());
+    db.execute_batch("INSERT INTO environment_links (environment_id,origin,label,token,cert_sha256,created_at)
+        VALUES ('peer','https://192.0.2.1','Studio.local','secret',lower(hex(zeroblob(32))),'then');
+        CREATE TRIGGER refuse_upgrade BEFORE UPDATE ON store_meta BEGIN SELECT RAISE(ABORT,'blocked'); END;").unwrap();
+    assert!(StateDatabase::open(home.path()).is_err());
+    assert!(db.query_row("SELECT schema_version = 19 AND NOT EXISTS
+        (SELECT 1 FROM pragma_table_info('environment_links') WHERE name IN ('invite_origins','peer_ip'))
+        AND (SELECT token='secret' FROM environment_links) FROM store_meta",[], |row| row.get::<_, bool>(0)).unwrap());
+    db.execute_batch("DROP TRIGGER refuse_upgrade").unwrap();
+    drop(StateDatabase::open(home.path()).unwrap());
+    assert!(db.query_row("SELECT origin='https://192.0.2.1' AND label='Studio.local' AND token='secret'
+        AND cert_sha256=lower(hex(zeroblob(32))) AND created_at='then' AND invite_origins='[]' AND peer_ip IS NULL
+        FROM environment_links WHERE environment_id='peer'", [], |row| row.get::<_, bool>(0)).unwrap());
 }

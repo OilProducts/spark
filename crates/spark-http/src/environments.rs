@@ -1,7 +1,7 @@
 //! Links to other environments, the UI proxy, and linked conversation actions.
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -11,6 +11,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Extension, Json, Router};
+use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_storage::environment::EnvironmentRepository;
@@ -464,82 +465,117 @@ async fn proxy_linked_environment(
             .map_err(WorkspaceError::from)
     })
     .await?;
-    let Some((link, token)) = link_and_token else {
+    let Some((mut link, token)) = link_and_token else {
         return Err(WorkspaceApiError(WorkspaceError::NotFound(format!(
             "No link to environment {environment_id:?}."
         ))));
     };
-    let origin = reqwest::Url::parse(&link.origin).map_err(|error| {
-        WorkspaceApiError(WorkspaceError::Internal(format!(
-            "Stored origin {:?} is invalid: {error}",
-            link.origin
-        )))
-    })?;
-    let mut url = origin.clone();
-    url.set_path(&format!("/{path}"));
-    url.set_query(query.as_deref());
-    // The token goes only to the linked origin, for exactly the target sent.
-    // The client sends a CONNECT in authority form, without the path
-    // (hyper-util client/legacy/client.rs, `authority_form`).
-    if request.method() == Method::CONNECT
-        || url.scheme() != origin.scheme()
-        || url.host_str() != origin.host_str()
-        || url.port_or_known_default() != origin.port_or_known_default()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.path().strip_prefix('/') != Some(path.as_str())
-        || url.query() != query.as_deref()
-    {
-        return Err(WorkspaceApiError(WorkspaceError::Validation(
-            "The proxied request cannot be forwarded exactly as sent.".to_string(),
-        )));
-    }
-    if link.cert_sha256.is_some() && origin.scheme() != "https" {
-        return Err(WorkspaceApiError(WorkspaceError::Validation(
-            "A link with cert_sha256 must use an https:// origin.".to_string(),
-        )));
-    }
     let client = proxy_client(link.cert_sha256.as_deref()).map_err(WorkspaceApiError)?;
-    let mut upstream = client
-        .request(request.method().clone(), url)
-        .bearer_auth(&token)
-        // Marks the call as relayed, so even a loopback peer checks the token.
-        .header(header::FORWARDED, "by=spark-proxy");
-    for name in [
-        header::CONTENT_TYPE,
-        header::ACCEPT,
-        header::IF_NONE_MATCH,
-        header::IF_MODIFIED_SINCE,
-        header::RANGE,
-        HeaderName::from_static("last-event-id"),
-    ] {
-        if let Some(value) = request.headers().get(&name) {
-            upstream = upstream.header(name, value.clone());
-        }
-    }
-    let body_stream = request.into_body().into_data_stream();
-    upstream = upstream.body(reqwest::Body::wrap_stream(body_stream));
-    let response = match tokio::time::timeout(timeouts.headers, upstream.send()).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => {
-            return Err(WorkspaceApiError(WorkspaceError::ServiceUnavailable(
-                format!(
-                    "{}: {}",
-                    link.origin,
-                    environments::format_transport_error(&error)
-                ),
+    let (parts, body) = request.into_parts();
+    let body = Arc::new(Mutex::new(Some(body)));
+    let deadline = tokio::time::Instant::now() + timeouts.headers;
+    let mut repaired = false;
+    let response = loop {
+        let origin = reqwest::Url::parse(&link.origin).map_err(|error| {
+            WorkspaceApiError(WorkspaceError::Internal(format!(
+                "Stored origin {:?} is invalid: {error}",
+                link.origin
             )))
+        })?;
+        let mut url = origin.clone();
+        url.set_path(&format!("/{path}"));
+        url.set_query(query.as_deref());
+        // The token goes only to the linked origin, for exactly the target sent.
+        // The client sends a CONNECT in authority form, without the path
+        // (hyper-util client/legacy/client.rs, `authority_form`).
+        if parts.method == Method::CONNECT
+            || url.scheme() != origin.scheme()
+            || url.host_str() != origin.host_str()
+            || url.port_or_known_default() != origin.port_or_known_default()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || url.path().strip_prefix('/') != Some(path.as_str())
+            || url.query() != query.as_deref()
+        {
+            return Err(WorkspaceApiError(WorkspaceError::Validation(
+                "The proxied request cannot be forwarded exactly as sent.".to_string(),
+            )));
         }
-        Err(_) => {
-            let waited = timeouts.headers;
-            return Ok(detail(
-                StatusCode::GATEWAY_TIMEOUT,
-                format!(
-                    "{} sent no response within {waited:?}; check that it is running and reachable.",
-                    link.origin
-                ),
-            ));
+        if link.cert_sha256.is_some() && origin.scheme() != "https" {
+            return Err(WorkspaceApiError(WorkspaceError::Validation(
+                "A link with cert_sha256 must use an https:// origin.".to_string(),
+            )));
+        }
+        let mut upstream = client
+            .request(parts.method.clone(), url)
+            .bearer_auth(&token)
+            // Marks the call as relayed, so even a loopback peer checks the token.
+            .header(header::FORWARDED, "by=spark-proxy");
+        for name in [
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::IF_NONE_MATCH,
+            header::IF_MODIFIED_SINCE,
+            header::RANGE,
+            HeaderName::from_static("last-event-id"),
+        ] {
+            if let Some(value) = parts.headers.get(&name) {
+                upstream = upstream.header(name, value.clone());
+            }
+        }
+        // Defer taking the single-use stream until the connection is ready. A failed
+        // handshake leaves it intact. Never buffer or replay an upload.
+        let pending = body.clone();
+        let body_stream = stream::once(async move {
+            pending
+                .lock()
+                .unwrap()
+                .take()
+                .expect("unconsumed proxy body")
+                .into_data_stream()
+        })
+        .flatten();
+        upstream = upstream.body(reqwest::Body::wrap_stream(body_stream));
+        match tokio::time::timeout_at(deadline, upstream.send()).await {
+            Ok(Ok(response)) => break response,
+            Ok(Err(error)) => {
+                if !repaired
+                    && link.cert_sha256.is_some()
+                    && error.is_connect()
+                    && body.lock().unwrap().is_some()
+                {
+                    let repo = EnvironmentRepository::new(&state.settings.data_dir);
+                    let prior = link.clone();
+                    let secret = token.clone();
+                    if let Some(origin) = crate::run_blocking_result(move || {
+                        environments::repair_link(&repo, &prior, &secret)
+                    })
+                    .await?
+                    {
+                        link.origin = origin;
+                        repaired = true;
+                        continue;
+                    }
+                }
+                return Err(WorkspaceApiError(WorkspaceError::ServiceUnavailable(
+                    format!(
+                        "{}: {}",
+                        link.origin,
+                        environments::format_transport_error(&error)
+                    ),
+                )));
+            }
+            Err(_) => {
+                let waited = timeouts.headers;
+                return Ok(detail(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    format!(
+                        "{} sent no response within {waited:?}; check that it is running and reachable.",
+                        link.origin
+                    ),
+                ));
+            }
         }
     };
     let answered_as = response.headers().get(&crate::ENVIRONMENT_ID_HEADER);
