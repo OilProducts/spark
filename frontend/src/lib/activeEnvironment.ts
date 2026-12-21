@@ -22,6 +22,7 @@ export type EnvironmentDescriptor = {
     spark_version: string
     /** Only the authenticated descriptor, `GET /workspace/api/environment`, carries it. */
     build_id?: string
+    desktop_updates?: true
 }
 
 export type EnvironmentLink = {
@@ -107,6 +108,7 @@ function parseEnvironmentDescriptor(payload: unknown, endpoint: string): Environ
         ui_api_version: typeof record.ui_api_version === 'number' ? record.ui_api_version : 0,
         spark_version: asOptionalString(record.spark_version) ?? '',
         build_id: asOptionalString(record.build_id),
+        ...(record.desktop_updates === true ? { desktop_updates: true } : {}),
     }
 }
 

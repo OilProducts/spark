@@ -725,6 +725,7 @@ fn desktop_server_runs_before_build_hook_with_its_agent_api_under_the_home_lock(
     let mut server = spark_desktop::desktop_core::start_desktop_server_with_before_build(
         bootstrap.settings,
         LOCAL_BIND_HOST,
+        None,
         move |api| {
             let locked = matches!(
                 spark_storage::ConversationStore::open(&data_dir),
@@ -793,7 +794,8 @@ fn the_app_server_gives_an_agent_launched_at_startup_its_home_and_url() {
         }).unwrap();
     }
     let mut server =
-        spark_desktop::desktop_core::start_app_server(bootstrap.settings, LOCAL_BIND_HOST).unwrap();
+        spark_desktop::desktop_core::start_app_server(bootstrap.settings, LOCAL_BIND_HOST, None)
+            .unwrap();
     let dump = root.join("agent.env");
     let deadline = Instant::now() + Duration::from_secs(60);
     while !dump.exists() {
@@ -1134,8 +1136,8 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     use axum::routing::get;
     use axum::Router;
     use spark_desktop::updater::{
-        install_update_with_hooks, read_active_work, ActiveWorkSummary, DesktopUpdaterState,
-        InstallUpdateOutcome, UpdaterRuntime,
+        install_update_with_hooks, lock_install, read_active_work, ActiveWorkSummary,
+        DesktopUpdaterState, InstallUpdateOutcome, UpdaterRuntime,
     };
     use tauri_plugin_updater::UpdaterExt;
 
@@ -1259,13 +1261,26 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
         }
     );
 
+    // A remote confirmation names the version shown on the other machine.
+    assert!(matches!(
+        lock_install(&runtime, "98.0.0"),
+        Err(spark_http::DesktopUpdateError::StaleVersion)
+    ));
+    let installing = lock_install(&runtime, "99.0.0").unwrap();
+    assert!(matches!(
+        lock_install(&runtime, "99.0.0"),
+        Err(spark_http::DesktopUpdateError::Busy)
+    ));
+    drop(installing);
+    assert_eq!(server_state.payload_hits.load(Ordering::SeqCst), 0);
+
     // Stage a verified update as Windows does during the background check.
     runtime.lock().await.download_pending().await.unwrap();
     assert_eq!(server_state.payload_hits.load(Ordering::SeqCst), 1);
     let installed_bytes = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let restarted = Arc::new(AtomicBool::new(false));
     let outcome = install_update_with_hooks(
-        &runtime,
+        lock_install(&runtime, "99.0.0").unwrap(),
         &data_dir,
         false,
         {
@@ -1345,7 +1360,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
         .await
         .record_available(update, &github_endpoints);
     let err = install_update_with_hooks(
-        &runtime,
+        lock_install(&runtime, "99.0.0").unwrap(),
         &data_dir,
         false,
         |_, _| panic!("apply_install must not run with wrong pubkey"),
@@ -1466,7 +1481,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
         .await
         .record_available(update, &github_endpoints);
     let outcome = install_update_with_hooks(
-        &runtime,
+        lock_install(&runtime, "99.0.0").unwrap(),
         &data_dir,
         false,
         |_, _| panic!("pre-download gate must prevent install"),
@@ -1490,7 +1505,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     let forced_install = Arc::new(AtomicBool::new(false));
     let forced_restart = Arc::new(AtomicBool::new(false));
     let outcome = install_update_with_hooks(
-        &runtime,
+        lock_install(&runtime, "99.0.0").unwrap(),
         &data_dir,
         true,
         {
@@ -1588,7 +1603,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     let before = server_state.payload_hits.load(Ordering::SeqCst);
     runtime.lock().await.download_pending().await.unwrap();
     let outcome = install_update_with_hooks(
-        &runtime,
+        lock_install(&runtime, "99.0.0").unwrap(),
         &data_dir,
         false,
         |_, _| panic!("post-download active-work check must block install"),
@@ -1607,7 +1622,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     // Confirm the update was re-cached after post-download block so forcing succeeds without re-checking.
     *server_state.on_payload_request.lock().unwrap() = None;
     let outcome = install_update_with_hooks(
-        &runtime,
+        lock_install(&runtime, "99.0.0").unwrap(),
         &data_dir,
         true,
         |_, bytes| {
@@ -1756,7 +1771,7 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
     runtime.lock().await.record_available(update, &[]);
     let saw_exact_bytes = Arc::new(AtomicBool::new(false));
     let outcome = install_update_with_hooks(
-        &runtime,
+        spark_desktop::updater::lock_install(&runtime, env!("CARGO_PKG_VERSION")).unwrap(),
         &data_dir,
         false,
         {
@@ -1793,7 +1808,7 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
         .expect("update available");
     runtime.lock().await.record_available(update, &[]);
     install_update_with_hooks(
-        &runtime,
+        spark_desktop::updater::lock_install(&runtime, env!("CARGO_PKG_VERSION")).unwrap(),
         &data_dir,
         false,
         |_, _| panic!("tampered real artifact must not install"),

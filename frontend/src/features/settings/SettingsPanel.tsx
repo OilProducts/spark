@@ -192,9 +192,8 @@ export function SettingsPanel() {
                 </TabsContent>
                 <TabsContent value="system" forceMount hidden={category !== 'system'} className="space-y-6">
                 <EnvironmentLinksCard active={category === 'system'} />
+                <DesktopUpdatesCard active={category === 'system'} />
                 {getTauriInvoke() && !isRemoteEnvironment ? (
-                    <>
-                    <DesktopUpdatesCard active={category === 'system'} />
                     <details className="rounded-xl bg-muted/60 px-3 py-1">
                         <DisclosureSummary>Advanced desktop access</DisclosureSummary>
                         <div className="mb-2 mt-1">
@@ -233,7 +232,6 @@ export function SettingsPanel() {
                             </Card>
                         </div>
                     </details>
-                    </>
                 ) : null}
                 <details className="rounded-xl bg-muted/60 px-3 py-1">
                     <DisclosureSummary>Advanced connections</DisclosureSummary>
