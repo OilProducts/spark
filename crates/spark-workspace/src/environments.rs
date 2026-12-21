@@ -612,6 +612,8 @@ pub fn repair_link(
     };
     let (mut origins, peer_ip) = repo.link_hints(&link.environment_id)?;
     let mut url = reqwest::Url::parse(&link.origin).map_err(internal)?;
+    // Without an invite list the configured hostname may be the only durable route.
+    let keep_hostname = origins.is_empty() && url.domain().is_some();
     if origins.is_empty() {
         if let Some(name) = legacy_local_name(&link.label) {
             url.set_host(Some(&name)).map_err(internal)?;
@@ -640,7 +642,7 @@ pub fn repair_link(
         // No verified alternative. Report the transport failure at the saved address.
         return Ok(None);
     };
-    if repo.move_link(link, token, &origin)? {
+    if repo.move_link(link, token, &origin, keep_hostname)? {
         return Ok(Some(origin));
     }
     // A concurrent repair may have won. Never revive a removed or replaced link.

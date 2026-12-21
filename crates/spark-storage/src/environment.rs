@@ -705,8 +705,14 @@ impl EnvironmentRepository {
         })
     }
 
-    /// Update just the address. A concurrent removal or new pairing wins.
-    pub fn move_link(&self, link: &EnvironmentLink, token: &str, origin: &str) -> Result<bool> {
+    /// Update routing only. A concurrent removal or new pairing wins.
+    pub fn move_link(
+        &self,
+        link: &EnvironmentLink,
+        token: &str,
+        origin: &str,
+        keep_hostname: bool,
+    ) -> Result<bool> {
         if !origin.starts_with("https://") {
             return Err(StorageError::InvalidConversationInput {
                 reason: "A pinned link must use an https:// origin.".into(),
@@ -714,8 +720,17 @@ impl EnvironmentRepository {
         }
         self.database()?.write_connection(|conn| {
             Ok(conn.execute(
-                "UPDATE environment_links SET origin = ?1 WHERE environment_id = ?2 AND origin = ?3 AND cert_sha256 = ?4 AND token = ?5",
-                params![origin, link.environment_id, link.origin, link.cert_sha256, token],
+                "UPDATE environment_links SET origin = ?1,
+                    invite_origins = CASE WHEN ?6 THEN json_array(origin) ELSE invite_origins END
+                 WHERE environment_id = ?2 AND origin = ?3 AND cert_sha256 = ?4 AND token = ?5",
+                params![
+                    origin,
+                    link.environment_id,
+                    link.origin,
+                    link.cert_sha256,
+                    token,
+                    keep_hostname
+                ],
             )? == 1)
         })
     }

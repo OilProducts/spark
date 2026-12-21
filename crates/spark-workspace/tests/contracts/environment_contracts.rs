@@ -555,6 +555,33 @@ mod tls_pinning_contracts {
     }
 
     #[test]
+    fn legacy_pinned_link_keeps_its_hostname_across_two_repairs() {
+        let home = Home::new();
+        let repo = home.environments();
+        let (_dir, tls) = fresh_identity();
+        let peer = TlsPeer::start("studio", "code", "secret", &tls);
+        let link = EnvironmentLink {
+            environment_id: "studio".into(),
+            origin: peer.origin.replace("127.0.0.1", "localhost"),
+            label: "Recording room".into(),
+            cert_sha256: Some(tls.cert_sha256),
+            created_at: "then".into(),
+        };
+        repo.save_link(&link, "secret").unwrap();
+        repo.observe_peer_ip("studio", "127.0.0.1".parse().unwrap())
+            .unwrap();
+
+        // Enter repair as if the name failed, then as if the learned IP failed.
+        // Only the original hostname can get us back on the second attempt.
+        for expected in [&peer.origin, &link.origin] {
+            let (current, token) = repo.link("studio").unwrap().unwrap();
+            let repaired = environments::repair_link(&repo, &current, &token).unwrap();
+            assert_eq!(repaired.as_ref(), Some(expected));
+        }
+        assert_eq!(repo.link("studio").unwrap().unwrap().0, link);
+    }
+
+    #[test]
     fn pinned_recovery_checks_identity_and_never_replays_an_uncertain_write() {
         let home = Home::new();
         let repo = home.environments();

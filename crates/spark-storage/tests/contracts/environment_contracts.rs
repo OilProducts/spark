@@ -669,17 +669,19 @@ fn environment_links_persist_and_validate_cert_sha256() {
     };
     assert!(repository.save_link(&http_pinned, "tok").is_err());
     assert!(repository
-        .move_link(&fetched, &token, &http_pinned.origin)
+        .move_link(&fetched, &token, &http_pinned.origin, false)
         .is_err());
 
     // A stale recovery cannot replace a newer credential or restore a removed link.
     repository.save_link(&fetched, "replacement").unwrap();
     let candidate = "https://studio.local:8443";
-    assert!(!repository.move_link(&fetched, &token, candidate).unwrap());
+    assert!(!repository
+        .move_link(&fetched, &token, candidate, false)
+        .unwrap());
     assert_eq!(repository.link("env-pinned").unwrap().unwrap().0, fetched);
     repository.remove_link("env-pinned").unwrap();
     assert!(!repository
-        .move_link(&fetched, "replacement", candidate)
+        .move_link(&fetched, "replacement", candidate, false)
         .unwrap());
     assert!(repository.link("env-pinned").unwrap().is_none());
 }
