@@ -665,7 +665,7 @@ pub fn linked_request(
     })?;
     check_route(&link.origin, path)?;
     let deadline = Instant::now() + PEER_TIMEOUT;
-    let send = |origin: &str| {
+    let send = |origin: &str, timeout| {
         call_with_timeout(
             if body.is_some() {
                 Method::POST
@@ -677,11 +677,11 @@ pub fn linked_request(
             Some(&token),
             body,
             link.cert_sha256.as_deref(),
-            deadline.saturating_duration_since(Instant::now()),
+            timeout,
             Some(environment_id),
         )
     };
-    let mut result = send(&link.origin);
+    let mut result = send(&link.origin, PEER_TIMEOUT);
     if matches!(
         result,
         Err(PeerError::Unreachable(_) | PeerError::TlsPinMismatch(_))
@@ -689,11 +689,12 @@ pub fn linked_request(
         if let Some(origin) = repair_link(&repo, &link, &token)? {
             check_route(&origin, path)?;
             link.origin = origin;
-            result = send(&link.origin);
+            if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                result = send(&link.origin, remaining);
+            }
         }
     }
-    result
-    .map_err(|error| match error {
+    result.map_err(|error| match error {
         PeerError::Status(404, detail) => WorkspaceError::NotFound(detail),
         PeerError::Status(409, detail) => WorkspaceError::Conflict(detail),
         PeerError::Status(400 | 422, detail) => WorkspaceError::Validation(detail),
