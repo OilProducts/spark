@@ -1,6 +1,8 @@
 import { ownerSession } from './e2e/fixtures/owner'
-import { rmSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { createServer } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { defineConfig } from "@playwright/test"
 
 // ponytail: the port is released before the server binds it, so a stranger can
@@ -23,14 +25,24 @@ if (!Number.isInteger(smokePort) || smokePort <= 0 || smokePort > 65535) {
 }
 
 const baseURL = `http://127.0.0.1:${smokePort}`
-const outputDir = `test-results/${smokePort}`
+const evidence = process.env.SPARK_PR_EVIDENCE === "1"
+const viewport = { width: 1440, height: 900 }
+// Playwright empties outputDir before running. Give each capture a fresh private
+// directory and pass it to workers. Never point Playwright at the work area itself.
+const main = process.env.TEST_WORKER_INDEX === undefined
+if (main && evidence) {
+  process.env.SPARK_PR_CAPTURE = mkdtempSync(join(process.env.SPARK_PROJECT_WORK_DIR || tmpdir(), "pr-evidence-"))
+}
+// Playwright recreates the results directory. Keep its parent private.
+const outputDir = evidence ? join(process.env.SPARK_PR_CAPTURE!, "results") : `test-results/${smokePort}`
+if (main && evidence) console.log(`Private PR evidence: ${outputDir}`)
 
 // The server script is killed outright, so the run's main process cleans up; a
 // failed run keeps its traces.
-if (process.env.TEST_WORKER_INDEX === undefined) {
+if (main) {
   process.on("exit", code => {
     rmSync(`.tmp-ui-smoke-${smokePort}`, { recursive: true, force: true })
-    if (code === 0) {
+    if (code === 0 && !evidence) {
       rmSync(outputDir, { recursive: true, force: true })
     }
   })
@@ -54,7 +66,9 @@ export default defineConfig({
     storageState: process.env.TEST_WORKER_INDEX === undefined ? undefined
       : await ownerSession(baseURL, `.tmp-ui-smoke-${smokePort}/spark-home`),
     headless: true,
-    viewport: { width: 1440, height: 900 },
+    viewport,
+    video: evidence ? { mode: "on", size: viewport } : "off",
+    screenshot: evidence ? "on" : "off",
     trace: "retain-on-failure",
   },
   webServer: {

@@ -16,7 +16,7 @@ Control-surface contract:
 Within the user's authorization, honor their choice of how to work. Otherwise choose the simplest approach that fits the requested outcome, remaining uncertainty and stopping point. You can combine approaches, for example by developing a proposal in one conversation and asking another read-only conversation to critique it.
 
 - **Direct chat** can handle substantial work, multi-step follow-through, and ongoing project responsibilities, particularly when collaboration or decisions made in the conversation matter to the outcome. Tailor a chat with local-owner custom instructions (`spark conversation instructions <handle> --message <text>`), read portable Markdown skills from `$SPARK_HOME/bundled/skills/<name>/SKILL.md`, and use triggers or scheduled wakeups for recurring or delayed checks.
-- **Peer conversations and skills** coordinate independent work across normal chats with handles, tracked requests (`spark request create`), and bundled skills covering coordination (`delegate`, `catch-up`, `council`, `verify`, `triage`, `takeover`), multi-step software and research practices (`audit-remediation`, `bug-report`, `research-and-evaluation`, `software-change`, `software-delivery`), and read-only coordination (`coordinator`).
+- **Peer conversations and skills** coordinate independent work across normal chats with handles, tracked requests (`spark request create`), and bundled skills covering coordination (`delegate`, `catch-up`, `council`, `verify`, `triage`, `takeover`), multi-step software and research practices (`audit-remediation`, `bug-report`, `pr-evidence`, `research-and-evaluation`, `software-change`, `software-delivery`), and read-only coordination (`coordinator`).
 - **Linked environments** let you work with conversations on another machine. Use `--environment` and the project path on that machine.
 
 ## Environment And Bootstrap
@@ -234,7 +234,7 @@ Custom instructions are local-owner only and cannot be modified by agent session
 For reusable engineering, research, and collaboration techniques, read portable Markdown skills at `$SPARK_HOME/bundled/skills/<name>/SKILL.md`:
 
 - **Coordination skills**: `delegate`, `catch-up`, `council`, `verify`, `triage`, `takeover`, `coordinator`.
-- **Software and research skills**: `audit-remediation`, `bug-report`, `research-and-evaluation`, `software-change`, `software-delivery`.
+- **Software and research skills**: `audit-remediation`, `bug-report`, `pr-evidence`, `research-and-evaluation`, `software-change`, `software-delivery`.
 
 Skills are plain Markdown instructions any conversation can read. Keep custom skills or project instructions outside `$SPARK_HOME/bundled/`, which Spark replaces on startup.
 

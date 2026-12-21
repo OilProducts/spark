@@ -189,6 +189,7 @@ fn init_creates_runtime_layout_and_bundled_library() {
         "coordinator",
         "council",
         "delegate",
+        "pr-evidence",
         "research-and-evaluation",
         "software-change",
         "software-delivery",
