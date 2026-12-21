@@ -93,8 +93,22 @@ All changes to `dev` and `main` go through GitHub pull requests. Never commit or
 
 1. Start each change from the latest `origin/dev`, including fixes, documentation and release preparation. Give each independently mergeable change one owner and one feature branch. Use separate worktrees when agents work on different branches concurrently.
 2. As soon as an independently mergeable change is ready for review, its owner pushes the feature branch and opens a PR targeting `dev` without waiting for a separate user request. Describe the outcome, key decisions and risks. Run the relevant automated tests and record the commands and results on the PR.
-3. Ask a Spark agent who did not implement the change to review the diff and verification evidence. Record the reviewer's handle, reviewed commit, findings and verdict on the PR. Resolve blocking findings and have the reviewer check subsequent changes.
+3. Ask a Spark agent who did not implement the change to review the diff and [PR evidence](#pr-evidence). Have them open the attachments, check the demonstrated behavior against the claim and flag any private data or missing proof. Record the reviewer's handle, reviewed commit, findings and verdict on the PR. Resolve blocking findings and have the reviewer check subsequent changes.
 4. An agent may merge the PR into `dev` once the independent reviewer approves the current changes, the relevant tests pass and all required GitHub checks are green.
+
+#### PR evidence
+
+Use the [pr-evidence skill](crates/spark-assets/assets/skills/pr-evidence/SKILL.md). Include a **Verification** section with the tested commit, what you observed and any simulated or untested steps. Include all applicable evidence.
+
+| Change | Evidence |
+| --- | --- |
+| Visual UI | Matched before and after screenshots |
+| Interactive feature, motion or timing | Short video of the action and result |
+| User-visible fix | Same reproduction on the base and head, showing the failure and the fix |
+| Backend only | Relevant test commands and results |
+| Performance | Before and after measurements under the same conditions |
+
+Keep captures private until inspected. Use fictional data. Attach only reviewed media to GitHub, never commit it. Refresh affected evidence when the change moves. If evidence is missing or unsafe to share, open the PR with the gap identified and resolve it before approval. Release PRs can link to the reviewed feature evidence.
 
 #### `dev` → `main`
 
@@ -121,6 +135,8 @@ Preserve user data across supported releases. Every database schema change needs
 ### Browser smoke tests
 
 `npm --prefix frontend run ui:smoke` serves the built `frontend/dist`. Run `npm --prefix frontend run build` first, or the smoke tests exercise stale code.
+
+For a focused recording, run `SPARK_PR_EVIDENCE=1 npm --prefix frontend run ui:smoke -- linked-environment.spec.ts` after building. Substitute the relevant spec or add `-g` to select one case. Playwright prints the private output directory and keeps the WebM and final screenshot there. Use a named `page.screenshot` with `testInfo.outputPath` for intermediate states. The directory can also contain sensitive test state. Never upload it wholesale.
 
 ### Flows
 
