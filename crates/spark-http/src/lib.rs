@@ -20,7 +20,7 @@ pub use app::{
     build_app_with_lan_share, build_served_app, listener_url, serve,
 };
 pub use environment_auth::{ListenerAddr, Principal, RequirePeerToken};
-pub use environments::ProxyTimeouts;
+pub use environments::{DesktopUpdateAction, DesktopUpdateError, DesktopUpdater, ProxyTimeouts};
 pub use json::WorkspaceApiError;
 pub use lan_share::{collect_lan_origins, LanShareController, LanShareRuntime, LanShareStatus};
 

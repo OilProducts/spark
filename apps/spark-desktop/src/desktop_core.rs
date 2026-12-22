@@ -284,16 +284,21 @@ pub fn start_desktop_server(
     settings: SparkSettings,
     bind_host: &str,
 ) -> Result<DesktopServer, String> {
-    start_desktop_server_with_before_build(settings, bind_host, |_| Ok(()))
+    start_desktop_server_with_before_build(settings, bind_host, None, |_| Ok(()))
 }
 
 /// The app's embedded server: every agent it launches, from startup
 /// recovery on, gets this Spark's home and the server's own URL.
-pub fn start_app_server(settings: SparkSettings, bind_host: &str) -> Result<DesktopServer, String> {
+pub fn start_app_server(
+    settings: SparkSettings,
+    bind_host: &str,
+    updater: Option<spark_http::DesktopUpdater>,
+) -> Result<DesktopServer, String> {
     spark_agent_adapter::configure_codex_spark_home(&settings.data_dir)?;
     start_desktop_server_with_before_build(
         settings,
         bind_host,
+        updater,
         spark_agent_adapter::configure_agent_api,
     )
 }
@@ -304,6 +309,7 @@ pub fn start_app_server(settings: SparkSettings, bind_host: &str) -> Result<Desk
 pub fn start_desktop_server_with_before_build(
     mut settings: SparkSettings,
     bind_host: &str,
+    updater: Option<spark_http::DesktopUpdater>,
     before_build: impl FnOnce(spark_agent_adapter::AgentApi) -> Result<(), String> + Send + 'static,
 ) -> Result<DesktopServer, String> {
     let listener = TcpListener::bind((bind_host, 0))
@@ -368,6 +374,7 @@ pub fn start_desktop_server_with_before_build(
                     local_addr,
                     None,
                     true,
+                    updater,
                     before_build,
                 ) {
                     Ok(built) => built,

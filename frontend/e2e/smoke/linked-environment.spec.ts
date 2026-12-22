@@ -314,6 +314,51 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         await expect(board.getByRole('button', { name: /Local gallery notes/ })).toBeVisible()
         await board.getByRole('button', { name: /Local gallery notes/ }).click()
         await expect(board.getByText('Original local board content.')).toBeVisible()
+
+        await test.step('verify the linked desktop version after a restart drops the install response', async () => {
+            // B is headless. Keep the real pairing and simulate only its Desktop capability and installer.
+            const descriptor = await (await page.request.get(`${proxy}/workspace/api/environment`)).json()
+            expect(descriptor.desktop_updates).not.toBe(true)
+            const version = '99.0.0'
+            const installs: unknown[] = []
+            let downtimeChecks = 0
+            await page.route(`**${proxy}/workspace/api/environment`, async route => {
+                if (installs.length && ++downtimeChecks === 1) {
+                    return route.fulfill({ status: 503, json: { detail: 'Restarting' } })
+                }
+                await route.fulfill({ json: {
+                    ...descriptor, desktop_updates: true,
+                    spark_version: installs.length ? version : descriptor.spark_version,
+                } })
+            })
+            await page.route(`**${proxy}/environment/desktop-update`, async route => {
+                const body = route.request().postDataJSON()
+                if (body.action === 'install') {
+                    installs.push(body)
+                    return route.abort()
+                }
+                await route.fulfill({ json: {
+                    current_version: descriptor.spark_version,
+                    state: body.action === 'check' ? { kind: 'available', version } : { kind: 'idle' },
+                } })
+            })
+            await page.getByTestId(`environment-tab-${peerId}`).click()
+            await expect(page.getByTestId('remote-environment-indicator')).toHaveText('Remote · Peer B')
+            await page.getByTestId('activity-settings').click()
+            await page.getByRole('tab', { name: 'System', exact: true }).click()
+            const card = page.getByTestId('desktop-updates-card')
+            await card.getByRole('button', { name: 'Check for updates' }).click()
+            await card.getByRole('button', { name: 'Restart to update' }).click()
+            const confirm = page.getByRole('alertdialog', { name: `Update Peer B to v${version}?` })
+            await confirm.getByRole('button', { name: 'Restart to update' }).click()
+            await expect(card).toContainText('Install unconfirmed')
+            await expect(card).toContainText(`Peer B is running v${version}.`)
+            expect(downtimeChecks).toBeGreaterThan(1)
+            expect(installs).toEqual([{ environment_id: peerId, action: 'install', expected_version: version, force_with_active_work: false }])
+            await page.getByTestId('environment-tab-local').click()
+            await expect(page.getByTestId('remote-environment-indicator')).toHaveCount(0)
+            await expect(card).toHaveCount(0)
+        })
     } finally {
         try {
             // Later specs share A, so the local board binding/project, local chat and link go first;

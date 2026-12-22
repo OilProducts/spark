@@ -10,6 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 async-stream = "0.3"
+futures-util = "0.3"
 axum = "0.8"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "tokio"] }
@@ -32,7 +33,6 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["compression-gzip"] }
 
 [dev-dependencies]
-futures-util = "0.3"
 rusqlite = "0.41"
 tempfile = "3.10"
 time = "0.3"

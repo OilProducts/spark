@@ -19,28 +19,29 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+bzip2 = "0.4"
+cpal = "0.17.3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+sha2 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sherpa-onnx = "=2.0.4"
 spark-agent-adapter = { path = "../../crates/spark-agent-adapter" }
 spark-common = { path = "../../crates/spark-common" }
 spark-http = { path = "../../crates/spark-http" }
 spark-server = { path = "../../crates/spark-server" }
 spark-storage = { path = "../../crates/spark-storage" }
+tar = "0.4"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
-
-[target.'cfg(windows)'.dependencies]
 tempfile = "3.10"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
-tempfile = "3.10"
 
 [dev-dependencies]
 axum = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 tauri = { version = "2", features = ["test"] }
-tempfile = "3.10"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

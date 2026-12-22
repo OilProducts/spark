@@ -356,6 +356,7 @@ export function ProjectConversationSurface({
                                 <InlineError data-testid="project-chat-model-availability" dense>{chatModelAvailabilityMessage}</InlineError>
                             ) : null}
                             composer={{
+                                dictationScope: JSON.stringify([activeProjectPath, activeConversationId]),
                                 placeholder: hasOpenChat ? 'Reply or type / for commands' : `Start a new chat in ${activeProjectLabel} or type / for commands`,
                                 draft: chatDraft,
                                 onDraftChange: onChatDraftChange,

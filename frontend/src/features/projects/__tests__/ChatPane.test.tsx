@@ -1,25 +1,27 @@
 import { useState, type ComponentType, type PropsWithChildren } from 'react'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
 import { ChatPane } from '../components/ChatPane'
 import { useScrollFollow } from '../hooks/useScrollFollow'
+import { deferred, switchEnvironment } from '@/test/environments'
 import { slashCommands } from '../model/slashCommands'
 
 function setup(wrapper?: ComponentType<PropsWithChildren>) {
     const submit = vi.fn()
-    function Chat() {
+    function Chat({ scope = 'first' }: { scope?: string }) {
         const [draft, setDraft] = useState('')
         return <ChatPane follow={useScrollFollow(null, false)} scrolls hasContent={false} composer={{
-            draft, onDraftChange: setDraft, placeholder: 'Reply', inputDisabled: false, sendDisabled: false, sendLabel: 'Send',
+            dictationScope: scope, draft, onDraftChange: setDraft, placeholder: 'Reply', inputDisabled: false, sendDisabled: false, sendLabel: 'Send',
             onSubmit: () => { submit(draft); setDraft(draft === '/help' || draft === '/' ? '/' : '') },
         }}>{null}</ChatPane>
     }
-    render(<Chat />, { wrapper })
+    const view = render(<Chat />, { wrapper })
     return {
-        user: userEvent.setup(), submit,
-        input: screen.getByRole('textbox', { name: 'Message' }),
+        user: userEvent.setup(), submit, unmount: view.unmount,
+        switchChat: (scope: string) => view.rerender(<Chat scope={scope} />),
+        input: screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }),
         button: screen.getByRole('button', { name: 'Slash commands' }),
     }
 }
@@ -131,4 +133,121 @@ it('uses the first Escape for suggestions and the next for the split transcript'
     expect(screen.getByTestId('t-subagent-view')).toHaveAttribute('data-split', 'true')
     await user.keyboard('{Escape}')
     expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+})
+
+afterEach(() => {
+    delete window.__TAURI__
+    vi.useRealTimers()
+})
+
+const mic = () => screen.getByRole('button', { name: 'Start dictation' })
+const stop = () => screen.getByRole('button', { name: 'Stop dictation' })
+function desktop() {
+    const invoke = vi.fn().mockResolvedValue(true)
+    window.__TAURI__ = { core: { invoke } }
+    const chat = setup()
+    // jsdom has no layout. A hidden composer returns the original empty list.
+    const layout = vi.spyOn(chat.input, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+    return { ...chat, invoke, layout }
+}
+
+it('leaves dictation out of browser chats', () => {
+    setup()
+    expect(screen.queryByRole('button', { name: 'Start dictation' })).toBeNull()
+})
+
+it('requires a separate download and another explicit start before recording', async () => {
+    const { user, invoke } = desktop()
+    invoke.mockResolvedValueOnce(false)
+    await user.click(mic())
+    expect(screen.getByRole('status')).toHaveTextContent('466 MiB')
+    expect(invoke.mock.calls).toEqual([['desktop_dictation_ready']])
+    await user.click(screen.getByRole('button', { name: 'Download' }))
+    expect(invoke.mock.calls).toEqual([['desktop_dictation_ready'], ['desktop_dictation_install']])
+    expect(screen.getByRole('status')).toHaveTextContent('Ready')
+    expect(mic()).toBeEnabled()
+})
+
+it('inserts local speech at the latest selection in a linked chat without sending', async () => {
+    await switchEnvironment('peer')
+    const { user, invoke, input, submit } = desktop()
+    const transcript = deferred<string>()
+    await user.type(input, 'Review later')
+    await user.keyboard('{Control>}{Shift>}M{/Shift}{/Control}')
+    expect(stop()).toBeEnabled()
+    const session = invoke.mock.calls[1][1].session
+    expect(invoke).toHaveBeenCalledWith('desktop_dictation_start', { session })
+    invoke.mockReturnValueOnce(transcript.promise)
+    await user.click(stop())
+    expect(invoke).toHaveBeenCalledWith('desktop_dictation_stop', { session })
+    await user.type(input, ' please{Enter}')
+    input.setSelectionRange(7, 12)
+    await act(async () => transcript.resolve('today'))
+    expect(input).toHaveValue('Review today please')
+    expect(input).toHaveFocus()
+    await user.keyboard('!')
+    expect(input).toHaveValue('Review today! please')
+    expect(submit).not.toHaveBeenCalled()
+})
+
+it('cancels a pending start with Escape and ignores its late result after another attempt', async () => {
+    const { user, invoke, input } = desktop()
+    const pending = deferred<void>()
+    invoke.mockResolvedValueOnce(true).mockReturnValueOnce(pending.promise)
+    await user.click(mic())
+    const first = invoke.mock.calls[1][1]
+    await user.keyboard('{Escape}')
+    expect(invoke).toHaveBeenCalledWith('desktop_dictation_cancel', first)
+    await user.click(mic())
+    expect(invoke.mock.calls[4][1]).not.toEqual(first)
+    await act(async () => pending.resolve())
+    expect(invoke).toHaveBeenLastCalledWith('desktop_dictation_cancel', first)
+    expect(stop()).toBeEnabled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(input).toHaveValue('')
+})
+
+it.each(['chat', 'environment', 'hidden', 'pagehide', 'unmount'])('discards an in-flight transcript on %s change', async change => {
+    const { user, invoke, input, switchChat, unmount, layout } = desktop()
+    await user.type(input, 'Keep this')
+    await user.click(mic())
+    const transcript = deferred<string>()
+    invoke.mockReturnValueOnce(transcript.promise)
+    await user.click(stop())
+    if (change === 'chat') {
+        switchChat('second')
+        switchChat('first')
+    } else if (change === 'environment') await act(async () => switchEnvironment('peer'))
+    else if (change === 'hidden') {
+        layout.mockRestore()
+        act(() => (ResizeObserver as unknown as { notify(element: Element): void }).notify(input))
+    } else if (change === 'pagehide') fireEvent(window, new Event('pagehide'))
+    else unmount()
+    expect(invoke).toHaveBeenCalledWith('desktop_dictation_cancel', invoke.mock.calls[1][1])
+    await act(async () => transcript.resolve('Wrong chat'))
+    expect(input).toHaveValue('Keep this')
+})
+
+it('stops at one minute and surfaces native errors without losing edits', async () => {
+    const { invoke, input, submit } = desktop()
+    vi.useFakeTimers()
+    fireEvent.change(input, { target: { value: 'Keep me' } })
+    await act(async () => { fireEvent.click(mic()) })
+    invoke.mockRejectedValueOnce('Speech recognition failed')
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    expect(invoke).toHaveBeenCalledWith('desktop_dictation_stop', invoke.mock.calls[1][1])
+    expect(screen.getByRole('alert')).toHaveTextContent('Speech recognition failed')
+    expect(input).toHaveValue('Keep me')
+    expect(mic()).toBeEnabled()
+    expect(submit).not.toHaveBeenCalled()
+})
+
+it('does not open the mic if the composer disappears during the readiness check', async () => {
+    const { user, invoke, layout } = desktop()
+    const ready = deferred<boolean>()
+    invoke.mockReturnValueOnce(ready.promise)
+    await user.click(mic())
+    layout.mockRestore()
+    await act(async () => ready.resolve(true))
+    expect(invoke.mock.calls).toEqual([['desktop_dictation_ready']])
 })

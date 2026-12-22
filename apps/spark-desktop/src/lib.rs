@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use desktop_core::{
@@ -10,14 +10,16 @@ use desktop_core::{
     DesktopPaths, DesktopServer, DesktopServerSettingsView, LanSharingStatus,
 };
 use spark_common::paths::ProcessEnvironment;
+use spark_http::{DesktopUpdateAction, DesktopUpdateError, DesktopUpdater};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::UpdaterExt;
 use updater::{
-    configured_updater_endpoints, install_update_with_hooks, DesktopUpdaterStatus,
+    configured_updater_endpoints, install_update_with_hooks, lock_install, DesktopUpdaterStatus,
     InstallUpdateOutcome, UpdaterRuntime,
 };
 
 pub mod desktop_core;
+mod dictation;
 pub mod gui_path;
 #[cfg(target_os = "linux")]
 mod linux_install;
@@ -89,7 +91,15 @@ async fn desktop_check_for_updates(
     state: tauri::State<'_, DesktopAppState>,
 ) -> Result<DesktopUpdaterStatus, String> {
     let mut runtime = state.updater.lock().await;
-    if state.updater_endpoints.is_empty() {
+    check_for_updates(&app, &state.updater_endpoints, &mut runtime).await
+}
+
+async fn check_for_updates(
+    app: &tauri::AppHandle,
+    endpoints: &[String],
+    runtime: &mut UpdaterRuntime,
+) -> Result<DesktopUpdaterStatus, String> {
+    if endpoints.is_empty() {
         return Ok(runtime.status());
     }
     let updater = match app.updater() {
@@ -102,7 +112,7 @@ async fn desktop_check_for_updates(
     };
     match updater.check().await {
         Ok(Some(update)) => {
-            let status = runtime.record_available(update, &state.updater_endpoints);
+            let status = runtime.record_available(update, endpoints);
             // Keep the status private until the Windows installer is verified.
             #[cfg(windows)]
             runtime.download_pending().await?;
@@ -121,10 +131,24 @@ async fn desktop_check_for_updates(
 async fn desktop_install_update_and_restart(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopAppState>,
+    expected_version: String,
+    force_with_active_work: bool,
+) -> Result<InstallUpdateOutcome, String> {
+    let guard = lock_install(&state.updater, &expected_version).map_err(|error| match error {
+        DesktopUpdateError::Busy => "An update check or installation is already in progress.",
+        _ => "The available version changed. Check for updates again.",
+    })?;
+    install_and_restart(&app, &state, guard, force_with_active_work).await
+}
+
+async fn install_and_restart(
+    app: &tauri::AppHandle,
+    state: &DesktopAppState,
+    guard: tokio::sync::MutexGuard<'_, UpdaterRuntime>,
     force_with_active_work: bool,
 ) -> Result<InstallUpdateOutcome, String> {
     install_update_with_hooks(
-        &state.updater,
+        guard,
         &state.paths.data_dir,
         force_with_active_work,
         #[cfg(windows)]
@@ -177,6 +201,50 @@ async fn desktop_install_update_and_restart(
     .await
 }
 
+async fn remote_update(
+    app: tauri::AppHandle,
+    action: DesktopUpdateAction,
+) -> Result<serde_json::Value, DesktopUpdateError> {
+    let state = app
+        .try_state::<DesktopAppState>()
+        .ok_or(DesktopUpdateError::Busy)?;
+    // Native errors may contain local paths and download URLs. Keep them on this machine.
+    let failed = |error: String| {
+        eprintln!("Desktop update failed: {error}");
+        DesktopUpdateError::Failed
+    };
+    let status = match action {
+        DesktopUpdateAction::Status {} => state
+            .updater
+            .try_lock()
+            .map_err(|_| DesktopUpdateError::Busy)?
+            .status(),
+        DesktopUpdateAction::Check {} => {
+            let mut runtime = state
+                .updater
+                .try_lock()
+                .map_err(|_| DesktopUpdateError::Busy)?;
+            check_for_updates(&app, &state.updater_endpoints, &mut runtime)
+                .await
+                .map_err(failed)?
+        }
+        DesktopUpdateAction::Install {
+            expected_version,
+            force_with_active_work,
+        } => {
+            let guard = lock_install(&state.updater, &expected_version)?;
+            let outcome = install_and_restart(&app, &state, guard, force_with_active_work)
+                .await
+                .map_err(failed)?;
+            return Ok(serde_json::json!(outcome));
+        }
+    };
+    if matches!(status.state, updater::DesktopUpdaterState::Error { .. }) {
+        return Err(DesktopUpdateError::Failed);
+    }
+    Ok(serde_json::json!(status))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -204,7 +272,12 @@ pub fn run() {
             set_desktop_lan_sharing_enabled,
             desktop_updater_status,
             desktop_check_for_updates,
-            desktop_install_update_and_restart
+            desktop_install_update_and_restart,
+            dictation::desktop_dictation_ready,
+            dictation::desktop_dictation_install,
+            dictation::desktop_dictation_start,
+            dictation::desktop_dictation_stop,
+            dictation::desktop_dictation_cancel
         ])
         .setup(move |app| {
             #[cfg(target_os = "linux")]
@@ -250,18 +323,11 @@ pub fn run() {
         .expect("failed to run Spark desktop app");
 }
 
-fn initialize_desktop_app<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<tauri::Url, String> {
+fn initialize_desktop_app(app: &tauri::App) -> Result<tauri::Url, String> {
     let paths = tauri_desktop_paths(app.handle())?;
     let client_id = desktop_core::desktop_client_identity(&paths)?;
     let desktop_settings = load_desktop_settings(&paths)?;
     let bootstrap = bootstrap_desktop_runtime(&desktop_settings, &ProcessEnvironment)?;
-    let server = start_app_server(bootstrap.settings, &bootstrap.bind_host)?;
-    let server_url = server.url().to_string();
-    let webview_url = server
-        .bootstrap_url
-        .parse()
-        .map_err(|error| format!("Invalid desktop server URL: {error}"))?;
-
     let current_version = app.package_info().version.to_string();
     let (updater_endpoints, updater_runtime) = match configured_updater_endpoints(app.config()) {
         Some(endpoints) => {
@@ -273,6 +339,24 @@ fn initialize_desktop_app<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<taur
         None => (Vec::new(), UpdaterRuntime::unconfigured(current_version)),
     };
 
+    let remote: Option<DesktopUpdater> = if updater_endpoints.is_empty() {
+        None
+    } else {
+        let handle = app.handle().clone();
+        Some(Arc::new(move |action| {
+            Box::pin(remote_update(handle.clone(), action))
+        }))
+    };
+    let server = start_app_server(bootstrap.settings, &bootstrap.bind_host, remote)?;
+    let server_url = server.url().to_string();
+    let webview_url = server
+        .bootstrap_url
+        .parse()
+        .map_err(|error| format!("Invalid desktop server URL: {error}"))?;
+
+    app.add_capability(dictation::capability(&server_url))
+        .map_err(|e| format!("Cannot register dictation permission: {e}"))?;
+    app.manage(dictation::Dictation::new(&paths.data_dir));
     app.manage(DesktopAppState {
         paths,
         client_id,

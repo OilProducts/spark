@@ -21,6 +21,7 @@ use serde::Serialize;
 use spark_storage::environment::{
     ensure_environment_tls_identity, EnvironmentRepository, EnvironmentTlsIdentity,
 };
+use spark_workspace::environments::valid_mdns_label;
 use spark_workspace::WorkspaceError;
 use tokio::net::TcpListener;
 use tokio::task::{JoinHandle, JoinSet};
@@ -495,34 +496,6 @@ fn format_https_origin(ip: IpAddr, port: u16) -> String {
         IpAddr::V4(ip) => format!("https://{ip}:{port}"),
         IpAddr::V6(ip) => format!("https://[{ip}]:{port}"),
     }
-}
-
-fn valid_mdns_label(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('.');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let without_local = trimmed
-        .strip_suffix(".local")
-        .or_else(|| trimmed.strip_suffix(".LOCAL"))
-        .unwrap_or(trimmed);
-    let label = without_local
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if label.is_empty()
-        || label.len() > 63
-        || label == "localhost"
-        || label.starts_with('-')
-        || label.ends_with('-')
-        || !label
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
-        return None;
-    }
-    Some(label)
 }
 
 fn is_candidate_lan_ipv4(ip: Ipv4Addr) -> bool {

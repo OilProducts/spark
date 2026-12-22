@@ -1,5 +1,7 @@
 //! Links to other environments, the UI proxy, and linked conversation actions.
-use std::sync::OnceLock;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -9,6 +11,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Extension, Json, Router};
+use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_storage::environment::EnvironmentRepository;
@@ -19,6 +22,85 @@ use crate::workspace::json_payload;
 use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 type ApiResult<T> = Result<Json<T>, WorkspaceApiError>;
+
+// Keep this outside workspace/api. Older proxies that lack the owner check
+// must not be able to forward a peer's request with their own credential.
+const DESKTOP_UPDATE: &str = "environment/desktop-update";
+
+#[derive(Deserialize)]
+pub(crate) struct DesktopUpdateRequest {
+    environment_id: String,
+    #[serde(flatten)]
+    action: DesktopUpdateAction,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesktopUpdateAction {
+    Status {},
+    Check {},
+    Install {
+        expected_version: String,
+        force_with_active_work: bool,
+    },
+}
+
+#[derive(Debug)]
+pub enum DesktopUpdateError {
+    Busy,
+    StaleVersion,
+    Failed,
+}
+
+type UpdateFuture = Pin<Box<dyn Future<Output = Result<Value, DesktopUpdateError>> + Send>>;
+pub type DesktopUpdater = Arc<dyn Fn(DesktopUpdateAction) -> UpdateFuture + Send + Sync>;
+
+fn bound_peer(principal: &Principal) -> bool {
+    matches!(
+        principal,
+        Principal::Peer {
+            environment_id: Some(_),
+            ..
+        }
+    )
+}
+
+pub(crate) async fn desktop_update(
+    State(state): State<HttpAppState>,
+    Extension(principal): Extension<Principal>,
+    payload: Result<Json<DesktopUpdateRequest>, JsonRejection>,
+) -> ApiResult<Value> {
+    if !bound_peer(&principal) {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
+    let update = state.desktop_updater.ok_or_else(|| {
+        WorkspaceError::NotFound("This machine does not support desktop updates.".into())
+    })?;
+    let request = json_payload(payload)?;
+    if request.environment_id != state.conversation_store.environment_id() {
+        return Err(
+            WorkspaceError::Conflict("The target machine changed. Check the link.".into()).into(),
+        );
+    }
+    if matches!(&request.action, DesktopUpdateAction::Install { expected_version, .. } if expected_version.trim().is_empty())
+    {
+        return Err(
+            WorkspaceError::Validation("An expected update version is required.".into()).into(),
+        );
+    }
+    let result = update(request.action).await.map_err(|error| match error {
+        DesktopUpdateError::Busy => WorkspaceError::Conflict(
+            "A desktop update operation is already in progress. Try again later.".into(),
+        ),
+        DesktopUpdateError::StaleVersion => WorkspaceError::Conflict(
+            "The available version changed. Check for updates again.".into(),
+        ),
+        DesktopUpdateError::Failed => WorkspaceError::Internal(
+            "Desktop update failed. Check Spark on the target machine for details.".into(),
+        ),
+    })?;
+    Ok(Json(result))
+}
 
 pub(crate) fn router() -> Router<HttpAppState> {
     // Read at startup, before an upgrade can replace the binary.
@@ -214,8 +296,8 @@ fn is_legacy_workspace_path(rest: &str) -> bool {
 /// ponytail: the fragment is dropped, not refused; refusing it would need an
 /// HTTP/1 framing scanner on the TCP listener, ahead of hyper, for all routes.
 fn allowed_proxy_path(raw: &str) -> bool {
-    let surface =
-        raw == "environment" || raw == "workspace/api" || raw.starts_with("workspace/api/");
+    let surface = matches!(raw, "environment" | DESKTOP_UPDATE | "workspace/api")
+        || raw.starts_with("workspace/api/");
     let legacy = raw
         .strip_prefix("workspace/api/")
         .is_some_and(is_legacy_workspace_path);
@@ -340,6 +422,11 @@ async fn proxy_linked_environment(
         .filter(|path| allowed_proxy_path(path))
         .ok_or_else(not_found)?
         .to_string();
+    if path == DESKTOP_UPDATE
+        && (principal != Principal::LocalOwner || request.method() != Method::POST)
+    {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
     // A direct peer token may only access boards hosted here. Forwarding
     // through our proxy would attribute the other machine's posts to us.
     if matches!(principal, Principal::Peer { .. })
@@ -361,11 +448,15 @@ async fn proxy_linked_environment(
         return Err(crate::workspace::forbidden_caller().into());
     }
     let query = request.uri().query().map(str::to_string);
-    let timeouts = request
+    let mut timeouts = request
         .extensions()
         .get::<ProxyTimeouts>()
         .copied()
         .unwrap_or_default();
+    if path == DESKTOP_UPDATE {
+        // The workstation can download and verify the whole installer before replying.
+        timeouts.headers = Duration::from_secs(600);
+    }
     let data_dir = state.settings.data_dir.clone();
     let env_id = environment_id.clone();
     let link_and_token = crate::run_blocking_result(move || {
@@ -374,82 +465,117 @@ async fn proxy_linked_environment(
             .map_err(WorkspaceError::from)
     })
     .await?;
-    let Some((link, token)) = link_and_token else {
+    let Some((mut link, token)) = link_and_token else {
         return Err(WorkspaceApiError(WorkspaceError::NotFound(format!(
             "No link to environment {environment_id:?}."
         ))));
     };
-    let origin = reqwest::Url::parse(&link.origin).map_err(|error| {
-        WorkspaceApiError(WorkspaceError::Internal(format!(
-            "Stored origin {:?} is invalid: {error}",
-            link.origin
-        )))
-    })?;
-    let mut url = origin.clone();
-    url.set_path(&format!("/{path}"));
-    url.set_query(query.as_deref());
-    // The token goes only to the linked origin, for exactly the target sent.
-    // The client sends a CONNECT in authority form, without the path
-    // (hyper-util client/legacy/client.rs, `authority_form`).
-    if request.method() == Method::CONNECT
-        || url.scheme() != origin.scheme()
-        || url.host_str() != origin.host_str()
-        || url.port_or_known_default() != origin.port_or_known_default()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.path().strip_prefix('/') != Some(path.as_str())
-        || url.query() != query.as_deref()
-    {
-        return Err(WorkspaceApiError(WorkspaceError::Validation(
-            "The proxied request cannot be forwarded exactly as sent.".to_string(),
-        )));
-    }
-    if link.cert_sha256.is_some() && origin.scheme() != "https" {
-        return Err(WorkspaceApiError(WorkspaceError::Validation(
-            "A link with cert_sha256 must use an https:// origin.".to_string(),
-        )));
-    }
     let client = proxy_client(link.cert_sha256.as_deref()).map_err(WorkspaceApiError)?;
-    let mut upstream = client
-        .request(request.method().clone(), url)
-        .bearer_auth(&token)
-        // Marks the call as relayed, so even a loopback peer checks the token.
-        .header(header::FORWARDED, "by=spark-proxy");
-    for name in [
-        header::CONTENT_TYPE,
-        header::ACCEPT,
-        header::IF_NONE_MATCH,
-        header::IF_MODIFIED_SINCE,
-        header::RANGE,
-        HeaderName::from_static("last-event-id"),
-    ] {
-        if let Some(value) = request.headers().get(&name) {
-            upstream = upstream.header(name, value.clone());
-        }
-    }
-    let body_stream = request.into_body().into_data_stream();
-    upstream = upstream.body(reqwest::Body::wrap_stream(body_stream));
-    let response = match tokio::time::timeout(timeouts.headers, upstream.send()).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => {
-            return Err(WorkspaceApiError(WorkspaceError::ServiceUnavailable(
-                format!(
-                    "{}: {}",
-                    link.origin,
-                    environments::format_transport_error(&error)
-                ),
+    let (parts, body) = request.into_parts();
+    let body = Arc::new(Mutex::new(Some(body)));
+    let deadline = tokio::time::Instant::now() + timeouts.headers;
+    let mut repaired = false;
+    let response = loop {
+        let origin = reqwest::Url::parse(&link.origin).map_err(|error| {
+            WorkspaceApiError(WorkspaceError::Internal(format!(
+                "Stored origin {:?} is invalid: {error}",
+                link.origin
             )))
+        })?;
+        let mut url = origin.clone();
+        url.set_path(&format!("/{path}"));
+        url.set_query(query.as_deref());
+        // The token goes only to the linked origin, for exactly the target sent.
+        // The client sends a CONNECT in authority form, without the path
+        // (hyper-util client/legacy/client.rs, `authority_form`).
+        if parts.method == Method::CONNECT
+            || url.scheme() != origin.scheme()
+            || url.host_str() != origin.host_str()
+            || url.port_or_known_default() != origin.port_or_known_default()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || url.path().strip_prefix('/') != Some(path.as_str())
+            || url.query() != query.as_deref()
+        {
+            return Err(WorkspaceApiError(WorkspaceError::Validation(
+                "The proxied request cannot be forwarded exactly as sent.".to_string(),
+            )));
         }
-        Err(_) => {
-            let waited = timeouts.headers;
-            return Ok(detail(
-                StatusCode::GATEWAY_TIMEOUT,
-                format!(
-                    "{} sent no response within {waited:?}; check that it is running and reachable.",
-                    link.origin
-                ),
-            ));
+        if link.cert_sha256.is_some() && origin.scheme() != "https" {
+            return Err(WorkspaceApiError(WorkspaceError::Validation(
+                "A link with cert_sha256 must use an https:// origin.".to_string(),
+            )));
+        }
+        let mut upstream = client
+            .request(parts.method.clone(), url)
+            .bearer_auth(&token)
+            // Marks the call as relayed, so even a loopback peer checks the token.
+            .header(header::FORWARDED, "by=spark-proxy");
+        for name in [
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::IF_NONE_MATCH,
+            header::IF_MODIFIED_SINCE,
+            header::RANGE,
+            HeaderName::from_static("last-event-id"),
+        ] {
+            if let Some(value) = parts.headers.get(&name) {
+                upstream = upstream.header(name, value.clone());
+            }
+        }
+        // Defer taking the single-use stream until the connection is ready. A failed
+        // handshake leaves it intact. Never buffer or replay an upload.
+        let pending = body.clone();
+        let body_stream = stream::once(async move {
+            pending
+                .lock()
+                .unwrap()
+                .take()
+                .expect("unconsumed proxy body")
+                .into_data_stream()
+        })
+        .flatten();
+        upstream = upstream.body(reqwest::Body::wrap_stream(body_stream));
+        match tokio::time::timeout_at(deadline, upstream.send()).await {
+            Ok(Ok(response)) => break response,
+            Ok(Err(error)) => {
+                if !repaired
+                    && link.cert_sha256.is_some()
+                    && error.is_connect()
+                    && body.lock().unwrap().is_some()
+                {
+                    let repo = EnvironmentRepository::new(&state.settings.data_dir);
+                    let prior = link.clone();
+                    let secret = token.clone();
+                    if let Some(origin) = crate::run_blocking_result(move || {
+                        environments::repair_link(&repo, &prior, &secret)
+                    })
+                    .await?
+                    {
+                        link.origin = origin;
+                        repaired = true;
+                        continue;
+                    }
+                }
+                return Err(WorkspaceApiError(WorkspaceError::ServiceUnavailable(
+                    format!(
+                        "{}: {}",
+                        link.origin,
+                        environments::format_transport_error(&error)
+                    ),
+                )));
+            }
+            Err(_) => {
+                let waited = timeouts.headers;
+                return Ok(detail(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    format!(
+                        "{} sent no response within {waited:?}; check that it is running and reachable.",
+                        link.origin
+                    ),
+                ));
+            }
         }
     };
     let answered_as = response.headers().get(&crate::ENVIRONMENT_ID_HEADER);
@@ -520,7 +646,11 @@ async fn proxy_linked_environment(
 
 /// `GET /workspace/api/environment`: the public descriptor plus this build's
 /// id, for a caller holding a token.
-async fn environment(State(state): State<HttpAppState>) -> ApiResult<Value> {
+async fn environment(
+    State(state): State<HttpAppState>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult<Value> {
+    let can_update = state.desktop_updater.is_some() && bound_peer(&principal);
     let internal = |error: String| WorkspaceApiError(WorkspaceError::Internal(error));
     let descriptor = crate::environment_auth::environment_descriptor(State(state)).await;
     let bytes = axum::body::to_bytes(descriptor.into_body(), usize::MAX)
@@ -529,6 +659,9 @@ async fn environment(State(state): State<HttpAppState>) -> ApiResult<Value> {
     let mut descriptor: Value =
         serde_json::from_slice(&bytes).map_err(|error| internal(error.to_string()))?;
     descriptor["build_id"] = json!(build_id());
+    if can_update {
+        descriptor["desktop_updates"] = json!(true);
+    }
     Ok(Json(descriptor))
 }
 

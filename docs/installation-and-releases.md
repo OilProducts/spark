@@ -20,6 +20,7 @@ Download the installer for your platform from the GitHub Releases page:
   - When a release is built without Apple Developer signing and notarization secrets, CI ad-hoc seals the bundle (`signingIdentity: "-"`) so Apple Silicon Gatekeeper does not report it as damaged, but macOS will still warn that the developer cannot be verified on first launch.
   - To open an unnotarized build: try opening **Spark.app**, dismiss the prompt, open **System Settings → Privacy & Security**, and click **Open Anyway**. Alternatively, remove the quarantine attribute after verifying the download checksum: `xattr -dr com.apple.quarantine /Applications/Spark.app`.
 - **Linux (AppImage & FUSE):**
+  - Spark Desktop needs the ALSA library (`libasound.so.2`) to start, even if you never use dictation. If it’s missing, install `libasound2` on Ubuntu 22.04, `libasound2t64` on Ubuntu 24.04, or `alsa-lib` on Fedora or Arch before installing or updating Spark.
   - Make the downloaded file executable and run it:
     ```bash
     chmod +x Spark_*_amd64.AppImage
@@ -35,6 +36,16 @@ Download the installer for your platform from the GitHub Releases page:
 - **Windows (SmartScreen):**
   - Run `Spark_<version>_x64-setup.exe`.
   - Until Windows Authenticode signing secrets are provisioned, Microsoft Defender SmartScreen may display an "Unknown publisher" prompt; choose **More info → Run anyway** after verifying the release source.
+
+### Local voice dictation
+
+In a Spark Desktop chat, select the microphone. Choose **Download** to install NVIDIA Parakeet once on this device (466 MiB download, about 640 MiB installed). Allow about 1.1 GiB free during setup. Downloading does not start the microphone.
+
+Select the microphone again to record and once more to stop, or press **Ctrl+Shift+M** (**⌘⇧M** on Mac) in the composer. Each recording stops after 60 seconds. **Escape** cancels. Check the text in the draft, especially file paths and commands, before pressing Send.
+
+Spark transcribes offline on the device with the microphone, even in a linked chat. Audio stays in memory and is discarded after transcription or cancellation. Changing chats or leaving the view discards pending dictation. The browser interface has no Spark microphone button.
+
+The model is [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Spark uses the [sherpa-onnx INT8 conversion](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) in `$SPARK_HOME/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`.
 
 ### Bundled `spark` CLI and terminal `PATH`
 
@@ -90,10 +101,20 @@ Each headless archive embeds the production frontend and bundled assets directly
 
 ## Desktop updates and stored data
 
-- Spark Desktop checks for signed updates via Tauri 2's updater (`latest.json` + Ed25519/minisign signature verification). Update checks and installation are **strictly desktop-only**: never exposed over `spark-http`, never shown in browser/headless mode, and hidden while Spark Desktop is viewing a remote environment.
-- When an update is available, an unobtrusive banner appears at the top of the app (**Restart to update**, **Release notes**, and **Remind me later**). You can also check and install manually under **Settings → System → Desktop updates**.
+- Spark Desktop uses Tauri 2's updater to check `latest.json` and verify signed updates. The machine being updated uses its own release feed and signing key configuration.
+- When an update is available, the local Desktop app shows a banner with **Restart to update**, **Release notes**, and **Remind me later**. You can also check and install manually under **Settings → System → Desktop updates**.
 - On Windows, Spark downloads and verifies the update in the background before showing the banner. Choosing **Restart to update** runs the installer silently and reopens Spark. Other platforms download when you choose to restart.
 - Spark checks for active sessions before installing and asks for confirmation if restarting would interrupt work.
+
+### Update a linked workstation
+
+1. On the laptop, select the workstation's tab in Spark Desktop or the local browser UI. Open **Settings → System → Desktop updates** and choose **Check for updates**.
+2. Select **Restart to update** and confirm the workstation name and version. If the workstation has active sessions, wait for them to finish or explicitly choose **Interrupt and restart**.
+3. Stay in **Settings** on the workstation tab until Spark reconnects and verifies the installed version. Leaving Settings clears the progress message. A dropped connection can mean the installer has already started. Spark never repeats the installation automatically. If verification times out, check the workstation's version before trying again.
+
+Both machines need a version supporting linked updates. For 0.2.7 and earlier, upgrade locally once. The controls appear only for a directly connected, compatible Desktop target with signed updates configured. Preview and headless servers cannot install updates this way.
+
+Pair only machines you trust. An existing machine-bound pairing grants this access too. Only the local owner can initiate an update through the link. Agents and other linked machines cannot relay the command. To withdraw access, revoke the pairing under **Settings → System → Machines** on the workstation.
 
 ### Database upgrades and recovery
 
@@ -106,6 +127,8 @@ Schema 17 retires standing roles, missions, and playbooks in favor of normal con
 Schema 18 adds the project board. Topics and replies live in the local state database and are removed with their project. Existing chat history and open requests are unchanged.
 
 Schema 19 adds shared board settings and optional post IDs for safe retries. Existing projects keep their local boards and follows. Upgrade both machines to share a board. Joining or leaving preserves the original discussions and disables previous board follows so they cannot fire on an unrelated topic with the same number.
+
+Schema 20 lets Spark save alternate addresses for paired machines. Existing links keep their settings and credentials. If Spark can’t find a machine after its address changes, pair it again with a fresh invite.
 
 ### Moving from a build with workflows
 

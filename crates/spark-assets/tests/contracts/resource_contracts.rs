@@ -11,6 +11,7 @@ const BUNDLED_SKILLS: &[&str] = &[
     "coordinator/SKILL.md",
     "council/SKILL.md",
     "delegate/SKILL.md",
+    "pr-evidence/SKILL.md",
     "research-and-evaluation/SKILL.md",
     "software-change/SKILL.md",
     "software-delivery/SKILL.md",

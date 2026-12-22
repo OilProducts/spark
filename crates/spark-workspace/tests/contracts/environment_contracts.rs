@@ -333,6 +333,7 @@ mod tls_pinning_contracts {
                             });
 
                             let (status, payload) = match (method.as_str(), path.as_str()) {
+                                ("POST", "/drop-response") => return,
                                 ("GET", "/environment") => (
                                     200,
                                     json!({
@@ -551,6 +552,87 @@ mod tls_pinning_contracts {
             peer.requests().last().unwrap().body["project_path"],
             "/remote/proj"
         );
+    }
+
+    #[test]
+    fn legacy_pinned_link_keeps_its_hostname_across_two_repairs() {
+        let home = Home::new();
+        let repo = home.environments();
+        let (_dir, tls) = fresh_identity();
+        let peer = TlsPeer::start("studio", "code", "secret", &tls);
+        let link = EnvironmentLink {
+            environment_id: "studio".into(),
+            origin: peer.origin.replace("127.0.0.1", "localhost"),
+            label: "Recording room".into(),
+            cert_sha256: Some(tls.cert_sha256),
+            created_at: "then".into(),
+        };
+        repo.save_link(&link, "secret").unwrap();
+        repo.observe_peer_ip("studio", "127.0.0.1".parse().unwrap())
+            .unwrap();
+
+        // Enter repair as if the name failed, then as if the learned IP failed.
+        // Only the original hostname can get us back on the second attempt.
+        for expected in [&peer.origin, &link.origin] {
+            let (current, token) = repo.link("studio").unwrap().unwrap();
+            let repaired = environments::repair_link(&repo, &current, &token).unwrap();
+            assert_eq!(repaired.as_ref(), Some(expected));
+        }
+        assert_eq!(repo.link("studio").unwrap().unwrap().0, link);
+    }
+
+    #[test]
+    fn pinned_recovery_checks_identity_and_never_replays_an_uncertain_write() {
+        let home = Home::new();
+        let repo = home.environments();
+        let (_dir, tls) = fresh_identity();
+        let (_other_dir, other) = fresh_identity();
+        let old = TlsPeer::start("studio", "code", "secret", &other);
+        let wrong = TlsPeer::start("another", "code", "secret", &tls);
+        let new = TlsPeer::start("studio", "code", "secret", &tls);
+        let link = EnvironmentLink {
+            environment_id: "studio".into(),
+            origin: old.origin.clone(),
+            label: "Studio Laptop".into(),
+            cert_sha256: Some(tls.cert_sha256.clone()),
+            created_at: "then".into(),
+        };
+        repo.save_link_with_origins(&link, "secret", std::slice::from_ref(&wrong.origin))
+            .unwrap();
+        assert!(environments::link_projects(&home.settings, "studio").is_err());
+        let seen = wrong.requests();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].path, "/environment");
+        assert_eq!(seen[0].authorization, None);
+        assert!(old.requests().is_empty());
+        assert_eq!(repo.link("studio").unwrap().unwrap().0, link);
+
+        repo.save_link_with_origins(&link, "secret", std::slice::from_ref(&new.origin))
+            .unwrap();
+        let post = |path| {
+            environments::linked_request(
+                &home.settings,
+                "studio",
+                path,
+                Some(&json!({"message":"hello"})),
+            )
+        };
+        post("/workspace/api/conversations/remote").unwrap();
+        let seen = new.requests();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].authorization, None);
+        assert_eq!(seen[1].body["message"], "hello");
+        assert!(old.requests().is_empty());
+
+        // Both addresses now work. Losing the response cannot justify another send.
+        old.set_identity(&tls);
+        repo.save_link_with_origins(&link, "secret", std::slice::from_ref(&new.origin))
+            .unwrap();
+        new.clear_requests();
+        let err = post("/drop-response").unwrap_err();
+        assert!(err.to_string().contains("confirm acceptance"), "{err}");
+        assert_eq!(old.requests().len(), 1);
+        assert!(new.requests().is_empty());
     }
 
     #[test]

@@ -42,6 +42,7 @@ export const bundledSkills = [
     { name: 'coordinator', description: 'Direct other chats and check their work without editing files yourself.' },
     { name: 'council', description: 'Compare independent judgments on a decision.' },
     { name: 'delegate', description: 'Give another conversation a specific contribution to own.' },
+    { name: 'pr-evidence', description: 'Capture and review screenshots, video and test results for a pull request.' },
     { name: 'research-and-evaluation', description: 'Compare options and test the recommendation against evidence.' },
     { name: 'software-change', description: 'Resolve a design question and deliver the change.' },
     { name: 'software-delivery', description: 'Implement and verify an agreed change.' },

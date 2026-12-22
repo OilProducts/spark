@@ -3,6 +3,7 @@ import { ArrowUp, Paperclip, SquareSlash } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
+import { useDictation } from '../hooks/useDictation'
 import { useSlashPicker } from '../hooks/useSlashPicker'
 import type { useScrollFollow } from '../hooks/useScrollFollow'
 import type { ComposerAttachment } from '../model/types'
@@ -12,6 +13,7 @@ export interface ChatComposer {
     /** The textarea's accessible name. */
     label?: string
     placeholder: string
+    dictationScope?: string
     draft: string
     onDraftChange: (value: string) => void
     onSubmit: () => void
@@ -57,6 +59,7 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
 }) {
     const fileInputRef = useRef<HTMLInputElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
+    const dictation = useDictation(composer, textareaRef)
     const picker = useSlashPicker(composer, textareaRef)
     const [isDraggingFiles, setIsDraggingFiles] = useState(false)
     const attachments = composer?.attachments
@@ -126,9 +129,10 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
                         <>
                             <form
                                 data-testid="project-ai-conversation-composer"
+                                onKeyDownCapture={dictation.onKeyDown}
                                 onSubmit={(event) => {
                                     event.preventDefault()
-                                    composer.onSubmit()
+                                    if (!dictation.busy) composer.onSubmit()
                                 }}
                                 onClick={onComposerClick}
                                 onDragOver={onComposerDragOver}
@@ -178,6 +182,7 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
                                     className="max-h-[40vh] min-h-14 resize-none overflow-y-auto rounded-xl border-0 bg-transparent px-3.5 pb-1 pt-3 focus-visible:border-0 focus-visible:ring-0"
                                     rows={2}
                                 />
+                                {dictation.notice}
                                 <div className="flex items-end gap-2 px-2 py-2">
                                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                                         {attachments ? (
@@ -212,6 +217,7 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
                                             onMouseDown={event => event.preventDefault()} {...picker.button}>
                                             <SquareSlash />
                                         </Button>
+                                        {dictation.button}
                                         {composer.controls}
                                     </div>
                                     <div className="flex shrink-0 items-center gap-1.5 self-end">
@@ -222,7 +228,7 @@ export function ChatPane({ follow, scrolls, hasContent, children, notice, compos
                                             size="icon-sm"
                                             aria-label={composer.sendLabel}
                                             title={composer.sendLabel}
-                                            disabled={!hasMessage || (!composer.allowSubmitWhileUploadBlocking && Boolean(attachments?.isUploadBlocking)) || composer.sendDisabled}
+                                            disabled={dictation.busy || !hasMessage || (!composer.allowSubmitWhileUploadBlocking && Boolean(attachments?.isUploadBlocking)) || composer.sendDisabled}
                                         >
                                             <ArrowUp />
                                         </Button>
