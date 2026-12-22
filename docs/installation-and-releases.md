@@ -36,6 +36,16 @@ Download the installer for your platform from the GitHub Releases page:
   - Run `Spark_<version>_x64-setup.exe`.
   - Until Windows Authenticode signing secrets are provisioned, Microsoft Defender SmartScreen may display an "Unknown publisher" prompt; choose **More info → Run anyway** after verifying the release source.
 
+### Local voice dictation
+
+In a Spark Desktop chat, select the microphone. Choose **Download** to install NVIDIA Parakeet once on this device (466 MiB download, about 640 MiB installed). Allow about 1.1 GiB free during setup. Downloading does not start the microphone.
+
+Select the microphone again to record and once more to stop, or press **Ctrl+Shift+M** (**⌘⇧M** on Mac) in the composer. Each recording stops after 60 seconds. **Escape** cancels. Check the text in the draft, especially file paths and commands, before pressing Send.
+
+Spark transcribes offline on the device with the microphone, even in a linked chat. Audio stays in memory and is discarded after transcription or cancellation. Changing chats or leaving the view discards pending dictation. The browser interface has no Spark microphone button.
+
+The model is [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Spark uses the [sherpa-onnx INT8 conversion](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) in `$SPARK_HOME/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`.
+
 ### Bundled `spark` CLI and terminal `PATH`
 
 Spark Desktop bundles the matching `spark` CLI beside `spark-desktop`:

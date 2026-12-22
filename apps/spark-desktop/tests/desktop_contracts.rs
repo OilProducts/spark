@@ -432,7 +432,7 @@ fn desktop_permissions_are_restricted_to_expected_commands_and_origins() {
     );
     let desktop: serde_json::Value =
         serde_json::from_str(include_str!("../permissions/desktop.json")).unwrap();
-    assert_eq!(desktop["permission"].as_array().unwrap().len(), 2);
+    assert_eq!(desktop["permission"].as_array().unwrap().len(), 3);
     assert_eq!(
         desktop["permission"][0]["identifier"],
         "allow-desktop-settings"
@@ -462,6 +462,21 @@ fn desktop_permissions_are_restricted_to_expected_commands_and_origins() {
             ]
         })
     );
+    assert_eq!(
+        desktop["permission"][2]["identifier"],
+        "allow-desktop-dictation"
+    );
+    assert_eq!(
+        desktop["permission"][2]["commands"]["allow"],
+        serde_json::json!([
+            "desktop_dictation_ready",
+            "desktop_dictation_install",
+            "desktop_dictation_start",
+            "desktop_dictation_stop",
+            "desktop_dictation_cancel"
+        ])
+    );
+    // The wildcard loopback capability must not include microphone access.
     assert_eq!(
         permissions,
         &vec![
