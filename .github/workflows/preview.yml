@@ -54,6 +54,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - name: Verify native dictation libraries
+        shell: bash
+        run: bash apps/spark-desktop/prepare-sherpa.sh "${{ matrix.target }}"
       - run: npm --prefix frontend ci
       - name: Package Preview with its matching CLI
         shell: bash

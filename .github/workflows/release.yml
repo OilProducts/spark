@@ -216,6 +216,10 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Verify native dictation libraries
+        shell: bash
+        run: bash apps/spark-desktop/prepare-sherpa.sh "${{ matrix.target }}"
+
       - name: Install frontend dependencies
         shell: bash
         run: npm --prefix frontend ci
