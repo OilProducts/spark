@@ -20,6 +20,7 @@ Download the installer for your platform from the GitHub Releases page:
   - When a release is built without Apple Developer signing and notarization secrets, CI ad-hoc seals the bundle (`signingIdentity: "-"`) so Apple Silicon Gatekeeper does not report it as damaged, but macOS will still warn that the developer cannot be verified on first launch.
   - To open an unnotarized build: try opening **Spark.app**, dismiss the prompt, open **System Settings → Privacy & Security**, and click **Open Anyway**. Alternatively, remove the quarantine attribute after verifying the download checksum: `xattr -dr com.apple.quarantine /Applications/Spark.app`.
 - **Linux (AppImage & FUSE):**
+  - Spark Desktop needs the ALSA library (`libasound.so.2`) to start, even if you never use dictation. If it’s missing, install `libasound2` on Ubuntu 22.04, `libasound2t64` on Ubuntu 24.04, or `alsa-lib` on Fedora or Arch before installing or updating Spark.
   - Make the downloaded file executable and run it:
     ```bash
     chmod +x Spark_*_amd64.AppImage
@@ -126,6 +127,8 @@ Schema 17 retires standing roles, missions, and playbooks in favor of normal con
 Schema 18 adds the project board. Topics and replies live in the local state database and are removed with their project. Existing chat history and open requests are unchanged.
 
 Schema 19 adds shared board settings and optional post IDs for safe retries. Existing projects keep their local boards and follows. Upgrade both machines to share a board. Joining or leaving preserves the original discussions and disables previous board follows so they cannot fire on an unrelated topic with the same number.
+
+Schema 20 lets Spark save alternate addresses for paired machines. Existing links keep their settings and credentials. If Spark can’t find a machine after its address changes, pair it again with a fresh invite.
 
 ### Moving from a build with workflows
 
