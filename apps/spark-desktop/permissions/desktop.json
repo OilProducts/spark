@@ -22,6 +22,19 @@
           "desktop_install_update_and_restart"
         ]
       }
+    },
+    {
+      "identifier": "allow-desktop-dictation",
+      "description": "Allows on-device dictation in the desktop composer.",
+      "commands": {
+        "allow": [
+          "desktop_dictation_ready",
+          "desktop_dictation_install",
+          "desktop_dictation_start",
+          "desktop_dictation_stop",
+          "desktop_dictation_cancel"
+        ]
+      }
     }
   ]
 }

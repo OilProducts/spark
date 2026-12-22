@@ -19,6 +19,7 @@ use updater::{
 };
 
 pub mod desktop_core;
+mod dictation;
 pub mod gui_path;
 #[cfg(target_os = "linux")]
 mod linux_install;
@@ -271,7 +272,12 @@ pub fn run() {
             set_desktop_lan_sharing_enabled,
             desktop_updater_status,
             desktop_check_for_updates,
-            desktop_install_update_and_restart
+            desktop_install_update_and_restart,
+            dictation::desktop_dictation_ready,
+            dictation::desktop_dictation_install,
+            dictation::desktop_dictation_start,
+            dictation::desktop_dictation_stop,
+            dictation::desktop_dictation_cancel
         ])
         .setup(move |app| {
             #[cfg(target_os = "linux")]
@@ -348,6 +354,9 @@ fn initialize_desktop_app(app: &tauri::App) -> Result<tauri::Url, String> {
         .parse()
         .map_err(|error| format!("Invalid desktop server URL: {error}"))?;
 
+    app.add_capability(dictation::capability(&server_url))
+        .map_err(|e| format!("Cannot register dictation permission: {e}"))?;
+    app.manage(dictation::Dictation::new(&paths.data_dir));
     app.manage(DesktopAppState {
         paths,
         client_id,
