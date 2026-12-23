@@ -304,7 +304,7 @@ export function ProjectConversationHistory({
     }
 
     return (
-        <div data-testid="project-ai-conversation-history" className="flex min-h-0 flex-col gap-3">
+        <div data-testid="project-ai-conversation-history" className="flex min-h-0 flex-col gap-3 [font-family:sans-serif] [--font-mono:monospace] [--default-mono-font-family:monospace]">
             <OlderMessagesControl
                 hasOlderMessages={hasOlderMessages}
                 isLoading={isLoadingOlderMessages}
