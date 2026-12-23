@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react'
 import {
+    ConversationResetError,
+    fetchConversationChangesValidated,
     fetchConversationPageValidated,
     parseConversationBatchResponse,
     parseConversationPageResponse,
@@ -40,7 +42,7 @@ type UseConversationStreamArgs = {
 }
 
 /**
- * Opens the active conversation at its newest page and keeps it live: a `conversation.window`
+ * Opens at the newest page or resumes the cached window by revision. A `conversation.window`
  * replaces the loaded window, `conversation.changes` merge and advance the live cursor, and a
  * `conversation.reset` stops applying until the window is reloaded.
  */
@@ -112,19 +114,30 @@ export function useConversationStream(args: UseConversationStreamArgs) {
             pendingDeltas.push(delta)
         }
 
-        const loadWindow = async () => {
+        const load = async (cached?: NormalizedConversationRecord) => {
             const sequence = ++issued
             argsRef.current.onLoadStateChange?.(true)
             try {
-                const page = await fetchConversationPageValidated(activeConversationId, activeProjectPath)
+                // Refresh the same window the reader left, including any older pages they loaded.
+                const result = cached && cached.windowStart !== null && cached.watermark !== null
+                    ? await fetchConversationChangesValidated(activeConversationId, activeProjectPath, cached.generation, cached.watermark)
+                    : await fetchConversationPageValidated(activeConversationId, activeProjectPath)
                 if (!isCancelled && sequence === issued) {
                     afterReset = false
                     flushPendingDeltas()
-                    argsRef.current.applyConversationPage(activeProjectPath, page, 'window', 'page-fetch')
+                    if ('turn_ids' in result) {
+                        argsRef.current.applyConversationPage(activeProjectPath, result, 'window', 'page-fetch')
+                    } else {
+                        argsRef.current.applyConversationBatch(activeProjectPath, activeConversationId, result, 'live', 'catch-up')
+                    }
                     argsRef.current.onLoadStateChange?.(false)
                 }
             } catch (error) {
                 if (isCancelled || sequence !== issued) {
+                    return
+                }
+                if (cached && error instanceof ConversationResetError) {
+                    reset()
                     return
                 }
                 argsRef.current.onLoadStateChange?.(false)
@@ -143,12 +156,12 @@ export function useConversationStream(args: UseConversationStreamArgs) {
             pendingDeltas = []
             afterReset = true
             argsRef.current.resetConversation(activeConversationId)
-            void loadWindow()
+            void load()
         }
 
         // A chat started here has no page to fetch yet: the live stream opens it with its window.
         if (!takeNewConversation(activeConversationId)) {
-            void loadWindow()
+            void load(argsRef.current.getConversationRecord(activeConversationId))
         }
 
         const handleLiveEvent = (event: Event) => {

@@ -5,8 +5,9 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme {
-  /* Each family that isn't installed is looked up again for every size and weight, which costs WebKitGTK 4 ms each. */
-  --font-sans: system-ui, sans-serif;
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif,
+    'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
   --font-mono: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
 
   --color-background: hsl(var(--background));
@@ -59,6 +60,17 @@
 }
 
 @layer base {
+  /* WebKitGTK resolves every missing font family again for each size and weight. */
+  .linux-desktop {
+    --font-sans: system-ui, sans-serif;
+  }
+
+  .linux-desktop .chat-history {
+    font-family: sans-serif;
+    --font-mono: monospace;
+    --default-mono-font-family: monospace;
+  }
+
   /* Layered surfaces: the ground carries nav and lists, the sheet (background) is the one
      white panel per view, the well (muted) groups things inside it. Cool greys, one
      ink-blue accent. Status hues are for small marks and text only. */
