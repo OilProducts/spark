@@ -12,6 +12,8 @@ function roughHeight(block: Block): number {
     return 40 + 22 * (text.length / 80 + text.split(/\n+/).length - 1)
 }
 
+const edge = (blocks: readonly Block[], index: number) => ({ id: idOf(blocks[index]), atStart: index === 0 })
+
 /** The first of the blocks before `end` that fill a window; at least one. */
 function windowBefore(blocks: readonly Block[], end: number): number {
     let start = end
@@ -26,9 +28,9 @@ function scrollerOf(element: Element | null): Element | null {
 }
 
 /** Holds what is in view in place, measured up from the end, when blocks mount or arrive before it. */
-export class HoldPlace extends Component<{ start: number; listRef: RefObject<Element | null>; children: ReactNode }> {
-    getSnapshotBeforeUpdate(previous: { start: number }): number | null {
-        const scroller = previous.start === this.props.start ? null : scrollerOf(this.props.listRef.current)
+export class HoldPlace extends Component<{ firstId: string | undefined; listRef: RefObject<Element | null>; children: ReactNode }> {
+    getSnapshotBeforeUpdate(previous: { firstId: string | undefined }): number | null {
+        const scroller = previous.firstId === this.props.firstId ? null : scrollerOf(this.props.listRef.current)
         return scroller && scroller.scrollHeight - scroller.scrollTop
     }
 
@@ -48,29 +50,33 @@ export class HoldPlace extends Component<{ start: number; listRef: RefObject<Ele
  * every block is mounted. An older page that loads later mounts the same way. `HoldPlace` keeps
  * what is in view where it is meanwhile.
  */
-export function useTailFirst(blocks: readonly Block[], startsAtEnd: boolean, listRef: RefObject<Element | null>): number {
+export function useTailFirst(blocks: readonly Block[], startsAtEnd: boolean, listRef: RefObject<Element | null>) {
     // Held by entry, as blocks regroup and older ones arrive before it.
-    const [firstId, setFirstId] = useState<string | null>(null)
-    let start = firstId === null ? -1 : blocks.findIndex((block) => holds(block, firstId))
+    const [first, setFirst] = useState<{ id: string; atStart: boolean } | null>(null)
+    let start = first === null ? -1 : blocks.findIndex((block) => holds(block, first.id))
     if (start < 0 && blocks.length > 0) {
-        // Another chat, or an entry no longer shown: start over.
         start = startsAtEnd ? windowBefore(blocks, blocks.length) : 0
-        setFirstId(idOf(blocks[start]))
+        setFirst(edge(blocks, start))
+    } else if (first?.atStart && start > 0) {
+        // Mount the first batch as the load button disappears. An empty prepend would
+        // need a negative scrollTop to hold the first row, which browsers clamp to zero.
+        start = windowBefore(blocks, start)
+        setFirst(edge(blocks, start))
     }
 
     // Before the first paint: the estimate may fall short of the view.
     useLayoutEffect(() => {
         if (start <= 0) return
         const scroller = scrollerOf(listRef.current)
-        if (!scroller?.clientHeight) setFirstId(idOf(blocks[0]))
+        if (!scroller?.clientHeight) setFirst(edge(blocks, 0))
         else if (scroller.scrollHeight <= scroller.clientHeight) {
-            setFirstId(idOf(blocks[Math.max(0, start - Math.ceil((blocks.length - start) / 3))]))
+            setFirst(edge(blocks, Math.max(0, start - Math.ceil((blocks.length - start) / 3))))
         }
     }, [start, blocks, listRef])
 
     useEffect(() => {
-        if (start > 0) startTransition(() => setFirstId(idOf(blocks[windowBefore(blocks, start)])))
+        if (start > 0) startTransition(() => setFirst(edge(blocks, windowBefore(blocks, start))))
     }, [start, blocks])
 
-    return start
+    return { firstBlock: start, firstId: first?.id }
 }

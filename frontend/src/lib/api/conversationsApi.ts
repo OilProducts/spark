@@ -1252,7 +1252,7 @@ export async function fetchConversationPageValidated(
     before: string | null = null,
 ): Promise<ConversationPage> {
     return fetchConversationRead(
-        `/conversations/${encodeURIComponent(conversationId)}?project_path=${encodeURIComponent(projectPath)}&limit=50${before === null ? '' : `&before=${encodeURIComponent(before)}`}`,
+        `/conversations/${encodeURIComponent(conversationId)}?project_path=${encodeURIComponent(projectPath)}${before === null ? '&limit=10' : `&limit=50&before=${encodeURIComponent(before)}`}`,
         '/workspace/api/conversations/{id}',
         parseConversationPageResponse,
     )

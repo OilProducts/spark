@@ -354,8 +354,9 @@ describe('Transcript opened at its end', () => {
         vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(400)
         vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { return this.querySelectorAll('li').length * 50 })
     }
-    const view = (entries: ConversationTimelineEntry[], startsAtEnd = true) => (
+    const view = (entries: ConversationTimelineEntry[], startsAtEnd = true, more = false) => (
         <div data-testid="scroller" style={{ overflowY: 'auto' }}>
+            {more && <button data-load>Load older messages</button>}
             <Transcript entries={entries} testIdPrefix="t" showThinking={false} formatTimestamp={(value) => value} startsAtEnd={startsAtEnd} />
         </div>
     )
@@ -366,6 +367,24 @@ describe('Transcript opened at its end', () => {
         expect(first).toContain('m199.')
         expect(first).not.toContain('m0.')
         expect(renderToStaticMarkup(view(messages('m', 200), false))).toContain('m0.')
+    })
+
+    it('holds the first visible row when the last page removes the load button', async () => {
+        layOut()
+        const entries = messages('m', 20)
+        const { rerender } = render(view(entries, true, true))
+        const scroller = screen.getByTestId('scroller')
+        let y = 0
+        // The browser clamps scrollTop at zero. The button takes 36px until the older rows arrive.
+        Object.defineProperties(scroller, {
+            scrollTop: { get: () => y, set: (value: number) => { y = Math.max(0, value) } },
+            scrollHeight: { get: () => scroller.querySelectorAll('li').length * 50 + (scroller.querySelector('[data-load]') ? 36 : 0) },
+        })
+        await waitFor(() => expect(shown()).toHaveLength(20))
+        scroller.scrollTop = 0
+        rerender(view([...messages('o', 1), ...entries], false))
+        await waitFor(() => expect(shown()).toHaveLength(21))
+        expect(scroller.scrollTop).toBe(50 - 36)
     })
 
     it('then mounts every older row in order, holding the reading place', async () => {

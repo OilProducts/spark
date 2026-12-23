@@ -916,7 +916,7 @@ describe('conversation reads', () => {
         await fetchConversationPageValidated('c 1', '/p')
         await fetchConversationPageValidated('c 1', '/p', 'cur/sor')
         expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-            '/workspace/api/conversations/c%201?project_path=%2Fp&limit=50',
+            '/workspace/api/conversations/c%201?project_path=%2Fp&limit=10',
             '/workspace/api/conversations/c%201?project_path=%2Fp&limit=50&before=cur%2Fsor',
         ])
     })

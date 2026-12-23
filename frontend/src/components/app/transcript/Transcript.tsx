@@ -213,7 +213,7 @@ export function Transcript({
     const listRef = useRef<HTMLOListElement>(null)
     const parts = useMemo(() => transcriptParts(entries, showThinking, turns), [entries, showThinking, turns])
     const allBlocks = useMemo(() => parts.flatMap((part) => part.blocks), [parts])
-    const firstBlock = useTailFirst(allBlocks, startsAtEnd, listRef)
+    const { firstBlock, firstId } = useTailFirst(allBlocks, startsAtEnd, listRef)
 
     if (entries.length === 0) {
         return loading ? (
@@ -360,7 +360,7 @@ export function Transcript({
         return { ...part, skipped }
     }).filter(({ blocks, skipped }) => skipped === 0 || skipped < blocks.length)
     return (
-        <HoldPlace start={firstBlock} listRef={listRef}>
+        <HoldPlace firstId={firstId} listRef={listRef}>
             <ol ref={listRef} className={cn('flex min-w-0 flex-col', turns ? 'gap-5' : 'gap-3', className)} {...props}>
                 {mounted.map(({ turn, blocks, skipped }) => {
                     if (turn?.kind === 'entry') return renderRow(turn.entry)
