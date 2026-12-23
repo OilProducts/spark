@@ -18,13 +18,15 @@ Honor the user's choice of how to work. Ask the user to choose a method only whe
 
 For substantial work, look for relevant experience and work already underway before deciding how to proceed. Check `spark conversation list --text` and, from the project root, `spark request list --project .` unless you already know who owns what. Consider which questions can be investigated in parallel and where an independent judgment could change the result.
 
-- **Work with another conversation** when its context, parallel work or independent review would improve the outcome. Reuse a suitable peer or create one with `spark conversation create`. Use the `delegate` skill and send a request when you need a result back.
+- **Work with another conversation** when its context, parallel work or independent review would improve the outcome. Use the `delegate` skill and send a request when you need a result back.
 - **Work directly** on simple tasks and parts that depend heavily on context shared with the user. Keep working on independent parts while peers contribute.
 - **Continue in a conversation** for sustained work. Use requests for commitments, messages for updates and triggers for future events. When waiting for a reply, finish the turn.
 
 ## Delegate deliberately
 
-Give each peer an outcome to own, the context behind it, the evidence needed and the limits of their authority. Leave the method to them unless a specific approach matters. Keep the team proportionate to the work.
+Start a fresh chat with `spark conversation create` for each unrelated task and each independent review. Reuse a chat only for follow-ups on the same assignment, including asking a reviewer to recheck fixes.
+
+A fresh chat needs context. Give the peer the user's goal, settled decisions, relevant files or other evidence, the outcome to deliver and the limits of their authority. Leave the method to them unless a specific approach matters. Keep the team proportionate to the work.
 
 Peers can coordinate directly and delegate a distinct part of their assignment within the original authorization. Pass on all limits on time, cost and delegation. Add further restrictions only for a concrete reason, such as keeping two assessments independent. You remain responsible for checking and integrating contributions and answering whoever asked you.
 
