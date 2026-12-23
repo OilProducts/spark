@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 
 import { groupTranscript, type TranscriptItemClass } from '@/components/app/transcript/groupTranscript'
@@ -340,5 +341,48 @@ describe('Transcript', () => {
         expect(screen.getByText('Default.')).toBeVisible()
         expect(screen.getByTestId('custom')).toHaveTextContent('Custom')
         expect(screen.queryByText('Replaced.')).toBeNull()
+    })
+})
+
+describe('Transcript opened at its end', () => {
+    afterEach(() => vi.restoreAllMocks())
+    const messages = (prefix: string, count: number): ConversationTimelineEntry[] => Array.from({ length: count }, (_, index) => ({
+        id: `${prefix}${index}`, kind: 'message', role: 'user', content: `${prefix}${index}.`, timestamp: '2026-10-01T10:00:00Z', status: 'complete',
+    }))
+    // jsdom lays nothing out: every row is 50px tall in a 400px scroller.
+    const layOut = () => {
+        vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(400)
+        vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { return this.querySelectorAll('li').length * 50 })
+    }
+    const view = (entries: ConversationTimelineEntry[], startsAtEnd = true) => (
+        <div data-testid="scroller" style={{ overflowY: 'auto' }}>
+            <Transcript entries={entries} testIdPrefix="t" showThinking={false} formatTimestamp={(value) => value} startsAtEnd={startsAtEnd} />
+        </div>
+    )
+    const shown = () => screen.getAllByRole('listitem').map((row) => /[a-z]\d+\./.exec(row.textContent!)![0])
+
+    it('mounts the newest rows first, or every row when it opens elsewhere', () => {
+        const first = renderToStaticMarkup(view(messages('m', 200)))
+        expect(first).toContain('m199.')
+        expect(first).not.toContain('m0.')
+        expect(renderToStaticMarkup(view(messages('m', 200), false))).toContain('m0.')
+    })
+
+    it('then mounts every older row in order, holding the reading place', async () => {
+        layOut()
+        const entries = messages('m', 200)
+        const { rerender } = render(view(entries))
+        await waitFor(() => expect(shown()).toEqual(entries.map((item) => `${item.id}.`)))
+        // An older page arrives above someone reading 100px down.
+        const scroller = screen.getByTestId('scroller')
+        scroller.scrollTop = 100
+        const older = messages('o', 60)
+        rerender(view([...older, ...entries], false))
+        await waitFor(() => expect(shown()).toHaveLength(260))
+        expect(shown()[0]).toBe('o0.')
+        expect(scroller.scrollTop).toBe(100 + 60 * 50)
+        // Another chat starts over from its own rows.
+        rerender(view(messages('n', 120)))
+        await waitFor(() => expect(shown()).toEqual(messages('n', 120).map((item) => `${item.id}.`)))
     })
 })

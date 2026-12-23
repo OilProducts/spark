@@ -1,4 +1,4 @@
-import { createContext, Fragment, memo, useCallback, useContext, useState, type ComponentProps, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { TriangleAlert } from 'lucide-react'
 
 import { statusTextClassName } from '@/components/app/status'
@@ -12,6 +12,7 @@ import {
     ToolCallGroupRow,
     ToolCallRow,
 } from '@/components/app/transcript/SegmentRows'
+import { HoldPlace, useTailFirst } from '@/components/app/transcript/useTailFirst'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { entryParentCallId, isThinkingEntry } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
@@ -100,6 +101,22 @@ const isFinishedThought = (entry: Entry) => (
     isThinkingEntry(entry) && (entry.status === 'complete' || entry.status === 'failed') && entry.content.trim() !== ''
 )
 
+/** The transcript's turns, each with its blocks; a flat transcript is one part without a turn. */
+function transcriptParts(entries: Entry[], showThinking: boolean, turns: boolean) {
+    // Who said what is settled over the whole transcript first, so a subagent keeps its rows
+    // even when a message sent into the turn, or the order rows arrived in, falls between them.
+    const keep = (entry: Entry) => showThinking || !isFinishedThought(entry)
+    const tree = subagentTree(entries, classifyTranscriptEntry)
+    const childrenOf = new Map([...tree.childrenOf].map(([id, children]) => [id, children.filter(keep)]))
+    const blocksOf = (items: Entry[]) => groupBlocks(items.filter(keep), classifyTranscriptEntry, childrenOf)
+    return turns
+        ? groupTurns(tree.topLevel).map((turn) => ({
+            turn,
+            blocks: turn.kind === 'entry' ? [{ kind: 'item' as const, item: turn.entry }] : blocksOf(turn.entries),
+        }))
+        : [{ turn: null, blocks: blocksOf(tree.topLevel) }]
+}
+
 /** The live "Thinking" marker shown while thinking is hidden and the agent is still at it. */
 const ThinkingIndicatorRow = memo(function ThinkingIndicatorRow({
     entry,
@@ -161,6 +178,7 @@ export function Transcript({
     attachmentUrl,
     onRetryTurn,
     renderEntry,
+    startsAtEnd = false,
     className,
     ...props
 }: Omit<ComponentProps<'ol'>, 'children'> & {
@@ -182,6 +200,8 @@ export function Transcript({
     onRetryTurn?: (turnId: string) => void
     /** A surface's own rendering for an entry, consulted first for every entry. undefined: the default row; null: hidden. */
     renderEntry?: (entry: Entry) => ReactNode | undefined
+    /** Opens scrolled to its end, so the newest rows mount first and the rest right after them. */
+    startsAtEnd?: boolean
 }) {
     const localExpansion = useTranscriptExpansion()
     const expansion = controlledExpansion ?? localExpansion
@@ -190,6 +210,10 @@ export function Transcript({
     const { outputs, load: loadFullOutput } = useToolOutputs(toolOutput)
     // eslint-disable-next-line react-hooks/purity -- render-time clock for turn dates; the transcript re-renders on every stream update
     const now = Date.now()
+    const listRef = useRef<HTMLOListElement>(null)
+    const parts = useMemo(() => transcriptParts(entries, showThinking, turns), [entries, showThinking, turns])
+    const allBlocks = useMemo(() => parts.flatMap((part) => part.blocks), [parts])
+    const firstBlock = useTailFirst(allBlocks, startsAtEnd, listRef)
 
     if (entries.length === 0) {
         return loading ? (
@@ -329,27 +353,32 @@ export function Transcript({
         )
     })
 
-    // Who said what is settled over the whole transcript first, so a subagent keeps its rows
-    // even when a message sent into the turn, or the order rows arrived in, falls between them.
-    const keep = (entry: Entry) => showThinking || !isFinishedThought(entry)
-    const tree = subagentTree(entries, classifyTranscriptEntry)
-    const childrenOf = new Map([...tree.childrenOf].map(([id, children]) => [id, children.filter(keep)]))
-    const renderBody = (items: Entry[]) => renderBlocks(groupBlocks(items.filter(keep), classifyTranscriptEntry, childrenOf))
-
+    let offset = 0
+    const mounted = parts.map((part) => {
+        const skipped = Math.max(0, firstBlock - offset)
+        offset += part.blocks.length
+        return { ...part, skipped }
+    }).filter(({ blocks, skipped }) => skipped === 0 || skipped < blocks.length)
     return (
-        <ol className={cn('flex min-w-0 flex-col', turns ? 'gap-5' : 'gap-3', className)} {...props}>
-            {turns ? groupTurns(tree.topLevel).map((turn) => {
-                if (turn.kind === 'entry') return renderRow(turn.entry)
-                return (
-                    <li key={`turn:${turn.id}`} data-testid={`${testIdPrefix}-assistant-turn-${turn.id}`} className="flex min-w-0 flex-col gap-3">
-                        <AssistantTurnHeader
-                            meta={[formatDate(turn.timestamp, now), turn.worked].filter(Boolean).join(' · ')}
-                            title={formatTimestamp(turn.timestamp)}
-                        />
-                        <ol className="flex min-w-0 flex-col gap-3 pl-8">{renderBody(turn.entries)}</ol>
-                    </li>
-                )
-            }) : renderBody(tree.topLevel)}
-        </ol>
+        <HoldPlace start={firstBlock} listRef={listRef}>
+            <ol ref={listRef} className={cn('flex min-w-0 flex-col', turns ? 'gap-5' : 'gap-3', className)} {...props}>
+                {mounted.map(({ turn, blocks, skipped }) => {
+                    if (turn?.kind === 'entry') return renderRow(turn.entry)
+                    const rows = renderBlocks(blocks.slice(skipped))
+                    if (!turn) return rows
+                    return (
+                        <li key={`turn:${turn.id}`} data-testid={`${testIdPrefix}-assistant-turn-${turn.id}`} className="flex min-w-0 flex-col gap-3">
+                            {skipped === 0 ? (
+                                <AssistantTurnHeader
+                                    meta={[formatDate(turn.timestamp, now), turn.worked].filter(Boolean).join(' · ')}
+                                    title={formatTimestamp(turn.timestamp)}
+                                />
+                            ) : null}
+                            <ol className="flex min-w-0 flex-col gap-3 pl-8">{rows}</ol>
+                        </li>
+                    )
+                })}
+            </ol>
+        </HoldPlace>
     )
 }

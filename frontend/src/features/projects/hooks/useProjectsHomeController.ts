@@ -617,6 +617,7 @@ export function useProjectsHomeController() {
             isLoadingOlderMessages: activeOlderMessages?.loading === true,
             olderMessagesError: activeOlderMessages?.error ?? null,
             onLoadOlderMessages,
+            startsAtEnd: follow.isPinned,
         },
         sidebarProps: {
             isNarrowViewport,

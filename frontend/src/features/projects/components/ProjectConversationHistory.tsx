@@ -29,7 +29,7 @@ type MessageEntry = Extract<ConversationTimelineEntry, { kind: 'message' }>
  * and historical notices. It reaches the agent as a user turn; here each reads as the event it
  * reports rather than as something you said.
  */
-function InboxEventRows({
+const InboxEventRows = memo(function InboxEventRows({
     entry,
     onOpenPeerConversation,
 }: {
@@ -83,7 +83,7 @@ function InboxEventRows({
     })}{delivery ? (
         <li><p data-testid="message-delivery" className={`ml-6.5 text-xs ${entry.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>{delivery}</p></li>
     ) : null}</>
-}
+})
 type PlanEntry = Extract<ConversationTimelineEntry, { kind: 'plan' }>
 
 interface ProjectConversationHistoryProps {
@@ -119,6 +119,8 @@ interface ProjectConversationHistoryProps {
     isLoadingOlderMessages?: boolean
     olderMessagesError?: string | null
     onLoadOlderMessages?: () => void | Promise<void>
+    /** The chat opens at its latest message, rather than where it was last read. */
+    startsAtEnd?: boolean
 }
 
 const RequestUserInputRow = memo(function RequestUserInputRow({
@@ -229,6 +231,7 @@ export function ProjectConversationHistory({
     isLoadingOlderMessages = false,
     olderMessagesError = null,
     onLoadOlderMessages,
+    startsAtEnd = true,
 }: ProjectConversationHistoryProps) {
     const expansion = useMemo<TranscriptExpansionState>(() => ({
         expandedToolCalls,
@@ -309,6 +312,7 @@ export function ProjectConversationHistory({
                 onLoad={onLoadOlderMessages}
             />
             <Transcript
+                startsAtEnd={startsAtEnd}
                 data-testid="project-ai-conversation-history-list"
                 testIdPrefix="project"
                 entries={activeConversationHistory}

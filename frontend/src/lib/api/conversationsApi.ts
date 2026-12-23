@@ -424,9 +424,8 @@ const DECIMAL = /^(0|[1-9][0-9]*)$/
 
 /** Orders decimal revision strings, which can exceed a JSON number's precision. */
 export function compareRevisions(left: string, right: string): number {
-    const a = BigInt(left)
-    const b = BigInt(right)
-    return a < b ? -1 : a > b ? 1 : 0
+    // Validated without leading zeros, so the longer is the larger and equal lengths order as text.
+    return left.length - right.length || (left < right ? -1 : left > right ? 1 : 0)
 }
 
 function expectDecimal(value: unknown, endpoint: string, field: string): string {
