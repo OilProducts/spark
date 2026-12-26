@@ -320,11 +320,15 @@ impl Installation {
             Ok(status) => status,
             Err(error) => {
                 // Roll back so a failed install never leaves `current` or launcher half-activated.
-                self.rollback_activation(
+                if let Err(rollback_err) = self.rollback_activation(
                     &version_dir,
                     previous_current.as_deref(),
-                    Some(previous_launcher.as_deref()),
-                );
+                    previous_launcher.as_deref(),
+                ) {
+                    return Err(io::Error::other(format!(
+                        "{error} (rollback failed: {rollback_err})"
+                    )));
+                }
                 return Err(error);
             }
         };
@@ -409,12 +413,11 @@ impl Installation {
 
     fn is_managed_current_target(&self, target: &Path) -> bool {
         let mut comps = target.components();
-        match (comps.next(), comps.next(), comps.next()) {
+        let name = match (comps.next(), comps.next(), comps.next()) {
             (Some(Component::Normal(v)), Some(Component::Normal(name)), None)
                 if v == OsStr::new("versions") =>
             {
                 name.to_str()
-                    .is_some_and(|s| validate_version_label(s).is_ok())
             }
             _ => target
                 .strip_prefix(&self.versions_dir)
@@ -425,9 +428,15 @@ impl Installation {
                         (Some(Component::Normal(name)), None) => name.to_str(),
                         _ => None,
                     }
-                })
-                .is_some_and(|s| validate_version_label(s).is_ok()),
-        }
+                }),
+        };
+        let Some(name) = name.filter(|s| validate_version_label(s).is_ok()) else {
+            return false;
+        };
+        let dir = self.versions_dir.join(name);
+        fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir())
+            && fs::symlink_metadata(dir.join(DESKTOP_BIN)).is_ok_and(|m| m.file_type().is_file())
+            && fs::symlink_metadata(dir.join(CLI_BIN)).is_ok_and(|m| m.file_type().is_file())
     }
 
     fn activate_staged_dir(
@@ -465,27 +474,53 @@ impl Installation {
         &self,
         new_version_dir: &Path,
         previous_current: Option<&Path>,
-        restore_launcher: Option<Option<&str>>,
-    ) {
-        match previous_current {
-            Some(prev) => {
-                let _ = atomic_symlink(prev, &self.current_link);
+        previous_launcher: Option<&str>,
+    ) -> io::Result<()> {
+        let mut errors = Vec::new();
+        let current_restored = match previous_current {
+            Some(prev) => atomic_symlink(prev, &self.current_link),
+            None => match fs::remove_file(&self.current_link) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            },
+        };
+        if let Err(error) = &current_restored {
+            errors.push(format!(
+                "could not restore {}: {error}",
+                self.current_link.display()
+            ));
+        }
+        let launcher_res = match previous_launcher {
+            Some(content) => {
+                spark_storage::write_atomic(&self.launcher, content).map_err(io::Error::other)
             }
-            None => {
-                let _ = fs::remove_file(&self.current_link);
+            None => match fs::remove_file(&self.launcher) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            },
+        };
+        if let Err(error) = launcher_res {
+            errors.push(format!(
+                "could not restore {}: {error}",
+                self.launcher.display()
+            ));
+        }
+        // Only remove the newly staged version once `current` no longer points at it.
+        if current_restored.is_ok() {
+            if let Err(error) = fs::remove_dir_all(new_version_dir) {
+                errors.push(format!(
+                    "could not remove {}: {error}",
+                    new_version_dir.display()
+                ));
             }
         }
-        if let Some(prev_launcher) = restore_launcher {
-            match prev_launcher {
-                Some(content) => {
-                    let _ = spark_storage::write_atomic(&self.launcher, content);
-                }
-                None => {
-                    let _ = fs::remove_file(&self.launcher);
-                }
-            }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(errors.join("; ")))
         }
-        let _ = fs::remove_dir_all(new_version_dir);
     }
 
     fn unique_version_dir_name(&self, version: &str) -> io::Result<String> {

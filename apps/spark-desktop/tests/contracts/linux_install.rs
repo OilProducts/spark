@@ -197,13 +197,23 @@ fn install_and_update_refuse_unmanaged_paths_and_symlinked_install_directories()
     assert_eq!(fs::read_link(&install.root).unwrap(), outside);
     assert!(!outside.join("versions").exists());
 
-    // 3. Unmanaged `current` symlink (outside versions/ or with traversal) -> refused.
+    // 3. Unmanaged `current` symlinks: outside versions/, traversal, unrelated subdir
+    //    without a Spark pair, or a symlinked version directory pointing outside.
     let install = Installation::new(&root.path().join("h3"), &root.path().join("d3"));
     fs::create_dir_all(&install.versions_dir).unwrap();
+    let unrelated_sub = install.versions_dir.join("unrelated");
+    fs::create_dir_all(&unrelated_sub).unwrap();
+    fs::write(unrelated_sub.join("notes"), b"sample").unwrap();
+    let outside_pair = root.path().join("outside-pair");
+    write_fake_bundle(&outside_pair, b"ext-d", b"ext-c");
+    symlink(&outside_pair, install.versions_dir.join("0.2.9")).unwrap();
     for bad_target in [
         outside.as_path(),
         Path::new("versions/../outside"),
         Path::new("/opt/other"),
+        Path::new("versions/unrelated"),
+        Path::new("versions/0.2.9"),
+        Path::new("versions/missing"),
     ] {
         let _ = fs::remove_file(&install.current_link);
         symlink(bad_target, &install.current_link).unwrap();
@@ -215,6 +225,7 @@ fn install_and_update_refuse_unmanaged_paths_and_symlinked_install_directories()
             .is_err());
         assert_eq!(fs::read_link(&install.current_link).unwrap(), bad_target);
     }
+    assert_eq!(fs::read(unrelated_sub.join("notes")).unwrap(), b"sample");
 
     // 4. Custom regular launcher, symlinked launcher, non-symlink current, unrelated CLI.
     let install = Installation::new(&root.path().join("h4"), &root.path().join("d4"));
@@ -303,6 +314,23 @@ fn failed_post_switch_install_step_rolls_back_current_and_new_version_dir() {
     );
     assert_eq!(fs::read(install.current_desktop()).unwrap(), b"desktop-v1");
     assert!(!install.versions_dir.join("0.2.11").exists());
+
+    // If restoring `current` itself fails during rollback, keep the new version
+    // directory alive instead of leaving `current` dangling and surface the error.
+    let new_ver = install.versions_dir.join("0.2.12");
+    write_fake_bundle(&new_ver, b"desktop-v3", b"cli-v3");
+    atomic_symlink(Path::new("versions/0.2.12"), &install.current_link).unwrap();
+    fs::set_permissions(&install.root, fs::Permissions::from_mode(0o555)).unwrap();
+    let rb = install.rollback_activation(&new_ver, Some(Path::new("versions/0.2.10")), None);
+    fs::set_permissions(&install.root, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        rb.is_err(),
+        "rollback must report failure to restore current"
+    );
+    assert!(
+        new_ver.join("spark-desktop").is_file(),
+        "new version dir must stay intact when current cannot be restored"
+    );
 }
 
 #[test]
