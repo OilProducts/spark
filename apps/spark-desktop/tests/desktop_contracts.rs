@@ -1183,6 +1183,9 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     let latest_url = format!("http://{addr}/latest.json");
     let payload_url = format!("http://{addr}/Spark.bin");
 
+    #[cfg(target_os = "linux")]
+    let target_key = spark_desktop::updater::linux_updater_target();
+    #[cfg(not(target_os = "linux"))]
     let target_key = tauri_plugin_updater::target()
         .unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
 
@@ -1229,7 +1232,7 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
         }),
     );
     let app = tauri::test::mock_builder()
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(spark_desktop::updater::updater_plugin_builder().build())
         .build(context)
         .expect("build mock tauri app");
 
@@ -1651,6 +1654,42 @@ async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates()
     assert_eq!(outcome, InstallUpdateOutcome::Restarting);
     assert_eq!(server_state.payload_hits.load(Ordering::SeqCst), before + 1);
 
+    // Case 6e (Linux): explicit linux-*-tar target never falls back to legacy linux-x86_64.
+    #[cfg(target_os = "linux")]
+    {
+        *server_state.latest_json.lock().unwrap() = serde_json::json!({
+            "version": "99.0.0",
+            "notes": "Legacy feed only",
+            "pub_date": "2026-12-13T12:00:00Z",
+            "platforms": {
+                "linux-x86_64": {
+                    "signature": TEST_UPDATER_SIGNATURE,
+                    "url": payload_url,
+                },
+                "linux-x86_64-appimage": {
+                    "signature": TEST_UPDATER_SIGNATURE,
+                    "url": payload_url,
+                }
+            }
+        })
+        .to_string();
+        let legacy_err = app
+            .updater_builder()
+            .pubkey(TEST_UPDATER_PUBKEY)
+            .endpoints(vec![latest_url.parse().unwrap()])
+            .unwrap()
+            .build()
+            .unwrap()
+            .check()
+            .await
+            .err()
+            .expect("tarball updater must not fall back to legacy linux-x86_64 keys");
+        assert!(
+            legacy_err.to_string().contains(&target_key),
+            "expected target {target_key} in error: {legacy_err}"
+        );
+    }
+
     server_task.abort();
 }
 
@@ -1710,6 +1749,9 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
     let addr = listener.local_addr().expect("addr");
     let latest_url = format!("http://{addr}/latest.json");
     let payload_url = format!("http://{addr}/artifact.tar.gz");
+    #[cfg(target_os = "linux")]
+    let target_key = spark_desktop::updater::linux_updater_target();
+    #[cfg(not(target_os = "linux"))]
     let target_key = tauri_plugin_updater::target()
         .expect("current updater target")
         .to_string();
@@ -1761,7 +1803,7 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
         }),
     );
     let app = tauri::test::mock_builder()
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(spark_desktop::updater::updater_plugin_builder().build())
         .build(context)
         .expect("build mock app");
 
@@ -1769,8 +1811,14 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
     let data_dir = temp.path().join("spark-home");
     fs::create_dir_all(&data_dir).unwrap();
     let _ = spark_storage::StateDatabase::open_shared(&data_dir).unwrap();
+    #[cfg(target_os = "linux")]
+    let install_home = temp.path().join("linux-home");
+    #[cfg(target_os = "linux")]
+    let install_xdg_data = temp.path().join("linux-xdg-data");
 
-    // 1. Valid real artifact passes signature verification.
+    // 1. Valid real artifact passes signature verification (and on Linux, real
+    //    staged archive extraction, shared-library check, --version parity,
+    //    and atomic `current` activation).
     let update = app
         .updater_builder()
         .pubkey(&pubkey_text)
@@ -1792,9 +1840,30 @@ async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy()
         {
             let saw_exact_bytes = saw_exact_bytes.clone();
             let expected = artifact_bytes.clone();
-            move |_, bytes| {
+            #[cfg(target_os = "linux")]
+            let install_home = install_home.clone();
+            #[cfg(target_os = "linux")]
+            let install_xdg_data = install_xdg_data.clone();
+            move |update, bytes| {
                 assert_eq!(bytes.len(), expected.len());
                 assert_eq!(bytes, expected);
+                #[cfg(target_os = "linux")]
+                {
+                    let version_dir = spark_desktop::linux_install::apply_verified_update_in(
+                        &install_home,
+                        &install_xdg_data,
+                        &bytes,
+                        &update.version,
+                    )?;
+                    assert!(version_dir.join("spark-desktop").is_file());
+                    assert!(version_dir.join("spark").is_file());
+                    assert!(install_xdg_data
+                        .join("spark/current/spark-desktop")
+                        .is_file());
+                    assert!(install_home.join(".local/bin/spark").is_symlink());
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = update;
                 saw_exact_bytes.store(true, Ordering::SeqCst);
                 Ok(())
             }

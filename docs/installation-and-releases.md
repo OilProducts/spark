@@ -10,7 +10,7 @@ Download the installer for your platform from the GitHub Releases page:
 | --- | --- | --- |
 | macOS | Apple Silicon (`aarch64-apple-darwin`) | `Spark_<version>_aarch64.dmg` |
 | macOS | Intel (`x86_64-apple-darwin`) | `Spark_<version>_x64.dmg` |
-| Linux | x64 (`x86_64-unknown-linux-gnu`) | `Spark_<version>_amd64.AppImage` |
+| Linux | x64 (`x86_64-unknown-linux-gnu`) | `Spark_<version>_linux_x86_64.tar.gz` |
 | Windows | x64 (`x86_64-pc-windows-msvc`) | `Spark_<version>_x64-setup.exe` |
 
 ### Platform notes
@@ -19,20 +19,25 @@ Download the installer for your platform from the GitHub Releases page:
   - Open the `.dmg` and drag **Spark.app** into `/Applications`.
   - When a release is built without Apple Developer signing and notarization secrets, CI ad-hoc seals the bundle (`signingIdentity: "-"`) so Apple Silicon Gatekeeper does not report it as damaged, but macOS will still warn that the developer cannot be verified on first launch.
   - To open an unnotarized build: try opening **Spark.app**, dismiss the prompt, open **System Settings → Privacy & Security**, and click **Open Anyway**. Alternatively, remove the quarantine attribute after verifying the download checksum: `xattr -dr com.apple.quarantine /Applications/Spark.app`.
-- **Linux (AppImage & FUSE):**
-  - Spark Desktop needs the ALSA library (`libasound.so.2`) to start, even if you never use dictation. If it’s missing, install `libasound2` on Ubuntu 22.04, `libasound2t64` on Ubuntu 24.04, or `alsa-lib` on Fedora or Arch before installing or updating Spark.
-  - Make the downloaded file executable and run it:
+- **Linux (per-user `.tar.gz` archive):**
+  - Spark Desktop uses your system's WebKitGTK 4.1, GTK 3, and ALSA libraries directly (no AppImage or FUSE runtime). Make sure they are installed before installing or updating Spark:
+    - Ubuntu 24.04+ / Debian 13+: `sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libasound2t64`
+    - Ubuntu 22.04 / Debian 12: `sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libasound2`
+    - Fedora: `sudo dnf install webkit2gtk4.1 alsa-lib`
+    - Arch: `sudo pacman -S webkit2gtk-4.1 alsa-lib`
+  - Unpack the downloaded archive and run the per-user installer:
     ```bash
-    chmod +x Spark_*_amd64.AppImage
-    ./Spark_*_amd64.AppImage
+    # Optional: verify checksum
+    sha256sum -c Spark_*_linux_x86_64.tar.gz.sha256
+
+    tar -xzf Spark_*_linux_x86_64.tar.gz
+    ./spark/install.sh
     ```
-  - On first launch, choose **Install Spark** to copy the app to `~/Applications/Spark.AppImage`, add **Spark** to your applications menu and open the installed copy. Once it opens, you can delete the download. Updates replace the installed file at the same path.
-  - **Run without installing** keeps Spark at the location you launched it from. To see the prompt again, remove `${XDG_CONFIG_HOME:-$HOME/.config}/dev.spark.desktop/portable` and reopen the download.
-  - The launcher and icon use the desktop's data directory (`$XDG_DATA_HOME`, normally `~/.local/share`). Running `just run-release` from source leaves the applications menu unchanged.
-  - AppImages are built on Ubuntu 22.04 for broad glibc compatibility. On minimal Linux desktops or containers without FUSE (`libfuse2`), run:
-    ```bash
-    ./Spark_*_amd64.AppImage --appimage-extract-and-run
-    ```
+  - `./spark/install.sh` checks shared-library prerequisites before modifying anything, stages the matching `spark-desktop` and `spark` pair under `${XDG_DATA_HOME:-$HOME/.local/share}/spark/versions/<version>/`, switches `${XDG_DATA_HOME:-$HOME/.local/share}/spark/current` atomically, and installs the **Spark** launcher and icon into your applications menu. Once installed, you can delete the downloaded tarball and extracted `spark/` folder.
+  - To run directly without installing a launcher or CLI link, launch `./spark/spark-desktop` from the extracted folder. Uninstalled copies check for updates but require an installed copy (or manual replacement) to apply them.
+  - Running `just run-release` from source leaves the applications menu unchanged.
+  - Linux archives are built on Ubuntu 22.04 for broad glibc compatibility.
+  - **Migrating from a legacy Linux AppImage (0.2.9 and earlier):** Legacy AppImages continue to run and are never served `.tar.gz` bundles by the update feed. To switch to the per-user archive, install the runtime libraries above and run `./spark/install.sh` once from the extracted archive. The installer keeps `~/.spark` data, unrelated `~/.local/bin/spark` binaries, and custom `.desktop` files intact, updates only the Spark-managed launcher and managed `~/.local/bin/spark` symlink, and leaves `~/Applications/Spark.AppImage` untouched so you can remove it after confirming the new install works.
 - **Windows (SmartScreen):**
   - Run `Spark_<version>_x64-setup.exe`.
   - Until Windows Authenticode signing secrets are provisioned, Microsoft Defender SmartScreen may display an "Unknown publisher" prompt; choose **More info → Run anyway** after verifying the release source.
@@ -52,12 +57,12 @@ The model is [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakee
 Spark Desktop bundles the matching `spark` CLI beside `spark-desktop`:
 
 - **macOS:** `/Applications/Spark.app/Contents/MacOS/spark`
-- **Linux AppImage:** `<APPDIR>/usr/bin/spark`
+- **Linux:** `${XDG_DATA_HOME:-$HOME/.local/share}/spark/current/spark` (beside `spark-desktop` in each version directory)
 - **Windows:** `<install_dir>\spark.exe`
 
 Agents launched by Spark Desktop automatically find this bundled `spark` binary on `PATH` and receive `SPARK_API_BASE_URL` and `SPARK_HOME`. Installing Spark Desktop does **not** modify your personal login shell `PATH`.
 
-On Linux, **Install Spark** adds `~/.local/bin/spark` if that name is free. The link points to a copy of the bundled CLI that stays available when the AppImage is closed. Spark refreshes that copy after updates and leaves existing commands and links alone. Include `~/.local/bin` in your shell `PATH` to use it. For a separate CLI installation, unpack the standalone headless archive below.
+On Linux, `./spark/install.sh` adds `~/.local/bin/spark` pointing to `${XDG_DATA_HOME:-$HOME/.local/share}/spark/current/spark` if that name is free (or updates a Spark-managed symlink from an earlier AppImage install). Atomic `current` switches during updates keep desktop and CLI versions aligned, while unrelated commands and links in `~/.local/bin/spark` are left alone. Include `~/.local/bin` in your shell `PATH` to use it. For a separate CLI installation, unpack the standalone headless archive below.
 
 ### Runtime prerequisites
 
@@ -71,7 +76,7 @@ Keep Spark Desktop open while you try a change. Run `just preview` at the root o
 
 1. In [GitHub Actions → Spark Preview](https://github.com/OilProducts/spark/actions/workflows/preview.yml), open the successful `dev` run for the commit you want.
 2. Download the artifact for your platform and unzip it. Choose `aarch64` for Apple Silicon or `x86_64` for Intel Macs, Linux or Windows.
-3. On macOS, drag **Spark Preview.app** from the DMG into Applications. On Windows, run the Preview installer. On Linux, make the AppImage executable and open it directly. Preview skips the Linux launcher installation.
+3. On macOS, drag **Spark Preview.app** from the DMG into Applications. On Windows, run the Preview installer. On Linux, unpack `Spark-Preview_*_linux_x86_64.tar.gz` and run `./spark-preview/spark-preview` directly. Preview skips the Linux launcher installation.
 
 Look for the purple icon and **Preview** label. Each build includes its matching CLI for agents. Preview starts fresh and reuses `~/.spark-preview` across launches, even if the shell has `SPARK_HOME` set. Choose a model and sign in as needed. Close Preview before switching builds. A newer build can upgrade the Preview database.
 
@@ -157,12 +162,12 @@ Tauri's desktop updater fetches `latest.json` and platform update bundles **unau
 
 - **Public repository (`OilProducts/spark` is public):** Releases and `latest.json` live directly on `OilProducts/spark`, and the workflow works out of the box with the default `GITHUB_TOKEN` and `https://github.com/${{ github.repository }}/releases/latest/download/latest.json`.
 - **Private repository (`OilProducts/spark` stays private):** End-user installs receive HTTP 404 when fetching `latest.json` from a private repo. Create a dedicated **public** releases-only repository (for example, `OilProducts/spark-releases`), **initialize it with at least one commit on its default branch** (GitHub cannot create tags/releases on an empty repository), provision a CI-only fine-grained PAT (`RELEASES_REPO_TOKEN` with `Contents: Read and write` scoped only to that public releases repo), and make these exact edits in `.github/workflows/release.yml`:
-  1. Replace `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` with `GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}` in `prepare-release`, `headless`, and `publish`, and pass `GITHUB_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}` to `tauri-apps/tauri-action@v1`.
+  1. Replace `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` with `GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}` in `prepare-release`, the Linux upload step of `desktop`, `headless`, and `publish`. On macOS and Windows, pass `GITHUB_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}` to `tauri-apps/tauri-action@v1`.
   2. Set a target repo env var (e.g., `RELEASE_REPO=OilProducts/spark-releases`) and pass it to every GitHub release API/CLI call:
      - In `prepare-release`, list, create and update drafts under `repos/${RELEASE_REPO}/releases`. Keep `generate-notes` pointed at `${GITHUB_REPOSITORY}` so commit and PR notes come from the source repo.
-     - `desktop` (`tauri-action@v1`): add `owner: OilProducts` and `repo: spark-releases` under `with:`, and point `plugins.updater.endpoints` in the generated overlay to `https://github.com/OilProducts/spark-releases/releases/latest/download/latest.json`.
+     - `desktop` (`tauri-action@v1` on macOS/Windows and `gh release upload` on Linux): add `owner: OilProducts` and `repo: spark-releases` under `tauri-action`'s `with:`, change the Linux `gh release upload` `--repo` flag to `--repo "${RELEASE_REPO}"`, and point `plugins.updater.endpoints` in the generated overlay to `https://github.com/OilProducts/spark-releases/releases/latest/download/latest.json`.
      - `headless`: add `--repo "${RELEASE_REPO}"` to `gh release upload`.
-     - `publish`: use `repos/${RELEASE_REPO}/releases/${RELEASE_ID}`.
+     - `publish`: use `repos/${RELEASE_REPO}/releases/${RELEASE_ID}` and change `gh release upload` `--repo` to `--repo "${RELEASE_REPO}"` for `latest.json`.
 
 ### 2. Provisioning signing keys and GitHub secrets/variables
 
@@ -202,9 +207,9 @@ Store the generated keypair safely (never commit the private key):
    ```
 4. Wait for the **Release** workflow to finish:
    - `prepare-release` verifies `Cargo.toml` matches the tag, checks signing inputs, and creates (or reuses) a single draft release with generated release notes.
-   - `desktop` builds all four targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`) with `SPARK_REQUIRE_BUILT_FRONTEND=1`, bundles `spark`, signs updater bundles, and uploads assets + `latest.json` to the draft release.
+   - `desktop` builds all four targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`) with `SPARK_REQUIRE_BUILT_FRONTEND=1`, bundles `spark`, signs updater bundles (using `tauri-action` on macOS/Windows and `package-linux.sh` + `tauri signer sign --app-version` on Linux), and uploads assets to the draft release.
    - `headless` builds and uploads the Linux x64 and macOS Apple Silicon `.tar.gz` + `.sha256` archives.
-   - `publish` validates that `latest.json` contains all four platform keys (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `windows-x86_64`) with non-empty `url`, `signature`, and `notes`, verifies every expected installer/updater/headless asset is attached, and only then flips `draft=false`.
+   - `publish` merges the signed Linux `linux-x86_64-tar` entry into `latest.json`, validates that `latest.json` contains all four platform keys (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64-tar`, `windows-x86_64`) with non-empty `url`, matching `signature`, and `notes` while forbidding legacy `linux-x86_64` / `linux-x86_64-appimage` keys, verifies every expected installer/updater/headless asset is attached, and only then flips `draft=false`.
 
 ### 4. Recovering from a failed `publish` gate
 

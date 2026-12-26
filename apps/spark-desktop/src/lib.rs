@@ -22,7 +22,7 @@ pub mod desktop_core;
 mod dictation;
 pub mod gui_path;
 #[cfg(target_os = "linux")]
-mod linux_install;
+pub mod linux_install;
 pub mod updater;
 
 const PREVIEW_ID: &str = "dev.spark.preview";
@@ -156,32 +156,23 @@ async fn install_and_restart(
             updater::launch_windows_installer(&bytes)
                 .map_err(|error| format!("Unable to start update installer: {error}"))
         },
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         |update, bytes| {
-            #[cfg(target_os = "linux")]
-            let image = linux_install::AppImage::current();
-            // Tauri stages the previous image here when /tmp is on another filesystem.
-            #[cfg(target_os = "linux")]
-            if image.is_some() {
-                let cache = app.path().cache_dir().map_err(|error| error.to_string())?;
-                std::fs::create_dir_all(&cache).map_err(|error| {
-                    format!(
-                        "Unable to prepare update cache {}: {error}",
-                        cache.display()
-                    )
-                })?;
-            }
+            let target = linux_install::install_verified_update(&bytes, &update.version)?;
+            // exec replaces this process through the atomic `current` symlink,
+            // releasing the home lock, server sockets, and agent lifeline pipe
+            // before the replacement starts. On failure the UI stays up to report it.
+            let error = linux_install::relaunch(&target);
+            Err(format!(
+                "Update installed. Reopen {} manually. Restart failed: {error}",
+                target.display()
+            ))
+        },
+        #[cfg(not(any(windows, target_os = "linux")))]
+        |update, bytes| {
             update
                 .install(bytes)
                 .map_err(|error| format!("Unable to install update: {error}"))?;
-            #[cfg(target_os = "linux")]
-            if let Some(image) = image {
-                return Err(format!(
-                    "Update installed. Reopen {} manually. Restart failed: {}",
-                    image.path.display(),
-                    image.relaunch(&image.path)
-                ));
-            }
             Ok(())
         },
         || {
@@ -249,6 +240,10 @@ async fn remote_update(
 pub fn run() {
     let context = tauri::generate_context!();
     let preview = context.config().identifier == PREVIEW_ID;
+    #[cfg(target_os = "linux")]
+    if let Some(code) = linux_install::maybe_handle_cli_args(preview) {
+        std::process::exit(code);
+    }
     let profile = if preview {
         #[cfg(target_os = "linux")]
         gtk::glib::set_prgname(Some("spark-preview"));
@@ -282,9 +277,7 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(target_os = "linux")]
             if !preview {
-                if let Some(image) = linux_install::AppImage::current() {
-                    image.offer_install();
-                }
+                linux_install::ensure_installed_icon();
             }
             let url = match profile.and_then(|()| initialize_desktop_app(app)) {
                 Ok(url) => url,
@@ -332,14 +325,20 @@ fn initialize_desktop_app(app: &tauri::App) -> Result<tauri::Url, String> {
     let (updater_endpoints, updater_runtime) = match configured_updater_endpoints(app.config()) {
         Some(endpoints) => {
             app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())
+                .plugin(updater::updater_plugin_builder().build())
                 .map_err(|error| format!("Unable to register desktop updater plugin: {error}"))?;
             (endpoints, UpdaterRuntime::configured(current_version))
         }
         None => (Vec::new(), UpdaterRuntime::unconfigured(current_version)),
     };
 
-    let remote: Option<DesktopUpdater> = if updater_endpoints.is_empty() {
+    #[cfg(target_os = "linux")]
+    let remote_updates_supported =
+        !updater_endpoints.is_empty() && linux_install::is_managed_install();
+    #[cfg(not(target_os = "linux"))]
+    let remote_updates_supported = !updater_endpoints.is_empty();
+
+    let remote: Option<DesktopUpdater> = if !remote_updates_supported {
         None
     } else {
         let handle = app.handle().clone();
