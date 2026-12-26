@@ -17,10 +17,11 @@ const MarkdownContext = createContext(false)
 type RichPlugins = NonNullable<ComponentProps<typeof ReactMarkdown>['rehypePlugins']>
 let richPlugins: RichPlugins | null = null
 const richPluginsLoad = Promise.all([import('rehype-katex'), import('rehype-highlight'), import('katex/dist/katex.min.css')])
-    .then(([{ default: rehypeKatex }, { default: rehypeHighlight }]): RichPlugins => (richPlugins = [
-        [rehypeKatex, { trust: false, strict: 'error' }],
-        [rehypeHighlight, { detect: false, ignoreMissing: true }],
-    ]))
+    .then(([{ default: rehypeKatex }, { default: rehypeHighlight }]): RichPlugins => {
+        // Creating the highlighter registers every grammar; one serves every message.
+        const highlight = rehypeHighlight({ detect: false })
+        return (richPlugins = [[rehypeKatex, { trust: false, strict: 'error' }], () => highlight])
+    })
     .catch(() => null)
 
 function useRichPlugins(): RichPlugins {

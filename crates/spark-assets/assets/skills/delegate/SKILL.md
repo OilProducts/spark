@@ -1,11 +1,11 @@
 ---
 name: delegate
-description: Assign a bounded contribution to another Spark conversation when its context or independent work will improve the result.
+description: Assign a bounded task or independent review to another Spark conversation.
 ---
 
-From the project root, check `spark conversation list --text` and `spark request list --project .` for relevant experience and open assignments. Reuse the conversation that knows the work. For a fresh perspective, run `spark conversation create` and use the returned `conversation_handle`. An idle chat lets you send the assignment just once.
+From the project root, check `spark conversation list --text` and `spark request list --project .` for work already underway and who owns it. For each unrelated task or independent review, run `spark conversation create` without a message and send the assignment once to the returned `conversation_handle`. Reuse a chat only for follow-ups on its assignment, such as rechecking fixes from the same review.
 
-Use `spark request create --to <handle> --message -` when a result is due. Include the user's goal, relevant decisions, what the recipient may change, what to leave alone, evidence to return and where to stop. Share only the context needed. Name one writer per shared resource and give peers the handles of collaborators they should coordinate with directly.
+Use `spark request create --to <handle> --message -` when a result is due. Make the request self-contained. A fresh chat needs the user's goal, relevant decisions and constraints, where to find the work, what it may change, what evidence to return and where to stop. For an independent review, point to the exact work and the criteria for judging it. Let the reviewer reach their own verdict. Name one writer per shared resource and give peers the handles of collaborators they should coordinate with directly.
 
 For example, one researcher can verify the exhibition dates with the archive while another checks loan terms. Keep the catalogue in one person's hands. Ask each researcher for the source, exact scope and any uncertainty.
 

@@ -424,9 +424,8 @@ const DECIMAL = /^(0|[1-9][0-9]*)$/
 
 /** Orders decimal revision strings, which can exceed a JSON number's precision. */
 export function compareRevisions(left: string, right: string): number {
-    const a = BigInt(left)
-    const b = BigInt(right)
-    return a < b ? -1 : a > b ? 1 : 0
+    // Validated without leading zeros, so the longer is the larger and equal lengths order as text.
+    return left.length - right.length || (left < right ? -1 : left > right ? 1 : 0)
 }
 
 function expectDecimal(value: unknown, endpoint: string, field: string): string {
@@ -1253,7 +1252,7 @@ export async function fetchConversationPageValidated(
     before: string | null = null,
 ): Promise<ConversationPage> {
     return fetchConversationRead(
-        `/conversations/${encodeURIComponent(conversationId)}?project_path=${encodeURIComponent(projectPath)}&limit=50${before === null ? '' : `&before=${encodeURIComponent(before)}`}`,
+        `/conversations/${encodeURIComponent(conversationId)}?project_path=${encodeURIComponent(projectPath)}${before === null ? '&limit=10' : `&limit=50&before=${encodeURIComponent(before)}`}`,
         '/workspace/api/conversations/{id}',
         parseConversationPageResponse,
     )

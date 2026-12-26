@@ -81,7 +81,7 @@ describe('Frontend contract behavior', () => {
             entries: [{ name: 'child', path: '/tmp/project one/child', is_dir: true }],
           })
         }
-        if (url === '/workspace/api/conversations/conversation%201?project_path=%2Ftmp%2Fproject%20one&limit=50') {
+        if (url === '/workspace/api/conversations/conversation%201?project_path=%2Ftmp%2Fproject%20one&limit=10') {
           return jsonResponse(conversationSnapshot({
             conversation_id: 'conversation 1',
             project_path: '/tmp/project one',

@@ -813,7 +813,8 @@ pub fn conversation_window_envelope(
     let (watermark, page) = database.read(|read| {
         Ok((
             read.watermark(),
-            read.page(conversation_id, DEFAULT_PAGE_LIMIT, None)?,
+            // Match the first page in fetchConversationPageValidated. Older pages still load 50.
+            read.page(conversation_id, 10, None)?,
         ))
     })?;
     let payload = match page {

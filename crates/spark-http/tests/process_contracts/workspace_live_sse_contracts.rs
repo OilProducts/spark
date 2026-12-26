@@ -64,6 +64,39 @@ async fn live_route_returns_sse_keepalive_and_json_cursor_errors() {
 }
 
 #[tokio::test]
+async fn initial_live_window_matches_the_short_first_page_and_keeps_older_turns_reachable() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let path = temp.path().join("project");
+    fs::create_dir_all(&path).unwrap();
+    seed_conversation(&settings, &path, "paged");
+    let app = crate::store_app_default(settings.clone());
+    let repository = ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    for _ in 0..10 {
+        repository
+            .append_system_turn("paged", &path.to_string_lossy(), "mode_change", "plan")
+            .unwrap();
+    }
+    let uri = format!(
+        "/workspace/api/conversations/paged?project_path={}",
+        url_encode(&path.to_string_lossy())
+    );
+    let page = json_body(request(app.clone(), "GET", &format!("{uri}&limit=10"), None).await).await;
+    let live = request(
+        app.clone(),
+        "GET",
+        &conversation_live_uri("paged", &path, None),
+        None,
+    )
+    .await;
+    let window = next_envelope(&mut live.into_body().into_data_stream()).await;
+    assert_eq!(window["payload"]["turn_ids"], page["turn_ids"]);
+    let cursor = window["payload"]["older_cursor"].as_str().unwrap();
+    let older = request(app, "GET", &format!("{uri}&limit=50&before={cursor}"), None).await;
+    assert_eq!(json_body(older).await["turn_ids"], json!(["turn-live"]));
+}
+
+#[tokio::test]
 async fn live_route_replays_conversation_snapshots_and_events_from_storage() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
