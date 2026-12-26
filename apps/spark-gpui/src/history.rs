@@ -1,0 +1,292 @@
+//! Merge older pages, committed changes and transient text from Spark's live API.
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Deserialize)]
+pub struct Batch {
+    pub generation: String,
+    pub rows: Vec<Row>,
+    pub older_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Row {
+    pub id: String,
+    pub conversation_id: String,
+    pub kind: String,
+    revision: String,
+    position: Option<String>,
+    pub deleted: bool,
+    pub payload: Value,
+}
+
+struct Entry {
+    revision: u64,
+    position: u64,
+    payload: Value,
+}
+
+struct Stream {
+    sequence: u64,
+    text: String,
+}
+
+#[derive(Default)]
+pub struct History {
+    generation: Option<String>,
+    pub before: Option<String>,
+    turns: HashMap<String, Entry>,
+    segments: HashMap<String, Entry>,
+    streams: HashMap<String, Stream>,
+}
+
+fn text_slot(segment: &mut Value) -> &mut Value {
+    if segment["kind"] == "tool_call" && segment["tool_call"].is_object() {
+        &mut segment["tool_call"]["output"]
+    } else {
+        &mut segment["content"]
+    }
+}
+
+impl History {
+    pub fn loaded(&self) -> bool {
+        self.generation.is_some()
+    }
+
+    pub fn merge(&mut self, id: &str, batch: Batch, page: bool) -> Result<()> {
+        if let Some(generation) = &self.generation {
+            ensure!(generation == &batch.generation, "Conversation was reset");
+        } else {
+            ensure!(
+                page && batch
+                    .rows
+                    .iter()
+                    .any(|r| r.kind == "conversation" && !r.deleted),
+                "Conversation unavailable"
+            );
+            self.generation = Some(batch.generation);
+        }
+        if page {
+            self.before = batch.older_cursor;
+        }
+        for row in batch.rows {
+            ensure!(row.conversation_id == id, "Unexpected conversation");
+            let table = match row.kind.as_str() {
+                "conversation" if row.deleted => anyhow::bail!("Conversation deleted"),
+                "turn" => &mut self.turns,
+                "segment" => &mut self.segments,
+                _ => continue,
+            };
+            // An older page may arrive after a live update or tombstone.
+            let revision = row.revision.parse()?;
+            if table
+                .get(&row.id)
+                .is_some_and(|entry| entry.revision >= revision)
+            {
+                continue;
+            }
+            let mut payload = if row.deleted {
+                Value::Null
+            } else {
+                row.payload
+            };
+            let mut position = 0;
+            if !row.deleted {
+                ensure!(payload["id"] == row.id, "Unexpected transcript row");
+                if row.kind == "turn" {
+                    position = row.position.context("Missing turn position")?.parse()?;
+                } else {
+                    position = payload["order"].as_u64().context("Missing segment order")?;
+                    ensure!(payload["turn_id"].is_string(), "Missing segment parent");
+                }
+            }
+            if row.kind == "segment" {
+                if row.deleted || !payload["completed_at"].is_null() || settled(&payload) {
+                    self.streams.remove(&row.id);
+                } else if let Some(stream) = self.streams.get(&row.id) {
+                    *text_slot(&mut payload) = Value::String(stream.text.clone());
+                }
+            }
+            table.insert(
+                row.id,
+                Entry {
+                    revision,
+                    position,
+                    payload,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    // Deltas can precede the first committed row. Never let a duplicate, gap or
+    // late chunk overwrite a completed answer. A full segment_text heals gaps.
+    pub fn delta(&mut self, event: &Value) -> bool {
+        let (Some(id), Some(turn), Some(sequence)) = (
+            event["segment_id"].as_str(),
+            event["turn_id"].as_str(),
+            event["stream_sequence"].as_u64(),
+        ) else {
+            return false;
+        };
+        let mut segment = self.segments.get_mut(id).map(|row| &mut row.payload);
+        let previous = self.streams.get(id);
+        if self
+            .turns
+            .get(turn)
+            .is_some_and(|row| settled(&row.payload))
+            || segment
+                .as_ref()
+                .is_some_and(|s| s["turn_id"] != turn || !s["completed_at"].is_null() || settled(s))
+            || previous.is_some_and(|s| sequence <= s.sequence)
+        {
+            return false;
+        }
+        let text = match event["delta_kind"].as_str() {
+            Some("segment_text") => {
+                let Some(text) = event["text"].as_str() else {
+                    return false;
+                };
+                text.to_owned()
+            }
+            Some("segment_delta")
+                if previous.map(|s| s.sequence) == event["prev_stream_sequence"].as_u64() =>
+            {
+                let Some(delta) = event["delta"].as_str() else {
+                    return false;
+                };
+                let mut text = self.streams.remove(id).map(|s| s.text).unwrap_or_else(|| {
+                    segment
+                        .as_deref_mut()
+                        .and_then(|s| text_slot(s).as_str())
+                        .unwrap_or_default()
+                        .to_owned()
+                });
+                text.push_str(delta);
+                text
+            }
+            _ => return false,
+        };
+        if let Some(segment) = segment {
+            *text_slot(segment) = Value::String(text.clone());
+        }
+        self.streams
+            .insert(id.to_owned(), Stream { sequence, text });
+        true
+    }
+
+    // ponytail: sort the loaded pages. Cache order if large windows make token updates slow.
+    pub fn ordered(&self) -> (Vec<&Value>, Vec<&Value>) {
+        let mut turns: Vec<_> = self
+            .turns
+            .values()
+            .filter(|r| !r.payload.is_null())
+            .collect();
+        turns.sort_unstable_by_key(|r| r.position);
+        let mut segments: Vec<_> = self
+            .segments
+            .values()
+            .filter_map(|r| {
+                let parent = self.turns.get(r.payload["turn_id"].as_str()?)?;
+                (!parent.payload.is_null()).then_some((parent.position, r.position, &r.payload))
+            })
+            .collect();
+        segments.sort_unstable_by_key(|(turn, order, _)| (*turn, *order));
+        (
+            turns.into_iter().map(|r| &r.payload).collect(),
+            segments.into_iter().map(|(_, _, s)| s).collect(),
+        )
+    }
+}
+
+fn settled(payload: &Value) -> bool {
+    payload.is_null() || matches!(payload["status"].as_str(), Some("complete" | "failed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn batch(rows: Value) -> Batch {
+        serde_json::from_value(json!({"generation":"db", "rows": rows})).unwrap()
+    }
+
+    fn turn(id: &str, position: u64) -> Value {
+        json!({"kind":"turn", "id":id, "position":position.to_string(), "revision":"9",
+            "conversation_id":"chat", "deleted":false, "payload":{"id":id, "status":"streaming"}})
+    }
+
+    fn segment() -> Value {
+        json!({"kind":"segment", "id":"s", "revision":"9", "conversation_id":"chat",
+            "deleted":false, "payload":{"id":"s","turn_id":"t","order":1,"content":"First"}})
+    }
+
+    fn open() -> History {
+        let mut history = History::default();
+        history
+            .merge(
+                "chat",
+                batch(json!([
+                    {"kind":"conversation", "id":"chat","revision":"9","conversation_id":"chat",
+                        "deleted":false, "payload":{}}, turn("t", 11)
+                ])),
+                true,
+            )
+            .unwrap();
+        history
+    }
+
+    #[test]
+    fn older_page_does_not_revive_a_deleted_turn_or_replace_newer_rows() {
+        let mut history = open();
+        let deleted = json!({"kind":"turn","id":"old","conversation_id":"chat",
+            "deleted":true,"revision":"10","payload":null});
+        history
+            .merge("chat", batch(json!([deleted])), false)
+            .unwrap();
+        let earlier = batch(json!([turn("old", 1), turn("earlier", 2), turn("t", 0)]));
+        history.merge("chat", earlier, true).unwrap();
+        let (turns, _) = history.ordered();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["id"], "earlier");
+        assert_eq!(turns[1]["id"], "t");
+        let mut reset = batch(json!([]));
+        reset.generation = "different".into();
+        assert!(history.merge("chat", reset, true).is_err());
+    }
+
+    #[test]
+    fn text_before_row_gaps_replay_and_final_commit() {
+        let mut history = open();
+        let mut event = json!({"turn_id":"t", "segment_id":"s", "delta_kind":"segment_text",
+            "stream_sequence":1, "text":"First part"});
+        assert!(history.delta(&event));
+        history
+            .merge("chat", batch(json!([segment()])), false)
+            .unwrap();
+        assert_eq!(history.ordered().1[0]["content"], "First part");
+        let chunk = json!({"turn_id":"t", "segment_id":"s", "delta_kind":"segment_delta",
+            "stream_sequence":2, "prev_stream_sequence":1, "delta":" and second"});
+        assert!(history.delta(&chunk));
+        assert!(!history.delta(&chunk));
+        assert_eq!(history.ordered().1[0]["content"], "First part and second");
+        let mut gap = chunk;
+        gap["stream_sequence"] = json!(4);
+        gap["prev_stream_sequence"] = json!(3);
+        assert!(!history.delta(&gap));
+        event["stream_sequence"] = json!(5);
+        event["text"] = json!("Replayed");
+        assert!(history.delta(&event));
+        assert_eq!(history.ordered().1[0]["content"], "Replayed");
+        let mut done = segment();
+        done["payload"]["status"] = json!("complete");
+        done["payload"]["content"] = json!("Final");
+        done["revision"] = json!("10");
+        history.merge("chat", batch(json!([done])), false).unwrap();
+        assert!(!history.delta(&event));
+        assert_eq!(history.ordered().1[0]["content"], "Final");
+    }
+}

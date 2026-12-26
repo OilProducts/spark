@@ -1,0 +1,34 @@
+[package]
+name = "spark-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep GPUI and its platform dependencies out of the shipping workspace.
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+anyhow = "1"
+gpui = "0.3.0"
+gpui-component = { version = "1.1.0", features = ["syntect"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+eventsource-stream = "0.2"
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4", "js"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+spark-common = { path = "../../crates/spark-common" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Window", "Location"] }
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }

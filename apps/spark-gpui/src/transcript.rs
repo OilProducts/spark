@@ -1,0 +1,1368 @@
+use std::collections::{HashMap, HashSet};
+
+use gpui::{
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ListAlignment, Overflow, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription,
+    Window, div, px, relative, rgb,
+};
+use gpui_component::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    message_scroller::{MessageScroller, MessageScrollerState},
+    text::{
+        MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView,
+        TextViewState, TextViewStyle, markdown_ast,
+    },
+    v_flex,
+};
+use serde_json::Value;
+
+struct CachedText {
+    state: Entity<TextViewState>,
+    _sub: Subscription,
+}
+
+/// Virtualized, streaming-safe GPUI transcript entity.
+pub struct Transcript {
+    scroller: Entity<MessageScrollerState>,
+    all_rows: Vec<Row>,
+    has_thinking: bool,
+    rows: Vec<Row>,
+    show_thinking: bool,
+    texts: HashMap<String, CachedText>,
+    expanded_tools: HashSet<String>,
+    collapsed_thinking: HashSet<String>,
+}
+
+impl Transcript {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let scroller = cx.new(|cx| {
+            MessageScrollerState::new(0, cx)
+                .with_alignment(ListAlignment::Top)
+                // ponytail: uniform height hint sizes the scrollbar before off-screen rows measure.
+                .with_uniform_item_height(px(64.))
+        });
+        Self {
+            scroller,
+            all_rows: Vec::new(),
+            has_thinking: false,
+            rows: Vec::new(),
+            show_thinking: false,
+            texts: HashMap::new(),
+            expanded_tools: HashSet::new(),
+            collapsed_thinking: HashSet::new(),
+        }
+    }
+
+    /// Updates the transcript from wire-format `turns` and `segments` payloads.
+    /// Pass `reset = true` on conversation switch; `reset = false` on live updates,
+    /// streaming deltas, or prepended older pages.
+    pub fn set(
+        &mut self,
+        turns: &[&Value],
+        segments: &[&Value],
+        reset: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (all_rows, has_thinking) = build_all_rows(turns, segments);
+        self.all_rows = all_rows;
+        self.has_thinking = has_thinking;
+        if reset {
+            self.texts.clear();
+            self.expanded_tools.clear();
+            self.collapsed_thinking.clear();
+        }
+        self.sync_rows(reset, cx);
+    }
+
+    fn toggle_show_thinking(&mut self, cx: &mut Context<Self>) {
+        self.show_thinking = !self.show_thinking;
+        self.sync_rows(false, cx);
+    }
+
+    fn toggle_set(set: &mut HashSet<String>, id: &str) {
+        if !set.remove(id) {
+            set.insert(id.to_string());
+        }
+    }
+
+    fn remeasure_row(&mut self, row_ix: usize, cx: &mut Context<Self>) {
+        if row_ix < self.rows.len() {
+            self.scroller.update(cx, |s, cx| {
+                s.remeasure_items(row_ix..row_ix + 1, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn sync_rows(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let next = filter_visible_rows(&self.all_rows, self.show_thinking);
+        let previous = std::mem::take(&mut self.rows);
+        let old: HashMap<_, _> = previous.iter().map(|row| (&row.key, row)).collect();
+        let mut live = HashSet::new();
+        let mut changed = Vec::new();
+        for (ix, row) in next.iter().enumerate() {
+            live.insert(&row.key);
+            if !reset && old.get(&row.key).copied() == Some(row) {
+                continue;
+            }
+            changed.push(ix);
+            if let Some(markdown) = row.markdown_source() {
+                self.sync_text(&row.key, &markdown, cx);
+            } else {
+                self.texts.remove(&row.key);
+            }
+        }
+        self.texts.retain(|key, _| live.contains(key));
+
+        // MessageScroller::splice handles both prepends and appends. Preserve
+        // measured rows outside the changed range, including the reading anchor.
+        self.scroller.update(cx, |scroller, cx| {
+            if reset {
+                scroller.reset(next.len(), cx);
+                return;
+            }
+            let start = previous
+                .iter()
+                .zip(&next)
+                .take_while(|(a, b)| a.key == b.key)
+                .count();
+            let suffix = previous[start..]
+                .iter()
+                .rev()
+                .zip(next[start..].iter().rev())
+                .take_while(|(a, b)| a.key == b.key)
+                .count();
+            let end = previous.len() - suffix;
+            let inserted = next.len() - suffix - start;
+            if start != end || inserted != 0 {
+                scroller.splice(start..end, inserted, cx);
+            }
+            for ix in changed {
+                if ix < start || ix >= start + inserted {
+                    scroller.remeasure_items(ix..ix + 1, cx);
+                }
+            }
+        });
+        self.rows = next;
+        cx.notify();
+    }
+
+    fn sync_text(&mut self, key: &str, markdown: &str, cx: &mut Context<Self>) {
+        if let Some(cached) = self.texts.get(key) {
+            cached.state.update(cx, |s, cx| s.set_text(markdown, cx));
+            return;
+        }
+        let state = cx.new(|cx| TextViewState::markdown(markdown, cx).selectable(true));
+        let obs_key = key.to_string();
+        let sub = cx.observe(&state, move |this, _, cx| {
+            if let Some(ix) = this.rows.iter().position(|r| r.key == obs_key) {
+                this.scroller.update(cx, |s, cx| {
+                    s.remeasure_items(ix..ix + 1, cx);
+                });
+            }
+        });
+        self.texts
+            .insert(key.to_string(), CachedText { state, _sub: sub });
+    }
+
+    fn text_view(
+        &self,
+        state: &Entity<TextViewState>,
+        enable_copy: bool,
+        streaming: bool,
+        cx: &Context<Self>,
+    ) -> TextView {
+        let mut table = StyleRefinement::default();
+        table.overflow.x = Some(Overflow::Scroll);
+        let mut code_block = StyleRefinement::default();
+        code_block.overflow.x = Some(Overflow::Scroll);
+        let style = TextViewStyle {
+            is_dark: cx.theme().is_dark(),
+            ..TextViewStyle::default()
+        }
+        .table(table)
+        .code_block(code_block);
+
+        TextView::new(state)
+            .selectable(true)
+            .stream_fade(streaming)
+            .style(style)
+            .markdown_extensions(
+                MarkdownExtensions::default()
+                    .parser_revision(1)
+                    .raw_html(false)
+                    .plugin(NoFetchImagePlugin),
+            )
+            .link(|link, _| safe_http_url(link.url.as_ref()).map(|u| link.clone().url(u)))
+            .on_link_click(|url, _, _, cx| {
+                if let Some(safe) = safe_http_url(url.as_ref()) {
+                    cx.open_url(&safe);
+                }
+            })
+            .code_block_actions(move |block, _, cx| {
+                render_code_actions(block.lang(), block.code(), enable_copy, cx)
+            })
+    }
+
+    fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+
+        let body: AnyElement = match &row.kind {
+            RowKind::User {
+                id,
+                content,
+                status,
+                error,
+                attachments,
+            } => {
+                let delivery = match status.as_str() {
+                    "queued" => Some("Queued · starts when the current turn ends"),
+                    "delivered" => Some("Sent into the running turn"),
+                    "delivery_pending" => Some("Sending into the running turn…"),
+                    "failed" => Some(error.as_deref().unwrap_or("Not sent")),
+                    _ => None,
+                };
+                let mut bubble = v_flex()
+                    .max_w(relative(0.82))
+                    .min_w_0()
+                    .gap_1()
+                    .rounded_xl()
+                    .rounded_br_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.accent)
+                    .px_3p5()
+                    .py_2()
+                    .text_sm()
+                    .text_color(theme.accent_foreground);
+                if let Some(cached) = self.texts.get(&row.key) {
+                    bubble = bubble.child(self.text_view(&cached.state, false, false, cx));
+                }
+                if !attachments.is_empty() {
+                    bubble = bubble.child(h_flex().flex_wrap().gap_1().children(
+                        attachments.iter().map(|name| {
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.background)
+                                .text_xs()
+                                .child(name.clone())
+                        }),
+                    ));
+                }
+                if let Some(note) = delivery {
+                    let color = if status == "failed" {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    };
+                    bubble =
+                        bubble.child(div().text_xs().text_color(color).child(note.to_string()));
+                }
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_end()
+                    .gap_0p5()
+                    .pt_2()
+                    .child(bubble)
+                    .children((!content.is_empty()).then(|| {
+                        copy_button(
+                            format!("copy-u-{id}"),
+                            content.clone(),
+                            theme.muted_foreground,
+                        )
+                    }))
+                    .into_any_element()
+            }
+
+            RowKind::Assistant {
+                id,
+                content,
+                status,
+                error,
+                is_plan,
+            } => {
+                let complete = status == "complete";
+                let failed = status == "failed";
+                let streaming = !complete && !failed;
+                let mut col = v_flex().w_full().min_w_0().gap_1();
+                if *is_plan {
+                    col = col
+                        .p_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.muted)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child("Plan"),
+                        );
+                }
+                if !failed && (complete || !content.trim().is_empty()) {
+                    if let Some(cached) = self.texts.get(&row.key) {
+                        col = col.child(self.text_view(&cached.state, complete, streaming, cx));
+                    }
+                } else if failed {
+                    let msg = if !content.trim().is_empty() {
+                        content.as_str()
+                    } else {
+                        error.as_deref().unwrap_or("Response failed.")
+                    };
+                    col = col.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(msg.to_string()),
+                    );
+                    if !content.trim().is_empty()
+                        && let Some(err) = error
+                            .as_deref()
+                            .filter(|e| !e.trim().is_empty() && *e != content)
+                    {
+                        col = col.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.danger)
+                                .child(err.to_string()),
+                        );
+                    }
+                } else {
+                    col = col.child(
+                        div()
+                            .text_sm()
+                            .italic()
+                            .text_color(theme.muted_foreground)
+                            .child("Thinking…"),
+                    );
+                }
+                if complete && !content.is_empty() {
+                    col = col.child(h_flex().w_full().justify_end().child(copy_button(
+                        format!("copy-a-{id}"),
+                        content.clone(),
+                        theme.muted_foreground,
+                    )));
+                }
+                col.into_any_element()
+            }
+
+            RowKind::ThinkingIndicator => div()
+                .text_xs()
+                .italic()
+                .text_color(theme.muted_foreground)
+                .child("Thinking…")
+                .into_any_element(),
+
+            RowKind::Thinking { id, details, .. } => {
+                let expanded = !self.collapsed_thinking.contains(id);
+                let tid = id.clone();
+                let mut col = v_flex().w_full().min_w_0().gap_1().child(
+                    h_flex()
+                        .id(SharedString::from(format!("think-{id}")))
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .text_xs()
+                        .italic()
+                        .text_color(theme.muted_foreground)
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(if expanded {
+                            "▾ Thinking"
+                        } else {
+                            "▸ Thinking"
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            Self::toggle_set(&mut this.collapsed_thinking, &tid);
+                            this.remeasure_row(ix, cx);
+                        })),
+                );
+                if expanded
+                    && !details.is_empty()
+                    && let Some(cached) = self.texts.get(&row.key)
+                {
+                    col = col.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .pl_3()
+                            .border_l_2()
+                            .border_color(theme.border)
+                            .text_color(theme.muted_foreground)
+                            .child(self.text_view(&cached.state, false, false, cx)),
+                    );
+                }
+                col.into_any_element()
+            }
+
+            RowKind::Tool {
+                id,
+                title,
+                detail,
+                status,
+                output,
+                truncated,
+            } => {
+                let expanded = self.expanded_tools.contains(id);
+                let tid = id.clone();
+                let badge = match status.as_str() {
+                    "running" => Some(("Running", theme.info)),
+                    "failed" => Some(("Failed", theme.danger)),
+                    "yielded" => Some(("Yielded", theme.muted_foreground)),
+                    _ => None,
+                };
+                let header = h_flex()
+                    .id(SharedString::from(format!("tool-{id}")))
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.muted)
+                    .cursor_pointer()
+                    .text_xs()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        Self::toggle_set(&mut this.expanded_tools, &tid);
+                        this.remeasure_row(ix, cx);
+                    }))
+                    .child(div().text_color(theme.muted_foreground).child(if expanded {
+                        "▾"
+                    } else {
+                        "▸"
+                    }))
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(detail.clone()),
+                    )
+                    .children(badge.map(|(label, color)| div().text_color(color).child(label)));
+                let mut col = v_flex().w_full().min_w_0().gap_1().child(header);
+                if expanded {
+                    if !detail.is_empty() {
+                        col = col.child(
+                            div()
+                                .id(SharedString::from(format!("tool-det-{id}")))
+                                .w_full()
+                                .min_w_0()
+                                .overflow_x_scroll()
+                                .rounded_md()
+                                .bg(theme.background)
+                                .border_1()
+                                .border_color(theme.border)
+                                .px_2p5()
+                                .py_1p5()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_xs()
+                                .child(detail.clone()),
+                        );
+                    }
+                    if let Some(out) = output.as_deref().filter(|o| !o.is_empty()) {
+                        col = col.child(
+                            div()
+                                .id(SharedString::from(format!("tool-out-{id}")))
+                                .w_full()
+                                .min_w_0()
+                                .max_h(px(200.))
+                                .overflow_scroll()
+                                .rounded_md()
+                                .bg(theme.background)
+                                .border_1()
+                                .border_color(theme.border)
+                                .px_2p5()
+                                .py_1p5()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(out.to_string()),
+                        );
+                    }
+                    if *truncated {
+                        col = col.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("Showing truncated preview."),
+                        );
+                    }
+                }
+                col.into_any_element()
+            }
+
+            RowKind::Peer {
+                id,
+                outgoing,
+                sender,
+                content,
+            } => {
+                let heading = if *outgoing {
+                    format!("→ Sent to {sender}")
+                } else {
+                    format!("← {sender}")
+                };
+                let mut card = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1p5()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(if *outgoing {
+                        theme.primary
+                    } else {
+                        theme.border
+                    })
+                    .bg(theme.muted)
+                    .px_3p5()
+                    .py_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(heading),
+                            )
+                            .children((!content.is_empty()).then(|| {
+                                copy_button(
+                                    format!("copy-p-{id}"),
+                                    content.clone(),
+                                    theme.muted_foreground,
+                                )
+                            })),
+                    );
+                if let Some(cached) = self.texts.get(&row.key) {
+                    card = card.child(self.text_view(&cached.state, true, false, cx));
+                }
+                card.into_any_element()
+            }
+
+            RowKind::Notice { text, warning } => h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_1p5()
+                .py_0p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .children(warning.then(|| div().text_color(theme.warning).child("⚠")))
+                .child(div().flex_1().min_w_0().child(text.clone()))
+                .into_any_element(),
+        };
+
+        let mut wrapper = v_flex()
+            .w_full()
+            .max_w(px(840.))
+            .mx_auto()
+            .px_4()
+            .min_w_0()
+            .gap_1();
+        if row.turn_header {
+            wrapper = wrapper.pt_2().child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().text_sm().text_color(rgb(0xa6c4ff)).child("✦"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Spark"),
+                    ),
+            );
+        }
+        let content_el = if row.indented {
+            div()
+                .w_full()
+                .min_w_0()
+                .pl_5()
+                .child(body)
+                .into_any_element()
+        } else {
+            body
+        };
+        wrapper.child(content_el).into_any_element()
+    }
+}
+
+impl Render for Transcript {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let scroller = MessageScroller::new(
+            "spark-transcript-scroller",
+            self.scroller.clone(),
+            move |ix, _, cx| entity.update(cx, |this, cx| this.render_row(ix, cx)),
+        )
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .with_row_style(StyleRefinement::default().pb_2())
+        .with_bottom_fade(rgb(0x1d1e24));
+
+        let mut root = v_flex().flex_1().min_h_0().w_full().min_w_0();
+        if self.has_thinking {
+            let label = if self.show_thinking {
+                "Hide thinking"
+            } else {
+                "Show thinking"
+            };
+            root = root.child(
+                h_flex()
+                    .w_full()
+                    .max_w(px(840.))
+                    .mx_auto()
+                    .px_4()
+                    .py_1()
+                    .justify_end()
+                    .child(
+                        Button::new("transcript-toggle-thinking")
+                            .ghost()
+                            .xsmall()
+                            .label(label)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_show_thinking(cx))),
+                    ),
+            );
+        }
+        root.child(scroller)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wire projection + safe Markdown helpers
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq, Eq)]
+struct Row {
+    key: String,
+    indented: bool,
+    turn_header: bool,
+    kind: RowKind,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum RowKind {
+    User {
+        id: String,
+        content: String,
+        status: String,
+        error: Option<String>,
+        attachments: Vec<String>,
+    },
+    Assistant {
+        id: String,
+        content: String,
+        status: String,
+        error: Option<String>,
+        is_plan: bool,
+    },
+    Thinking {
+        id: String,
+        details: String,
+        status: String,
+    },
+    ThinkingIndicator,
+    Tool {
+        id: String,
+        title: String,
+        detail: String,
+        status: String,
+        output: Option<String>,
+        truncated: bool,
+    },
+    Peer {
+        id: String,
+        outgoing: bool,
+        sender: String,
+        content: String,
+    },
+    Notice {
+        text: String,
+        warning: bool,
+    },
+}
+
+impl Row {
+    fn markdown_source(&self) -> Option<String> {
+        match &self.kind {
+            RowKind::User { content, .. } if !content.is_empty() => {
+                Some(escape_user_typed_markdown(content))
+            }
+            RowKind::Assistant {
+                content, status, ..
+            } if status != "failed" && (status == "complete" || !content.trim().is_empty()) => {
+                Some(if status == "complete" {
+                    fence_if_raw_json(content)
+                } else {
+                    content.clone()
+                })
+            }
+            RowKind::Thinking { details, .. } if !details.is_empty() => Some(details.clone()),
+            RowKind::Peer { content, .. } if !content.is_empty() => Some(content.clone()),
+            _ => None,
+        }
+    }
+}
+
+fn s<'a>(val: &'a Value, key: &str) -> &'a str {
+    val.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn opt_s(val: &Value, key: &str) -> Option<String> {
+    let text = s(val, key).trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn peer_name(val: Option<&Value>) -> String {
+    val.and_then(|p| {
+        opt_s(p, "title")
+            .or_else(|| opt_s(p, "conversation_handle"))
+            .or_else(|| opt_s(p, "label"))
+    })
+    .unwrap_or_else(|| "Peer".into())
+}
+
+fn row(key: String, indented: bool, kind: RowKind) -> Row {
+    Row {
+        key,
+        indented,
+        turn_header: false,
+        kind,
+    }
+}
+
+fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
+    let mut by_turn: HashMap<&str, Vec<&Value>> = HashMap::new();
+    for &seg in segments {
+        let tid = s(seg, "turn_id");
+        if !tid.is_empty() {
+            by_turn.entry(tid).or_default().push(seg);
+        }
+    }
+
+    let mut rows = Vec::new();
+    let mut has_thinking = false;
+
+    for &turn in turns {
+        let id = s(turn, "id").to_string();
+        let kind = s(turn, "kind");
+        let role = s(turn, "role");
+        let content = s(turn, "content").to_string();
+        let status = opt_s(turn, "status").unwrap_or_else(|| "complete".into());
+        let error = opt_s(turn, "error");
+
+        if kind == "mode_change" {
+            let text = if content == "plan" {
+                "Switched to Plan mode"
+            } else {
+                "Switched to Chat mode"
+            };
+            rows.push(row(
+                format!("notice:{id}"),
+                false,
+                RowKind::Notice {
+                    text: text.into(),
+                    warning: false,
+                },
+            ));
+            continue;
+        }
+        if kind == "notice" || kind == "remote_launch" {
+            rows.push(row(
+                format!("notice:{id}"),
+                false,
+                RowKind::Notice {
+                    text: content,
+                    warning: false,
+                },
+            ));
+            continue;
+        }
+        if role == "user" {
+            if let Some(events) = turn.get("inbox_events").and_then(Value::as_array)
+                && !events.is_empty()
+            {
+                for (i, ev) in events.iter().enumerate() {
+                    let ev_id = opt_s(ev, "event_id").unwrap_or_else(|| format!("{id}:inbox:{i}"));
+                    rows.push(row(
+                        format!("peer:{ev_id}"),
+                        false,
+                        RowKind::Peer {
+                            id: ev_id,
+                            outgoing: false,
+                            sender: peer_name(ev.get("sender")),
+                            content: s(ev, "message").to_string(),
+                        },
+                    ));
+                }
+                continue;
+            }
+            let attachments = turn
+                .get("attachments")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|a| opt_s(a, "filename")).collect())
+                .unwrap_or_default();
+            rows.push(row(
+                format!("user:{id}"),
+                false,
+                RowKind::User {
+                    id,
+                    content,
+                    status,
+                    error,
+                    attachments,
+                },
+            ));
+            continue;
+        }
+        if role != "assistant" {
+            continue;
+        }
+
+        let start = rows.len();
+        if let Some(segs) = by_turn.get(id.as_str()) {
+            for &seg in segs {
+                if opt_s(seg, "parent_call_id").is_some()
+                    || seg
+                        .get("tool_call")
+                        .and_then(|tc| opt_s(tc, "parent_call_id"))
+                        .is_some()
+                {
+                    continue;
+                }
+                let sid = s(seg, "id").to_string();
+                let skind = s(seg, "kind");
+                let raw_status = opt_s(seg, "status").unwrap_or_else(|| "complete".into());
+                let seg_status = if raw_status == "running" {
+                    "streaming".into()
+                } else {
+                    raw_status.clone()
+                };
+                let seg_content = s(seg, "content").to_string();
+                let seg_err = opt_s(seg, "error");
+                match skind {
+                    "assistant_message" | "plan" => rows.push(row(
+                        format!("msg:{sid}"),
+                        true,
+                        RowKind::Assistant {
+                            id: sid,
+                            content: seg_content,
+                            status: seg_status,
+                            error: seg_err,
+                            is_plan: skind == "plan",
+                        },
+                    )),
+                    "user_message" => {
+                        let uid = sid
+                            .strip_prefix("segment-user-message-")
+                            .unwrap_or(&sid)
+                            .to_string();
+                        let ustatus = if raw_status == "failed" || raw_status == "delivery_pending"
+                        {
+                            raw_status
+                        } else {
+                            "delivered".into()
+                        };
+                        rows.push(row(
+                            format!("user:{uid}"),
+                            false,
+                            RowKind::User {
+                                id: uid,
+                                content: seg_content,
+                                status: ustatus,
+                                error: seg_err,
+                                attachments: Vec::new(),
+                            },
+                        ));
+                    }
+                    "reasoning" => {
+                        has_thinking = true;
+                        rows.push(row(
+                            format!("think:{sid}"),
+                            true,
+                            RowKind::Thinking {
+                                id: sid,
+                                details: seg_content,
+                                status: seg_status,
+                            },
+                        ));
+                    }
+                    "tool_call" => {
+                        if let Some(tc) = seg.get("tool_call") {
+                            let tc_id = opt_s(tc, "id").unwrap_or(sid);
+                            let detail = opt_s(tc, "command")
+                                .or_else(|| {
+                                    tc.get("file_paths")
+                                        .and_then(Value::as_array)
+                                        .and_then(|a| a.first())
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string)
+                                })
+                                .or_else(|| opt_s(tc, "summary"))
+                                .or_else(|| opt_s(tc, "progress"))
+                                .unwrap_or_default();
+                            rows.push(row(
+                                format!("tool:{tc_id}"),
+                                true,
+                                RowKind::Tool {
+                                    id: tc_id,
+                                    title: opt_s(tc, "title").unwrap_or_else(|| "Tool".into()),
+                                    detail,
+                                    status: opt_s(tc, "status")
+                                        .unwrap_or_else(|| "completed".into()),
+                                    output: opt_s(tc, "output"),
+                                    truncated: tc
+                                        .get("output_truncated")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false),
+                                },
+                            ));
+                        }
+                    }
+                    "peer_message" => rows.push(row(
+                        format!("peer:{sid}"),
+                        true,
+                        RowKind::Peer {
+                            id: sid,
+                            outgoing: true,
+                            sender: peer_name(seg.get("recipient")),
+                            content: seg_content,
+                        },
+                    )),
+                    "context_compaction" => rows.push(row(
+                        format!("notice:{sid}"),
+                        true,
+                        RowKind::Notice {
+                            text: if seg_content.trim().is_empty() {
+                                "Context compacted.".into()
+                            } else {
+                                seg_content
+                            },
+                            warning: false,
+                        },
+                    )),
+                    "agent_event" if s(seg, "category") == "warning" => rows.push(row(
+                        format!("notice:{sid}"),
+                        true,
+                        RowKind::Notice {
+                            text: seg_content,
+                            warning: true,
+                        },
+                    )),
+                    "request_user_input" => rows.push(row(
+                        format!("notice:{sid}"),
+                        true,
+                        RowKind::Notice {
+                            text: if seg_content.trim().is_empty() {
+                                "Waiting for input…".into()
+                            } else {
+                                seg_content
+                            },
+                            warning: false,
+                        },
+                    )),
+                    _ => {}
+                }
+            }
+        }
+
+        if rows.len() == start {
+            if status != "complete" && status != "failed" {
+                has_thinking = true;
+                rows.push(row(
+                    format!("think:{id}:placeholder"),
+                    true,
+                    RowKind::Thinking {
+                        id: format!("{id}:placeholder"),
+                        details: content,
+                        status,
+                    },
+                ));
+            } else {
+                rows.push(row(
+                    format!("msg:{id}:placeholder"),
+                    true,
+                    RowKind::Assistant {
+                        id: format!("{id}:placeholder"),
+                        content,
+                        status,
+                        error,
+                        is_plan: false,
+                    },
+                ));
+            }
+        } else if status == "failed"
+            && !rows[start..]
+                .iter()
+                .any(|r| matches!(&r.kind, RowKind::Assistant { status, .. } if status == "failed"))
+        {
+            rows.push(row(
+                format!("msg:{id}:failed"),
+                true,
+                RowKind::Assistant {
+                    id: format!("{id}:failed"),
+                    content: String::new(),
+                    status: "failed".into(),
+                    error,
+                    is_plan: false,
+                },
+            ));
+        }
+    }
+    (rows, has_thinking)
+}
+
+fn filter_visible_rows(all: &[Row], show_thinking: bool) -> Vec<Row> {
+    let mut out = Vec::with_capacity(all.len());
+    let mut in_assistant = false;
+    for r in all {
+        if !r.indented {
+            in_assistant = false;
+            out.push(r.clone());
+            continue;
+        }
+        let mut next = match &r.kind {
+            RowKind::Thinking {
+                id,
+                details,
+                status,
+            } if !show_thinking => {
+                if (status == "complete" || status == "failed") && !details.trim().is_empty() {
+                    continue;
+                }
+                row(format!("think-live:{id}"), true, RowKind::ThinkingIndicator)
+            }
+            _ => r.clone(),
+        };
+        if !in_assistant {
+            in_assistant = true;
+            next.turn_header = true;
+        }
+        out.push(next);
+    }
+    out
+}
+
+/// Only allows `http://` and `https://` URLs with a non-empty host and no
+/// control characters or surrounding whitespace. Everything else renders as plain text.
+fn safe_http_url(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.trim() != raw || raw.bytes().any(|b| b <= 0x1f || b == 0x7f) {
+        return None;
+    }
+    let url = reqwest::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| url.to_string())
+}
+
+fn fence_if_raw_json(text: &str) -> String {
+    let trimmed = text.trim();
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && serde_json::from_str::<Value>(trimmed).is_ok()
+    {
+        format!("```json\n{trimmed}\n```")
+    } else {
+        text.to_string()
+    }
+}
+
+fn escape_user_typed_markdown(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for (ix, line) in input.split('\n').enumerate() {
+        if ix > 0 {
+            out.push_str("  \n");
+        }
+        for ch in line.strip_suffix('\r').unwrap_or(line).chars() {
+            if ch.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn copy_button(id: impl Into<SharedString>, text: String, muted: gpui::Hsla) -> AnyElement {
+    Button::new(id.into())
+        .ghost()
+        .xsmall()
+        .text_color(muted)
+        .label("Copy")
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        })
+        .into_any_element()
+}
+
+/// Intercepts all Markdown images before `gpui-base` creates an `ImageNode`,
+/// guaranteeing zero automatic network/local/data image fetches.
+struct NoFetchImagePlugin;
+
+impl MarkdownPlugin for NoFetchImagePlugin {
+    fn name(&self) -> &str {
+        "spark-no-fetch-image"
+    }
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let alt = match node {
+            markdown_ast::Node::Image(img) => img.alt.as_str(),
+            markdown_ast::Node::ImageReference(img) => img.alt.as_str(),
+            _ => return None,
+        };
+        let label = if alt.trim().is_empty() {
+            "[image]".into()
+        } else {
+            format!("[image: {alt}]")
+        };
+        let raw = cx.node_source(node).unwrap_or(&label).to_string();
+        Some(MarkdownNode::new(self.name(), ()).text(label).markdown(raw))
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(node.as_text().to_string())
+    }
+}
+
+fn render_code_actions(
+    lang: Option<SharedString>,
+    code: SharedString,
+    enable_copy: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(code.as_ref(), &mut h);
+    let copy_id = format!("code-copy-{:x}", std::hash::Hasher::finish(&h));
+
+    h_flex()
+        .items_center()
+        .gap_1p5()
+        .children(lang.filter(|l| !l.trim().is_empty()).map(|lang| {
+            div()
+                .px_1p5()
+                .py(px(1.))
+                .rounded_sm()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(lang)
+        }))
+        .children(
+            enable_copy.then(|| copy_button(copy_id, code.to_string(), theme.muted_foreground)),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+    use serde_json::json;
+
+    #[test]
+    fn only_http_and_https_links_can_open() {
+        assert_eq!(
+            safe_http_url("HTTPS://EXAMPLE.COM:443/Path?a=1#b").as_deref(),
+            Some("https://example.com/Path?a=1#b")
+        );
+        for blocked in [
+            "javascript:alert(1)",
+            "data:text/html,bad",
+            "file:///etc/passwd",
+            "//evil.test/x",
+            "/tmp/local.rs:12",
+            " https://example.com",
+            "https://example.com\n",
+        ] {
+            assert_eq!(safe_http_url(blocked), None, "must block {blocked:?}");
+        }
+    }
+
+    fn set_owned(
+        t: &Entity<Transcript>,
+        turns: &[Value],
+        segs: &[Value],
+        reset: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        let (tr, sr): (Vec<&Value>, Vec<&Value>) = (turns.iter().collect(), segs.iter().collect());
+        t.update(cx, |v, cx| v.set(&tr, &sr, reset, cx));
+    }
+
+    fn mount(cx: &mut TestAppContext) -> (Entity<Transcript>, VisualTestContext) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|window, cx| {
+            let t = cx.new(Transcript::new);
+            slot = Some(t.clone());
+            Root::new(t, window, cx)
+        });
+        (
+            slot.expect("mounted"),
+            VisualTestContext::from_window(window.into(), cx),
+        )
+    }
+
+    #[gpui::test]
+    fn streams_rich_markdown_safely_and_toggles_thinking_and_tools(cx: &mut TestAppContext) {
+        let (transcript, mut cx) = mount(cx);
+        let turns = vec![
+            json!({ "id": "u1", "role": "user", "kind": "message", "content": "1. Check **literal** [x](y)", "status": "complete" }),
+            json!({ "id": "a1", "role": "assistant", "kind": "message", "content": "", "status": "streaming" }),
+        ];
+        let wide = "wide".repeat(40);
+        let initial_md = format!(
+            "| Step | Wide |\n| --- | --- |\n| Review | {wide} |\n\n\
+             Costs $31.10: $26.97\n\n$$\n\\frac{{1}}{{2}}\n$$\n\n\
+             [web](https://example.com) [bad](javascript:alert(1)) ![remote](https://example.invalid/a.png)\n\n\
+             <script>evil()</script>\n\n```rust\nfn answer() -> u32 {{ 42 }}\n```\n\n```mermaid\ngraph TD; A["
+        );
+        let mut segs = vec![
+            json!({ "id": "s1", "turn_id": "a1", "order": 1, "kind": "reasoning", "status": "complete", "content": "Checked parser." }),
+            json!({ "id": "s2", "turn_id": "a1", "order": 2, "kind": "tool_call", "status": "complete", "tool_call": { "id": "tc1", "kind": "command_execution", "status": "completed", "title": "cargo test", "command": "cargo test", "output": "ok" } }),
+            json!({ "id": "s3", "turn_id": "a1", "order": 3, "kind": "assistant_message", "status": "streaming", "content": initial_md }),
+        ];
+
+        set_owned(&transcript, &turns, &segs, true, &mut cx);
+        cx.run_until_parked();
+        let (rows_before, msg_id_before) = transcript.read_with(&cx, |t, _| {
+            assert!(t.has_thinking && !t.show_thinking);
+            assert!(t.rows[1].turn_header);
+            (
+                t.rows.len(),
+                t.texts.get("msg:s3").map(|c| c.state.entity_id()),
+            )
+        });
+        assert_eq!(rows_before, 3); // user, tool (with Spark header), assistant msg
+        assert!(msg_id_before.is_some());
+
+        segs[2]["content"] = json!(format!(
+            "{}Streaming]-->B[Rendered]\n```",
+            segs[2]["content"].as_str().unwrap()
+        ));
+        segs[2]["status"] = json!("complete");
+        set_owned(&transcript, &turns, &segs, false, &mut cx);
+        cx.run_until_parked();
+
+        transcript.read_with(&cx, |t, cx| {
+            let cached = t.texts.get("msg:s3").expect("assistant text");
+            assert_eq!(Some(cached.state.entity_id()), msg_id_before);
+            let text = cached.state.read(cx).rendered_text();
+            let s = text.as_str();
+            assert!(
+                s.contains("Review")
+                    && s.contains("Costs $31.10: $26.97")
+                    && s.contains("\\frac{1}{2}")
+                    && s.contains("Streaming]-->B[Rendered]")
+                    && s.contains("[image: remote]"),
+                "unexpected rendered text: {s}"
+            );
+            assert_eq!(
+                t.texts
+                    .get("user:u1")
+                    .unwrap()
+                    .state
+                    .read(cx)
+                    .rendered_text()
+                    .as_str()
+                    .trim(),
+                "1. Check **literal** [x](y)"
+            );
+        });
+
+        transcript.update(&mut cx, |t, cx| t.toggle_show_thinking(cx));
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 4));
+        transcript.update(&mut cx, |t, cx| {
+            Transcript::toggle_set(&mut t.expanded_tools, "tc1");
+            t.remeasure_row(2, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn long_chat_preserves_scroll_on_prepend_and_resets_on_switch(cx: &mut TestAppContext) {
+        let (transcript, mut cx) = mount(cx);
+        let make = |range: std::ops::Range<usize>| -> (Vec<Value>, Vec<Value>) {
+            let (mut turns, mut segs) = (Vec::new(), Vec::new());
+            for i in range {
+                turns.push(json!({ "id": format!("u-{i}"), "role": "user", "kind": "message", "content": format!("Question {i}"), "status": "complete" }));
+                turns.push(json!({ "id": format!("a-{i}"), "role": "assistant", "kind": "message", "content": "", "status": "complete" }));
+                segs.push(json!({ "id": format!("s-{i}"), "turn_id": format!("a-{i}"), "order": 1, "kind": "assistant_message", "status": "complete", "content": format!("Answer **{i}**") }));
+            }
+            (turns, segs)
+        };
+
+        let (recent_t, recent_s) = make(20..40);
+        set_owned(&transcript, &recent_t, &recent_s, true, &mut cx);
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, cx| {
+            assert!(t.rows.len() == 40 && t.scroller.read(cx).is_following_tail())
+        });
+
+        transcript.update(&mut cx, |t, cx| {
+            t.scroller.update(cx, |s, cx| {
+                s.scroll_to_item(10, cx);
+            })
+        });
+        cx.run_until_parked();
+
+        let (all_t, all_s) = make(0..40);
+        set_owned(&transcript, &all_t, &all_s, false, &mut cx);
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, cx| {
+            assert!(t.rows.len() == 80 && t.scroller.read(cx).logical_scroll_top().item_ix == 50)
+        });
+
+        let (more_t, more_s) = make(0..41);
+        set_owned(&transcript, &more_t, &more_s, false, &mut cx);
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, cx| {
+            assert_eq!(t.scroller.read(cx).logical_scroll_top().item_ix, 50);
+        });
+
+        let (other_t, other_s) = make(100..102);
+        set_owned(&transcript, &other_t, &other_s, true, &mut cx);
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, cx| {
+            assert!(
+                t.rows.len() == 4
+                    && t.scroller.read(cx).is_following_tail()
+                    && !t.texts.contains_key("msg:s-25")
+            )
+        });
+    }
+}
