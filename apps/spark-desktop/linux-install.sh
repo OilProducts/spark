@@ -1,7 +1,7 @@
 #!/bin/sh
 # Per-user installer for Spark Desktop on Linux.
 # Validates host shared-library prerequisites before invoking `spark-desktop --install`.
-set -eu
+set -efu
 
 if [ "$#" -gt 0 ]; then
   case "$1" in
