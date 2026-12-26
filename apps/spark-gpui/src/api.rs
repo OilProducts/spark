@@ -84,6 +84,42 @@ impl Api {
             .query(&[("project_path", project), ("before", before)])
     }
 
+    pub fn board_binding(&self, project: &str) -> RequestBuilder {
+        self.client
+            .get(self.base.join("board/binding").unwrap())
+            .query(&[("project_path", project)])
+    }
+
+    pub fn board_page(
+        &self,
+        project: &str,
+        topic: Option<u64>,
+        query: &str,
+        before: Option<u64>,
+    ) -> RequestBuilder {
+        let mut request = match topic {
+            Some(id) => self
+                .client
+                .get(self.base.join(&format!("board/{id}")).unwrap()),
+            None => self
+                .client
+                .get(self.base.join("board").unwrap())
+                .query(&[("q", query)]),
+        };
+        if let Some(cursor) = before {
+            request = request.query(&[("before", cursor)]);
+        }
+        request.query(&[("project_path", project)])
+    }
+
+    pub fn publish(&self, topic: Option<u64>, body: &Value) -> RequestBuilder {
+        let url = match topic {
+            Some(id) => self.base.join(&format!("board/{id}/replies")),
+            None => self.base.join("board"),
+        };
+        self.client.post(url.unwrap()).json(body)
+    }
+
     pub fn attention(&self) -> RequestBuilder {
         self.client.get(self.base.join("attention").unwrap())
     }

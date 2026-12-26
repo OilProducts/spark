@@ -5,6 +5,8 @@ mod api;
 mod attachments;
 mod attention;
 mod auth;
+mod board;
+mod board_view;
 mod connect;
 mod history;
 mod inbox_view;
@@ -144,6 +146,7 @@ impl Draft {
 struct Spark {
     sidebar: sidebar::SidebarState,
     inbox: attention::Inbox,
+    board: board::Board,
     projects: Vec<Project>,
     project_list: Option<Task<()>>,
     path: Entity<InputState>,
@@ -206,6 +209,7 @@ impl Spark {
             projects: Vec::new(),
             project_list: None,
             inbox: Default::default(),
+            board: board::Board::new(window, cx),
             path,
             adding: false,
             target: None,
@@ -268,7 +272,7 @@ impl Spark {
         let text = std::mem::take(&mut self.drafts.entry(id).or_default().text);
         self.composer.update(cx, |input, cx| {
             input.set_value(text, window, cx);
-            if !self.inbox.open {
+            if !self.inbox.open && !self.board.open {
                 input.focus(window, cx);
             }
         });
@@ -504,6 +508,7 @@ impl Spark {
 
     fn ready_to_send(&self, cx: &App) -> bool {
         !self.inbox.open
+            && !self.board.open
             && self.target.is_none()
             && self.auth.is_none()
             && self.picker.is_none()
@@ -590,6 +595,7 @@ impl Spark {
                 match result {
                     Ok(projects) => {
                         view.projects = projects;
+                        view.board.check_project(&view.projects);
                         if view.target.as_ref().is_some_and(|t| t.path(view).is_none()) {
                             view.clear_management();
                         }
@@ -628,6 +634,7 @@ impl Spark {
     }
 
     fn new_chat(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.board.hide();
         self.inbox.open = false;
         self.clear_management();
         self.submit(
@@ -680,6 +687,7 @@ impl Spark {
     }
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board.hide();
         self.inbox.open = false;
         self.clear_management();
         self.auth = None;
@@ -738,6 +746,7 @@ impl Render for Spark {
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         if !self.inbox.open
+            && !self.board.open
             && self.target.is_none()
             && let Some((_, chat)) = self.selected()
         {
@@ -856,7 +865,9 @@ impl Render for Spark {
                     ),
             );
         }
-        if self.inbox.open {
+        if self.board.open {
+            panel = panel.child(self.board_panel(window, cx));
+        } else if self.inbox.open {
             panel = panel.child(self.inbox_panel(cx));
         } else if self.target.is_some() {
             panel = panel.child(self.management_panel(cx));

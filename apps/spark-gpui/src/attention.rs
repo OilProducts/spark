@@ -158,6 +158,7 @@ impl Spark {
         self.auth = None;
         self.close_models(cx);
         self.adding = false;
+        self.board.hide();
         self.inbox.open = true;
         self.picker_focus.focus(window, cx);
         self.refresh_inbox(cx);

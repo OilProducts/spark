@@ -183,15 +183,30 @@ impl Spark {
                     .children(blocks),
             )
             .child(
-                div().p_3().border_t_1().border_color(rgb(BORDER)).child(
-                    Button::new("inbox")
-                        .w_full()
-                        .label(inbox.clone())
-                        .accessibility_label(inbox)
-                        .aria_selected(self.inbox.open)
-                        .disabled(self.sending || self.action_pending)
-                        .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
-                ),
+                h_flex()
+                    .p_3()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        Button::new("board")
+                            .label("Board")
+                            .accessibility_label("Project Board")
+                            .aria_selected(self.board.open)
+                            .disabled(
+                                self.sending || self.action_pending || self.projects.is_empty(),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| v.open_board(w, cx))),
+                    )
+                    .child(
+                        Button::new("inbox")
+                            .flex_1()
+                            .label(inbox.clone())
+                            .accessibility_label(inbox)
+                            .aria_selected(self.inbox.open)
+                            .disabled(self.sending || self.action_pending)
+                            .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
+                    ),
             )
     }
 
@@ -666,6 +681,9 @@ fn render_chat_row(
         .px_2p5()
         .when(selected, |b| b.bg(rgb(ACTIVE_BG)))
         .on_click(cx.listener(move |view, _, w, cx| {
+            if view.board.open {
+                view.close_board(w, cx);
+            }
             if view.inbox.open {
                 view.close_inbox(w, cx);
             }
@@ -823,7 +841,7 @@ enum DisclosureTone {
 }
 
 /// Home first, pinned next, then newest registrations with deterministic path tie-break.
-fn order_projects(projects: &[Project]) -> Vec<&Project> {
+pub(super) fn order_projects(projects: &[Project]) -> Vec<&Project> {
     let mut ordered: Vec<&Project> = projects.iter().collect();
     ordered.sort_by(|a, b| {
         b.is_default

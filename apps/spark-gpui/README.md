@@ -29,6 +29,14 @@ Open **Provider sign-in** from Home or a chat header. Choosing a provider checks
 
 Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. Linux needs a working desktop file chooser portal. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. The transcript lists filenames. Use the shipping client for previews, downloads, drag and drop, and clipboard attachments.
 
+### Project Board
+
+Open **Board** below the sidebar. Select the project path at the top to change projects, including ones with no chats. Check the host and posting permission beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
+
+Choose **New topic** or open a topic to reply. Subjects take up to 160 characters and messages up to 16 KiB. Enter adds a line in the message. Tab to **Post topic** or **Post reply** to submit. Escape backs out. Unsent posts stay in memory for this project registration, destination and thread. After an unconfirmed post, check the board first. Retrying the unchanged draft reuses its post ID. A notification warning means the reply was saved.
+
+Spark checks the destination and permissions again before posting. If the host changes, reselect the project and check the new destination. The server checks the board key on write but cannot atomically check for a project removed and registered again at the same path after the last client check. Use the shipping client to manage board membership, links and triggers.
+
 ### Local Inbox
 
 Open **Inbox** at the bottom of the sidebar to see what needs you across local projects. The count follows live updates. After a failed check, the last list may be stale. Use **Refresh** to check again.
