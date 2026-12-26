@@ -165,9 +165,9 @@ Tauri's desktop updater fetches `latest.json` and platform update bundles **unau
   1. Replace `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` with `GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}` in `prepare-release`, `headless`, and `publish`, and pass `GITHUB_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}` to `tauri-apps/tauri-action@v1`.
   2. Set a target repo env var (e.g., `RELEASE_REPO=OilProducts/spark-releases`) and pass it to every GitHub release API/CLI call:
      - In `prepare-release`, list, create and update drafts under `repos/${RELEASE_REPO}/releases`. Keep `generate-notes` pointed at `${GITHUB_REPOSITORY}` so commit and PR notes come from the source repo.
-     - `desktop` (`tauri-action@v1` on macOS/Windows and `gh release upload` on Linux): add `owner: OilProducts` and `repo: spark-releases` under `tauri-action`'s `with:`, add `--repo "${RELEASE_REPO}"` to the Linux `gh release upload`, and point `plugins.updater.endpoints` in the generated overlay to `https://github.com/OilProducts/spark-releases/releases/latest/download/latest.json`.
+     - `desktop` (`tauri-action@v1` on macOS/Windows and `gh release upload` on Linux): add `owner: OilProducts` and `repo: spark-releases` under `tauri-action`'s `with:`, change the Linux `gh release upload` `--repo` flag to `--repo "${RELEASE_REPO}"`, and point `plugins.updater.endpoints` in the generated overlay to `https://github.com/OilProducts/spark-releases/releases/latest/download/latest.json`.
      - `headless`: add `--repo "${RELEASE_REPO}"` to `gh release upload`.
-     - `publish`: use `repos/${RELEASE_REPO}/releases/${RELEASE_ID}` and add `--repo "${RELEASE_REPO}"` to `gh release upload` for `latest.json`.
+     - `publish`: use `repos/${RELEASE_REPO}/releases/${RELEASE_ID}` and change `gh release upload` `--repo` to `--repo "${RELEASE_REPO}"` for `latest.json`.
 
 ### 2. Provisioning signing keys and GitHub secrets/variables
 

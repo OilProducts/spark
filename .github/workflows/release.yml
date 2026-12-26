@@ -413,6 +413,7 @@ jobs:
           test -s "${archive}.sig"
 
           gh release upload "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             "${archive}" \
             "${archive}.sig" \
             "${archive}.sha256" \
@@ -564,7 +565,10 @@ jobs:
           latest_path.write_text(f"{json.dumps(latest, indent=2)}\n", encoding="utf-8")
           PY
 
-          gh release upload "${TAG_NAME}" "${latest_json}" --clobber
+          gh release upload "${TAG_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            "${latest_json}" \
+            --clobber
 
           # Re-read the uploaded draft state so the publish gate validates exactly
           # what GitHub Releases will serve once draft=false.
