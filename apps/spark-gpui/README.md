@@ -12,7 +12,13 @@ SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --manifest-path apps/spark
 
 The window starts Spark’s server on a private loopback port and stops it on close. No browser build is needed. Use an explicit, separate development home. Startup refuses the default `~/.spark` location, a busy home and managed agent sessions. Keep this disposable example outside any data you want to retain through a `cargo clean`.
 
-**Sending starts real work** with the selected agent. The provider must already be installed and authenticated. A new profile can start with no chats or model defaults.
+**Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Install Codex or Claude Code on the machine running Spark first.
+
+Open **Provider sign-in** from Home or a chat header. Choosing a provider checks its connection. A model can be listed while the provider is signed out.
+
+- **Connect Codex** starts browser sign-in. Choose **Use a device code** instead if the server runs on another computer. Use **Open sign-in page** and follow the provider's instructions.
+- **Sign in to Claude** starts the CLI, which may launch a browser on the server. If you use **Open sign-in page**, paste the returned code into the masked field and choose **Submit code**. Keep codes out of chat.
+- Wait for confirmation or choose **Check connection**. **Cancel sign-in** stops the pending attempt. **Close** or Escape dismisses the panel and discards any typed code. Reopen it to check an outstanding attempt. Spark and the provider CLI manage credentials. GPUI refreshes the model list and leaves your draft and model choices alone. Send the message yourself when ready.
 
 1. Select **New chat in Home** or **Add project** and enter the absolute path of an existing folder. Use **+ New** beside a project to start a chat there.
 2. Use **Workspace default** from Home or the chat header to choose a model and an offered reasoning effort. **Save** applies the choice to all inheriting chats. **Clear default** removes it immediately. To override one chat, open **Choose model** or the model name beside **Attach**, select the model or effort, then **Save**. **Use workspace default** removes the entire chat override immediately. **Escape** cancels staged edits. Enter sends a message and Shift+Enter inserts a line. **Stop** requests an interruption.
@@ -25,7 +31,7 @@ Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. L
 
 ### Model choices
 
-A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. The picker lists discovered models only. **Refresh** rechecks providers. Sending requires an available model and supported effort. Use the shipping client for provider setup, custom IDs, summaries, service tiers and ACP session options. Check the warning before saving a change that would remove an incompatible option.
+A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. The picker lists discovered models only. **Refresh** rechecks providers. Sending requires an available model and supported effort. Use the shipping client for advanced provider settings, custom IDs, summaries, service tiers and ACP session options. Check the warning before saving a change that would remove an incompatible option.
 
 Spark checks the saved revision on writes. If someone changes the selection while the picker is open, reopen it and review the latest settings. The draft message and files stay in the chat. The client rechecks inherited choices before pinning and the current choice before sending. A concurrent edit between the final check and server execution can still affect a turn because the turn endpoint has no settings precondition.
 
@@ -67,7 +73,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 ## Scope and checks
 
-Use the shipping client for provider setup, secret questions, unsupported requests, other approvals, sidebar management, linked environments and runs. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
+Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals, sidebar management, linked environments and runs. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
 cd apps/spark-gpui

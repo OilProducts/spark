@@ -2,6 +2,8 @@
 
 mod api;
 mod attachments;
+mod auth;
+mod connect;
 mod history;
 mod model_settings;
 mod models;
@@ -140,6 +142,7 @@ struct Spark {
     project_list: Option<Task<()>>,
     path: Entity<InputState>,
     adding: bool,
+    auth: Option<auth::SignIn>,
     picker: Option<ModelPicker>,
     picker_focus: gpui::FocusHandle,
     workspace_model: Option<ModelSettingsView>,
@@ -194,6 +197,7 @@ impl Spark {
             project_list: None,
             path,
             adding: false,
+            auth: None,
             picker: None,
             picker_focus: cx.focus_handle(),
             workspace_model: None,
@@ -257,6 +261,7 @@ impl Spark {
         self.error = None;
         self.disconnected = false;
         self.history = History::default();
+        self.auth = None;
         self.picker = None;
         self.chat_model = None;
         self.workspace_model = None;
@@ -310,7 +315,10 @@ impl Spark {
             Some("harness.checked") => self.load_models(false, cx),
             Some("settings.changed") => {
                 self.load_settings(cx);
-                if payload["section"] == "agents" {
+                if matches!(
+                    payload["section"].as_str(),
+                    Some("agents" | "codex" | "claude_code")
+                ) {
                     self.load_models(false, cx);
                 }
             }
@@ -431,7 +439,8 @@ impl Spark {
     }
 
     fn ready_to_send(&self, cx: &App) -> bool {
-        self.picker.is_none()
+        self.auth.is_none()
+            && self.picker.is_none()
             && self.model_list.is_none()
             && self.settings_task.is_none()
             && self.model_ready()
@@ -573,6 +582,7 @@ impl Spark {
     }
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.auth = None;
         self.adding = true;
         self.path.update(cx, |path, cx| path.focus(window, cx));
         cx.notify();
@@ -633,20 +643,26 @@ impl Render for Spark {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap_4()
-                    .h_16()
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_1()
+                    .min_h_16()
+                    .py_2()
                     .px_6()
                     .border_b_1()
                     .border_color(border)
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w_24()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(chat.title.clone()),
                     )
-                    .child(self.model_button(true, cx))
+                    .when(self.auth.is_none(), |row| {
+                        row.child(self.model_button(true, cx))
+                            .child(self.auth_button(cx))
+                    })
                     .when(chat.running, |row| {
                         row.child(div().text_sm().text_color(accent).child("Working…"))
                             .child(
@@ -737,7 +753,9 @@ impl Render for Spark {
                     ),
             );
         }
-        if let Some(picker) = &self.picker {
+        if self.auth.is_some() {
+            panel = panel.child(div().mt_4().child(self.connect_panel(window, cx)));
+        } else if let Some(picker) = &self.picker {
             panel = panel.child(
                 div()
                     .id("choose-settings")
@@ -848,7 +866,14 @@ impl Render for Spark {
                                     .on_click(cx.listener(|v, _, w, cx| v.add_project(w, cx))),
                             ),
                     )
-                    .child(self.model_button(true, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .max_w_full()
+                            .child(self.auth_button(cx))
+                            .child(self.model_button(true, cx)),
+                    )
                     .child(
                         div()
                             .text_sm()

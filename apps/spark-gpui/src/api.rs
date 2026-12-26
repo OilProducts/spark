@@ -1,4 +1,5 @@
 //! Workspace API shared by the native window and browser.
+use crate::auth::{Action, Provider};
 use anyhow::{Context, Result, bail, ensure};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
@@ -34,6 +35,14 @@ impl Api {
 }
 
 impl Api {
+    #[cfg(test)]
+    pub fn offline() -> Self {
+        Self {
+            client: Client::new(),
+            base: Url::parse("http://127.0.0.1:0/").unwrap(),
+        }
+    }
+
     #[cfg(target_family = "wasm")]
     pub fn browser() -> Self {
         let origin = web_sys::window().unwrap().location().origin().unwrap();
@@ -87,6 +96,36 @@ impl Api {
         self.client
             .post(self.base.join("conversations").unwrap())
             .json(&serde_json::json!({"project_path":path}))
+    }
+
+    pub fn connection(&self, provider: Provider, action: &Action) -> RequestBuilder {
+        let base = self
+            .base
+            .join(match provider {
+                Provider::Codex => "codex/",
+                Provider::Claude => "claude/",
+            })
+            .unwrap();
+        let login = base.join("login").unwrap();
+        match action {
+            Action::Status => self.client.get(base.join("connection").unwrap()),
+            Action::Cancel => self.client.delete(login),
+            Action::Code(code) => self
+                .client
+                .post(base.join("login/code").unwrap())
+                .json(&serde_json::json!({"code":code.trim()})),
+            Action::Browser if provider == Provider::Claude => self.client.post(login),
+            Action::Browser | Action::Device => {
+                let method = if matches!(action, Action::Device) {
+                    "device"
+                } else {
+                    "browser"
+                };
+                self.client
+                    .post(login)
+                    .json(&serde_json::json!({"method":method}))
+            }
+        }
     }
 
     pub fn models(&self, path: Option<&str>, refresh: bool) -> RequestBuilder {
