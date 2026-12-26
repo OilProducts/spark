@@ -16,6 +16,9 @@ async fn chat_owner_mutations_require_an_existing_chat_and_owner() {
 
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths("/project")
+        .unwrap();
     let app = crate::store_app_default(settings.clone());
     let store = crate::shared_store(&settings.data_dir);
     let repo = spark_storage::ConversationRepository::new(store.clone());
@@ -337,6 +340,9 @@ async fn check_independent_fork(compacted: bool) {
 async fn pinned_instructions_trim_limit_and_clear_in_conversation_detail() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths("/project")
+        .unwrap();
     let app = crate::store_app_default(settings.clone());
     let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
     repo.touch_conversation("chat", "/project").unwrap();
@@ -398,6 +404,9 @@ async fn pinned_instructions_reach_the_provider_and_clear_on_the_next_turn() {
     let settings = settings(temp.path());
     std::fs::create_dir_all(&settings.project_root).unwrap();
     let project = settings.project_root.to_str().unwrap();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(project)
+        .unwrap();
     let backend = ScriptedAgentTurnBackend::new(vec![
         spark_agent_adapter::AgentTurnOutput {
             final_assistant_text: Some("Ready".into()),
@@ -1471,6 +1480,9 @@ async fn create_conversation_route_supports_idle_and_peer_thread_message_creatio
     let project = temp.path().join("project");
     std::fs::create_dir_all(&project).expect("project dir");
     let project_path = project.to_string_lossy().to_string();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(&project_path)
+        .unwrap();
     let app = crate::store_app_default(settings.clone());
 
     // 1. Create an idle conversation with explicit settings and mode.
@@ -1725,6 +1737,9 @@ async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_
     let project = temp.path().join("project");
     std::fs::create_dir_all(&project).expect("project dir");
     let project_path = project.to_string_lossy().to_string();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(&project_path)
+        .unwrap();
     let app = crate::store_app_default(settings.clone());
 
     // Create sender conversation with a completed assistant turn and a titled recipient conversation.
@@ -1874,6 +1889,12 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
     let repo = spark_storage::ConversationRepository::new(store.clone());
     let archive = temp.path().join("archive");
     std::fs::create_dir(&archive).unwrap();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(settings.project_root.to_str().unwrap())
+        .unwrap();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(archive.to_str().unwrap())
+        .unwrap();
     let [(editor, a), (archivist, b), (outsider, c)] = ["editor", "archivist", "other"].map(|id| {
         let project = if id == "archivist" {
             &archive
@@ -2088,6 +2109,9 @@ async fn user_requests_only_the_owner_can_answer_and_only_an_answer_wakes_the_re
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
     std::fs::create_dir_all(&settings.project_root).unwrap();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(settings.project_root.to_str().unwrap())
+        .unwrap();
     let app = crate::store_app(
         settings.clone(),
         std::sync::Arc::new(ScriptedAgentTurnBackend::new(vec![

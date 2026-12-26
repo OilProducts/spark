@@ -280,7 +280,10 @@ fn sample_arguments(command: &TaughtCommand) -> Vec<String> {
         args.push("--help".to_string());
         return args;
     }
-    let command = command.text.replace("spark <domain>", "spark conversation");
+    let command = command
+        .text
+        .replace("spark <domain>", "spark conversation")
+        .replace("$SPARK_PROJECT_PATH", "/tmp/project");
     let mut sample = String::new();
     let mut closing = None;
     let mut placeholder = String::new();

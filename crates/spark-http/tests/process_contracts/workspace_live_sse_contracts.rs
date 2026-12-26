@@ -633,6 +633,9 @@ async fn live_route_streams_backend_ingested_revision_range_for_request_user_inp
     let project_path = root.join("project");
     fs::create_dir_all(&project_path).expect("project");
     let project_path_text = project_path.to_string_lossy().to_string();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(&project_path_text)
+        .unwrap();
     let answer_output = AgentTurnOutput {
         raw_log_lines: vec![AgentRawLogLine {
             direction: "incoming".to_string(),
@@ -3368,7 +3371,7 @@ async fn live_projects_invalidation_covers_register_state_updates_and_delete() {
 }
 
 #[tokio::test]
-async fn live_projects_invalidation_covers_implicit_auto_registration_only_when_inserted() {
+async fn live_projects_invalidation_requires_explicit_registration() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_conv = temp.path().join("auto-conv");
@@ -3410,38 +3413,29 @@ async fn live_projects_invalidation_covers_implicit_auto_registration_only_when_
         ": keepalive\n\n"
     );
 
-    // Implicit auto-registration via creating a conversation on an unregistered path.
+    for dir in [&project_conv, &project_att] {
+        let path = dir.to_str().unwrap();
+        repository
+            .touch_conversation("reject-chat", path)
+            .unwrap_err();
+        repository
+            .create_attachment("reject-draft", path, "note.txt", b"hello")
+            .unwrap_err();
+        assert!(!spark_storage::ProjectRegistry::new(&settings.data_dir)
+            .project_paths(path)
+            .unwrap()
+            .root
+            .exists());
+        assert_no_live_frame(&mut projects_stream).await;
+        store.ensure_project_paths(path).unwrap();
+        assert_projects_changed(&next_envelope(&mut projects_stream).await);
+    }
     repository
-        .touch_conversation("chat-auto-1", &project_conv.to_string_lossy())
-        .expect("touch first conversation");
-    assert_projects_changed(&next_envelope(&mut projects_stream).await);
-
-    // Touching another conversation on the now-registered path does NOT fire again.
+        .touch_conversation("chat", project_conv.to_str().unwrap())
+        .unwrap();
     repository
-        .touch_conversation("chat-auto-2", &project_conv.to_string_lossy())
-        .expect("touch second conversation");
-    assert_no_live_frame(&mut projects_stream).await;
-
-    // Implicit auto-registration via uploading a draft attachment on an unregistered path.
-    repository
-        .create_attachment(
-            "chat-att-1",
-            &project_att.to_string_lossy(),
-            "note.txt",
-            b"hello",
-        )
-        .expect("upload first attachment");
-    assert_projects_changed(&next_envelope(&mut projects_stream).await);
-
-    // Uploading another attachment on the now-registered path does NOT fire again.
-    repository
-        .create_attachment(
-            "chat-att-2",
-            &project_att.to_string_lossy(),
-            "note2.txt",
-            b"world",
-        )
-        .expect("upload second attachment");
+        .create_attachment("draft", project_att.to_str().unwrap(), "note.txt", b"hello")
+        .unwrap();
     assert_no_live_frame(&mut projects_stream).await;
 
     store

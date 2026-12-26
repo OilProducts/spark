@@ -17,7 +17,7 @@ use super::model_settings::{
     normalize_chat_mode, settings_revision, snapshot_model_group, validate_chat_mode,
     validate_provider,
 };
-use super::snapshot::{prepare_snapshot_core_defaults, shell_snapshot, snapshot_project_path};
+use super::snapshot::{prepare_snapshot_core_defaults, snapshot_project_path};
 use super::types::{
     empty_changes, ConversationTurnRequest, PreparedConversationTurn, TurnAcceptance,
 };
@@ -220,7 +220,10 @@ impl WorkspaceConversationService {
                 "Wait for a reply before using /compact.".into(),
             ));
         }
-        let mut snapshot = head.unwrap_or_else(|| shell_snapshot(conversation_id, &project_path));
+        let mut snapshot = match head {
+            Some(snapshot) => snapshot,
+            None => self.new_chat_snapshot(conversation_id, &project_path)?,
+        };
         let actual_project_path =
             snapshot_project_path(&snapshot).unwrap_or_else(|| project_path.clone());
         if actual_project_path != project_path {

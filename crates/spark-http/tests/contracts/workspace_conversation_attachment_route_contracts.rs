@@ -12,7 +12,7 @@ use spark_storage::{ConversationRepository, StorageError};
 use tower::ServiceExt;
 
 use super::workspace_conversation_turn_route_contracts::{
-    request_json, settings, wait_for_conversation_snapshot, ScriptedAgentTurnBackend,
+    project_settings, request_json, wait_for_conversation_snapshot, ScriptedAgentTurnBackend,
 };
 
 const PROJECT: &str = "/projects/attachments";
@@ -116,7 +116,7 @@ async fn wait_for_answers(settings: &SparkSettings, conversation_id: &str, count
 #[tokio::test]
 async fn attachments_upload_send_download_and_restore_into_history() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), PROJECT);
     let backend = answers(2);
     let requests = backend.requests();
     let app = crate::store_app(settings.clone(), Arc::new(backend));
@@ -226,7 +226,7 @@ async fn attachments_upload_send_download_and_restore_into_history() {
 #[tokio::test]
 async fn empty_files_upload_send_persist_and_download() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), PROJECT);
     let app = crate::store_app(settings.clone(), Arc::new(answers(1)));
 
     let (status, empty) = upload(&app, "chat-a", "empty.txt", Vec::new()).await;
@@ -261,7 +261,7 @@ async fn empty_files_upload_send_persist_and_download() {
 #[tokio::test]
 async fn attachment_limits_scope_and_provider_support_are_enforced_on_the_server() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), PROJECT);
     let app = crate::store_app(settings.clone(), Arc::new(answers(1)));
 
     let (status, body) = upload(&app, "chat-b", "huge.bin", vec![0; 20 * 1024 * 1024 + 1]).await;
@@ -371,7 +371,7 @@ async fn attachment_limits_scope_and_provider_support_are_enforced_on_the_server
 #[tokio::test]
 async fn unsupported_image_formats_are_detected_and_reported_for_each_provider() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), PROJECT);
     let app = crate::store_app(settings.clone(), Arc::new(answers(1)));
 
     let svg = b"\xEF\xBB\xBF<?xml version=\"1.0\"?>\n<!-- logo -->\n<!DOCTYPE svg>\n\
@@ -433,7 +433,7 @@ async fn unsupported_image_formats_are_detected_and_reported_for_each_provider()
 #[tokio::test]
 async fn draft_removal_abandoned_cleanup_and_conversation_deletion_remove_uploads() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), PROJECT);
     let app = crate::store_app(settings.clone(), Arc::new(answers(1)));
 
     let (_, draft) = upload(&app, "chat-c", "draft.txt", b"draft".to_vec()).await;
@@ -604,7 +604,7 @@ fn turn_count(settings: &SparkSettings, conversation_id: &str) -> usize {
 #[tokio::test]
 async fn uploads_with_missing_or_damaged_content_are_rejected_before_the_turn_persists() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), PROJECT);
     let backend = answers(1);
     let requests = backend.requests();
     let app = crate::store_app(settings.clone(), Arc::new(backend));
@@ -640,7 +640,7 @@ async fn uploads_with_missing_or_damaged_content_are_rejected_before_the_turn_pe
 #[tokio::test]
 async fn restored_history_with_a_missing_attachment_fails_after_restart_and_provider_switch() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), PROJECT);
     // Scripted answers are numbered per backend, so the restart shares one.
     let backend = Arc::new(answers(2));
     let requests = backend.requests();
@@ -731,7 +731,7 @@ async fn restored_history_with_a_missing_attachment_fails_after_restart_and_prov
 #[tokio::test]
 async fn referenced_uploads_survive_deletion_and_cleanup_racing_a_send() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), PROJECT);
     let app = crate::store_app(settings.clone(), Arc::new(answers(1)));
     let repository = ConversationRepository::new(crate::shared_store(&settings.data_dir));
     let past_window = || time::OffsetDateTime::now_utc() + time::Duration::hours(25);

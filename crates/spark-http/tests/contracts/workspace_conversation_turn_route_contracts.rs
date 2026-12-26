@@ -28,7 +28,7 @@ fn install_assistant_guide(settings: &SparkSettings) -> &'static str {
 #[tokio::test]
 async fn conversation_turn_route_executes_injected_backend_and_preserves_validation() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-turn");
     let guide = install_assistant_guide(&settings);
     let backend = ScriptedAgentTurnBackend::new(vec![
         AgentTurnOutput {
@@ -365,7 +365,7 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
 #[tokio::test]
 async fn conversation_turn_route_rejects_direct_api_provider_and_routes_harness_turns() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-rust-agent");
     let guide = install_assistant_guide(&settings);
     let backend = ScriptedAgentTurnBackend::new(vec![AgentTurnOutput {
         events: vec![TurnStreamEvent::content_delta(
@@ -472,7 +472,7 @@ async fn conversation_turn_route_rejects_direct_api_provider_and_routes_harness_
 #[tokio::test]
 async fn conversation_turn_route_persists_structured_backend_error_output() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-output-error");
     let app = crate::store_app(
         settings.clone(),
         Arc::new(ScriptedAgentTurnBackend::new(vec![AgentTurnOutput {
@@ -581,7 +581,7 @@ async fn conversation_turn_route_persists_structured_backend_error_output() {
 #[tokio::test]
 async fn conversation_turn_route_persists_thread_resume_failure_details() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-resume-failure");
     let app = crate::store_app(
         settings.clone(),
         Arc::new(ScriptedAgentTurnBackend::new(vec![AgentTurnOutput {
@@ -703,7 +703,7 @@ where
 #[tokio::test]
 async fn conversation_turn_route_returns_workspace_error_for_backend_trait_failure() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-backend-error");
     let backend = ScriptedAgentTurnBackend::new(Vec::new());
     let backend_requests = backend.requests();
     let app = crate::store_app(settings.clone(), Arc::new(backend));
@@ -758,7 +758,7 @@ async fn conversation_turn_route_returns_workspace_error_for_backend_trait_failu
 #[tokio::test]
 async fn request_user_input_answer_route_continues_pending_requests() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-input");
     // Built first: startup settles turns left in flight, pending questions included.
     let backend = ScriptedAgentTurnBackend::with_answer_outputs(
         Vec::new(),
@@ -817,6 +817,7 @@ async fn request_user_input_answer_route_continues_pending_requests() {
         StatusCode::FORBIDDEN,
     )
     .await;
+    store.ensure_project_paths("/projects/other").unwrap();
     spark_storage::ConversationRepository::new(store.clone())
         .touch_conversation("peer", "/projects/other")
         .unwrap();
@@ -952,7 +953,7 @@ async fn workspace_request_user_input_answer_route_rejects_run_node_conversation
 #[tokio::test]
 async fn request_user_input_answer_route_carries_a_typed_form_reply_end_to_end() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-form");
     let backend = ScriptedAgentTurnBackend::with_answer_outputs(
         Vec::new(),
         vec![AgentTurnOutput {
@@ -1044,7 +1045,7 @@ async fn request_user_input_answer_route_carries_a_typed_form_reply_end_to_end()
 #[tokio::test]
 async fn request_user_input_answer_route_returns_backend_errors_without_expiring_request() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-input-backend-error");
     let backend = ScriptedAgentTurnBackend::with_answer_outputs(Vec::new(), Vec::new());
     let answer_requests = backend.answer_requests();
     let app = crate::store_app(settings.clone(), Arc::new(backend));
@@ -1128,7 +1129,7 @@ async fn request_user_input_answer_route_returns_backend_errors_without_expiring
 #[tokio::test]
 async fn conversation_turn_route_keeps_client_turn_id_and_ignores_a_resend() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/client-id");
     let backend = ScriptedAgentTurnBackend::new(vec![AgentTurnOutput {
         final_assistant_text: Some("Only answer.".to_string()),
         ..AgentTurnOutput::default()
@@ -1563,6 +1564,14 @@ fn source(app_turn_id: &str, item_id: &str) -> TurnStreamSource {
     }
 }
 
+pub(super) fn project_settings(root: &Path, path: &str) -> SparkSettings {
+    let config = settings(root);
+    crate::shared_store(&config.data_dir)
+        .ensure_project_paths(path)
+        .unwrap();
+    config
+}
+
 pub(super) fn settings(root: &Path) -> SparkSettings {
     crate::isolate_home();
     let settings = SparkSettings {
@@ -1602,7 +1611,7 @@ async fn conversation_stop_routes_to_backend_without_completing_or_failing_turn(
         }
     }
     let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/stop");
     let calls = Arc::new(Mutex::new(Vec::new()));
     let backend = Arc::new(StopBackend(calls.clone()));
     let service = crate::conversations_with_backend(settings.clone(), backend.clone());
@@ -1646,7 +1655,7 @@ async fn conversation_stop_routes_to_backend_without_completing_or_failing_turn(
 #[tokio::test]
 async fn startup_settles_chat_turns_a_previous_process_left_in_flight() {
     let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/settle");
     let project = "/projects/settle";
     let service = crate::conversations(settings.clone());
     let repository =
@@ -1819,7 +1828,7 @@ async fn startup_settles_chat_turns_a_previous_process_left_in_flight() {
 #[tokio::test]
 async fn retry_route_resends_only_a_failed_turn() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
+    let settings = project_settings(temp.path(), "/projects/http-retry");
     let backend = ScriptedAgentTurnBackend::new(vec![
         AgentTurnOutput {
             events: vec![stream_error_event("sign in first")],

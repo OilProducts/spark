@@ -947,6 +947,7 @@ mod live_queue_tests {
             spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings);
         let (app, hub) = build_app_with_live_hub(settings, backend).unwrap();
         let store = hub.conversation_store().unwrap();
+        store.ensure_project_paths(&project).unwrap();
         let repository = spark_storage::ConversationRepository::new(store.clone());
         let commit = |id: &str| repository.touch_conversation(id, &project).unwrap();
         commit("chat-before");

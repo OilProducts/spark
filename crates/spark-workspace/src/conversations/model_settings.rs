@@ -285,7 +285,7 @@ impl WorkspaceConversationService {
                     .map(|value| validate_provider(&value))
                     .transpose()?;
                 let normalized_model = request.model.as_deref().and_then(non_empty_string);
-                let snapshot = shell_snapshot(&conversation_id, &project_path);
+                let snapshot = self.new_chat_snapshot(&conversation_id, &project_path)?;
                 let group_patch = self
                     .explicit_model_group(
                         &snapshot,
@@ -483,9 +483,10 @@ impl WorkspaceConversationService {
         let normalized_model = request.model.as_deref().and_then(non_empty_string);
 
         let repository = self.repository();
-        let existing_snapshot = repository.read_head(conversation_id, None)?;
-        let snapshot =
-            existing_snapshot.unwrap_or_else(|| shell_snapshot(conversation_id, &project_path));
+        let snapshot = match repository.read_head(conversation_id, None)? {
+            Some(snapshot) => snapshot,
+            None => self.new_chat_snapshot(conversation_id, &project_path)?,
+        };
         let actual_project_path = snapshot
             .get("project_path")
             .and_then(Value::as_str)

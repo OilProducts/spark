@@ -106,10 +106,7 @@ impl ProjectRegistry {
             .write_connection(|connection| self.ensure_project_paths_in(connection, project_path))
     }
 
-    /// `ensure_project_paths` on `connection`, which a caller already inside
-    /// a write transaction on the state database passes. Returns whether a
-    /// brand-new row was inserted into `projects`.
-    pub(crate) fn ensure_project_paths_in(
+    fn ensure_project_paths_in(
         &self,
         connection: &Connection,
         project_path: &str,
@@ -175,7 +172,7 @@ impl ProjectRegistry {
         let project_paths = self.project_paths(project_path)?;
         let id = project_paths.project_id.clone();
         self.write(|connection| {
-            self.ensure_project_paths_in(connection, project_path)?;
+            require_registered(connection, &id)?;
             let mut changes: Vec<(&str, Option<String>)> = Vec::new();
             if let Some(name) = update.display_name.and_then(normalize_optional_string) {
                 changes.push(("display_name", Some(name)));
@@ -205,7 +202,7 @@ impl ProjectRegistry {
                 )?;
             }
             read_record(connection, &id)?
-                .ok_or_else(|| invalid_project_path(project_path, "Unable to register project."))
+                .ok_or_else(|| invalid_project_path(project_path, "Unable to update project."))
         })
     }
 
@@ -295,6 +292,10 @@ fn project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
         active_conversation_id: row.get(7)?,
         is_default: row.get(8)?,
     })
+}
+
+pub(crate) fn require_registered_path(connection: &Connection, path: &str) -> Result<()> {
+    require_registered(connection, &project_id_for_path(path)?)
 }
 
 /// Fails unless `project_id` is registered. Called inside the write

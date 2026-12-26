@@ -51,7 +51,6 @@ pub(crate) struct Finished {
     closed: Vec<(String, String)>,
     settled: Vec<String>,
     created: bool,
-    project_created: bool,
 }
 
 impl ConversationRepository {
@@ -205,7 +204,6 @@ impl ConversationRepository {
                         .iter()
                         .map(|turn_id| (conversation_id.to_string(), turn_id.clone()))
                         .collect(),
-                    projects_changed: finished.project_created,
                     ..CommitNotice::default()
                 });
             },
@@ -258,7 +256,6 @@ pub(crate) struct Op<'a> {
     settings_changed: bool,
     touched: bool,
     pub(crate) created: bool,
-    project_created: bool,
     changes_before: u64,
     closed: Vec<(String, String)>,
     settled: Vec<String>,
@@ -290,7 +287,7 @@ impl<'a> Op<'a> {
                 },
             )
             .optional()?;
-        let (meta, created, project_created) = match row {
+        let (meta, created) = match row {
             Some((_, _, _, _, true)) => return Err(missing(conversation_id)),
             Some((stored_project, stored_scope, handle, metadata, false)) => {
                 let scope = ConversationScope::parse(&stored_scope).ok_or_else(|| {
@@ -316,7 +313,7 @@ impl<'a> Op<'a> {
                 meta.conversation_id = conversation_id.to_string();
                 meta.project_path = project_path.to_string();
                 meta.conversation_handle = handle.unwrap_or_default();
-                (meta, false, false)
+                (meta, false)
             }
             None if open == Open::WorkspaceExisting => {
                 store.admit_project(project_path)?;
@@ -324,9 +321,7 @@ impl<'a> Op<'a> {
             }
             None => {
                 store.admit_project(project_path)?;
-                let (_, project_created) = store
-                    .registry()
-                    .ensure_project_paths_in(connection, project_path)?;
+                crate::workspace_projects::require_registered_path(connection, project_path)?;
                 let mut meta = ConversationMeta::new(conversation_id, project_path);
                 meta.created_at = now.clone();
                 meta.updated_at = now.clone();
@@ -351,7 +346,7 @@ impl<'a> Op<'a> {
                     needs_attention: false,
                     metadata: to_object(&meta)?,
                 })?;
-                (meta, true, project_created)
+                (meta, true)
             }
         };
         Ok(Self {
@@ -364,7 +359,6 @@ impl<'a> Op<'a> {
             settings_changed: false,
             touched: false,
             created,
-            project_created,
             changes_before,
             closed: Vec::new(),
             settled: Vec::new(),
@@ -434,7 +428,6 @@ impl<'a> Op<'a> {
             closed: self.closed,
             settled: self.settled,
             created: self.created,
-            project_created: self.project_created,
         }))
     }
 

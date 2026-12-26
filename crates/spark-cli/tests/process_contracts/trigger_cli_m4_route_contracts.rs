@@ -1289,12 +1289,24 @@ async fn project_inbox_and_trigger_issue_cli_use_the_real_routes() {
     let text = ok(spark(&["trigger", "issues", "--all-projects", "--text"]));
     assert!(text.starts_with(&format!("{project}: ")), "{text}");
 
-    // Existing HTTP clients resolve relative project paths against the server's
-    // working directory.
-    let relative = "src";
-    assert!(std::env::current_dir().unwrap().join(relative).is_dir());
-    let _ = json_of(spark(&["project", "register", relative]));
-    let _ = json_of(spark(&["project", "delete", relative]));
+    for args in [
+        "project register src",
+        "project delete .",
+        "conversation create --project .",
+        "conversation list --project ../repo",
+        "conversation create --environment mac --project .",
+        "request list --project .",
+        "board list --project .",
+        "inbox --project ~/repo",
+    ] {
+        let result = spark(&args.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(result.status.code(), Some(2), "{args}: {}", stderr(&result));
+        assert!(
+            stderr(&result).contains("absolute"),
+            "{args}: {}",
+            stderr(&result)
+        );
+    }
     let listed = ok(spark(&["project", "list", "--text"]));
     assert!(
         listed.contains(&format!("project: {project} [favorite]")),
@@ -1650,7 +1662,7 @@ async fn board_cli_posts_searches_reads_replies_follows_dedups_and_unfollows_thr
             "board",
             "post",
             "--project",
-            ".",
+            project,
             "--subject",
             "Release readiness",
             "--message",

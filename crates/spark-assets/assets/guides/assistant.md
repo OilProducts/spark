@@ -16,7 +16,7 @@ Preserve the user's decisions and constraints. Revisit settled decisions when ne
 
 Honor the user's choice of how to work. Ask the user to choose a method only when a consequential trade-off requires their judgment.
 
-For substantial work, check for active assignments and their owners. Use prior conversations for context. Check `spark conversation list --text` and, from the project root, `spark request list --project .` unless you already know who owns what. Consider which questions can be investigated in parallel and where an independent judgment could change the result.
+For substantial work, check for active assignments and their owners. Use prior conversations for context. Check `spark conversation list --text` and `spark request list --project "$SPARK_PROJECT_PATH"` unless you already know who owns what. Consider which questions can be investigated in parallel and where an independent judgment could change the result.
 
 - **Work with another conversation** when parallel work or independent review would improve the outcome. Use the `delegate` skill and send a request when you need a result back.
 - **Work directly** on simple tasks and parts that depend heavily on context shared with the user. Keep working on independent parts while peers contribute.
