@@ -147,7 +147,13 @@ A registered project has two co-equal identity attributes:
 
 The canonical path is user-facing. The internal `project-id` is storage-facing.
 
-`project.toml` is the source of truth for mapping those identities.
+The workspace database stores project registrations. Users register an existing directory explicitly through Add Project or `spark project register`. Spark maintains Home as its built-in default project.
+
+All supplied project paths in the CLI and API must be absolute in the destination server’s filesystem. The CLI passes absolute paths through unchanged. The server canonicalizes them. Reject relative paths, including `.`, without using either process’s working directory.
+
+A new conversation requires a registered project. An explicit unregistered path is an error, even if the directory exists. Creating a chat, starting its first turn or uploading a draft attachment must never register a project or redirect an invalid selection to Home.
+
+When the project is omitted, the CLI uses `SPARK_PROJECT_PATH` for local conversation creation and listing. A linked environment ignores that variable. With no selected project, new conversations use Home and listing covers all projects. Existing conversations keep their project binding.
 
 ## 7. Conversation Model
 

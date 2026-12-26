@@ -10,6 +10,9 @@ pub fn normalize_project_path(value: impl AsRef<str>) -> Result<Option<PathBuf>>
     if trimmed.is_empty() {
         return Ok(None);
     }
+    if !Path::new(trimmed).is_absolute() {
+        return Err(SparkCommonError::RelativeProjectPath);
+    }
     normalize_path(trimmed).map(Some)
 }
 

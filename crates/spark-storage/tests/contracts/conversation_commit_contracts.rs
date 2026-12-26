@@ -202,6 +202,7 @@ fn accepting_a_message_creates_the_conversation_and_returns_only_changed_rows() 
     let _temp = tempfile::tempdir().expect("tempdir");
     let home = _temp.path().join("spark-home");
     let repo = ConversationRepository::new(ConversationStore::open(&home).expect("store"));
+    repo.store().ensure_project_paths(project_path).unwrap();
 
     let commit = start(
         &repo,
@@ -1928,6 +1929,7 @@ fn process_kill_child() {
     let project_path = "/projects/killed";
     let conversation = "conversation-killed";
     let repo = ConversationRepository::new(ConversationStore::open(&home).unwrap());
+    repo.store().ensure_project_paths(project_path).unwrap();
     start(&repo, conversation, project_path, "Hello");
     record(
         &repo,

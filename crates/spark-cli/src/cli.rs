@@ -115,7 +115,7 @@ fn conversation_command() -> Command {
                 "Send --message as a human turn instead of using SPARK_CONVERSATION_HANDLE",
             )
             .conflicts_with("from"),
-            project("The conversation's project; defaults to SPARK_PROJECT_PATH, else Home"),
+            project("Registered project on the server; defaults to SPARK_PROJECT_PATH, else Home"),
         ])
         .args(conversation_model_args())
         .after_help(
@@ -453,6 +453,7 @@ fn project_command() -> Command {
             "PATH",
             "Absolute project directory on the server, as spark project list shows it",
         )
+        .value_parser(project_path)
     };
     domain("project", "Register, inspect and remove projects.").subcommands([
         leaf("list", "List registered projects.")
@@ -471,7 +472,7 @@ fn project_command() -> Command {
             Arg::new("id")
                 .value_name("PATH")
                 .help("Absolute project directory on the server; defaults to SPARK_PROJECT_PATH")
-                .value_parser(non_blank),
+                .value_parser(project_path),
             switch("text", "Print a readable summary instead of JSON"),
         ]),
         leaf(
@@ -804,7 +805,20 @@ fn switch(id: &'static str, help: &'static str) -> Arg {
 }
 
 fn project(help: &'static str) -> Arg {
-    value("project", "PATH", help)
+    value("project", "ABSOLUTE_PATH", help).value_parser(project_path)
+}
+
+// The server may use another OS. Preserve its spelling and leave canonicalization to it.
+fn project_path(value: &str) -> Result<String, String> {
+    let path = non_blank(value)?;
+    if path.starts_with('/')
+        || path.starts_with(r"\\")
+        || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+    {
+        Ok(path)
+    } else {
+        Err("project path must be absolute on the server".to_string())
+    }
 }
 
 fn all_projects(help: &'static str) -> Arg {

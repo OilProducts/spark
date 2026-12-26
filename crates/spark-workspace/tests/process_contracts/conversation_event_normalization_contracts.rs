@@ -26,6 +26,10 @@ use spark_workspace::{
 
 use super::test_support::ENV_LOCK;
 
+fn register(service: &WorkspaceConversationService, path: &str) {
+    service.store().ensure_project_paths(path).unwrap();
+}
+
 struct EnvVarGuard {
     key: &'static str,
     previous: Option<String>,
@@ -61,6 +65,7 @@ fn start_turn_persists_one_user_one_assistant_turn_settings_and_events() {
     let settings = settings(temp.path());
     let service = crate::conversations(settings.clone());
 
+    register(&service, "/projects/turns");
     let (prepared, acceptance) = service
         .start_turn(
             "conversation-turn",
@@ -158,6 +163,7 @@ fn project_chat_writes_a_large_stream_once_at_its_segment_end() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let service = crate::conversations(settings.clone());
+    register(&service, "/projects/large-provider-stream");
     let (prepared, _) = service
         .start_turn(
             "conversation-large-provider-stream",
@@ -232,6 +238,7 @@ fn project_chat_event_and_transcript_share_externalized_tool_output() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let service = crate::conversations(settings.clone());
+    register(&service, "/projects/large-tool-output");
     let (prepared, _) = service
         .start_turn(
             "conversation-large-tool-output",
@@ -317,6 +324,7 @@ fn settling_an_orphaned_turn_keeps_its_committed_segments_across_reopens() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let service = crate::conversations(settings.clone());
+    register(&service, "/projects/recovered-provider-unit");
     let (prepared, _) = service
         .start_turn(
             "conversation-recovered-provider-unit",
@@ -400,6 +408,7 @@ fn live_thinking_progress_reaches_clients_as_a_transient_delta_and_is_never_stor
         ]],
     );
     let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
+    register(&service, "/projects/live-thinking");
     let (prepared, _) = service
         .start_turn(
             "conversation-live-thinking",
@@ -452,6 +461,7 @@ fn a_turn_ending_mid_thought_still_reports_that_thinking_ended() {
         vec![vec![TurnStreamEvent::thinking_progress(true, Some(50))]],
     );
     let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
+    register(&service, "/projects/open-thinking");
     let (prepared, _) = service
         .start_turn(
             "conversation-open-thinking",
@@ -515,6 +525,7 @@ fn live_provider_event_write_failure_prevents_transcript_commit() {
         vec![vec![completion]],
     );
     let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
+    register(&service, "/projects/provider-write-failure");
     let (prepared, _) = service
         .start_turn(
             "conversation-provider-write-failure",
@@ -589,6 +600,7 @@ fn a_prepared_turn_resumed_after_project_deletion_starts_no_provider_work() {
     }]);
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
+    register(&service, "/projects/deleted-before-start");
     let (prepared, _) = service
         .start_turn(
             "conversation-deleted-before-start",
@@ -625,6 +637,7 @@ fn start_turn_passes_codex_jsonrpc_trace_path_only_in_debug_mode() {
     let service = crate::conversations(settings.clone());
 
     let _debug_guard = EnvVarGuard::remove(ENV_SPARK_DEBUG_CODEX_JSONRPC);
+    register(&service, "/projects/trace-default");
     let (default_prepared, _) = service
         .start_turn(
             "conversation-trace-default",
@@ -645,6 +658,7 @@ fn start_turn_passes_codex_jsonrpc_trace_path_only_in_debug_mode() {
 
     drop(_debug_guard);
     let _debug_guard = EnvVarGuard::set(ENV_SPARK_DEBUG_CODEX_JSONRPC, "1");
+    register(&service, "/projects/trace-debug");
     let (debug_prepared, _) = service
         .start_turn(
             "conversation-trace-debug",
@@ -675,6 +689,7 @@ fn start_turn_prepares_agent_request_with_persisted_history_and_selectors() {
     let temp = tempfile::tempdir().expect("tempdir");
     let service = crate::conversations(settings(temp.path()));
 
+    register(&service, "/projects/agent-request");
     let (first_prepared, _snapshot) = service
         .start_turn(
             "conversation-agent-request",
@@ -786,6 +801,7 @@ fn a_turn_changing_the_model_drops_the_inherited_service_tier() {
     .expect("write default models");
     let service = crate::conversations(settings(temp.path()));
     let tier = |id: &str, model: Option<&str>, effort: Option<&str>| {
+        register(&service, "/projects/tier");
         service
             .start_turn(
                 id,
@@ -895,6 +911,7 @@ fn execute_turn_runs_injected_backend_and_returns_ingested_snapshot() {
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
 
+    register(&service, "/projects/execute");
     service
         .execute_turn(
             "conversation-execute",
@@ -1047,6 +1064,7 @@ fn execute_turn_persists_backend_error_outputs_with_failed_shapes() {
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
 
+    register(&service, "/projects/execute-errors");
     let stream_failed = service
         .execute_turn(
             "conversation-execute-stream-failure",
@@ -1250,6 +1268,7 @@ fn execute_turn_starts_fresh_codex_thread_after_resume_failure() {
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings, Arc::new(backend));
 
+    register(&service, "/projects/resume-reset");
     service
         .execute_turn(
             "conversation-resume-reset",
@@ -1306,6 +1325,7 @@ fn normalized_agent_events_update_segments_raw_logs_usage_and_resume_failures() 
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let service = crate::conversations(settings.clone());
+    register(&service, "/projects/events");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-events",
@@ -1571,6 +1591,7 @@ fn normalized_agent_events_update_segments_raw_logs_usage_and_resume_failures() 
 fn missing_final_answer_event_fails_even_when_final_assistant_text_is_present() {
     let temp = tempfile::tempdir().expect("tempdir");
     let service = crate::conversations(settings(temp.path()));
+    register(&service, "/projects/fallback");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-fallback-final-text",
@@ -1624,6 +1645,7 @@ fn claude_commentary_materializes_before_tools_and_final_answer_in_chat_and_plan
         let temp = tempfile::tempdir().expect("tempdir");
         let service = crate::conversations(settings(temp.path()));
         let conversation_id = format!("conversation-claude-order-{chat_mode}");
+        register(&service, "/projects/claude-order");
         let (prepared, _) = service
             .start_turn(
                 &conversation_id,
@@ -1684,6 +1706,7 @@ fn claude_commentary_materializes_before_tools_and_final_answer_in_chat_and_plan
 fn stream_error_without_final_answer_remains_failed_and_does_not_write_fallback_content() {
     let temp = tempfile::tempdir().expect("tempdir");
     let service = crate::conversations(settings(temp.path()));
+    register(&service, "/projects/stream-error");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-stream-error",
@@ -1740,6 +1763,7 @@ fn stream_error_without_final_answer_remains_failed_and_does_not_write_fallback_
 fn stream_error_with_final_text_and_usage_stays_failed() {
     let temp = tempfile::tempdir().expect("tempdir");
     let service = crate::conversations(settings(temp.path()));
+    register(&service, "/projects/stream-error-final-text");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-stream-error-final-text",
@@ -1805,6 +1829,7 @@ fn provider_output_after_settlement_changes_nothing() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let service = crate::conversations(settings.clone());
+    register(&service, "/projects/late-segment");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-late-segment",
@@ -1879,6 +1904,7 @@ fn execute_turn_streams_transient_events_without_persisting_delta_payloads() {
     let progress_payloads = Arc::new(Mutex::new(Vec::new()));
     let progress_payloads_for_callback = Arc::clone(&progress_payloads);
 
+    register(&service, "/projects/live-stream");
     let snapshot = service
         .execute_turn_with_progress_payloads(
             "conversation-live-stream",
@@ -1990,6 +2016,7 @@ fn claude_code_live_text_completions_update_delta_segments_in_place() {
     let live_payloads = Arc::new(Mutex::new(Vec::new()));
     let callback_payloads = Arc::clone(&live_payloads);
 
+    register(&service, "/projects/claude-live");
     let snapshot = service
         .execute_turn_with_progress_payloads(
             "conversation-claude-live",
@@ -2073,6 +2100,7 @@ cat > /dev/null
         let _bin = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", &script);
         let service = crate::conversations(settings);
 
+        register(&service, temp.path().to_str().unwrap());
         let snapshot = service
             .execute_turn(
                 "conversation-claude-results",
@@ -2117,6 +2145,7 @@ fn claude_code_completed_tool_segment_preserves_canonical_command_payload() {
     }]);
     let service = crate::conversations_with_backend(settings, Arc::new(backend));
 
+    register(&service, "/projects/claude-tool");
     let snapshot = service
         .execute_turn(
             "conversation-claude-tool",
@@ -2167,6 +2196,7 @@ fn request_user_input_answers_call_backend_lifecycle_and_ingest_output() {
     );
     let answer_requests = backend.answer_requests();
     let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
+    register(&service, "/projects/input");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-input",
@@ -2370,6 +2400,7 @@ fn an_answer_recorded_while_its_question_only_call_returns_is_continued() {
     let backend = AnswerDuringReturnBackend::default();
     let (asked, returned) = (backend.asked.clone(), backend.returned.clone());
     let service = crate::conversations_with_backend(settings, Arc::new(backend));
+    register(&service, "/projects/answer-race");
     let (prepared, _) = service
         .start_turn(
             "conversation-answer-race",
@@ -2525,6 +2556,7 @@ fn request_user_input_live_delivery_keeps_assistant_turn_streaming_until_origina
         }],
     );
     let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
+    register(&service, "/projects/input-live");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-input-live",
@@ -2595,6 +2627,7 @@ fn request_user_input_live_request_is_answerable_before_original_turn_finishes()
     let backend = BlockingRequestInputBackend::holding_turn_after_answer();
     let service =
         crate::conversations_with_backend(settings(temp.path()), Arc::new(backend.clone()));
+    register(&service, "/projects/input-live-pending");
     let (prepared, _) = service
         .start_turn(
             "conversation-input-live-pending",
@@ -2729,6 +2762,7 @@ fn request_user_input_answers_expire_when_backend_lifecycle_cannot_resume() {
         }],
     );
     let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
+    register(&service, "/projects/input-expired");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-input-expired",
@@ -2833,6 +2867,7 @@ fn request_user_input_answer_backend_errors_return_error_without_expiring_reques
     let backend = ScriptedAgentTurnBackend::with_answer_outputs(Vec::new(), Vec::new());
     let answer_requests = backend.answer_requests();
     let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
+    register(&service, "/projects/input-backend-error");
     let (prepared, _snapshot) = service
         .start_turn(
             "conversation-input-backend-error",
@@ -3418,6 +3453,7 @@ fn live_catch_up_sends_current_rows_to_any_older_cursor() {
 
     // start_turn commits the mode-change, user and assistant turns and the
     // settings change as one revision.
+    register(&service, "/projects/ref-replay");
     let (_, acceptance) = service
         .start_turn(
             "conversation-ref-replay",
@@ -3574,6 +3610,7 @@ fn runtime_session_records_thread_continuity_and_tombstones_on_resume_failure() 
     let repository =
         spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
 
+    register(&service, "/projects/runtime-session");
     service
         .execute_turn(
             "conversation-runtime-session",
@@ -3681,6 +3718,7 @@ fn claude_code_failed_resume_is_tombstoned() {
         "conversation-claude-tombstone",
         "/projects/claude-tombstone",
     );
+    register(&service, project_path);
     service
         .update_conversation_settings(
             conversation,
@@ -3747,6 +3785,7 @@ fn claude_code_recovery_keeps_fresh_turn_and_replaces_runtime_session() {
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
     let project_path = "/projects/claude-code-continuity";
+    register(&service, project_path);
 
     service
         .update_conversation_settings(
@@ -3811,6 +3850,7 @@ fn a_settled_turn_reads_back_without_writing() {
     let service = crate::conversations(settings.clone());
     let conversation_id = "conversation-live-equivalence";
     let project_path = "/projects/live-equivalence";
+    register(&service, project_path);
     let (prepared, _) = service
         .start_turn(
             conversation_id,
@@ -3937,6 +3977,7 @@ fn claude_questions_checkpoint_resume_and_expire_using_existing_segments() {
         let config = settings(temp.path());
         let service = crate::conversations(config.clone());
         let id = format!("claude-{mode}");
+        register(&service, &project);
         let (prepared, _) = service
             .start_turn(
                 &id,
@@ -4070,6 +4111,7 @@ fn claude_chat_turns_on_one_session_each_report_their_own_usage_delta() {
     );
     let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "default");
     let service = crate::conversations(settings(temp.path()));
+    register(&service, &project);
     for message in ["first", "second"] {
         service
             .execute_turn(
@@ -4125,6 +4167,7 @@ fn claude_plan_mode_turn_records_its_plan_segment() {
     let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "exit-plan-mode");
     let service = crate::conversations(settings(temp.path()));
 
+    register(&service, &project);
     let snapshot = service
         .execute_turn(
             "claude-plan",
@@ -4167,6 +4210,7 @@ fn claude_stream_interrupt_error_result_completes_shortened_turn() {
     );
     let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "interrupt-aborted");
     let service = crate::conversations(settings(temp.path()));
+    register(&service, &project);
     let (prepared, _) = service
         .start_turn(
             "interrupt-stream",
@@ -4293,6 +4337,7 @@ fn a_chat_turn_failed_on_sign_in_retries_with_the_same_message() {
     let service = crate::conversations(settings(temp.path()));
     {
         let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "auth-error");
+        register(&service, &project);
         let (prepared, _) = service
             .start_turn(
                 "retry-chat",
@@ -4358,6 +4403,9 @@ fn an_inbox_turn_failed_on_sign_in_retries_with_the_same_delivered_prompt() {
             publish: Arc::new(|_| {}),
         },
     );
+    crate::shared_store(&config.data_dir)
+        .ensure_project_paths(&project)
+        .unwrap();
     let chat = "retry-inbox";
     ConversationRepository::new(crate::shared_store(&config.data_dir))
         .touch_conversation(chat, &project)
@@ -4525,6 +4573,7 @@ fn start_gated_turn(
     id: &str,
     project: &str,
 ) -> std::thread::JoinHandle<Result<(), WorkspaceError>> {
+    register(service, project);
     let (prepared, _) = service
         .send_turn(
             id,
@@ -4826,6 +4875,7 @@ fn claude_turn_with_mid_turn_send(
     );
     let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
     let service = crate::conversations(settings(temp));
+    register(&service, &project);
     // The composer sends settings only when they change.
     let request = |message: &str| ConversationTurnRequest {
         project_path: project.clone(),
@@ -5176,6 +5226,7 @@ fn a_turn_keeps_the_segment_it_was_streaming_when_it_ended() {
         let backend = Arc::new(PartialAnswerBackend { fails });
         let service = crate::conversations_with_backend(settings(temp.path()), backend);
         let project = "/projects/partial";
+        register(&service, project);
         let (prepared, _) = service
             .send_turn(
                 "partial",
@@ -5224,6 +5275,7 @@ fn assert_delivered_history(plan: bool) {
     });
     let service = crate::conversations_with_backend(settings(temp.path()), backend.clone());
     let project = "/projects/history";
+    register(&service, project);
     let request = |message: &str| ConversationTurnRequest {
         project_path: project.to_string(),
         message: message.to_string(),
@@ -5319,6 +5371,7 @@ fn a_message_with_attachments_sent_mid_turn_is_delivered_into_the_running_turn_f
         let backend = Arc::new(LiveMessageBackend::default());
         let service = crate::conversations_with_backend(settings(temp.path()), backend.clone());
         let project = "/projects/attach";
+        register(&service, project);
         let request = |message: &str, attachment_ids: Vec<String>| ConversationTurnRequest {
             project_path: project.to_string(),
             message: message.to_string(),
@@ -5420,6 +5473,7 @@ fn slash_commands_scope_work_to_the_requested_task_without_rewriting_the_transcr
     let backend = scripted_answers(&["OK"; 10]);
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
+    register(&service, project);
     let mut prompts = std::collections::HashSet::new();
     for name in styles {
         let text = format!("/{name} First line\nSecond line");
@@ -5454,6 +5508,7 @@ fn a_history_failure_after_acceptance_leaves_the_accepted_turn_visibly_failed() 
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
     let (id, project) = ("conversation-history-failure", "/projects/history-failure");
+    register(&service, project);
     let upload = service
         .upload_attachment(id, project, "notes.txt", b"notes")
         .expect("upload");
@@ -5544,6 +5599,7 @@ fn resumed_turns_skip_history_rebuild_and_supply_full_history_after_resume_failu
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
     let (id, project) = ("conversation-fast-resume", "/projects/fast-resume");
+    register(&service, project);
 
     let upload = service
         .upload_attachment(id, project, "notes.txt", b"important notes")
@@ -5709,6 +5765,7 @@ fn workspace_passes_lazy_history_loader_for_in_call_resume_fallback() {
     });
     let service = crate::conversations_with_backend(settings.clone(), backend.clone());
     let (id, project) = ("conversation-lazy-loader", "/projects/lazy-loader");
+    register(&service, project);
     let upload = service
         .upload_attachment(id, project, "spec.txt", b"spec body")
         .expect("upload");
@@ -5771,6 +5828,7 @@ fn a_send_is_accepted_before_any_history_is_built_and_carries_only_its_rows() {
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
     let (id, project) = ("conversation-accept-rows", "/projects/accept-rows");
+    register(&service, project);
     let before = service
         .execute_turn(id, message(project, "First question."))
         .expect("first turn");
@@ -5832,6 +5890,7 @@ fn a_duplicate_send_returns_the_original_acceptance_and_starts_no_second_turn() 
     let requests = backend.requests();
     let service = crate::conversations_with_backend(settings(temp.path()), Arc::new(backend));
     let (id, project) = ("conversation-duplicate", "/projects/duplicate");
+    register(&service, project);
     let send = |text: &str| {
         service.send_turn(
             id,

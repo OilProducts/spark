@@ -51,17 +51,7 @@ pub(crate) fn route(
         id = handle;
     }
     let enc_id = encode(&id);
-    // Local filters and board writes must resolve relative paths at the caller.
-    let explicit_project = match (names, value_of(m, "project")) {
-        (["board", _] | ["request", "list"], Some(path)) => Some(
-            spark_common::paths::normalize_path_with_env(path, env)
-                .map_err(|e| usage_error(e.to_string()))?
-                .into_os_string()
-                .into_string()
-                .map_err(|_| usage_error("Project path must be valid UTF-8."))?,
-        ),
-        (_, path) => path,
-    };
+    let explicit_project = value_of(m, "project");
     let defaulted_project = explicit_project.clone().or_else(|| {
         environment
             .is_none()

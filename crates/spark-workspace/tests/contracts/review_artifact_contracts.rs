@@ -290,7 +290,11 @@ pub(super) fn plan_completed(content: &str) -> TurnStreamEvent {
 }
 
 pub(super) fn settings(root: &Path) -> SparkSettings {
-    settings_for_project(&root.join("project"), root)
+    let settings = settings_for_project(&root.join("project"), root);
+    ProjectRegistry::new(&settings.data_dir)
+        .register_project(settings.project_root.to_str().unwrap())
+        .unwrap();
+    settings
 }
 
 fn settings_for_project(project_root: &Path, root: &Path) -> SparkSettings {

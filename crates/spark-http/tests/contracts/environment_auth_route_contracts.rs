@@ -4482,6 +4482,9 @@ async fn remote_sessions_cross_identical_handles_and_create_in_all_modes() {
     let [app_a, app_b] = [&a, &b].map(|cfg| {
         fs::create_dir_all(&cfg.config_dir).unwrap();
         fs::create_dir_all(&cfg.project_root).unwrap();
+        crate::shared_store(&cfg.data_dir)
+            .ensure_project_paths(cfg.project_root.to_str().unwrap())
+            .unwrap();
         fs::write(
             cfg.config_dir.join("spark.toml"),
             "[models]\nprovider='codex'\nmodel='test-model'\n",
@@ -4792,6 +4795,12 @@ async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_acc
     for dir in [&cfg.project_root, &other, &cfg.config_dir] {
         fs::create_dir_all(dir).unwrap();
     }
+    crate::shared_store(&cfg.data_dir)
+        .ensure_project_paths(other.to_str().unwrap())
+        .unwrap();
+    crate::shared_store(&cfg.data_dir)
+        .ensure_project_paths(cfg.project_root.to_str().unwrap())
+        .unwrap();
     fs::write(
         cfg.config_dir.join("spark.toml"),
         "[models]\nprovider='codex'\nmodel='test-model'\n",
@@ -5069,6 +5078,9 @@ async fn agent_plan_mode_is_live_and_allows_messages_and_plan_children() {
     let home = tempfile::tempdir().unwrap();
     let cfg = settings(home.path());
     fs::create_dir_all(&cfg.project_root).unwrap();
+    crate::shared_store(&cfg.data_dir)
+        .ensure_project_paths(cfg.project_root.to_str().unwrap())
+        .unwrap();
     let app = crate::store_app_default(cfg.clone());
     let store = crate::shared_store(&cfg.data_dir);
     let create = "/workspace/api/conversations";
@@ -5146,6 +5158,9 @@ async fn remote_conversation_question_answers_require_owner_and_reject_agents() 
     let home = tempfile::tempdir().unwrap();
     let cfg = settings(home.path());
     fs::create_dir_all(&cfg.project_root).unwrap();
+    crate::shared_store(&cfg.data_dir)
+        .ensure_project_paths(cfg.project_root.to_str().unwrap())
+        .unwrap();
     let app = crate::store_app_default(cfg.clone());
     let store = crate::shared_store(&cfg.data_dir);
     let repo = spark_storage::ConversationRepository::new(store.clone());

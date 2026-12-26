@@ -21,6 +21,9 @@ fn fixture() -> (tempfile::TempDir, SparkSettings) {
         &std::collections::BTreeMap::new(),
     )
     .unwrap();
+    shared_store(&settings.data_dir)
+        .ensure_project_paths("/projects/inheritance")
+        .unwrap();
     (temp, settings)
 }
 

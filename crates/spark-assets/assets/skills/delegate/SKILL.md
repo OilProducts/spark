@@ -3,7 +3,7 @@ name: delegate
 description: Assign a bounded task or independent review to another Spark conversation.
 ---
 
-From the project root, check `spark conversation list --text` and `spark request list --project .` for work already underway and who owns it. For each unrelated task or independent review, run `spark conversation create` without a message and send the assignment once to the returned `conversation_handle`. Reuse a chat only for follow-ups on its assignment, such as rechecking fixes from the same review.
+Check `spark conversation list --text` and `spark request list --project "$SPARK_PROJECT_PATH"` for work already underway and who owns it. For each unrelated task or independent review, run `spark conversation create` without a message and send the assignment once to the returned `conversation_handle`. Reuse a chat only for follow-ups on its assignment, such as rechecking fixes from the same review.
 
 Use `spark request create --to <handle> --message -` when a result is due. Make the request self-contained. A fresh chat needs the user's goal, relevant decisions and constraints, where to find the work, what it may change, what evidence to return and where to stop. For an independent review, point to the exact work and the criteria for judging it. Let the reviewer reach their own verdict. Name one writer per shared resource and give peers the handles of collaborators they should coordinate with directly.
 
