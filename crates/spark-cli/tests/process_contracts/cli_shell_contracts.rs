@@ -221,14 +221,11 @@ fn conversation_requests_use_local_handles_and_json() {
         plan("spark request list --to self").path,
         format!("{path}?to=amber-owl")
     );
-    let project = plan("spark request list --project .");
+    let project = plan("spark request list --project /repo/project");
     let url = reqwest::Url::parse(&format!("{}{}", project.base_url, project.path)).unwrap();
     assert_eq!(
         url.query_pairs().collect::<Vec<_>>(),
-        [(
-            "project_path".into(),
-            std::env::current_dir().unwrap().to_string_lossy()
-        )]
+        [("project_path".into(), "/repo/project".into())]
     );
     let all = plan("spark request list --from self --to blue-fox --conversation self --all");
     assert_eq!(all.method, HttpMethod::Get);
@@ -4300,8 +4297,7 @@ fn board_shared_binding_and_client_post_id_plans_and_text_views() {
         assert_eq!(err.exit_code, 2, "{command:?}: {}", err.stderr);
     }
 
-    // `spark board join` splits from the right and keeps remote project & selector untouched,
-    // while normalizing explicit `--project .` locally.
+    // `spark board join` splits from the right and preserves both paths.
     let join_plan = request_plan_with_args_env_and_stdin(
         [
             "spark",
@@ -4309,7 +4305,7 @@ fn board_shared_binding_and_client_post_id_plans_and_text_views() {
             "join",
             "/Users/alice@corp/my-repo@Office Mac",
             "--project",
-            ".",
+            "/repo/project",
         ],
         &no_project,
         "",
@@ -4320,7 +4316,7 @@ fn board_shared_binding_and_client_post_id_plans_and_text_views() {
     assert_eq!(
         join_plan.body,
         Some(serde_json::json!({
-            "project_path": std::env::current_dir().unwrap().to_string_lossy(),
+            "project_path": "/repo/project",
             "environment": "Office Mac",
             "project": "/Users/alice@corp/my-repo",
         }))

@@ -505,18 +505,17 @@ pub fn validate_workspace_settings_update(
             project_path,
             model_settings,
             ..
-        } => model_settings
-            .as_ref()
-            .and_then(Option::as_ref)
-            .map(|value| {
+        } => {
+            let path = crate::projects::normalize_project_path_or_400(project_path)?;
+            if let Some(Some(group)) = model_settings {
                 validate_model_settings_in_work_area(
                     settings,
-                    Some(std::path::Path::new(project_path)),
-                    value,
-                )
-            })
-            .transpose()
-            .map(|_| ()),
+                    Some(std::path::Path::new(&path)),
+                    group,
+                )?;
+            }
+            Ok(())
+        }
         // The server resolves saved roots with its own environment on restart.
         WorkspaceSettingsSection::Runtime(value) => value
             .validate_with_env(&spark_common::paths::ProcessEnvironment)

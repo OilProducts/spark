@@ -30,8 +30,8 @@ jobs:
             file: dmg/*.dmg
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            bundle: appimage
-            file: appimage/*.AppImage
+            bundle: tar
+            file: tar/Spark-Preview_*_linux_x86_64.tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bundle: nsis
@@ -44,7 +44,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf fuse
+          sudo apt-get install -y libasound2-dev libwebkit2gtk-4.1-dev librsvg2-dev
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -65,15 +65,53 @@ jobs:
           BUNDLE: ${{ matrix.bundle }}
           SPARK_REQUIRE_BUILT_FRONTEND: '1'
         run: |
+          set -euo pipefail
           cargo build --release --locked --target "$TARGET" -p spark-cli --bin spark
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
-          cd apps/spark-desktop
-          mkdir -p binaries
-          cp "../../target/$TARGET/release/spark$ext" "binaries/spark-$TARGET$ext"
-          # Reuse the release CLI bundle list. Preview disables updater artifacts.
-          npx --yes @tauri-apps/cli@2.13.1 build --ci --target "$TARGET" --bundles "$BUNDLE" \
-            --config tauri.release.conf.json --config tauri.preview.conf.json -- --locked
+          mkdir -p apps/spark-desktop/binaries
+          cp "target/$TARGET/release/spark$ext" "apps/spark-desktop/binaries/spark-$TARGET$ext"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            version="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          text = Path("Cargo.toml").read_text(encoding="utf-8")
+          in_section = False
+          for line in text.splitlines():
+              stripped = line.strip()
+              if stripped.startswith("["):
+                  in_section = stripped == "[workspace.package]"
+                  continue
+              if in_section:
+                  m = re.match(r'^version\s*=\s*"([^"]+)"', stripped)
+                  if m:
+                      print(m.group(1))
+                      raise SystemExit(0)
+          raise SystemExit("Could not find [workspace.package].version in Cargo.toml")
+          PY
+          )"
+            (
+              cd apps/spark-desktop
+              # Reuse the release CLI bundle list. Preview disables updater artifacts.
+              npx --yes @tauri-apps/cli@2.13.1 build --ci --no-bundle --target "$TARGET" \
+                --config tauri.release.conf.json --config tauri.preview.conf.json -- --locked
+            )
+            desktop_bin="target/$TARGET/release/spark-preview"
+            if [[ ! -x "$desktop_bin" ]]; then
+              desktop_bin="target/$TARGET/release/spark-desktop"
+            fi
+            bash apps/spark-desktop/package-linux.sh --preview \
+              --version "$version" \
+              --desktop-bin "$desktop_bin" \
+              --cli-bin "target/$TARGET/release/spark" \
+              --output-dir "target/$TARGET/release/bundle/tar"
+          else
+            cd apps/spark-desktop
+            # Reuse the release CLI bundle list. Preview disables updater artifacts.
+            npx --yes @tauri-apps/cli@2.13.1 build --ci --target "$TARGET" --bundles "$BUNDLE" \
+              --config tauri.release.conf.json --config tauri.preview.conf.json -- --locked
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: Spark-Preview-${{ matrix.target }}-${{ github.sha }}

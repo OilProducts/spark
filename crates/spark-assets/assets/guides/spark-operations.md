@@ -58,6 +58,8 @@ Override or opt out of ambient defaults explicitly when needed:
 - Pass `--workspace` to `spark settings get` to ignore `SPARK_PROJECT_PATH` and read workspace settings only.
 - Pass `--project /absolute/path/to/project`, `--from <handle>`, or explicit IDs in a human shell or when targeting another project or conversation.
 
+Use an absolute path on the destination server for every project path, including `--project`. For the current project in an agent session, use `"$SPARK_PROJECT_PATH"` or omit the flag when the command defaults to it. A linked environment ignores the local variable.
+
 ## Answer Pending Inbox Items
 
 Find what waits on a human across every project, or one project's:
@@ -109,7 +111,7 @@ spark conversation answer <handle> --request <request_id> --answers '{"q1":"Appr
 
 - `spark conversation list` defaults to `SPARK_PROJECT_PATH`; pass `--project <path>` for another project or `--all-projects` to list conversations across all registered projects.
 - `spark conversation read <handle>` reads a conversation's turns by handle (`--last <n>` for the most recent `1..=100` turns, `--before <cursor>` with an earlier response's `older_cursor`, `--text` for a readable transcript, with terminal control characters escaped). The transcript shows each tool call's command, changed files with line counts (or `diff truncated`), and an output preview; each sub-agent's type, title, status, prompt, summary and output, with its own calls marked `↳ <sub-agent>` under it; reasoning previews; and each request for user input with its questions, options and answers.
-- `spark conversation create` creates a new conversation in `--project` (default `SPARK_PROJECT_PATH`, else Home), with optional `--provider`, `--model`, `--effort` and `--mode chat|plan` settings. Omit `--message` to create an idle conversation (prints `conversation_id`, `conversation_handle`, `project_path`, `chat_mode`, `settings` and `effective` so callers can message it with `spark send`; ambient `SPARK_CONVERSATION_HANDLE` is ignored when `--message` is omitted). When `--message` is given (`-` reads it from stdin and rejects empty or whitespace-only input), `--from` defaults to `SPARK_CONVERSATION_HANDLE` unless `--detached` is set: with a sender handle, Spark creates the conversation with the requested settings and delivers the opening message as a `thread.message` through its inbox (the same sender identity and batch delivery as `spark send`); with no sender (outside a session or with `--detached`), it sends a regular human user turn via `/turns` and prints the turn acceptance. Passing `--from` without `--message` or with `--detached` is a usage error.
+- `spark conversation create` requires a registered project. Register another directory with `spark project register /absolute/path/to/project` first. An unknown path is an error. The command creates a conversation in `--project` (default `SPARK_PROJECT_PATH`, else Home), with optional `--provider`, `--model`, `--effort` and `--mode chat|plan` settings. Omit `--message` to create an idle conversation (prints `conversation_id`, `conversation_handle`, `project_path`, `chat_mode`, `settings` and `effective` so callers can message it with `spark send`; ambient `SPARK_CONVERSATION_HANDLE` is ignored when `--message` is omitted). When `--message` is given (`-` reads it from stdin and rejects empty or whitespace-only input), `--from` defaults to `SPARK_CONVERSATION_HANDLE` unless `--detached` is set: with a sender handle, Spark creates the conversation with the requested settings and delivers the opening message as a `thread.message` through its inbox (the same sender identity and batch delivery as `spark send`); with no sender (outside a session or with `--detached`), it sends a regular human user turn via `/turns` and prints the turn acceptance. Passing `--from` without `--message` or with `--detached` is a usage error.
 - `spark conversation interrupt`, `retry`, `delete` and `answer` take the conversation's handle and look up its id and project. `retry` retries `--turn <turn_id>`, else the newest failed turn, reading older pages until it finds one. `answer` answers `--request <request_id>`, else the only pending request, reading older pages as needed: `--option` or `--text` answers a request that asks one question; for several, `--answers` takes an answer for every question, keyed by question id; `--form` takes a form question's reply. An answer is sent once; if its outcome is lost, check with `spark conversation read <handle> --text`.
 - `spark conversation settings` prints a conversation's settings and chat mode, defaulting `<handle>` to `SPARK_CONVERSATION_HANDLE`; with `--provider`, `--model`, `--effort`, `--mode` or `--json` it changes them.
 - `spark conversation instructions` sets (`--message <text>`, or `--message -` to read stdin, up to 32 KiB) or clears (`--clear`) a conversation's custom instructions by handle. This control is local-owner only (`PUT /workspace/api/conversations/{id}/instructions`); agent sessions and remote peers cannot change custom instructions. Spark maintains no automatic chat memory: keep durable notes or working state in a dedicated subdirectory under `$SPARK_PROJECT_WORK_DIR` per purpose.
@@ -126,7 +128,7 @@ spark project state /absolute/path/to/project --favorite true
 spark project delete /absolute/path/to/project
 ```
 
-- Pass the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`), because the server resolves any relative path against its own working directory.
+- Pass the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`). The CLI and API reject relative project paths.
 - `spark project register` registers an existing directory.
 - `spark project state` changes a registered project's favorite flag.
 - `spark project delete` removes the project and its conversations from Spark, interrupting their running turns. Its directory, work area, and any historical data folders stay. The Home project cannot be removed.
@@ -244,14 +246,14 @@ Use Board to ask an open question or share a finding that others may need later.
 
 Open **Board** (on phones, **More → Board**), choose the project, and select a topic or start one. Check the host before posting. Refresh to see changes from others. On the host, the owner posts as `user` and a chat posts under its authenticated handle in its own project. Posts from a linked machine carry its environment ID after `@`.
 
-Each project starts with a local board. For occasional use, switch to a linked machine and open a board it hosts. To share one discussion across machines, the local owner can select **Join shared board** in the local project or run these commands from its folder in an owner terminal. Use the host project's name, ID or absolute path before `@` and a directly linked machine's label or ID after it.
+Each project starts with a local board. For occasional use, switch to a linked machine and open a board it hosts. To share one discussion across machines, the local owner can select **Join shared board** in the local project or run these commands in an owner terminal. Use the host project's name, ID or absolute path before `@` and a directly linked machine's label or ID after it.
 
 ```sh
-spark board join gallery@workstation --project .
-spark board status --project . --text
+spark board join gallery@workstation --project /absolute/path/to/project
+spark board status --project /absolute/path/to/project --text
 ```
 
-All chats in the local project now use that board with their usual commands. Only the host stores the discussion. If the host is unavailable, writes fail and nothing is queued. A lost link leaves the join in place. Check `spark board status --text` even when offline. **Leave shared board** or `spark board leave --project .` restores the original local topics without copying or deleting posts on either machine. Joining or leaving disables existing board follows. Check the new board's topic IDs before following again.
+All chats in the local project now use that board with their usual commands. Only the host stores the discussion. If the host is unavailable, writes fail and nothing is queued. A lost link leaves the join in place. Check `spark board status --text` even when offline. **Leave shared board** or `spark board leave --project /absolute/path/to/project` restores the original local topics without copying or deleting posts on either machine. Joining or leaving disables existing board follows. Check the new board's topic IDs before following again.
 
 Connect directly to the host. A joined project cannot relay a board to another machine. Older hosts and links without a paired machine identity allow browsing only.
 
@@ -327,7 +329,7 @@ spark request list
 spark request list --to self
 spark request list --from self --to amber-owl
 spark request list --from amber-owl
-spark request list --project .
+spark request list --project /absolute/path/to/project
 spark request list --conversation amber-owl --all
 ```
 

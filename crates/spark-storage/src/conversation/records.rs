@@ -44,6 +44,9 @@ pub struct ConversationMeta {
     pub title: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manual_title: bool,
+    /// Chat creation or the last direct user send, independent of background writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_user_activity_at: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -81,6 +84,7 @@ impl ConversationMeta {
             model_settings: None,
             title: default_title(),
             manual_title: false,
+            last_user_activity_at: None,
             created_at: String::new(),
             updated_at: String::new(),
         }

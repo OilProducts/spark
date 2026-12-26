@@ -10,6 +10,8 @@ pub enum SparkCommonError {
     SettingsValidation(String),
     #[error("Project path is required.")]
     EmptyProjectPath,
+    #[error("Project path must be absolute.")]
+    RelativeProjectPath,
 
     #[error("Unable to create {label} directory: {path}")]
     DirectoryCreate {

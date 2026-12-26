@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use spark_common::paths::{expand_tilde, normalize_path, resolve_runtime_workspace_path};
+use spark_common::paths::{normalize_path, resolve_runtime_workspace_path};
 use spark_common::project::{normalize_project_path, run_git};
 use spark_common::settings::SparkSettings;
 use spark_storage::{DeletedProjectRecord, ProjectRecord, ProjectRecordUpdate, ProjectRegistry};
@@ -193,18 +193,18 @@ impl WorkspaceProjectService {
     }
 
     pub fn project_metadata(&self, directory: &str) -> WorkspaceResult<ProjectMetadata> {
-        let normalized_path = normalize_project_directory(directory)?;
-        let runtime_path = resolve_runtime_workspace_path(normalized_path.to_string_lossy())
+        let normalized_path = normalize_project_path_or_400(directory)?;
+        let runtime_path = resolve_runtime_workspace_path(&normalized_path)
             .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
         let runtime_path = PathBuf::from(runtime_path);
         Ok(ProjectMetadata {
-            name: normalized_path
+            name: Path::new(&normalized_path)
                 .file_name()
                 .and_then(|value| value.to_str())
                 .filter(|value| !value.is_empty())
                 .map(str::to_string)
-                .unwrap_or_else(|| normalized_path.to_string_lossy().into_owned()),
-            directory: normalized_path.to_string_lossy().into_owned(),
+                .unwrap_or_else(|| normalized_path.clone()),
+            directory: normalized_path,
             branch: run_git(&runtime_path, &["rev-parse", "--abbrev-ref", "HEAD"])
                 .ok()
                 .filter(|text| !text.is_empty()),
@@ -333,13 +333,12 @@ impl WorkspaceProjectService {
                 "Browse path is required.".to_string(),
             ));
         }
-        let expanded = expand_tilde(Path::new(trimmed));
-        if !expanded.is_absolute() {
+        if !Path::new(trimmed).is_absolute() {
             return Err(WorkspaceError::Validation(
                 "Browse path must be absolute.".to_string(),
             ));
         }
-        let normalized = normalize_path(expanded)
+        let normalized = normalize_path(trimmed)
             .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
         if !normalized.is_absolute() {
             return Err(WorkspaceError::Validation(
@@ -362,22 +361,6 @@ pub(crate) fn normalize_project_path_or_400(project_path: &str) -> WorkspaceResu
             Path::new(&path).display()
         ))
     })
-}
-
-fn normalize_project_directory(directory: &str) -> WorkspaceResult<PathBuf> {
-    let requested_path = directory.trim();
-    if requested_path.is_empty() {
-        return Err(WorkspaceError::Validation(
-            "Project directory path is required.".to_string(),
-        ));
-    }
-    let expanded = expand_tilde(Path::new(requested_path));
-    if !expanded.is_absolute() {
-        return Err(WorkspaceError::Validation(
-            "Project directory path must be absolute.".to_string(),
-        ));
-    }
-    normalize_path(expanded).map_err(|error| WorkspaceError::Validation(error.to_string()))
 }
 
 fn service_home_dir() -> std::result::Result<PathBuf, String> {

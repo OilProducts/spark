@@ -192,26 +192,12 @@ fn registration_and_updates_preserve_unspecified_metadata() {
     assert!(registered.last_opened_at > expected.last_opened_at);
     expected.last_opened_at = registered.last_opened_at.clone();
     assert_eq!(registered, expected);
-    let fresh = registry
-        .update_project_record(
-            "/projects/update-missing",
-            ProjectRecordUpdate {
-                display_name: Some("New custom name".into()),
-                is_favorite: Some(true),
-                ..ProjectRecordUpdate::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(fresh.display_name, "New custom name");
-    assert!(fresh.is_favorite);
-    assert!(!fresh.created_at.is_empty());
-    assert_eq!(fresh.created_at, fresh.last_opened_at);
-    assert_eq!(
-        registry
-            .read_project_record("/projects/update-missing")
-            .unwrap(),
-        Some(fresh)
-    );
+    let missing = "/projects/update-missing";
+    assert!(matches!(
+        registry.update_project_record(missing, ProjectRecordUpdate::default()),
+        Err(spark_storage::StorageError::ProjectNotRegistered { .. })
+    ));
+    assert_eq!(registry.read_project_record(missing).unwrap(), None);
 }
 
 #[test]
@@ -287,7 +273,16 @@ fn conversation_reads_never_register_projects_and_writes_need_a_live_conversatio
     .is_err());
     assert!(settle(&repo, "conversation", path, "turn").is_err());
     assert_eq!(registry.read_project_record(path).unwrap(), None);
-    // The first message of a new conversation registers its project.
+    assert!(matches!(
+        start(&repo, "conversation", path, "turn", &[]),
+        Err(spark_storage::StorageError::ProjectNotRegistered { .. })
+    ));
+    assert!(repo
+        .read_snapshot("conversation", Some(path))
+        .unwrap()
+        .is_none());
+    assert_eq!(registry.read_project_record(path).unwrap(), None);
+    registry.register_project(path).unwrap();
     start(&repo, "conversation", path, "turn", &[]).unwrap();
     assert!(registry.read_project_record(path).unwrap().is_some());
     settle(&repo, "conversation", path, "turn").unwrap();
@@ -871,6 +866,7 @@ fn turns_cannot_reference_attachments_whose_bytes_are_missing() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let path = "/projects/missing-bytes";
+    ProjectRegistry::new(&home).register_project(path).unwrap();
     let repo = ConversationRepository::new(ConversationStore::open(&home).unwrap());
     let attachment = repo
         .create_attachment("chat", path, "notes.txt", b"bytes")
@@ -1049,6 +1045,7 @@ fn attachment_downloads_serialize_with_cleanup() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let path = "/projects/download";
+    ProjectRegistry::new(&home).register_project(path).unwrap();
     let store = ConversationStore::open(&home).unwrap();
     let repo = ConversationRepository::new(store.clone());
     let draft = repo
@@ -1140,6 +1137,7 @@ fn attachment_io_runs_outside_database_writer_lock_and_cleans_up_rejected_upload
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let path = "/projects/attachment-io";
+    ProjectRegistry::new(&home).register_project(path).unwrap();
     let store = ConversationStore::open(&home).unwrap();
     let repo = ConversationRepository::new(store.clone());
 
@@ -1363,13 +1361,15 @@ fn project_registry_commit_notices_fire_only_when_projects_change() {
     store.ensure_project_paths(&auto_path).unwrap();
     assert_eq!(take_projects_changed(), 0);
 
-    // Creating a conversation on a brand-new project emits projects_changed once.
+    // A chat cannot register a project or notify subscribers of a project change.
     let conv_path = temp.path().join("conv").to_string_lossy().into_owned();
     let repo = ConversationRepository::new(store.clone());
-    repo.touch_conversation("chat-1", &conv_path).unwrap();
+    repo.touch_conversation("chat-1", &conv_path).unwrap_err();
+    assert_eq!(take_projects_changed(), 0);
+    store.ensure_project_paths(&conv_path).unwrap();
     assert_eq!(take_projects_changed(), 1);
 
-    // A second conversation on the already-registered project must not emit projects_changed.
+    // Creating a conversation on the registered project must not emit projects_changed.
     repo.touch_conversation("chat-2", &conv_path).unwrap();
     assert_eq!(take_projects_changed(), 0);
 

@@ -250,6 +250,7 @@ export interface RunRecoveryResponse {
 }
 
 export interface ConversationSummaryResponse {
+    last_user_activity_at?: string
     conversation_id: string
     conversation_handle?: string | null
     /** The creator, if it is a conversation in this environment. */
@@ -312,6 +313,7 @@ export interface ConversationStreamDeltaEventResponse {
 
 /** Metadata and summary of a conversation; never its transcript. */
 export interface ConversationRowPayload {
+    last_user_activity_at?: string
     scope: ConversationScope
     handle: string | null
     created_by_conversation_id?: string | null
@@ -886,6 +888,7 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
     const modelSettingsView = record.settings == null ? undefined : parseModelSettingsView(record.settings, endpoint)
     const settingsRevision = typeof metadata.settings_revision === 'number' ? String(metadata.settings_revision) : metadata.settings_revision
     return {
+        last_user_activity_at: asOptionalString(metadata.last_user_activity_at),
         scope: record.scope === 'run_node' ? 'run_node' : 'workspace',
         handle: asOptionalNullableString(record.handle) ?? null,
         inbox_paused: metadata.inbox_paused === true,
@@ -1138,6 +1141,7 @@ export function conversationSummaryFromRow(
         project_path: payload.project_path,
         title: payload.title,
         created_at: payload.created_at,
+        last_user_activity_at: payload.last_user_activity_at,
         updated_at: payload.updated_at,
         revision: row.revision,
         last_message_preview: payload.preview || undefined,

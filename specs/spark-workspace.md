@@ -147,7 +147,13 @@ A registered project has two co-equal identity attributes:
 
 The canonical path is user-facing. The internal `project-id` is storage-facing.
 
-`project.toml` is the source of truth for mapping those identities.
+The workspace database stores project registrations. Users register an existing directory explicitly through Add Project or `spark project register`. Spark maintains Home as its built-in default project.
+
+All supplied project paths in the CLI and API must be absolute in the destination server’s filesystem. The CLI passes absolute paths through unchanged. The server canonicalizes them. Reject relative paths, including `.`, without using either process’s working directory.
+
+A new conversation requires a registered project. An explicit unregistered path is an error, even if the directory exists. Creating a chat, starting its first turn or uploading a draft attachment must never register a project or redirect an invalid selection to Home.
+
+When the project is omitted, the CLI uses `SPARK_PROJECT_PATH` for local conversation creation and listing. A linked environment ignores that variable. With no selected project, new conversations use Home and listing covers all projects. Existing conversations keep their project binding.
 
 ## 7. Conversation Model
 
@@ -163,6 +169,12 @@ Conversation rules:
 - retries and failures are explicit, not hidden
 - tool activity is part of the same timeline when relevant
 - project scope and thread scope are both first-class and must not be conflated
+
+### Chat sidebar
+
+Within a project, order chats by creation or the last message the user sent directly, whichever is later. Count a message when accepted, including while queued or sent during a turn. Opening a chat, agent activity, inbox deliveries and trigger events leave its position unchanged.
+
+Show five top-level chats by default. Group agent-created chats under their highest available creator in the same project and environment. Keep them collapsed until expanded, with the selected chat visible. Show agent activity and requests for input on the parent, and flag hidden requests on the project or the control for more chats. Search includes individual agents. Grouping never changes a conversation’s identity or lifetime.
 
 ## 8. Conversation Turn and Segment Semantics
 

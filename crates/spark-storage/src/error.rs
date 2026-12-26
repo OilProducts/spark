@@ -68,7 +68,7 @@ pub enum StorageError {
 
     /// A private write for a project that is not registered, such as one
     /// racing the project's removal.
-    #[error("Project {project_id} is not registered.")]
+    #[error("Project {project_id} is not registered. Register the directory with `spark project register <absolute-path>` first.")]
     ProjectNotRegistered { project_id: String },
 
     #[error("{reason}")]

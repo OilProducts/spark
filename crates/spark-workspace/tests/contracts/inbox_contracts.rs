@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 
 fn project(settings: &SparkSettings) -> String {
     std::fs::create_dir_all(&settings.project_root).unwrap();
-    settings.project_root.to_str().unwrap().to_string()
+    ProjectRegistry::new(&settings.data_dir)
+        .register_project(settings.project_root.to_str().unwrap())
+        .unwrap()
+        .project_path
 }
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);

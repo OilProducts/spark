@@ -917,6 +917,11 @@ impl Op<'_> {
             return Ok(Accepted::SettingsChanged);
         }
         self.apply_settings(input.settings.clone())?;
+        // Count a queued or mid-turn send once, when accepted. Inbox deliveries
+        // also use the user role, but aren't messages typed into the chat.
+        if !starting_queued && inbox_events.is_empty() {
+            self.meta.last_user_activity_at = Some(crate::workspace_projects::iso_now());
+        }
         let mut user_turn = match self.turn(&input.user_turn_id)? {
             Some(queued) if starting_queued => queued,
             _ => json!({

@@ -67,6 +67,9 @@ fn fixture() -> (tempfile::TempDir, SparkSettings) {
         "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
     )
     .unwrap();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(PROJECT)
+        .unwrap();
     (temp, settings)
 }
 
@@ -565,6 +568,7 @@ fn a_chat_selecting_another_model_takes_no_service_tier_from_the_defaults() {
     .unwrap();
     let project = temp.path().to_str().unwrap();
     let service = crate::conversations(settings);
+    service.store().ensure_project_paths(project).unwrap();
     let models =
         || service.get_snapshot("chat", Some(project)).unwrap()["settings"]["models"].clone();
     let inherited = models();

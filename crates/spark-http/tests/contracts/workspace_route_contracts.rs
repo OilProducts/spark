@@ -710,6 +710,68 @@ async fn home_project_is_default_and_lists_span_projects() {
 }
 
 #[tokio::test]
+async fn project_selection_rejects_relative_paths_and_never_registers_an_unknown_chat_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = settings(temp.path());
+    let app = build_app(config).unwrap();
+    let root = "/workspace/api";
+    for (method, route, body) in [
+        ("GET", "projects/conversations?project_path=.", None),
+        (
+            "POST",
+            "projects/register",
+            Some(json!({"project_path": "repo"})),
+        ),
+        (
+            "POST",
+            "conversations",
+            Some(json!({"project_path": "~/repo"})),
+        ),
+        (
+            "POST",
+            "settings/validate",
+            Some(
+                json!({"expected_revision":"0","section": "conversation_models", "value": {"conversation_id": "x", "project_path": ".", "model_settings": null}}),
+            ),
+        ),
+    ] {
+        let (status, response, _) =
+            request_json(app.clone(), method, &format!("{root}/{route}"), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {response}");
+        assert!(
+            response["detail"].as_str().unwrap().contains("absolute"),
+            "{route}: {response}"
+        );
+    }
+
+    let path = temp.path().join("repo");
+    fs::create_dir(&path).unwrap();
+    for (method, route) in [
+        ("POST", "conversations"),
+        ("POST", "conversations/new-turn/turns"),
+        ("PUT", "conversations/new-settings/settings"),
+    ] {
+        let mut body = json!({"project_path": path});
+        if route.ends_with("/turns") {
+            body["message"] = json!("hello");
+        }
+        let (status, response, _) =
+            request_json(app.clone(), method, &format!("{root}/{route}"), Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{route}: {response}");
+        assert!(
+            response["detail"].as_str().unwrap().contains("register"),
+            "{response}"
+        );
+    }
+    let (_, projects, _) = request_json(app.clone(), "GET", "/workspace/api/projects", None).await;
+    assert_eq!(projects.as_array().unwrap().len(), 1);
+    assert_eq!(projects[0]["is_default"], true);
+    let (_, chats, _) =
+        request_json(app, "GET", "/workspace/api/projects/conversations", None).await;
+    assert!(chats["rows"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_chat_without_a_project_belongs_to_home() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().canonicalize().expect("canonical tempdir");
@@ -718,6 +780,9 @@ async fn a_chat_without_a_project_belongs_to_home() {
     let project = root.join("bound-project");
     fs::create_dir_all(&project).unwrap();
     let project = project.to_string_lossy().into_owned();
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(&project)
+        .unwrap();
     let agent = std::sync::Arc::new(GatedAgent::default());
     agent.release();
     let app = crate::owner::build_app_with_agent_turn_backend(settings, agent).expect("app");
@@ -1099,7 +1164,10 @@ async fn utility_model_settings_http_round_trip_and_clear() {
 async fn conversation_resource_requires_revisions_for_every_model_selector() {
     let temp = tempfile::tempdir().unwrap();
     let config = settings(temp.path());
-    let app = build_app(config.clone()).expect("app");
+    crate::shared_store(&config.data_dir)
+        .ensure_project_paths("/projects/revisions")
+        .unwrap();
+    let app = build_app(config).expect("app");
     let uri = "/workspace/api/conversations/revision-chat/settings";
     let read_uri =
         "/workspace/api/settings?conversation_id=revision-chat&project_path=/projects/revisions";
@@ -1153,7 +1221,11 @@ async fn conversation_resource_requires_revisions_for_every_model_selector() {
 #[tokio::test]
 async fn scoped_conversation_settings_get_set_and_inherit_use_common_revisions() {
     let temp = tempfile::tempdir().unwrap();
-    let app = build_app(settings(temp.path())).expect("app");
+    let config = settings(temp.path());
+    crate::shared_store(&config.data_dir)
+        .ensure_project_paths("/projects/scoped-chat")
+        .unwrap();
+    let app = build_app(config).expect("app");
     let uri =
         "/workspace/api/settings?project_path=/projects/scoped-chat&conversation_id=scoped-chat";
     let before = request_json(app.clone(), "GET", uri, None).await;
@@ -1452,6 +1524,9 @@ async fn peer_changes_cover_pending_messages_requests_and_deleted_participants()
 
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths("/project")
+        .unwrap();
     let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
     for id in ["a", "b"] {
         repo.touch_conversation(id, "/project").unwrap();

@@ -733,6 +733,9 @@ fn remote_sessions_opening_event_failure_rolls_back_creation() {
     let store = ConversationStore::open(home.path()).unwrap();
     let repo = spark_storage::ConversationRepository::new(store);
     let project = tempfile::tempdir().unwrap();
+    repo.store()
+        .ensure_project_paths(project.path().to_str().unwrap())
+        .unwrap();
     let event = spark_storage::conversation::NewInboxEvent {
         id: String::new(),
         kind: "thread.message".into(),

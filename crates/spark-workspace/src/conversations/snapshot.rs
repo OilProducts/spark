@@ -131,6 +131,20 @@ impl WorkspaceConversationService {
         Ok(snapshot)
     }
 
+    /// Check before probing a model in a new work area. The storage transaction
+    /// checks again in case the project was deleted in the meantime.
+    pub(super) fn new_chat_snapshot(&self, id: &str, path: &str) -> WorkspaceResult<Value> {
+        if spark_storage::ProjectRegistry::new(&self.settings.data_dir)
+            .read_project_record(path)?
+            .is_none()
+        {
+            return Err(WorkspaceError::Conflict(format!(
+                "Project {path} is not registered. Run `spark project register <absolute-path>` first."
+            )));
+        }
+        Ok(shell_snapshot(id, path))
+    }
+
     /// The project a chat write belongs to: the requested one, else the
     /// conversation's existing binding, else the Home project for a new chat.
     pub(super) fn chat_project_path(

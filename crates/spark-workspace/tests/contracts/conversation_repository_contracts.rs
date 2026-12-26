@@ -161,6 +161,9 @@ fn conversation_settings_update_creates_shell_state_handle_and_mode_change_once(
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = "/projects/settings-app";
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(project_path)
+        .unwrap();
     let service = crate::conversations(settings.clone());
 
     let ack = service
@@ -378,6 +381,9 @@ fn decorate_conversation_row_skips_workspace_metadata_for_run_node_rows() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = "/projects/decorate-scope";
+    crate::shared_store(&settings.data_dir)
+        .ensure_project_paths(project_path)
+        .unwrap();
     let service = crate::conversations(settings.clone());
     let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
 

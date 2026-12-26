@@ -104,12 +104,7 @@ impl ConversationRepository {
                 let connection = tx.connection();
                 let exists =
                     validate_attachment_target(connection, conversation_id, &project_path)?;
-                let (created, project_created) = if exists {
-                    (false, false)
-                } else {
-                    let (_, project_created) = store
-                        .registry()
-                        .ensure_project_paths_in(connection, &project_path)?;
+                if !exists {
                     let mut meta = ConversationMeta::new(conversation_id, &project_path);
                     let now = iso_now();
                     meta.created_at = now.clone();
@@ -135,8 +130,7 @@ impl ConversationRepository {
                         needs_attention: false,
                         metadata: to_object(&meta)?,
                     })?;
-                    (true, project_created)
-                };
+                }
                 tx.put_attachment(&AttachmentRow {
                     conversation_id: conversation_id.to_string(),
                     id: record.id.clone(),
@@ -146,16 +140,15 @@ impl ConversationRepository {
                     payload: payload.clone(),
                 })?;
                 tx.put_blob_reference(conversation_id, "attachment", &record.id, &blob_path)?;
-                Ok((created, project_created))
+                Ok(!exists)
             },
-            |revision, (created, project_created)| {
+            |revision, created| {
                 if *created {
                     store.release_handle(conversation_id);
                 }
                 store.notify_commit(CommitNotice {
                     revision,
                     conversations: vec![(conversation_id.to_string(), project_path.clone())],
-                    projects_changed: *project_created,
                     ..CommitNotice::default()
                 });
             },
@@ -420,7 +413,10 @@ fn validate_attachment_target(
             "Conversation is already bound to a different project path.",
         )),
         Some(_) => Ok(true),
-        None => Ok(false),
+        None => {
+            crate::workspace_projects::require_registered_path(connection, project_path)?;
+            Ok(false)
+        }
     }
 }
 
