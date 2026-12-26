@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 
 import { groupTranscript, type TranscriptItemClass } from '@/components/app/transcript/groupTranscript'
@@ -340,5 +341,67 @@ describe('Transcript', () => {
         expect(screen.getByText('Default.')).toBeVisible()
         expect(screen.getByTestId('custom')).toHaveTextContent('Custom')
         expect(screen.queryByText('Replaced.')).toBeNull()
+    })
+})
+
+describe('Transcript opened at its end', () => {
+    afterEach(() => vi.restoreAllMocks())
+    const messages = (prefix: string, count: number): ConversationTimelineEntry[] => Array.from({ length: count }, (_, index) => ({
+        id: `${prefix}${index}`, kind: 'message', role: 'user', content: `${prefix}${index}.`, timestamp: '2026-10-01T10:00:00Z', status: 'complete',
+    }))
+    // jsdom lays nothing out: every row is 50px tall in a 400px scroller.
+    const layOut = () => {
+        vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(400)
+        vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { return this.querySelectorAll('li').length * 50 })
+    }
+    const view = (entries: ConversationTimelineEntry[], startsAtEnd = true, more = false) => (
+        <div data-testid="scroller" style={{ overflowY: 'auto' }}>
+            {more && <button data-load>Load older messages</button>}
+            <Transcript entries={entries} testIdPrefix="t" showThinking={false} formatTimestamp={(value) => value} startsAtEnd={startsAtEnd} />
+        </div>
+    )
+    const shown = () => screen.getAllByRole('listitem').map((row) => /[a-z]\d+\./.exec(row.textContent!)![0])
+
+    it('mounts the newest rows first, or every row when it opens elsewhere', () => {
+        const first = renderToStaticMarkup(view(messages('m', 200)))
+        expect(first).toContain('m199.')
+        expect(first).not.toContain('m0.')
+        expect(renderToStaticMarkup(view(messages('m', 200), false))).toContain('m0.')
+    })
+
+    it('holds the first visible row when the last page removes the load button', async () => {
+        layOut()
+        const entries = messages('m', 20)
+        const { rerender } = render(view(entries, true, true))
+        const scroller = screen.getByTestId('scroller')
+        let y = 0
+        // The browser clamps scrollTop at zero. The button takes 36px until the older rows arrive.
+        Object.defineProperties(scroller, {
+            scrollTop: { get: () => y, set: (value: number) => { y = Math.max(0, value) } },
+            scrollHeight: { get: () => scroller.querySelectorAll('li').length * 50 + (scroller.querySelector('[data-load]') ? 36 : 0) },
+        })
+        await waitFor(() => expect(shown()).toHaveLength(20))
+        scroller.scrollTop = 0
+        rerender(view([...messages('o', 1), ...entries], false))
+        await waitFor(() => expect(shown()).toHaveLength(21))
+        expect(scroller.scrollTop).toBe(50 - 36)
+    })
+
+    it('then mounts every older row in order, holding the reading place', async () => {
+        layOut()
+        const entries = messages('m', 200)
+        const { rerender } = render(view(entries))
+        await waitFor(() => expect(shown()).toEqual(entries.map((item) => `${item.id}.`)))
+        // An older page arrives above someone reading 100px down.
+        const scroller = screen.getByTestId('scroller')
+        scroller.scrollTop = 100
+        const older = messages('o', 60)
+        rerender(view([...older, ...entries], false))
+        await waitFor(() => expect(shown()).toHaveLength(260))
+        expect(shown()[0]).toBe('o0.')
+        expect(scroller.scrollTop).toBe(100 + 60 * 50)
+        // Another chat starts over from its own rows.
+        rerender(view(messages('n', 120)))
+        await waitFor(() => expect(shown()).toEqual(messages('n', 120).map((item) => `${item.id}.`)))
     })
 })

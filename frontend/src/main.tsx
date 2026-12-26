@@ -5,6 +5,10 @@ import { OwnerSignIn } from './app/OwnerSignIn'
 import App from './App.tsx'
 import { applyTheme, cachedAppearance } from './lib/theme'
 
+if (navigator.userAgent.includes('X11') && navigator.userAgent.includes('Linux')) {
+  document.documentElement.classList.add('linux-desktop')
+}
+
 // Shows the last appearance at once; a new browser's System isn't a choice it made, so it isn't recorded.
 applyTheme(cachedAppearance(), false)
 

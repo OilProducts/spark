@@ -3,7 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { conversationThinkingKey, useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
 import { dispatchConversationLiveEnvelope, type LiveEnvelope } from '@/features/workspace/services/liveEvents'
 import { useStore } from '@/store'
-import { TEST_GENERATION, conversationPage } from '@/test/conversationWire'
+import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
+import { TEST_GENERATION, conversationBatch, conversationPage, turnRow } from '@/test/conversationWire'
+import { applyConversationPageToCache } from '../../model/projectsHomeState'
 import { useConversationStream } from '../useConversationStream'
 import { useProjectConversationCache } from '../useProjectConversationCache'
 
@@ -74,6 +76,35 @@ async function opened() {
     await waitFor(() => expect(cache().conversationsById.chat).toBeDefined())
 }
 
+it('keeps older pages and catches up on new turns when reopening a chat', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, conversationPage(chat, { older_cursor: 'earlier' })))
+    const first = openChat()
+    await waitFor(() => expect(cache().conversationsById.chat?.watermark).toBe('3'))
+    const older = conversationPage({ ...chat, turns: [{ ...chat.turns[0], id: 'older', position: 1 }] })
+    act(() => useStore.getState().commitHomeConversationCache((current) =>
+        applyConversationPageToCache(current, parseConversationPageResponse(older), 'older')))
+    first.unmount()
+
+    const later = turnRow('chat', { ...chat.turns[0], id: 'later', timestamp: '2026-11-01T00:01:00Z' }, '4')
+    fetchMock.mockResolvedValueOnce(json(200, conversationBatch([later])))
+    openChat()
+    await waitFor(() => expect(cache().conversationsById.chat?.watermark).toBe('4'))
+    expect(String(fetchMock.mock.calls[1][0])).toContain(`/chat/changes?project_path=%2Fp&generation=${TEST_GENERATION}&since=3`)
+    expect(cache().conversationsById.chat.orderedTurnIds).toEqual(['older', 'turn-1', 'later'])
+})
+
+it('reloads the newest window if the cursor expired while the chat was closed', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, conversationPage(chat)))
+    const first = openChat()
+    await waitFor(() => expect(cache().conversationsById.chat?.watermark).toBe('3'))
+    first.unmount()
+
+    fetchMock.mockResolvedValueOnce(json(409, reset))
+    fetchMock.mockResolvedValueOnce(json(200, conversationPage({ ...chat, revision: 7, title: 'Reloaded' })))
+    openChat()
+    await waitFor(() => expect(cache().conversationsById.chat).toMatchObject({ title: 'Reloaded', watermark: '7', resetting: false }))
+})
+
 it('a reset, then an empty window, then a 404 shows the chat as unavailable', async () => {
     await opened()
     const answer = deferredReload()
@@ -139,7 +170,8 @@ function liveThinking(payload: Record<string, unknown>) {
 
 it('keeps silent thinking across leaving and reopening a chat, and clears thinking that ended meanwhile', async () => {
     useLiveThinkingStore.getState().clear()
-    fetchMock.mockImplementation(async () => json(200, conversationPage(chat)))
+    fetchMock.mockResolvedValueOnce(json(200, conversationPage(chat)))
+    fetchMock.mockImplementation(async () => json(200, conversationBatch([], { watermark: '3' })))
     const key = conversationThinkingKey('chat')
     const thinking = () => useLiveThinkingStore.getState().byKey[key]
     const first = openChat()
