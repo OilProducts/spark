@@ -708,6 +708,8 @@ impl Render for Spark {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_color(rgb(0xffab99))
                             .child(error.clone()),
                     )
