@@ -4941,6 +4941,7 @@ dependencies = [
  "axum",
  "bzip2 0.4.4",
  "cpal",
+ "flate2",
  "gtk",
  "reqwest 0.12.28",
  "serde",
