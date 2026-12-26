@@ -28,7 +28,7 @@ const registry = Object.fromEntries([
     project('/work/never'),
 ].map((entry) => [entry.directoryPath, entry]))
 
-const chat = (id: string, updatedAt: string) => ({ conversation_id: id, updated_at: updatedAt })
+const chat = (id: string, createdAt: string) => ({ conversation_id: id, created_at: createdAt })
 
 describe('project choices', () => {
     it('orders Home first, then projects by most recent use', () => {

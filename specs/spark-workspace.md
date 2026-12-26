@@ -170,6 +170,12 @@ Conversation rules:
 - tool activity is part of the same timeline when relevant
 - project scope and thread scope are both first-class and must not be conflated
 
+### Chat sidebar
+
+Within a project, order chats by creation or the last message the user sent directly, whichever is later. Count a message when accepted, including while queued or sent during a turn. Opening a chat, agent activity, inbox deliveries and trigger events leave its position unchanged.
+
+Show five top-level chats by default. Group agent-created chats under their highest available creator in the same project and environment. Keep them collapsed until expanded, with the selected chat visible. Show agent activity and requests for input on the parent, and flag hidden requests on the project or the control for more chats. Search includes individual agents. Grouping never changes a conversation’s identity or lifetime.
+
 ## 8. Conversation Turn and Segment Semantics
 
 Turns are the durable conversational containers.

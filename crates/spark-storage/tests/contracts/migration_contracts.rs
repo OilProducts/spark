@@ -393,3 +393,36 @@ fn v19_link_upgrade_rolls_back_and_preserves_the_original_pairing() {
         AND cert_sha256=lower(hex(zeroblob(32))) AND created_at='then' AND invite_origins='[]' AND peer_ip IS NULL
         FROM environment_links WHERE environment_id='peer'", [], |row| row.get::<_, bool>(0)).unwrap());
 }
+
+#[test]
+fn v20_recovers_direct_sends_without_promoting_inbox_deliveries() {
+    let home = tempfile::tempdir().unwrap();
+    drop(StateDatabase::open(home.path()).unwrap());
+    let db = Connection::open(home.path().join(STATE_DATABASE_FILE_NAME)).unwrap();
+    db.execute_batch(r#"
+        UPDATE store_meta SET schema_version = 20, generation = 'old';
+        INSERT INTO conversations(id, project_path, created_at, updated_at, revision, title,
+            preview, running, needs_attention, launched_run_ids, metadata)
+        VALUES ('c','/p','then','now',1,'Notes','',0,0,'[]','{"model":"kept"}');
+        INSERT INTO turns(conversation_id,turn_id,role,kind,position,status,updated_at,revision,payload)
+        VALUES ('c','u','user','message',0,'complete','now',1,'{"timestamp":"2026-01-01T10:00:00Z"}'),
+               ('c','a','assistant','message',1,'complete','now',1,'{"timestamp":"2026-01-01T11:00:00Z"}'),
+               ('c','i','user','message',2,'complete','now',1,'{"timestamp":"2026-01-03T10:00:00Z","inbox_events":[{}]}'),
+               ('c','f','user','message',3,'complete','now',1,'{"timestamp":"2026-01-05T10:00:00Z","forked":true}');
+        INSERT INTO segments(conversation_id,segment_id,turn_id,kind,sort_order,status,updated_at,revision,payload)
+        VALUES ('c','s','a','user_message',0,'complete','now',1,'{"timestamp":"2026-01-02T10:00:00Z"}'),
+               ('c','p','a','user_message',1,'complete','now',1,'{"timestamp":"2026-01-04T10:00:00Z","inbox_events":[{}]}');
+        CREATE TRIGGER refuse_version BEFORE UPDATE OF schema_version ON store_meta BEGIN SELECT RAISE(ABORT,'blocked'); END;
+    "#).unwrap();
+    assert!(StateDatabase::open(home.path()).is_err());
+    assert!(db.query_row("SELECT schema_version=20 AND generation='old' AND
+        (SELECT json_type(metadata,'$.last_user_activity_at') IS NULL FROM conversations) FROM store_meta",
+        [], |r| r.get::<_,bool>(0)).unwrap());
+    db.execute_batch("DROP TRIGGER refuse_version").unwrap();
+    let store = StateDatabase::open(home.path()).unwrap();
+    assert_ne!(store.generation(), "old");
+    let rows = store.read(|r| r.summaries(None)).unwrap();
+    let meta = &rows[0].payload.as_ref().unwrap()["metadata"];
+    assert_eq!(meta["model"], "kept");
+    assert_eq!(meta["last_user_activity_at"], "2026-01-02T10:00:00Z");
+}

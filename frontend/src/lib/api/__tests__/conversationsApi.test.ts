@@ -801,12 +801,12 @@ describe('conversation wire envelopes', () => {
         }
     })
 
-    it('carries paused inbox delivery through both snapshots and live changes', () => {
-        const rows = [{ ...conversationRow(fixture), payload: { project_path: fixture.project_path, metadata: { inbox_paused: true } } }]
+    it('carries paused inbox delivery and user activity through snapshots and live changes', () => {
+        const rows = [{ ...conversationRow(fixture), payload: { project_path: fixture.project_path, metadata: { inbox_paused: true, last_user_activity_at: fixture.created_at } } }]
         for (const batch of [parseConversationSummarySnapshotResponse({ ...summarySnapshot([fixture]), rows }), batchOf(rows)]) {
             const row = batch.rows[0]
             if (row.kind !== 'conversation' || !row.payload) throw new Error('expected a conversation row')
-            expect(conversationSummaryFromRow({ ...row, payload: row.payload }).inbox_paused).toBe(true)
+            expect(conversationSummaryFromRow({ ...row, payload: row.payload })).toMatchObject({ inbox_paused: true, last_user_activity_at: fixture.created_at })
         }
     })
 

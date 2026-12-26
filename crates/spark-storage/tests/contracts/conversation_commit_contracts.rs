@@ -3015,3 +3015,41 @@ fn conversation_execution_state_emits_segment_delta_for_text_and_segment_text_fo
         .expect("assistant segment");
     assert_eq!(assistant_segment.content, "Hello world");
 }
+
+#[test]
+fn sidebar_activity_tracks_direct_sends_even_mid_turn_but_ignores_background_work() {
+    let path = "/projects/sidebar";
+    let (_temp, repo) = setup(path);
+    let activity = || {
+        let rows = repo.conversation_summaries(Some(path)).unwrap();
+        rows[0].payload.as_ref().unwrap()["metadata"]["last_user_activity_at"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    repo.touch_conversation("chat", path).unwrap();
+    let created = activity();
+    start(&repo, "chat", path, "Start");
+    let sent = activity();
+    assert!(sent > created);
+    record_tool(&repo, "chat", path, "check", "result");
+    repo.append_inbox_event("chat", inbox_event("e1")).unwrap();
+    inbox_batch(&repo, "chat", path, "batch", 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(activity(), sent);
+    let mut steer = message("steer", "unused", "A correction");
+    steer.admission = Admission::Send;
+    let (_, accepted) = repo.accept_message("chat", path, steer).unwrap();
+    assert!(matches!(accepted, Accepted::DeliveryPending { .. }));
+    let steered = activity();
+    assert!(steered > sent);
+    repo.record_message_delivery("chat", path, "steer", false)
+        .unwrap();
+    settle(&repo, "chat", path);
+    let mut queued = message("steer", "answer", "A correction");
+    queued.admission = Admission::StartQueued;
+    let (_, accepted) = repo.accept_message("chat", path, queued).unwrap();
+    assert!(matches!(accepted, Accepted::Started { .. }));
+    assert_eq!(activity(), steered);
+}
