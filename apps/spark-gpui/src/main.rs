@@ -229,7 +229,9 @@ impl Spark {
                             .insert(row.id, serde_json::from_value(row.payload)?);
                     }
                 }
-                if self.selected().is_none()
+                if self.chats.is_empty() && self.active.take().is_some() {
+                    self.connect(cx);
+                } else if self.selected().is_none()
                     && let Some((id, _)) = self.recent().first()
                 {
                     self.select((*id).clone(), window, cx);
@@ -253,7 +255,14 @@ impl Spark {
                     }
                 } else {
                     let batch: Batch = serde_json::from_value(payload)?;
-                    if !reset && batch.rows.is_empty() {
+                    // Spark emits the window or tombstone before the summary frame.
+                    // Let that frame select the next chat, even after the last one disappears.
+                    if batch.rows.is_empty()
+                        || batch
+                            .rows
+                            .iter()
+                            .any(|r| r.kind == "conversation" && r.deleted)
+                    {
                         return Ok(());
                     }
                     self.history.merge(id, batch, reset)?;
@@ -309,9 +318,10 @@ impl Spark {
         let (id, chat) = self.selected().unwrap();
         let id = id.to_owned();
         let message = self.composer.read(cx).value().trim().to_owned();
-        let turn = self.drafts[&id]
-            .retry
-            .as_ref()
+        let turn = self
+            .drafts
+            .get(&id)
+            .and_then(|draft| draft.retry.as_ref())
             .filter(|(text, _)| text == &message)
             .map(|(_, turn)| turn.clone())
             .unwrap_or_else(|| format!("turn-{}", uuid::Uuid::new_v4().simple()));

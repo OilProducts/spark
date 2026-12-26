@@ -1168,9 +1168,6 @@ fn render_code_actions(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(code.as_ref(), &mut h);
-    let copy_id = format!("code-copy-{:x}", std::hash::Hasher::finish(&h));
 
     h_flex()
         .items_center()
@@ -1188,7 +1185,7 @@ fn render_code_actions(
                 .child(lang)
         }))
         .children(
-            enable_copy.then(|| copy_button(copy_id, code.to_string(), theme.muted_foreground)),
+            enable_copy.then(|| copy_button("code-copy", code.to_string(), theme.muted_foreground)),
         )
         .into_any_element()
 }

@@ -1,6 +1,6 @@
 //! Same workspace API as the browser. A native owner must name both the
 //! running loopback listener and its home, even from a source checkout.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, Url};
@@ -14,7 +14,6 @@ pub struct Api {
 #[cfg(not(target_family = "wasm"))]
 impl Api {
     pub fn local(env: &impl spark_common::paths::Environment) -> Result<Self> {
-        use anyhow::Context;
         use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
         use std::net::SocketAddr;
 
@@ -113,7 +112,10 @@ pub async fn json(request: RequestBuilder) -> Result<Value> {
         .send()
         .await?;
     let status = response.status();
-    let data: Value = response.json().await?;
+    let data: Value = response
+        .json()
+        .await
+        .with_context(|| format!("{status} — invalid JSON response"))?;
     ensure!(
         status.is_success(),
         "{status} {}",

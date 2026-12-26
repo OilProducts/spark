@@ -181,22 +181,23 @@ impl History {
     pub fn ordered(&self) -> (Vec<&Value>, Vec<&Value>) {
         let mut turns: Vec<_> = self
             .turns
-            .values()
-            .filter(|r| !r.payload.is_null())
+            .iter()
+            .filter(|(_, r)| !r.payload.is_null())
             .collect();
-        turns.sort_unstable_by_key(|r| r.position);
+        turns.sort_unstable_by_key(|(id, r)| (r.position, *id));
         let mut segments: Vec<_> = self
             .segments
-            .values()
-            .filter_map(|r| {
+            .iter()
+            .filter_map(|(id, r)| {
                 let parent = self.turns.get(r.payload["turn_id"].as_str()?)?;
-                (!parent.payload.is_null()).then_some((parent.position, r.position, &r.payload))
+                (!parent.payload.is_null())
+                    .then_some(((parent.position, r.position, id), &r.payload))
             })
             .collect();
-        segments.sort_unstable_by_key(|(turn, order, _)| (*turn, *order));
+        segments.sort_unstable_by_key(|(key, _)| *key);
         (
-            turns.into_iter().map(|r| &r.payload).collect(),
-            segments.into_iter().map(|(_, _, s)| s).collect(),
+            turns.into_iter().map(|(_, r)| &r.payload).collect(),
+            segments.into_iter().map(|(_, s)| s).collect(),
         )
     }
 }
@@ -237,6 +238,19 @@ mod tests {
             )
             .unwrap();
         history
+    }
+
+    #[test]
+    fn tied_positions_follow_page_order_by_id() {
+        let mut history = open();
+        let mut first = segment();
+        first["id"] = json!("a");
+        first["payload"]["id"] = json!("a");
+        let rows = batch(json!([turn("b", 11), segment(), first]));
+        history.merge("chat", rows, false).unwrap();
+        let (turns, segments) = history.ordered();
+        assert_eq!(turns[0]["id"], "b");
+        assert_eq!(segments[0]["id"], "a");
     }
 
     #[test]
