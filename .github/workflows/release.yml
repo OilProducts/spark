@@ -526,12 +526,16 @@ jobs:
           fi
 
           linux_tar_name="Spark_${EXPECTED_VERSION}_linux_x86_64.tar.gz"
-          linux_tar_download_url="$(jq -r --arg name "${linux_tar_name}" '.assets[] | select(.name == $name) | .browser_download_url' "${release_json}")"
+          linux_tar_download_url="$(jq -r --arg name "${linux_tar_name}" '.assets[] | select(.name == $name) | .browser_download_url // empty' "${release_json}")"
           linux_sig_asset_url="$(jq -r --arg name "${linux_tar_name}.sig" '.assets[] | select(.name == $name) | .url' "${release_json}")"
           if [[ -z "${linux_tar_download_url}" || -z "${linux_sig_asset_url}" ]]; then
             echo "::error::Draft release ${RELEASE_ID} is missing ${linux_tar_name} or ${linux_tar_name}.sig."
             exit 1
           fi
+
+          # GitHub gives drafts a temporary untagged-* URL. Replace its last
+          # two segments with the release tag and asset name before publishing.
+          linux_tar_download_url="${linux_tar_download_url%/*/*}/${TAG_NAME}/${linux_tar_name}"
 
           latest_json="${RUNNER_TEMP}/latest.json"
           linux_sig_file="${RUNNER_TEMP}/${linux_tar_name}.sig"
@@ -649,6 +653,7 @@ jobs:
               "windows-x86_64",
           ]
           expected_linux_tar = f"Spark_{expected_version}_linux_x86_64.tar.gz"
+          expected_linux_path = f"/releases/download/{tag_name}/{expected_linux_tar}"
           for key in required_platforms:
               entry = platforms.get(key)
               if not isinstance(entry, dict):
@@ -657,9 +662,9 @@ jobs:
               url = entry.get("url")
               if not isinstance(url, str) or not url.strip():
                   errors.append(f"latest.json platform {key} missing non-empty url")
-              elif key == "linux-x86_64-tar" and not url.rstrip("/").endswith(f"/{expected_linux_tar}"):
+              elif key == "linux-x86_64-tar" and not url.endswith(expected_linux_path):
                   errors.append(
-                      f"latest.json platform {key} url ({url!r}) must end with '/{expected_linux_tar}'"
+                      f"latest.json platform {key} url ({url!r}) must end with {expected_linux_path!r}"
                   )
               sig = entry.get("signature")
               if not isinstance(sig, str) or not sig.strip():
