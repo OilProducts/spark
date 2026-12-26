@@ -312,8 +312,10 @@ impl Installation {
 
         self.ensure_icon()?;
         let version_dir = self.activate_staged_dir(staging, version)?;
+        let mut launcher_written = false;
         let finalize = (|| -> io::Result<CliLinkStatus> {
             spark_storage::write_atomic(&self.launcher, &entry).map_err(io::Error::other)?;
+            launcher_written = true;
             self.ensure_cli_link()
         })();
         let cli_status = match finalize {
@@ -323,7 +325,7 @@ impl Installation {
                 if let Err(rollback_err) = self.rollback_activation(
                     &version_dir,
                     previous_current.as_deref(),
-                    previous_launcher.as_deref(),
+                    launcher_written.then_some(previous_launcher.as_deref()),
                 ) {
                     return Err(io::Error::other(format!(
                         "{error} (rollback failed: {rollback_err})"
@@ -474,7 +476,7 @@ impl Installation {
         &self,
         new_version_dir: &Path,
         previous_current: Option<&Path>,
-        previous_launcher: Option<&str>,
+        restore_launcher: Option<Option<&str>>,
     ) -> io::Result<()> {
         let mut errors = Vec::new();
         let current_restored = match previous_current {
@@ -491,21 +493,23 @@ impl Installation {
                 self.current_link.display()
             ));
         }
-        let launcher_res = match previous_launcher {
-            Some(content) => {
-                spark_storage::write_atomic(&self.launcher, content).map_err(io::Error::other)
+        if let Some(previous_launcher) = restore_launcher {
+            let launcher_res = match previous_launcher {
+                Some(content) => {
+                    spark_storage::write_atomic(&self.launcher, content).map_err(io::Error::other)
+                }
+                None => match fs::remove_file(&self.launcher) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e),
+                },
+            };
+            if let Err(error) = launcher_res {
+                errors.push(format!(
+                    "could not restore {}: {error}",
+                    self.launcher.display()
+                ));
             }
-            None => match fs::remove_file(&self.launcher) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e),
-            },
-        };
-        if let Err(error) = launcher_res {
-            errors.push(format!(
-                "could not restore {}: {error}",
-                self.launcher.display()
-            ));
         }
         // Only remove the newly staged version once `current` no longer points at it.
         if current_restored.is_ok() {
