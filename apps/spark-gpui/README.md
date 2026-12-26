@@ -29,6 +29,15 @@ Open **Provider sign-in** from Home or a chat header. Choosing a provider checks
 
 Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. Linux needs a working desktop file chooser portal. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. The transcript lists filenames. Use the shipping client for previews, downloads, drag and drop, and clipboard attachments.
 
+### Local Inbox
+
+Open **Inbox** at the bottom of the sidebar to see what needs you across local projects. The count follows live updates. After a failed check, the last list may be stale. Use **Refresh** to check again.
+
+- For a chat question, **Open chat** reveals the source, including folded agents. Check the question and use the chat’s answer controls. **Snooze** moves a question below the active list for this session. **Restore** brings it back.
+- For a request addressed to you, check the handle, path and short request ID. **Reply** opens a separate draft. Enter inserts a new line. Escape keeps the draft in memory while the request stays open. **Send reply** resolves that request as the local owner and can wake the requester. If confirmation fails, check the ID and status before retrying.
+
+The Inbox API omits question segment IDs. GPUI matches the chat, request ID, timestamp and first prompt, then binds answers to the actual segment. If there is no unique match, check the warning and review the chat. An identical replacement in the same second can look the same in the list and retain a snooze if the client missed the closure.
+
 ### Manage local chats and projects
 
 Use **…** on a sidebar row without switching chats. Check the handle and project path before making changes. **Rename** edits the title. **Fork** opens a separate chat with the history Spark copies, including notices about omitted files. Your original chat keeps its draft and attachments. Neither action sends a message.

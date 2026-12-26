@@ -3,9 +3,11 @@
 mod actions;
 mod api;
 mod attachments;
+mod attention;
 mod auth;
 mod connect;
 mod history;
+mod inbox_view;
 mod manage;
 mod model_settings;
 mod models;
@@ -119,6 +121,7 @@ struct Chat {
 struct Draft {
     attachments: attachments::Attachments,
     questions: questions::Questions,
+    other_questions: HashMap<String, questions::Questions>,
     text: String,
     // A lost HTTP reply can follow a committed send. Reuse its ID on retry.
     retry: Option<(Value, String)>,
@@ -140,6 +143,7 @@ impl Draft {
 
 struct Spark {
     sidebar: sidebar::SidebarState,
+    inbox: attention::Inbox,
     projects: Vec<Project>,
     project_list: Option<Task<()>>,
     path: Entity<InputState>,
@@ -201,6 +205,7 @@ impl Spark {
             sidebar: Default::default(),
             projects: Vec::new(),
             project_list: None,
+            inbox: Default::default(),
             path,
             adding: false,
             target: None,
@@ -263,7 +268,9 @@ impl Spark {
         let text = std::mem::take(&mut self.drafts.entry(id).or_default().text);
         self.composer.update(cx, |input, cx| {
             input.set_value(text, window, cx);
-            input.focus(window, cx);
+            if !self.inbox.open {
+                input.focus(window, cx);
+            }
         });
         self.connect(cx);
     }
@@ -277,6 +284,7 @@ impl Spark {
         self.error = None;
         self.disconnected = false;
         self.history = History::default();
+        self.inbox.question = None;
         self.clear_management();
         self.auth = None;
         self.picker = None;
@@ -326,6 +334,10 @@ impl Spark {
             anyhow::bail!("Missing event payload")
         };
         match frame["type"].as_str() {
+            Some("peers.changed") if payload["attention_changed"] == true => self.refresh_inbox(cx),
+            Some("resync_required") if frame["resource"]["kind"] == "peers" => {
+                self.refresh_inbox(cx)
+            }
             Some("projects.changed") => self.load_projects(cx),
             Some("resync_required") if frame["resource"]["kind"] == "projects" => {
                 self.load_projects(cx)
@@ -350,6 +362,15 @@ impl Spark {
                 let batch: Batch = serde_json::from_value(payload)?;
                 let previous = self.selected().map(|(_, c)| c.project_path.clone());
                 self.check_management(&batch);
+                if frame["type"] == "conversations.changes"
+                    && batch.rows.iter().any(|r| {
+                        r.deleted
+                            || r.payload["needs_attention"] == true
+                            || self.chats.get(&r.id).is_some_and(|c| c.needs_attention)
+                    })
+                {
+                    self.refresh_inbox(cx);
+                }
                 if frame["type"] == "conversations.snapshot" {
                     self.chats.clear();
                     self.load_projects(cx);
@@ -357,6 +378,11 @@ impl Spark {
                     return Ok(());
                 }
                 for row in batch.rows {
+                    if row.deleted || row.payload["needs_attention"] == false {
+                        self.inbox
+                            .snoozed
+                            .retain(|i| i.conversation_id.as_ref() != Some(&row.id));
+                    }
                     if row.deleted {
                         self.chats.remove(&row.id);
                     } else {
@@ -406,6 +432,17 @@ impl Spark {
                     {
                         return Ok(());
                     }
+                    if !reset {
+                        for row in &batch.rows {
+                            let request = &row.payload["request_user_input"];
+                            if request.is_object() && request["status"] != "pending" {
+                                self.inbox.snoozed.retain(|i| {
+                                    i.conversation_id.as_deref() != Some(id)
+                                        || request["request_id"] != i.id
+                                });
+                            }
+                        }
+                    }
                     let changed = batch.rows.iter().any(|row| {
                         row.kind == "conversation"
                             && self.chat_model.as_ref().is_some_and(|model| {
@@ -427,8 +464,13 @@ impl Spark {
 
     fn show(&mut self, reset: bool, cx: &mut Context<Self>) {
         let (turns, segments) = self.history.ordered();
-        if let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id)) {
-            draft.questions.sync(&segments);
+        if let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id))
+            && !draft.sync_questions(&segments, self.inbox.question.take().as_ref())
+        {
+            self.error = Some(
+                "Could not match that Inbox question. Review the current chat before answering."
+                    .into(),
+            );
         }
         self.transcript
             .update(cx, |view, cx| view.set(&turns, &segments, reset, cx));
@@ -461,7 +503,8 @@ impl Spark {
     }
 
     fn ready_to_send(&self, cx: &App) -> bool {
-        self.target.is_none()
+        !self.inbox.open
+            && self.target.is_none()
             && self.auth.is_none()
             && self.picker.is_none()
             && self.model_list.is_none()
@@ -585,6 +628,7 @@ impl Spark {
     }
 
     fn new_chat(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.inbox.open = false;
         self.clear_management();
         self.submit(
             self.api.create(&path),
@@ -636,6 +680,7 @@ impl Spark {
     }
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inbox.open = false;
         self.clear_management();
         self.auth = None;
         self.adding = true;
@@ -692,7 +737,8 @@ impl Render for Spark {
         let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
-        if self.target.is_none()
+        if !self.inbox.open
+            && self.target.is_none()
             && let Some((_, chat)) = self.selected()
         {
             panel = panel.child(
@@ -810,7 +856,9 @@ impl Render for Spark {
                     ),
             );
         }
-        if self.target.is_some() {
+        if self.inbox.open {
+            panel = panel.child(self.inbox_panel(cx));
+        } else if self.target.is_some() {
             panel = panel.child(self.management_panel(cx));
         } else if self.auth.is_some() {
             panel = panel.child(div().mt_4().child(self.connect_panel(window, cx)));

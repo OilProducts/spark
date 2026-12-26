@@ -28,6 +28,52 @@ pub(super) struct Questions {
     form_error: Option<String>,
 }
 
+impl Draft {
+    // The Inbox omits segment IDs. Resolve one exact pending match in this
+    // conversation, then keep the actual segment ID for drafts and submission.
+    pub(super) fn sync_questions(
+        &mut self,
+        segments: &[&Value],
+        target: Option<&attention::AttentionItem>,
+    ) -> bool {
+        let pending = || {
+            segments
+                .iter()
+                .copied()
+                .filter(|s| s["request_user_input"]["status"] == "pending")
+        };
+        let requested = target.and_then(|item| {
+            let mut matches = pending().filter(|s| {
+                s["request_user_input"]["request_id"] == item.id
+                    && s["updated_at"] == item.updated_at
+                    && s["request_user_input"]["questions"][0]["question"].as_str()
+                        == item.question.as_deref()
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        });
+        let current = pending().find(|s| s["id"] == self.questions.segment_id);
+        self.other_questions
+            .retain(|id, _| pending().any(|s| s["id"] == *id));
+        if let Some(next) = requested.or(current).or_else(|| pending().next()) {
+            if self.questions.segment_id != next["id"] {
+                if let Some(id) = current.and_then(|s| s["id"].as_str()) {
+                    self.other_questions
+                        .insert(id.to_owned(), std::mem::take(&mut self.questions));
+                }
+                self.questions = self
+                    .other_questions
+                    .remove(next["id"].as_str().unwrap_or_default())
+                    .unwrap_or_default();
+            }
+            self.questions.sync(&[next]);
+        } else {
+            self.questions.sync(&[]);
+        }
+        target.is_none() || requested.is_some()
+    }
+}
+
 impl Questions {
     pub fn sync(&mut self, segments: &[&Value]) {
         let next = segments
@@ -881,6 +927,41 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[test]
+    fn inbox_switches_between_live_questions_without_reusing_answers() {
+        let a = json!({"id":"first","updated_at":"t","request_user_input":{
+            "request_id":"a","status":"pending"}});
+        let b = json!({"id":"second","updated_at":"t","request_user_input":{
+            "request_id":"b","status":"pending"}});
+        let mut target: attention::AttentionItem = serde_json::from_value(json!({
+            "kind":"chat_question","conversation_id":"chat","project_path":"/trail",
+            "id":"b","updated_at":"t"
+        }))
+        .unwrap();
+        let mut draft = Draft::default();
+        assert!(draft.sync_questions(&[&a, &b], Some(&target)));
+        assert_eq!(draft.questions.answer_path().unwrap()[1], "second");
+        draft
+            .questions
+            .form_values
+            .insert("choice".into(), json!("Blue"));
+        target.id = "a".into();
+        assert!(draft.sync_questions(&[&a, &b], Some(&target)));
+        assert_eq!(draft.questions.answer_path().unwrap()[1], "first");
+        assert!(draft.questions.form_values.is_empty());
+        target.id = "b".into();
+        assert!(draft.sync_questions(&[&a, &b], Some(&target)));
+        assert_eq!(draft.questions.form_values["choice"], "Blue");
+
+        let mut replacement = b.clone();
+        replacement["id"] = json!("third");
+        assert!(!draft.sync_questions(&[&a, &b, &replacement], Some(&target)));
+        assert!(!draft.sync_questions(&[&a], Some(&target)));
+        assert!(draft.sync_questions(&[&a, &replacement], Some(&target)));
+        assert_eq!(draft.questions.answer_path().unwrap()[1], "third");
+        assert!(draft.questions.form_values.is_empty());
     }
 
     #[test]

@@ -53,6 +53,11 @@ pub(super) struct SidebarState {
 }
 
 impl SidebarState {
+    pub(super) fn reveal(&mut self, path: &str) {
+        self.expanded.insert(path.to_owned(), true);
+        self.more.remove(path);
+    }
+
     fn sync_active_project(&mut self, active: Option<&str>, chats: &HashMap<String, Chat>) {
         if self.last_active.as_deref() == active {
             return;
@@ -128,6 +133,7 @@ impl Spark {
         let active_project = active_id
             .and_then(|id| self.chats.get(id))
             .map(|c| c.project_path.as_str());
+        let inbox = self.inbox.label(self.disconnected);
         let blocks: Vec<AnyElement> = order_projects(&self.projects)
             .into_iter()
             .map(|project| self.render_project(project, active_id, active_project, cx))
@@ -175,6 +181,17 @@ impl Spark {
                         col.child(tag("Loading projects…", rgb(MUTED)).px_3().py_2())
                     })
                     .children(blocks),
+            )
+            .child(
+                div().p_3().border_t_1().border_color(rgb(BORDER)).child(
+                    Button::new("inbox")
+                        .w_full()
+                        .label(inbox.clone())
+                        .accessibility_label(inbox)
+                        .aria_selected(self.inbox.open)
+                        .disabled(self.sending || self.action_pending)
+                        .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
+                ),
             )
     }
 
@@ -648,7 +665,12 @@ fn render_chat_row(
         .h(px(46.))
         .px_2p5()
         .when(selected, |b| b.bg(rgb(ACTIVE_BG)))
-        .on_click(cx.listener(move |view, _, w, cx| view.select(id.clone(), w, cx)))
+        .on_click(cx.listener(move |view, _, w, cx| {
+            if view.inbox.open {
+                view.close_inbox(w, cx);
+            }
+            view.select(id.clone(), w, cx);
+        }))
         .child(
             h_flex()
                 .gap_2()

@@ -43,6 +43,7 @@ impl Spark {
         if self.sending || self.action_pending || self.disconnected || target.path(self).is_none() {
             return;
         }
+        self.inbox.open = false;
         self.adding = false;
         self.auth = None;
         self.picker = None;

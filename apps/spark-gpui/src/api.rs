@@ -60,6 +60,7 @@ impl Api {
             .query(&[
                 ("include_conversations", "true"),
                 ("include_projects", "true"),
+                ("include_peers", "true"),
                 ("include_settings", "true"),
             ]);
         if let Some((id, project)) = active {
@@ -81,6 +82,18 @@ impl Api {
         self.client
             .get(self.conversation(id))
             .query(&[("project_path", project), ("before", before)])
+    }
+
+    pub fn attention(&self) -> RequestBuilder {
+        self.client.get(self.base.join("attention").unwrap())
+    }
+
+    pub fn resolve_request(&self, id: &str, message: &str) -> RequestBuilder {
+        let mut url = self.base.join("conversation-requests").unwrap();
+        url.path_segments_mut().unwrap().push(id);
+        self.client.post(url).json(&serde_json::json!({
+            "conversation_handle":"user","status":"resolved","message":message
+        }))
     }
 
     pub fn projects(&self) -> RequestBuilder {
