@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Rgba, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    Styled as _, Subscription, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{
     Disableable as _, Sizable as _,
@@ -108,12 +108,7 @@ impl Spark {
             .map(|(id, _)| id.clone())
     }
 
-    pub(super) fn sidebar(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let _ = window;
+    pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.sidebar
             .sync_active_project(self.active.as_deref(), &self.chats);
 
@@ -217,13 +212,6 @@ impl Spark {
             rows = rows.child(tag("No matching chats", rgb(MUTED)).px_3().py_1());
         } else {
             for &root in &view.visible {
-                rows = rows.child(render_chat_row(
-                    root,
-                    false,
-                    active_id == Some(root.id),
-                    self.sending,
-                    cx,
-                ));
                 let agents = if view.searching {
                     &[][..]
                 } else {
@@ -233,8 +221,18 @@ impl Spark {
                         .map(Vec::as_slice)
                         .unwrap_or(&[])
                 };
+                let disclosure = (!agents.is_empty())
+                    .then(|| self.render_agent_disclosure(path, root, agents, cx));
+                rows = rows.child(render_chat_row(
+                    root,
+                    false,
+                    active_id == Some(root.id),
+                    self.sending,
+                    disclosure,
+                    cx,
+                ));
                 if !agents.is_empty() {
-                    rows = rows.children(self.render_agents(path, root, agents, active_id, cx));
+                    rows = rows.children(self.render_agent_children(root, agents, active_id, cx));
                 }
             }
         }
@@ -343,16 +341,14 @@ impl Spark {
             .into_any_element()
     }
 
-    fn render_agents(
+    fn render_agent_disclosure(
         &self,
         project_path: &str,
         root: ChatRef<'_>,
         agents: &[ChatRef<'_>],
-        active_id: Option<&str>,
         cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let hidden_older = self.sidebar.expanded_agents.get(root.id);
-        let expanded = hidden_older.is_some();
+    ) -> AnyElement {
+        let expanded = self.sidebar.expanded_agents.contains_key(root.id);
         let (summary, tone) = agent_disclosure_summary(agents);
         let color = match tone {
             DisclosureTone::Warning => rgb(WARNING),
@@ -362,46 +358,54 @@ impl Spark {
         let root_id = root.id.to_string();
         let proj = project_path.to_string();
 
-        let mut out = vec![
-            div()
-                .pl_4()
-                .child(
-                    Button::new(SharedString::from(format!("agents-toggle:{}", root.id)))
-                        .ghost()
-                        .xsmall()
-                        .aria_expanded(expanded)
-                        .accessibility_label(format!(
-                            "{} agents for {}, {summary}",
-                            if expanded { "Hide" } else { "Show" },
-                            root.chat.title
-                        ))
-                        .text_color(color)
-                        .label(format!("{} {summary}", if expanded { "▾" } else { "▸" }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let grouped = group_project_chats(&proj, &this.chats);
-                            let children = grouped
-                                .agents
-                                .get(root_id.as_str())
-                                .map(Vec::as_slice)
-                                .unwrap_or(&[]);
-                            this.sidebar
-                                .toggle_agents(&root_id, children, this.active.as_deref());
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-        ];
+        Button::new(SharedString::from(format!("agents-toggle:{}", root.id)))
+            .ghost()
+            .xsmall()
+            .aria_expanded(expanded)
+            .accessibility_label(format!(
+                "{} agents for {}, {summary}",
+                if expanded { "Hide" } else { "Show" },
+                root.chat.title
+            ))
+            .text_color(color)
+            .label(format!("{} {summary}", if expanded { "▾" } else { "▸" }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let grouped = group_project_chats(&proj, &this.chats);
+                let children = grouped
+                    .agents
+                    .get(root_id.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                this.sidebar
+                    .toggle_agents(&root_id, children, this.active.as_deref());
+                cx.notify();
+            }))
+            .into_any_element()
+    }
 
+    fn render_agent_children(
+        &self,
+        root: ChatRef<'_>,
+        agents: &[ChatRef<'_>],
+        active_id: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let hidden_older = self.sidebar.expanded_agents.get(root.id);
+        let expanded = hidden_older.is_some();
         let (visible, earlier) = visible_agents_for_root(agents, active_id, hidden_older);
-        for agent in visible {
-            out.push(render_chat_row(
-                agent,
-                true,
-                active_id == Some(agent.id),
-                self.sending,
-                cx,
-            ));
-        }
+        let mut out: Vec<AnyElement> = visible
+            .into_iter()
+            .map(|agent| {
+                render_chat_row(
+                    agent,
+                    true,
+                    active_id == Some(agent.id),
+                    self.sending,
+                    None,
+                    cx,
+                )
+            })
+            .collect();
         if expanded && earlier > 0 {
             let root_id = root.id.to_string();
             out.push(
@@ -578,10 +582,12 @@ fn render_chat_row(
     is_agent: bool,
     selected: bool,
     disabled: bool,
+    disclosure: Option<AnyElement>,
     cx: &Context<Spark>,
 ) -> AnyElement {
     let id = entry.id.to_string();
     let chat = entry.chat;
+    let has_disclosure = disclosure.is_some();
     let dot = if chat.needs_attention {
         Some(rgb(WARNING))
     } else if chat.running {
@@ -589,16 +595,7 @@ fn render_chat_row(
     } else {
         None
     };
-    let (meta, meta_color) = if chat.needs_attention {
-        (format!("{} · Needs you", chat.handle), rgb(WARNING))
-    } else if chat.running {
-        (format!("{} · Working…", chat.handle), rgb(ACCENT))
-    } else {
-        (
-            chat.handle.clone(),
-            rgb(if selected { ACCENT } else { MUTED }),
-        )
-    };
+    let (meta, meta_color) = chat_meta_line(chat, selected, has_disclosure);
 
     let btn = Button::new(SharedString::from(format!("chat:{id}")))
         .accessibility_label(chat.title.clone())
@@ -640,21 +637,69 @@ fn render_chat_row(
                                 .truncate()
                                 .text_xs()
                                 .text_color(meta_color)
+                                .when(has_disclosure, |m| m.pr(px(94.)))
                                 .child(meta),
                         ),
                 ),
         );
 
+    let row = wrap_row_with_disclosure(btn.into_any_element(), disclosure);
     if is_agent {
         div()
             .ml_4()
             .pl_2()
             .border_l_1()
             .border_color(rgb(BORDER))
-            .child(btn)
+            .child(row)
             .into_any_element()
     } else {
-        btn.into_any_element()
+        row
+    }
+}
+
+/// Keeps a parent row the exact same height (46px) with or without a collapsed
+/// agent disclosure by overlaying the disclosure as a separate sibling button on
+/// the parent's second line.
+fn wrap_row_with_disclosure(row: AnyElement, disclosure: Option<AnyElement>) -> AnyElement {
+    let Some(disclosure) = disclosure else {
+        return row;
+    };
+    div()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .child(row)
+        .child(
+            div()
+                .absolute()
+                .bottom(px(3.))
+                .right_1()
+                .occlude()
+                .child(disclosure),
+        )
+        .into_any_element()
+}
+
+fn chat_meta_line(chat: &Chat, selected: bool, has_disclosure: bool) -> (String, Rgba) {
+    if chat.needs_attention {
+        let text = if has_disclosure {
+            "Needs you".to_string()
+        } else {
+            format!("{} · Needs you", chat.handle)
+        };
+        (text, rgb(WARNING))
+    } else if chat.running {
+        let text = if has_disclosure {
+            "Working…".to_string()
+        } else {
+            format!("{} · Working…", chat.handle)
+        };
+        (text, rgb(ACCENT))
+    } else {
+        (
+            chat.handle.clone(),
+            rgb(if selected { ACCENT } else { MUTED }),
+        )
     }
 }
 
@@ -1195,5 +1240,147 @@ mod tests {
         s.toggle_project(PROJ, true);
         s.sync_active_project(Some("late"), &chats);
         assert!(!s.is_expanded(&proj, Some(PROJ)));
+    }
+
+    #[gpui::test]
+    fn overlaid_disclosure_preserves_parent_height_and_isolates_clicks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Bounds, MouseButton, Pixels, Render, VisualTestContext, point};
+        use gpui_component::Root;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct OverlayHarness {
+            show_disclosure: bool,
+            parent_clicks: usize,
+            disclosure_clicks: usize,
+            row_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+            disclosure_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for OverlayHarness {
+            fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut parent_chat = chat("parent", "2026-01-01T00:00:00Z").1;
+                parent_chat.running = true;
+                let (meta, color) = chat_meta_line(&parent_chat, true, self.show_disclosure);
+                assert_eq!(
+                    meta,
+                    if self.show_disclosure {
+                        "Working…"
+                    } else {
+                        "parent-handle · Working…"
+                    }
+                );
+
+                let parent_btn = Button::new("test-parent")
+                    .ghost()
+                    .w_full()
+                    .h(px(46.))
+                    .px_2p5()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.parent_clicks += 1;
+                        cx.notify();
+                    }))
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .w_full()
+                            .child(div().text_sm().child("Review the route"))
+                            .child(div().text_xs().text_color(color).child(meta)),
+                    )
+                    .into_any_element();
+
+                let disc_bounds = self.disclosure_bounds.clone();
+                let disclosure = self.show_disclosure.then(|| {
+                    div()
+                        .on_children_prepainted(move |bounds, _, _| {
+                            *disc_bounds.borrow_mut() = bounds.first().copied();
+                        })
+                        .child(
+                            Button::new("test-disclosure")
+                                .ghost()
+                                .xsmall()
+                                .label("▸ 1 needs you")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.disclosure_clicks += 1;
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element()
+                });
+
+                let row_bounds = self.row_bounds.clone();
+                v_flex()
+                    .w(px(248.))
+                    .gap_0p5()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        *row_bounds.borrow_mut() = bounds;
+                    })
+                    .child(wrap_row_with_disclosure(parent_btn, disclosure))
+                    .child(
+                        Button::new("test-sibling")
+                            .ghost()
+                            .w_full()
+                            .h(px(46.))
+                            .child("Next root"),
+                    )
+            }
+        }
+
+        cx.update(gpui_component::init);
+        let row_bounds = Rc::new(RefCell::new(Vec::new()));
+        let disclosure_bounds = Rc::new(RefCell::new(None));
+        let mut slot = None;
+        let window = cx.add_window(|window, cx| {
+            let h = cx.new(|_| OverlayHarness {
+                show_disclosure: false,
+                parent_clicks: 0,
+                disclosure_clicks: 0,
+                row_bounds: row_bounds.clone(),
+                disclosure_bounds: disclosure_bounds.clone(),
+            });
+            slot = Some(h.clone());
+            Root::new(h, window, cx)
+        });
+        let harness = slot.expect("harness mounted");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        let before = row_bounds.borrow().clone();
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].size.height, px(46.));
+        let sibling_y_before = before[1].origin.y;
+
+        // First child arrives -> collapsed disclosure overlays on parent's second line with 0px shift.
+        harness.update(&mut cx, |h, cx| {
+            h.show_disclosure = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let after = row_bounds.borrow().clone();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].size.height, px(46.));
+        assert_eq!(after[1].origin.y, sibling_y_before);
+
+        // Clicking the overlaid disclosure button only triggers disclosure, not parent selection.
+        let disc = disclosure_bounds.borrow().expect("disclosure painted");
+        cx.simulate_click(disc.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        harness.read_with(&cx, |h, _| {
+            assert_eq!(h.disclosure_clicks, 1);
+            assert_eq!(h.parent_clicks, 0);
+        });
+
+        // Clicking the parent's top-left title area only selects the parent, not disclosure.
+        let parent_top_left = point(after[0].origin.x + px(16.), after[0].origin.y + px(12.));
+        cx.simulate_mouse_down(parent_top_left, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(parent_top_left, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        harness.read_with(&cx, |h, _| {
+            assert_eq!(h.parent_clicks, 1);
+            assert_eq!(h.disclosure_clicks, 1);
+        });
     }
 }

@@ -994,12 +994,13 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                         format!("notice:{sid}"),
                         true,
                         RowKind::Notice {
-                            text: if seg_content.trim().is_empty() {
-                                "Waiting for input…".into()
-                            } else {
-                                seg_content
+                            text: match s(&seg["request_user_input"], "status") {
+                                "answered" => "Questions answered".into(),
+                                "expired" => "This request expired.".into(),
+                                _ if seg_content.trim().is_empty() => "Waiting for input…".into(),
+                                _ => seg_content,
                             },
-                            warning: false,
+                            warning: seg["request_user_input"]["status"] == "expired",
                         },
                     )),
                     _ => {}

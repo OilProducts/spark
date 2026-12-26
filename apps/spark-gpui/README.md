@@ -1,33 +1,41 @@
 # Spark GPUI preview
 
-This opt-in client opens existing local conversations. It shares the conversation view, composer and live HTTP client between a native window and a WebAssembly preview. The shipping desktop, browser and server builds do not build this standalone Cargo workspace.
+This opt-in client runs the same conversation, project sidebar and composer in a dedicated native window and in a WebAssembly preview. It has a standalone Cargo workspace. Shipping desktop, browser, headless and release builds are unchanged.
 
-## Run the window
+## Start a native window
 
-Use Rust 1.101 or newer and the GPUI platform build dependencies. On Ubuntu the X11 build needs the development packages for XCB, xkbcommon, xkbcommon-x11, FreeType and fontconfig. Run these commands from the repository root.
-
-Use an ordinary owner terminal and point at a **running development server** you trust. Give both processes the same explicit Spark home. For example, to start a separate server with the regular browser UI, build `frontend/dist` and run the following.
+Use Rust 1.101 or newer and the GPUI platform build dependencies. On Ubuntu the X11 build needs the development packages for XCB, xkbcommon, xkbcommon-x11, FreeType and fontconfig. From the repository root in an ordinary owner shell, with `SPARK_API_BASE_URL` unset, run
 
 ```sh
-export SPARK_HOME="$PWD/target/gpui-home"
-export SPARK_API_BASE_URL=http://127.0.0.1:8048
-cargo run --locked --bin spark-server -- serve --host 127.0.0.1 --port 8048 --ui-dir "$PWD/frontend/dist"
+SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --manifest-path apps/spark-gpui/Cargo.toml
 ```
 
-On a new home, sign in at the server root with the private token from `$SPARK_HOME/runtime/owner.token`, configure an agent and start a chat there. In another terminal run the client.
+The window starts Spark’s server on a private loopback port and stops it on close. No browser build is needed. Use an explicit, separate development home. Startup refuses the default `~/.spark` location, a busy home and managed agent sessions. Keep this disposable example outside any data you want to retain through a `cargo clean`.
+
+**Sending starts real work** with the selected agent. The provider must already be installed and authenticated. A new profile can start with no chats or model defaults.
+
+1. Select **New chat in Home** or **Add project** and enter the absolute path of an existing folder. Use **+ New** beside a project to start a chat there.
+2. Use **Choose model** if there is no default. Enter sends and Shift+Enter inserts a line. **Stop** requests an interruption.
+3. Expand an agent count to see child conversations. **Needs you** marks input requests. Select or type each answer, then use **Submit answers**. An expired request can no longer resume work.
+4. Switch chats or load older messages while replies stream. Message drafts and unsent nonsecret answers stay in memory per chat until exit. A changed or closed request discards its answers. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
+
+## Attach to a development server
+
+To use an already running server you trust, point at its explicit home and numeric loopback HTTP origin. For example
 
 ```sh
 SPARK_HOME="$PWD/target/gpui-home" SPARK_API_BASE_URL=http://127.0.0.1:8048 \
   cargo run --locked --manifest-path apps/spark-gpui/Cargo.toml
 ```
 
-The native client accepts a numeric loopback HTTP origin only. It reads the owner token locally and refuses managed agent sessions, proxies and redirects. **Sending starts real agent work** under the selected conversation's existing settings. Enter sends, Shift+Enter adds a line. Unsent drafts survive chat switches until exit. If the live connection stops, use Reload. Restart the client after server credentials rotate.
+Native requests use the owner token from that home with proxies and redirects disabled. Restart after rotating credentials. Closing an attached window leaves the server running.
 
 ## Try the same views in a browser
 
 Install the `wasm32-unknown-unknown` Rust target, wasm-bindgen CLI 0.2.131 (matching this lockfile) and DejaVu Sans and DejaVu Sans Mono fonts. This example stages a separate UI directory using Ubuntu's font locations. The regular browser remains at the root.
 
 ```sh
+npm --prefix frontend run build
 cd apps/spark-gpui
 cargo build --locked --release --target wasm32-unknown-unknown
 ui=$(mktemp -d)
@@ -39,16 +47,22 @@ wasm-bindgen --target web --out-dir "$out" --out-name spark \
 cp gpui.html /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
   /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf "$out/"
 cd ../..
+SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --bin spark-server -- \
+  serve --host 127.0.0.1 --port 8048 --ui-dir "$ui"
 ```
 
-Use `--ui-dir "$ui"` on the development server above. Sign in at its root, then open `/assets/gpui/gpui.html` in the same browser. It uses the existing same-origin session cookie. Use a fresh browser profile or clear the cache between builds because the server marks assets immutable.
+Close any window hosting that development home first. Sign in at `http://127.0.0.1:8048/` with the private token from `target/gpui-home/runtime/owner.token`, then open `/assets/gpui/gpui.html` in the same browser. It uses the existing same-origin session cookie. Use a fresh browser profile or clear the cache between builds because the server marks assets immutable.
 
 This is a desktop-sized WebGL experiment. It requires local fonts for canvas text and a large Wasm download. In headless Chromium here, software WebGPU produced a blank canvas and WebGL worked. Browser accessibility, mobile input and hardware GPU coverage still need validation.
 
 ## Scope and checks
 
-The client consumes Spark's summary and conversation streams, loads older pages on demand, and submits text turns with a client ID for safe retries. Use the shipping UI for account setup, chat creation, other machines, attachments, approvals, interruptions and runs. Rich rendering is partial, including source display for math and Mermaid. No installer or replacement browser entry point is included.
+Use the shipping client for provider setup, attachments, secret questions, structured forms, other approvals, sidebar management, linked environments and runs. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
-cargo test --locked --manifest-path apps/spark-gpui/Cargo.toml
+cd apps/spark-gpui
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 ```

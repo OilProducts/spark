@@ -4,6 +4,7 @@ mod api;
 mod history;
 #[cfg(not(target_family = "wasm"))]
 mod native;
+mod questions;
 mod sidebar;
 mod transcript;
 
@@ -107,6 +108,7 @@ struct Chat {
 
 #[derive(Default)]
 struct Draft {
+    questions: questions::Questions,
     text: String,
     model: Option<Model>,
     // A lost HTTP reply can follow a committed send. Reuse its ID on retry.
@@ -119,6 +121,8 @@ struct Model {
     id: String,
     display: String,
 }
+
+const NEED_MODEL: &str = "Use “Choose model” below, then send your message again.";
 
 struct Spark {
     sidebar: sidebar::SidebarState,
@@ -210,7 +214,9 @@ impl Spark {
             return;
         }
         self.adding = false;
-        if let Some(previous) = self.active.replace(id.clone()) {
+        if let Some(previous) = self.active.replace(id.clone())
+            && self.chats.contains_key(&previous)
+        {
             self.drafts.entry(previous).or_default().text =
                 self.composer.read(cx).value().to_string();
         }
@@ -294,6 +300,7 @@ impl Spark {
                             .insert(row.id, serde_json::from_value(row.payload)?);
                     }
                 }
+                self.drafts.retain(|id, _| self.chats.contains_key(id));
                 if self.chats.is_empty() && self.active.take().is_some() {
                     self.connect(cx);
                 } else if self.selected().is_none()
@@ -340,8 +347,11 @@ impl Spark {
         Ok(())
     }
 
-    fn show(&self, reset: bool, cx: &mut Context<Self>) {
+    fn show(&mut self, reset: bool, cx: &mut Context<Self>) {
         let (turns, segments) = self.history.ordered();
+        if let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id)) {
+            draft.questions.sync(&segments);
+        }
         self.transcript
             .update(cx, |view, cx| view.set(&turns, &segments, reset, cx));
     }
@@ -420,7 +430,13 @@ impl Spark {
                     }
                     Err(error) => {
                         draft.retry = Some((body, turn));
-                        view.error = Some(format!("Send not confirmed. {error}"));
+                        // Spark's no-model response otherwise points to the React settings page.
+                        let detail = error.to_string();
+                        view.error = Some(if detail == "400 Bad Request No model is selected. Choose a model in Settings." {
+                            NEED_MODEL.to_owned()
+                        } else {
+                            format!("Send not confirmed. {error}")
+                        });
                     }
                 }
                 cx.notify();
@@ -568,7 +584,7 @@ impl Render for Spark {
         let muted = rgb(0xa0a4b2);
         let border = rgb(0x33353d);
         let accent = rgb(0xa6c4ff);
-        let sidebar = self.sidebar(window, cx).into_any_element();
+        let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         if let Some((_, chat)) = self.selected() {
@@ -678,7 +694,9 @@ impl Render for Spark {
                     ),
             );
         }
-        if let Some((id, chat)) = self.selected()
+        if let Some(questions) = self.question_panel(window, cx) {
+            panel = panel.child(self.transcript.clone()).child(questions);
+        } else if let Some((id, chat)) = self.selected()
             && self.history.loaded()
         {
             let chosen = self
@@ -729,6 +747,9 @@ impl Render for Spark {
                                     if let Some(id) = &view.active {
                                         view.drafts.entry(id.clone()).or_default().model =
                                             Some(model.clone());
+                                    }
+                                    if view.error.as_deref() == Some(NEED_MODEL) {
+                                        view.error = None;
                                     }
                                     view.models = None;
                                     view.model_list = None;
