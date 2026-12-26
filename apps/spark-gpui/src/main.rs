@@ -1,6 +1,7 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 
 mod api;
+mod attachments;
 mod history;
 #[cfg(not(target_family = "wasm"))]
 mod native;
@@ -108,11 +109,30 @@ struct Chat {
 
 #[derive(Default)]
 struct Draft {
+    attachments: attachments::Attachments,
     questions: questions::Questions,
     text: String,
     model: Option<Model>,
     // A lost HTTP reply can follow a committed send. Reuse its ID on retry.
     retry: Option<(Value, String)>,
+}
+
+impl Draft {
+    fn turn(&self, project: &str, message: &str) -> (Value, String) {
+        let mut body = json!({"message":message, "project_path":project});
+        self.attachments.add_to(&mut body);
+        if let Some(model) = &self.model {
+            body["provider"] = json!(model.provider);
+            body["model"] = json!(model.id);
+        }
+        let turn = self
+            .retry
+            .as_ref()
+            .filter(|(previous, _)| previous == &body)
+            .map(|(_, turn)| turn.clone())
+            .unwrap_or_else(|| format!("turn-{}", uuid::Uuid::new_v4().simple()));
+        (body, turn)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -383,8 +403,13 @@ impl Spark {
             && self.models.is_none()
             && !self.disconnected
             && self.history.loaded()
-            && self.selected().is_some()
-            && !self.composer.read(cx).value().trim().is_empty()
+            && self
+                .selected()
+                .and_then(|(id, _)| self.drafts.get(id))
+                .is_some_and(|draft| {
+                    !draft.questions.is_pending()
+                        && draft.attachments.can_send(&self.composer.read(cx).value())
+                })
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -394,17 +419,10 @@ impl Spark {
         let (id, chat) = self.selected().unwrap();
         let id = id.to_owned();
         let message = self.composer.read(cx).value().trim().to_owned();
-        let draft = self.drafts.get(&id);
-        let mut body = json!({"message":message, "project_path":chat.project_path});
-        if let Some(model) = draft.and_then(|draft| draft.model.as_ref()) {
-            body["provider"] = json!(model.provider);
-            body["model"] = json!(model.id);
-        }
-        let turn = draft
-            .and_then(|draft| draft.retry.as_ref())
-            .filter(|(previous, _)| previous == &body)
-            .map(|(_, turn)| turn.clone())
-            .unwrap_or_else(|| format!("turn-{}", uuid::Uuid::new_v4().simple()));
+        let Some(draft) = self.drafts.get(&id) else {
+            return;
+        };
+        let (body, turn) = draft.turn(&chat.project_path, &message);
         let mut payload = body.clone();
         payload["client_turn_id"] = json!(turn);
         let request = self.api.post(&id, &["turns"], payload);
@@ -418,10 +436,18 @@ impl Spark {
             });
             let _ = this.update_in(cx, |view, window, cx| {
                 view.sending = false;
-                let draft = view.drafts.entry(id).or_default();
+                let Some(draft) = view.drafts.get_mut(&id) else {
+                    // The conversation was deleted while the send was in flight.
+                    if let Some(next) = view.first_chat() {
+                        view.select(next, window, cx);
+                    }
+                    cx.notify();
+                    return;
+                };
                 match result {
                     Ok(()) => {
                         draft.retry = None;
+                        draft.attachments = Default::default();
                         draft.model = None;
                         view.composer.update(cx, |input, cx| {
                             input.set_value("", window, cx);
@@ -698,11 +724,11 @@ impl Render for Spark {
             panel = panel.child(self.transcript.clone()).child(questions);
         } else if let Some((id, chat)) = self.selected()
             && self.history.loaded()
+            && let Some(draft) = self.drafts.get(id)
         {
-            let chosen = self
-                .drafts
-                .get(id)
-                .and_then(|draft| draft.model.as_ref())
+            let chosen = draft
+                .model
+                .as_ref()
                 .map(|m| m.display.as_str())
                 .or(chat.metadata.model.as_deref())
                 .unwrap_or("Choose model");
@@ -772,6 +798,7 @@ impl Render for Spark {
                     .bg(rgb(0x26282f))
                     .border_1()
                     .border_color(rgb(0x424653))
+                    .child(self.file_rows(draft, cx))
                     .child(
                         Textarea::new(&self.composer)
                             .aria_label("Message Spark")
@@ -785,6 +812,8 @@ impl Render for Spark {
                             .items_center()
                             .justify_between()
                             .mt_2()
+                            .gap_2()
+                            .child(self.attach_button(draft, cx))
                             .child(
                                 Button::new("choose-model")
                                     .small()
@@ -812,6 +841,10 @@ impl Render for Spark {
                                 div()
                                     .text_xs()
                                     .text_color(muted)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_center()
                                     .child("Enter to send   ·   Shift+Enter for a new line"),
                             )
                             .child(

@@ -995,7 +995,10 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                         true,
                         RowKind::Notice {
                             text: match s(&seg["request_user_input"], "status") {
-                                "answered" => "Questions answered".into(),
+                                // For typed forms Spark already stores the reply summary as content.
+                                "answered" if !seg["request_user_input"]["form"].is_object() => {
+                                    "Questions answered".into()
+                                }
                                 "expired" => "This request expired.".into(),
                                 _ if seg_content.trim().is_empty() => "Waiting for input…".into(),
                                 _ => seg_content,

@@ -16,8 +16,12 @@ The window starts Spark’s server on a private loopback port and stops it on cl
 
 1. Select **New chat in Home** or **Add project** and enter the absolute path of an existing folder. Use **+ New** beside a project to start a chat there.
 2. Use **Choose model** if there is no default. Enter sends and Shift+Enter inserts a line. **Stop** requests an interruption.
-3. Expand an agent count to see child conversations. **Needs you** marks input requests. Select or type each answer, then use **Submit answers**. An expired request can no longer resume work.
-4. Switch chats or load older messages while replies stream. Message drafts and unsent nonsecret answers stay in memory per chat until exit. A changed or closed request discards its answers. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
+3. **Attach** opens the system or browser file picker. Choosing a file immediately uploads a draft copy to the connected Spark server. Check the filename, detected type and byte count. **Remove** drops the file from the draft and asks Spark to delete the unused copy. **Send** or Enter submits the files with or without text. Dismiss a failed upload before choosing a file again.
+4. Expand an agent count to see child conversations. **Needs you** marks input requests. Select or type each answer, then use **Submit answers**. An expired request can no longer resume work.
+5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. The live transcript shows the stored outcome. Keep credentials out of these forms.
+6. Switch chats or load older messages while replies stream. Message drafts and unsent nonsecret answers stay in memory per chat until exit. A changed or closed request discards its answers. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
+
+Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. Linux needs a working desktop file chooser portal. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. The transcript lists filenames. Use the shipping client for previews, downloads, drag and drop, and clipboard attachments.
 
 ## Attach to a development server
 
@@ -57,7 +61,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 ## Scope and checks
 
-Use the shipping client for provider setup, attachments, secret questions, structured forms, other approvals, sidebar management, linked environments and runs. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
+Use the shipping client for provider setup, secret questions, unsupported requests, other approvals, sidebar management, linked environments and runs. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
 cd apps/spark-gpui

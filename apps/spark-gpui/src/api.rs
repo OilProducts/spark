@@ -5,6 +5,7 @@ use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, Url};
 use serde_json::Value;
 
+#[derive(Clone)]
 pub struct Api {
     client: Client,
     base: Url,
@@ -92,6 +93,30 @@ impl Api {
         self.client
             .get(self.base.join("projects/chat-models").unwrap())
             .query(&[("project_path", path)])
+    }
+
+    pub fn upload(
+        &self,
+        id: &str,
+        project: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+    ) -> RequestBuilder {
+        let mut url = self.conversation(id);
+        url.path_segments_mut().unwrap().push("attachments");
+        self.client
+            .post(url)
+            .query(&[("project_path", project), ("filename", filename)])
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes)
+    }
+
+    pub fn delete_attachment(&self, id: &str, project: &str, attachment: &str) -> RequestBuilder {
+        let mut url = self.conversation(id);
+        url.path_segments_mut()
+            .unwrap()
+            .extend(["attachments", attachment]);
+        self.client.delete(url).query(&[("project_path", project)])
     }
 
     pub fn post(&self, id: &str, segments: &[&str], body: Value) -> RequestBuilder {
