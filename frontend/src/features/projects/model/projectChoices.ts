@@ -1,6 +1,6 @@
 import type { RegisteredProject } from '@/state/store-types'
 import { formatProjectPathLabel, normalizeProjectPath } from '@/lib/projectPaths'
-
+import type { ProjectConversationSummary } from './types'
 
 type Registry = Record<string, RegisteredProject>
 
@@ -57,8 +57,40 @@ export type ChatGroup<Chat> = { project: RegisteredProject; chats: Chat[] }
 // A re-registered folder is a new entry in the sidebar.
 export const chatProjectKey = (project: RegisteredProject) => JSON.stringify([project.directoryPath, project.createdAt])
 
+// All server timestamps are UTC. Strip the suffix so whole seconds sort
+// before fractions of that second, without losing sub-millisecond precision.
+function activity(chat: Pick<ProjectConversationSummary, 'created_at' | 'last_user_activity_at'>) {
+    return (chat.last_user_activity_at || chat.created_at).replace(/Z$/, '')
+}
+
+/** Flatten local descendants under the highest available creator in this project. */
+export function groupAgents(chats: ProjectConversationSummary[]) {
+    const byId = new Map(chats.map(chat => [chat.conversation_id, chat]))
+    const agents = new Map<string, ProjectConversationSummary[]>()
+    const roots = chats.filter(chat => {
+        let root = chat
+        const seen = new Set<string>()
+        while (root.created_by_conversation_id) {
+            const parent = byId.get(root.created_by_conversation_id)
+            if (!parent) break
+            if (seen.has(parent.conversation_id)) return true // Malformed cycles must stay reachable.
+            seen.add(parent.conversation_id)
+            root = parent
+        }
+        if (root === chat) return true
+        const children = agents.get(root.conversation_id) ?? []
+        children.push(chat)
+        agents.set(root.conversation_id, children)
+        return false
+    })
+    for (const children of agents.values()) {
+        children.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.conversation_id.localeCompare(b.conversation_id))
+    }
+    return { roots, agents }
+}
+
 /** Home, pinned projects, then the rest. New registrations lead each custom order. */
-export function groupChatsByProject<Chat extends { updated_at: string }>(
+export function groupChatsByProject<Chat extends Pick<ProjectConversationSummary, 'conversation_id' | 'created_at' | 'last_user_activity_at'>>(
     registry: Registry,
     chatsByProjectPath: Record<string, Chat[]>,
     order: string[] = [],
@@ -73,7 +105,8 @@ export function groupChatsByProject<Chat extends { updated_at: string }>(
     )).map((project) => ({
         project,
         chats: [...(chatsByProjectPath[project.directoryPath] ?? [])]
-            .sort((left, right) => right.updated_at.localeCompare(left.updated_at)),
+            .sort((left, right) => activity(right).localeCompare(activity(left))
+                || left.conversation_id.localeCompare(right.conversation_id)),
     }))
 }
 
