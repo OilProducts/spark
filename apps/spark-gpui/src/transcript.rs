@@ -623,6 +623,14 @@ impl Render for Transcript {
         .min_h_0()
         .w_full()
         .with_row_style(StyleRefinement::default().pb_2())
+        // Supply the one required icon locally, including in the browser.
+        .with_jump_button_renderer(|button| {
+            button.icon(gpui_component::Icon::default().data(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+                <path d="M10 2v15M3 10l7 7 7-7" fill="none" stroke="currentColor" stroke-width="2"/>
+            </svg>"#,
+            ))
+        })
         .with_bottom_fade(rgb(0x1d1e24));
 
         let mut root = v_flex().flex_1().min_h_0().w_full().min_w_0();
