@@ -135,6 +135,8 @@ Schema 19 adds shared board settings and optional post IDs for safe retries. Exi
 
 Schema 20 lets Spark save alternate addresses for paired machines. Existing links keep their settings and credentials. If Spark can’t find a machine after its address changes, pair it again with a fresh invite.
 
+Schema 21 records when you last sent a message directly in each chat. Spark uses existing messages to recover this time during the upgrade. Chats without a direct message use their creation time for sidebar ordering.
+
 ### Moving from a build with workflows
 
 Finish or cancel outstanding runs on the old build before upgrading. This build has no workflow engine, editor or run controls. It leaves existing records, files and project or user definitions in place. Historical notices remain in chat. Spark no longer resumes old runs or delivers pending run reports. A legacy `runtime.runs_dir` entry can remain in your settings.
