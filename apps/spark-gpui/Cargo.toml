@@ -24,7 +24,10 @@ uuid = { version = "1", features = ["v4", "js"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 spark-common = { path = "../../crates/spark-common" }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+spark-agent-adapter = { path = "../../crates/spark-agent-adapter" }
+spark-http = { path = "../../crates/spark-http" }
+spark-server = { path = "../../crates/spark-server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"

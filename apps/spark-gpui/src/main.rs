@@ -2,6 +2,8 @@
 
 mod api;
 mod history;
+#[cfg(not(target_family = "wasm"))]
+mod native;
 mod transcript;
 
 use anyhow::{Result, ensure};
@@ -23,12 +25,7 @@ use transcript::Transcript;
 
 #[cfg(not(target_family = "wasm"))]
 fn main() -> Result<()> {
-    // GPUI drives UI futures. Tokio provides reqwest's network and timer drivers.
-    let runtime = tokio::runtime::Runtime::new()?;
-    let _guard = runtime.enter();
-    let api = Api::local(&spark_common::paths::ProcessEnvironment)?;
-    run(gpui_platform::application(), api, vec![]);
-    Ok(())
+    native::run()
 }
 
 #[cfg(target_family = "wasm")]
@@ -53,7 +50,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
             Theme::global_mut(cx).font_family = "DejaVu Sans".into();
             Theme::global_mut(cx).mono_font_family = "DejaVu Sans Mono".into();
         }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
         let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
         cx.open_window(
             WindowOptions {
@@ -145,6 +142,12 @@ impl Spark {
             error: None,
             disconnected: false,
         };
+        // Cancel the live HTTP stream on the UI executor before stopping its loop.
+        cx.on_release(|view, cx| {
+            view.live = None;
+            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        })
+        .detach();
         this.connect(cx);
         this
     }
