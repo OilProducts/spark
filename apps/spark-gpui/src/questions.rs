@@ -25,6 +25,11 @@ impl Questions {
         }
     }
 
+    // Spark resolves an exact segment before matching non-unique provider IDs.
+    fn answer_path(&self) -> Option<[&str; 3]> {
+        Some(["request-user-input", self.segment_id.as_str()?, "answer"])
+    }
+
     fn supported(&self) -> Option<&[Value]> {
         let questions = self.request["questions"].as_array()?;
         (self.request["form"].is_null()
@@ -148,17 +153,22 @@ impl Spark {
                             let Some((id, chat)) = view.selected() else {
                                 return;
                             };
+                            let Some(pending) = view.drafts.get(id).map(|draft| &draft.questions)
+                            else {
+                                return;
+                            };
                             if id != chat_id
-                                || view.drafts.get(id).is_none_or(|draft| {
-                                    draft.questions.segment_id != segment_id
-                                        || draft.questions.request["request_id"] != request_id
-                                })
+                                || pending.segment_id != segment_id
+                                || pending.request["request_id"] != request_id
                             {
                                 return;
                             }
+                            let Some(path) = pending.answer_path() else {
+                                return;
+                            };
                             let request = view.api.post(
                                 id,
-                                &["request-user-input", &request_id, "answer"],
+                                &path,
                                 json!({"project_path":chat.project_path,"answers":answers}),
                             );
                             view.submit(request, window, cx, |_, _, _, _| Ok(()));
@@ -172,6 +182,22 @@ impl Spark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answer_the_pending_segment_when_a_provider_reuses_a_request_id() {
+        let mut q = Questions::default();
+        let old =
+            json!({"id":"first","request_user_input":{"request_id":"input","status":"answered"}});
+        let new =
+            json!({"id":"second","request_user_input":{"request_id":"input","status":"pending"}});
+        q.sync(&[&old, &new]);
+        assert_eq!(
+            q.answer_path(),
+            Some(["request-user-input", "second", "answer"])
+        );
+        q.sync(&[&old]);
+        assert_eq!(q.answer_path(), None);
+    }
 
     #[gpui::test]
     fn retain_only_the_same_pending_request(cx: &mut gpui::TestAppContext) {
