@@ -4869,7 +4869,7 @@ dependencies = [
 
 [[package]]
 name = "spark-agent-adapter"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "agent-client-protocol",
  "base64 0.22.1",
@@ -4893,7 +4893,7 @@ dependencies = [
 
 [[package]]
 name = "spark-assets"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "include_dir",
  "spark-common",
@@ -4902,7 +4902,7 @@ dependencies = [
 
 [[package]]
 name = "spark-cli"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "axum",
  "clap",
@@ -4919,7 +4919,7 @@ dependencies = [
 
 [[package]]
 name = "spark-common"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "regex",
  "serde",
@@ -4936,7 +4936,7 @@ dependencies = [
 
 [[package]]
 name = "spark-desktop"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "axum",
  "bzip2 0.4.4",
@@ -4963,7 +4963,7 @@ dependencies = [
 
 [[package]]
 name = "spark-http"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "async-stream",
  "axum",
@@ -4994,7 +4994,7 @@ dependencies = [
 
 [[package]]
 name = "spark-server"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "reqwest 0.12.28",
  "rusqlite",
@@ -5011,7 +5011,7 @@ dependencies = [
 
 [[package]]
 name = "spark-storage"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "fs2",
  "jiff",
@@ -5035,7 +5035,7 @@ dependencies = [
 
 [[package]]
 name = "spark-triggers"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "jiff",
  "rand 0.8.8",
@@ -5051,7 +5051,7 @@ dependencies = [
 
 [[package]]
 name = "spark-workspace"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "fs2",
  "reqwest 0.12.28",
