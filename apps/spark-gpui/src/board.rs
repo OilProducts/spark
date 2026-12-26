@@ -528,6 +528,7 @@ impl Spark {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let topic = target.page.topic();
+            let mut dispatched = false;
             let result: Result<_> = async {
                 // The server checks board_key on write, but has no registration precondition.
                 let access = Access::read(&api::json(api.board_binding(&target.path)).await?)?;
@@ -550,6 +551,7 @@ impl Spark {
                     );
                     Ok::<_, anyhow::Error>(())
                 })??;
+                dispatched = true;
                 let ack = api::json(api.publish(topic, &body)).await?;
                 posted(&ack, topic)
             }
@@ -567,6 +569,7 @@ impl Spark {
                             v.refresh_board(cx);
                         }
                     }
+                    Err(e) if !dispatched => b.error = Some(format!("Not posted. {e}")),
                     Err(e) => b.notice = Some(format!("Post not confirmed. {e}")),
                 }
                 cx.notify();

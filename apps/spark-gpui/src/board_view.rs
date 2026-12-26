@@ -39,7 +39,10 @@ impl Spark {
         let has_project = !self.board.project_path.is_empty();
         let show_chooser = self.board.choosing || !has_project;
         let project_text = project_display(&self.board.project_path, &self.projects);
-        let host_text = host_summary(self.board.access.as_ref());
+        let host_text = host_summary(
+            self.board.access.as_ref(),
+            self.board.error.is_some() || self.disconnected,
+        );
 
         let header = v_flex()
             .id("board-header")
@@ -687,12 +690,15 @@ fn project_display(path: &str, projects: &[Project]) -> String {
     }
 }
 
-fn host_summary(access: Option<&Access>) -> Option<String> {
+fn host_summary(access: Option<&Access>, stale: bool) -> Option<String> {
     let access = access?;
     let host = match &access.binding {
         Some(host) => format!("Hosted by {} · {}", host.environment_id, host.project_path),
         None => "This machine".into(),
     };
+    if stale {
+        return Some(format!("{host} (last known) · Posting paused"));
+    }
     let perm = if access.can_post {
         "Can post"
     } else {
@@ -749,6 +755,19 @@ mod tests {
         assert_eq!(
             project_display("/tmp/gone", &projects),
             "/tmp/gone (removed)"
+        );
+        let local = Access {
+            board_key: "east".into(),
+            binding: None,
+            can_post: true,
+        };
+        assert_eq!(
+            host_summary(Some(&local), false).unwrap(),
+            "This machine · Can post"
+        );
+        assert_eq!(
+            host_summary(Some(&local), true).unwrap(),
+            "This machine (last known) · Posting paused"
         );
         assert_eq!(display_author("user"), "User");
         assert_eq!(display_author("quiet-pine"), "quiet-pine");
