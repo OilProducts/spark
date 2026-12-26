@@ -171,7 +171,7 @@ jobs:
             native_verify: false
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            bundles: appimage
+            bundles: ''
             bin_ext: ''
             is_macos: false
             is_linux: true
@@ -195,11 +195,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libasound2-dev libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            fuse
+            libasound2-dev \
+            libwebkit2gtk-4.1-dev \
+            librsvg2-dev
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -363,6 +361,7 @@ jobs:
           done
 
       - name: Build and upload desktop bundle via tauri-action
+        if: ${{ !matrix.is_linux }}
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -379,6 +378,46 @@ jobs:
           uploadUpdaterJson: true
           retryAttempts: 3
           args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config tauri.release.conf.json --config ${{ steps.overlay.outputs.path }}
+
+      - name: Build, package, sign, and upload Linux desktop tarball
+        if: matrix.is_linux
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPARK_REQUIRE_BUILT_FRONTEND: '1'
+          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          OVERLAY_PATH: ${{ steps.overlay.outputs.path }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          (
+            cd apps/spark-desktop
+            npx --yes @tauri-apps/cli@2.13.1 build --ci --no-bundle \
+              --target "${TARGET}" \
+              --config tauri.release.conf.json \
+              --config "${OVERLAY_PATH}" -- --locked
+          )
+
+          out_dir="${RUNNER_TEMP}/linux-desktop"
+          rm -rf "${out_dir}"
+          bash apps/spark-desktop/package-linux.sh \
+            --version "${EXPECTED_VERSION}" \
+            --desktop-bin "target/${TARGET}/release/spark-desktop" \
+            --cli-bin "target/${TARGET}/release/spark" \
+            --output-dir "${out_dir}"
+
+          archive="${out_dir}/Spark_${EXPECTED_VERSION}_linux_x86_64.tar.gz"
+          npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "${EXPECTED_VERSION}" "${archive}"
+          test -s "${archive}.sig"
+
+          gh release upload "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            "${archive}" \
+            "${archive}.sig" \
+            "${archive}.sha256" \
+            --clobber
 
   headless:
     name: Headless (${{ matrix.target }})
@@ -467,7 +506,7 @@ jobs:
     needs: [prepare-release, desktop, headless]
     runs-on: ubuntu-22.04
     steps:
-      - name: Verify latest.json and attached release assets, then publish
+      - name: Merge Linux updater target, verify assets, and publish
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -486,7 +525,55 @@ jobs:
             exit 1
           fi
 
+          linux_tar_name="Spark_${EXPECTED_VERSION}_linux_x86_64.tar.gz"
+          linux_tar_download_url="$(jq -r --arg name "${linux_tar_name}" '.assets[] | select(.name == $name) | .browser_download_url' "${release_json}")"
+          linux_sig_asset_url="$(jq -r --arg name "${linux_tar_name}.sig" '.assets[] | select(.name == $name) | .url' "${release_json}")"
+          if [[ -z "${linux_tar_download_url}" || -z "${linux_sig_asset_url}" ]]; then
+            echo "::error::Draft release ${RELEASE_ID} is missing ${linux_tar_name} or ${linux_tar_name}.sig."
+            exit 1
+          fi
+
           latest_json="${RUNNER_TEMP}/latest.json"
+          linux_sig_file="${RUNNER_TEMP}/${linux_tar_name}.sig"
+          gh api -H "Accept: application/octet-stream" "${latest_asset_url}" > "${latest_json}"
+          gh api -H "Accept: application/octet-stream" "${linux_sig_asset_url}" > "${linux_sig_file}"
+
+          python3 - "${latest_json}" "${linux_tar_download_url}" "${linux_sig_file}" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          latest_path = Path(sys.argv[1])
+          linux_url = sys.argv[2].strip()
+          linux_sig = Path(sys.argv[3]).read_text(encoding="utf-8").strip()
+
+          latest = json.loads(latest_path.read_text(encoding="utf-8"))
+          platforms = latest.setdefault("platforms", {})
+          if not isinstance(platforms, dict):
+              raise SystemExit("latest.json platforms field must be an object")
+
+          for legacy_key in ("linux-x86_64", "linux-x86_64-appimage"):
+              if legacy_key in platforms:
+                  raise SystemExit(
+                      f"Refusing to publish: legacy Linux updater key {legacy_key!r} is present in latest.json"
+                  )
+
+          platforms["linux-x86_64-tar"] = {
+              "url": linux_url,
+              "signature": linux_sig,
+          }
+          latest_path.write_text(f"{json.dumps(latest, indent=2)}\n", encoding="utf-8")
+          PY
+
+          gh release upload "${TAG_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            "${latest_json}" \
+            --clobber
+
+          # Re-read the uploaded draft state so the publish gate validates exactly
+          # what GitHub Releases will serve once draft=false.
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > "${release_json}"
+          latest_asset_url="$(jq -r '.assets[] | select(.name == "latest.json") | .url' "${release_json}")"
           gh api -H "Accept: application/octet-stream" "${latest_asset_url}" > "${latest_json}"
 
           python3 - "${release_json}" "${latest_json}" "${EXPECTED_VERSION}" "${TAG_NAME}" <<'PY'
@@ -512,14 +599,20 @@ jobs:
                   raise ValueError(f"unexpected pubkey payload len={len(raw)}")
               return raw[2:10]
 
-          def parse_sig_key_id(b64_sig: str) -> bytes:
+          def parse_sig(b64_sig: str):
               lines = base64.b64decode(b64_sig.strip(), validate=True).decode("utf-8").splitlines()
               if len(lines) < 4 or not lines[0].startswith("untrusted comment:") or not lines[2].startswith("trusted comment:"):
                   raise ValueError("missing minisign signature headers")
               raw = base64.b64decode(lines[1].strip(), validate=True)
               if len(raw) != 74 or raw[:2] not in (b"Ed", b"ED"):
                   raise ValueError(f"unexpected signature payload len={len(raw)}")
-              return raw[2:10]
+              trusted_comment = lines[2].removeprefix("trusted comment:").strip()
+              signed_version = None
+              for field in trusted_comment.split("\t"):
+                  if field.startswith("version:"):
+                      signed_version = field.removeprefix("version:")
+                      break
+              return raw[2:10], signed_version
 
           try:
               expected_key_id = parse_pubkey_key_id(os.environ["SPARK_UPDATER_PUBKEY"])
@@ -539,28 +632,52 @@ jobs:
               errors.append("latest.json missing platforms object")
               platforms = {}
 
+          forbidden_legacy_platforms = [
+              "linux-x86_64",
+              "linux-x86_64-appimage",
+          ]
+          for legacy_key in forbidden_legacy_platforms:
+              if legacy_key in platforms:
+                  errors.append(
+                      f"latest.json must not contain legacy Linux AppImage platform key: {legacy_key}"
+                  )
+
           required_platforms = [
               "darwin-aarch64",
               "darwin-x86_64",
-              "linux-x86_64",
+              "linux-x86_64-tar",
               "windows-x86_64",
           ]
+          expected_linux_tar = f"Spark_{expected_version}_linux_x86_64.tar.gz"
           for key in required_platforms:
               entry = platforms.get(key)
               if not isinstance(entry, dict):
                   errors.append(f"latest.json missing required platform key: {key}")
                   continue
-              if not isinstance(entry.get("url"), str) or not entry["url"].strip():
+              url = entry.get("url")
+              if not isinstance(url, str) or not url.strip():
                   errors.append(f"latest.json platform {key} missing non-empty url")
+              elif key == "linux-x86_64-tar" and not url.rstrip("/").endswith(f"/{expected_linux_tar}"):
+                  errors.append(
+                      f"latest.json platform {key} url ({url!r}) must end with '/{expected_linux_tar}'"
+                  )
               sig = entry.get("signature")
               if not isinstance(sig, str) or not sig.strip():
                   errors.append(f"latest.json platform {key} missing non-empty signature")
               elif expected_key_id is not None:
                   try:
-                      sig_key_id = parse_sig_key_id(sig)
+                      sig_key_id, signed_version = parse_sig(sig)
                       if sig_key_id != expected_key_id:
                           errors.append(
                               f"latest.json platform {key} signature key id ({sig_key_id.hex()}) does not match SPARK_UPDATER_PUBKEY ({expected_key_id.hex()})"
+                          )
+                      if signed_version is not None and signed_version.lstrip("v") != expected_version:
+                          errors.append(
+                              f"latest.json platform {key} signature version ({signed_version!r}) does not match expected {expected_version!r}"
+                          )
+                      if key == "linux-x86_64-tar" and signed_version is None:
+                          errors.append(
+                              f"latest.json platform {key} signature is missing --app-version binding in trusted comment"
                           )
                   except Exception as exc:
                       errors.append(f"latest.json platform {key} has invalid minisign signature: {exc}")
@@ -588,9 +705,17 @@ jobs:
           if len(mac_updater_sigs) < 2:
               errors.append(f"Expected at least 2 macOS .app.tar.gz.sig files, found {mac_updater_sigs}")
 
-          # Linux x64 AppImage & signature
-          has_any(lambda n: n.endswith(".AppImage"), "Linux .AppImage")
-          has_any(lambda n: n.endswith(".AppImage.sig"), "Linux .AppImage.sig")
+          # Linux x64 desktop tarball, signature & checksum (and no legacy AppImage)
+          for required_linux in (
+              expected_linux_tar,
+              f"{expected_linux_tar}.sig",
+              f"{expected_linux_tar}.sha256",
+          ):
+              if required_linux not in asset_names:
+                  errors.append(f"Missing Linux desktop asset: {required_linux}")
+          stale_appimages = [n for n in asset_names if n.endswith(".AppImage") or n.endswith(".AppImage.sig")]
+          if stale_appimages:
+              errors.append(f"Unexpected legacy AppImage assets attached: {stale_appimages}")
 
           # Windows x64 NSIS installer & signature
           has_any(lambda n: n.endswith(".exe"), "Windows NSIS .exe installer")
@@ -612,7 +737,7 @@ jobs:
               print("Attached assets:", ", ".join(sorted(asset_names)), file=sys.stderr)
               raise SystemExit(1)
 
-          print("Verified latest.json (all 4 platform keys) and all expected release assets.")
+          print("Verified latest.json (all 4 platform keys, no legacy AppImage keys) and all expected release assets.")
           PY
 
           published_draft="$(gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \

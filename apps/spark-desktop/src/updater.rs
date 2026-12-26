@@ -6,6 +6,24 @@ use tauri_plugin_updater::Update;
 pub const UNCONFIGURED_UPDATER_MESSAGE: &str =
     "Desktop updates are not configured in this build. Install an official signed release to enable automatic updates.";
 
+/// Explicit updater target for Linux per-user tarball releases.
+///
+/// Legacy AppImage builds fall back to `linux-x86_64` in `latest.json`, so
+/// tarball builds request a distinct target key and never share `linux-x86_64`.
+#[cfg(target_os = "linux")]
+pub fn linux_updater_target() -> String {
+    format!("linux-{}-tar", std::env::consts::ARCH)
+}
+
+/// Builds the Tauri updater plugin configured for the current platform's
+/// artifact target.
+pub fn updater_plugin_builder() -> tauri_plugin_updater::Builder {
+    let builder = tauri_plugin_updater::Builder::new();
+    #[cfg(target_os = "linux")]
+    let builder = builder.target(linux_updater_target());
+    builder
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveWorkSummary {
     pub active_sessions: usize,

@@ -46,23 +46,29 @@ in-process loopback URL. Enabling remote access must show the warning and, after
 confirmation, persist `remote_access_enabled: true` in the app config while
 indicating that restart is required for the bind-host change.
 
-## Linux AppImage installation and update
+## Linux tarball installation and update
 
-Use a disposable desktop account with two signed releases on the same update
-feed. Start with the older AppImage in Downloads. Both builds must include
-the Linux installer.
+Use a disposable Linux account with two signed `.tar.gz` releases on the same
+update feed (advertising `linux-x86_64-tar` and no legacy `linux-x86_64` /
+`linux-x86_64-appimage` keys). Start with the older archive unpacked in a
+temporary directory.
 
-1. Choose **Install Spark**. Confirm the window opens, remove the download,
-   quit Spark and launch **Spark** from the applications menu. Check the
-   installed version under **Settings → System → Desktop updates** and run
+1. Run `./spark/install.sh`. Confirm it installs under
+   `${XDG_DATA_HOME:-$HOME/.local/share}/spark/versions/<old>/`, switches
+   `current`, writes `spark-desktop.desktop` and the `256x256` icon, and links
+   `~/.local/bin/spark` when free. Remove the extracted download directory and
+   launch **Spark** from the applications menu. Check the installed version
+   under **Settings → System → Desktop updates** and run
    `~/.local/bin/spark --version`.
-2. Choose **Update and restart**. Wait for the workspace to reopen on its
-   own. Confirm both versions advanced and the same menu entry still works.
-   Verify the running process's `APPIMAGE` points at
-   `~/Applications/Spark.AppImage`.
-3. In a fresh account choose **Run without installing**. Check that a second
-   launch opens the workspace directly and no launcher, installed AppImage
-   or terminal command was created.
+2. Choose **Restart to update**. Wait for the workspace to reopen on its own.
+   Confirm both desktop and `~/.local/bin/spark --version` advanced, the
+   running process's `/proc/<pid>/exe` points into
+   `${XDG_DATA_HOME:-$HOME/.local/share}/spark/versions/<new>/spark-desktop`,
+   `cwd` is not inside an install/mount directory, and no AppImage environment
+   variables (`APPIMAGE`, `LD_LIBRARY_PATH`, `PYTHONHOME`) are set.
+3. In a fresh account, launch `./spark/spark-desktop` directly without running
+   `./spark/install.sh`. Confirm the workspace opens cleanly and no launcher,
+   `~/.local/share/spark` install, or `~/.local/bin/spark` link was created.
 
 ## Markdown external links
 
