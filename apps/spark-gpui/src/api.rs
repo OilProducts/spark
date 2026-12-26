@@ -46,7 +46,11 @@ impl Api {
         let mut request = self
             .client
             .get(self.base.join("live/events").unwrap())
-            .query(&[("include_conversations", "true")]);
+            .query(&[
+                ("include_conversations", "true"),
+                ("include_projects", "true"),
+                ("include_settings", "true"),
+            ]);
         if let Some((id, project)) = active {
             request = request.query(&[
                 ("conversation_id", id),
@@ -68,12 +72,32 @@ impl Api {
             .query(&[("project_path", project), ("before", before)])
     }
 
-    pub fn send(&self, id: &str, project: &str, message: &str, turn: &str) -> RequestBuilder {
+    pub fn projects(&self) -> RequestBuilder {
+        self.client.get(self.base.join("projects").unwrap())
+    }
+
+    pub fn register(&self, path: &str) -> RequestBuilder {
+        self.client
+            .post(self.base.join("projects/register").unwrap())
+            .json(&serde_json::json!({"project_path":path}))
+    }
+
+    pub fn create(&self, path: &str) -> RequestBuilder {
+        self.client
+            .post(self.base.join("conversations").unwrap())
+            .json(&serde_json::json!({"project_path":path}))
+    }
+
+    pub fn models(&self, path: &str) -> RequestBuilder {
+        self.client
+            .get(self.base.join("projects/chat-models").unwrap())
+            .query(&[("project_path", path)])
+    }
+
+    pub fn post(&self, id: &str, segments: &[&str], body: Value) -> RequestBuilder {
         let mut url = self.conversation(id);
-        url.path_segments_mut().unwrap().push("turns");
-        self.client.post(url).json(&serde_json::json!({
-            "project_path": project, "message": message, "client_turn_id": turn
-        }))
+        url.path_segments_mut().unwrap().extend(segments);
+        self.client.post(url).json(&body)
     }
 }
 

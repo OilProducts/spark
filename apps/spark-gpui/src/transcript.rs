@@ -974,6 +974,14 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                             warning: false,
                         },
                     )),
+                    "agent_event" if s(seg, "event_status") == "interrupted" => rows.push(row(
+                        format!("notice:{sid}"),
+                        true,
+                        RowKind::Notice {
+                            text: "Stopped".into(),
+                            warning: false,
+                        },
+                    )),
                     "agent_event" if s(seg, "category") == "warning" => rows.push(row(
                         format!("notice:{sid}"),
                         true,

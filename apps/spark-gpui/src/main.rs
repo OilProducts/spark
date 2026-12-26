@@ -4,6 +4,7 @@ mod api;
 mod history;
 #[cfg(not(target_family = "wasm"))]
 mod native;
+mod sidebar;
 mod transcript;
 
 use anyhow::{Result, ensure};
@@ -15,11 +16,11 @@ use gpui::{
 use gpui_component::{
     Disableable, Root, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
-    input::{InputEvent, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use history::{Batch, History};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use transcript::Transcript;
 
@@ -73,8 +74,30 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
     });
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+struct Project {
+    project_path: String,
+    display_name: String,
+    created_at: String,
+    is_default: bool,
+    is_favorite: bool,
+    folder_exists: bool,
+}
+
+#[derive(Default, Deserialize)]
+struct ChatMetadata {
+    last_user_activity_at: Option<String>,
+    created_by_conversation_id: Option<String>,
+    created_by_environment_id: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
 struct Chat {
+    metadata: ChatMetadata,
+    created_at: String,
+    needs_attention: bool,
+    preview: String,
     title: String,
     handle: String,
     project_path: String,
@@ -85,11 +108,26 @@ struct Chat {
 #[derive(Default)]
 struct Draft {
     text: String,
+    model: Option<Model>,
     // A lost HTTP reply can follow a committed send. Reuse its ID on retry.
-    retry: Option<(String, String)>,
+    retry: Option<(Value, String)>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Model {
+    provider: String,
+    id: String,
+    display: String,
 }
 
 struct Spark {
+    sidebar: sidebar::SidebarState,
+    projects: Vec<Project>,
+    project_list: Option<Task<()>>,
+    path: Entity<InputState>,
+    adding: bool,
+    models: Option<Vec<Model>>,
+    model_list: Option<Task<()>>,
     icon: std::sync::Arc<gpui::Image>,
     api: Api,
     chats: HashMap<String, Chat>,
@@ -123,7 +161,22 @@ impl Spark {
             },
         )
         .detach();
+        let path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Absolute project folder path"));
+        cx.subscribe_in(&path, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.register(window, cx);
+            }
+        })
+        .detach();
         let mut this = Self {
+            sidebar: Default::default(),
+            projects: Vec::new(),
+            project_list: None,
+            path,
+            adding: false,
+            models: None,
+            model_list: None,
             icon: gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
                 include_bytes!("../../spark-desktop/icons/32x32.png").to_vec(),
@@ -156,6 +209,7 @@ impl Spark {
         if self.sending || self.active.as_ref() == Some(&id) {
             return;
         }
+        self.adding = false;
         if let Some(previous) = self.active.replace(id.clone()) {
             self.drafts.entry(previous).or_default().text =
                 self.composer.read(cx).value().to_string();
@@ -177,6 +231,8 @@ impl Spark {
         self.error = None;
         self.disconnected = false;
         self.history = History::default();
+        self.models = None;
+        self.model_list = None;
         self.older = None;
         let request = self.api.live(
             self.selected()
@@ -217,10 +273,16 @@ impl Spark {
             anyhow::bail!("Missing event payload")
         };
         match frame["type"].as_str() {
+            Some("projects.changed") => self.load_projects(cx),
+            Some("resync_required") if frame["resource"]["kind"] == "projects" => {
+                self.load_projects(cx)
+            }
+            Some("harness.checked") if self.models.is_some() => self.load_models(cx),
             Some("conversations.snapshot" | "conversations.changes") => {
                 let batch: Batch = serde_json::from_value(payload)?;
                 if frame["type"] == "conversations.snapshot" {
                     self.chats.clear();
+                    self.load_projects(cx);
                 } else if batch.rows.is_empty() {
                     return Ok(());
                 }
@@ -235,9 +297,9 @@ impl Spark {
                 if self.chats.is_empty() && self.active.take().is_some() {
                     self.connect(cx);
                 } else if self.selected().is_none()
-                    && let Some((id, _)) = self.recent().first()
+                    && let Some(id) = self.first_chat()
                 {
-                    self.select((*id).clone(), window, cx);
+                    self.select(id, window, cx);
                 }
                 cx.notify();
             }
@@ -308,6 +370,7 @@ impl Spark {
 
     fn can_send(&self, cx: &App) -> bool {
         !self.sending
+            && self.models.is_none()
             && !self.disconnected
             && self.history.loaded()
             && self.selected().is_some()
@@ -321,14 +384,20 @@ impl Spark {
         let (id, chat) = self.selected().unwrap();
         let id = id.to_owned();
         let message = self.composer.read(cx).value().trim().to_owned();
-        let turn = self
-            .drafts
-            .get(&id)
+        let draft = self.drafts.get(&id);
+        let mut body = json!({"message":message, "project_path":chat.project_path});
+        if let Some(model) = draft.and_then(|draft| draft.model.as_ref()) {
+            body["provider"] = json!(model.provider);
+            body["model"] = json!(model.id);
+        }
+        let turn = draft
             .and_then(|draft| draft.retry.as_ref())
-            .filter(|(text, _)| text == &message)
+            .filter(|(previous, _)| previous == &body)
             .map(|(_, turn)| turn.clone())
             .unwrap_or_else(|| format!("turn-{}", uuid::Uuid::new_v4().simple()));
-        let request = self.api.send(&id, &chat.project_path, &message, &turn);
+        let mut payload = body.clone();
+        payload["client_turn_id"] = json!(turn);
+        let request = self.api.post(&id, &["turns"], payload);
         self.sending = true;
         self.error = None;
         cx.notify();
@@ -343,13 +412,14 @@ impl Spark {
                 match result {
                     Ok(()) => {
                         draft.retry = None;
+                        draft.model = None;
                         view.composer.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                             input.focus(window, cx);
                         });
                     }
                     Err(error) => {
-                        draft.retry = Some((message, turn));
+                        draft.retry = Some((body, turn));
                         view.error = Some(format!("Send not confirmed. {error}"));
                     }
                 }
@@ -359,101 +429,146 @@ impl Spark {
         .detach();
     }
 
-    fn recent(&self) -> Vec<(&String, &Chat)> {
-        let mut chats: Vec<_> = self.chats.iter().collect();
-        chats.sort_unstable_by_key(|(id, chat)| (std::cmp::Reverse(&chat.updated_at), *id));
-        chats
+    fn load_projects(&mut self, cx: &mut Context<Self>) {
+        let request = self.api.projects();
+        self.project_list = Some(cx.spawn(async move |this, cx| {
+            let result = api::json(request)
+                .await
+                .and_then(|data| Ok(serde_json::from_value(data)?));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(projects) => view.projects = projects,
+                    Err(error) => view.error = Some(format!("Could not list projects. {error}")),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_models(&mut self, cx: &mut Context<Self>) {
+        let Some((_, chat)) = self.selected() else {
+            return;
+        };
+        let request = self.api.models(&chat.project_path);
+        self.model_list = Some(cx.spawn(async move |this, cx| {
+            let result = api::json(request)
+                .await
+                .and_then(|mut data| Ok(serde_json::from_value(data["models"].take())?));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(models) => view.models = Some(models),
+                    Err(error) => view.error = Some(format!("Could not list models. {error}")),
+                }
+                view.model_list = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn submit(
+        &mut self,
+        request: reqwest::RequestBuilder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) -> Result<()> + 'static,
+    ) {
+        if self.sending {
+            return;
+        }
+        self.error = None;
+        self.sending = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = api::json(request).await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.sending = false;
+                if let Err(error) = result.and_then(|data| apply(view, data, window, cx)) {
+                    view.error = Some(error.to_string());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn new_chat(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(
+            self.api.create(&path),
+            window,
+            cx,
+            move |view, data, window, cx| {
+                let Some(id) = data["conversation_id"].as_str() else {
+                    anyhow::bail!("Missing conversation ID")
+                };
+                ensure!(
+                    data["project_path"] == path,
+                    "Unexpected conversation project"
+                );
+                // The POST may finish before the summary stream reports the new chat.
+                view.chats.entry(id.to_owned()).or_insert_with(|| Chat {
+                    title: "New chat".into(),
+                    project_path: path,
+                    ..Default::default()
+                });
+                view.select(id.to_owned(), window, cx);
+                Ok(())
+            },
+        );
+    }
+
+    fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.adding = true;
+        self.path.update(cx, |path, cx| path.focus(window, cx));
+        cx.notify();
+    }
+
+    fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.read(cx).value().trim().to_owned();
+        if path.is_empty() {
+            self.error = Some("Enter an absolute path to an existing project folder.".into());
+            cx.notify();
+            return;
+        }
+        self.submit(
+            self.api.register(&path),
+            window,
+            cx,
+            |view, data, window, cx| {
+                let _: Project = serde_json::from_value(data)?;
+                view.load_projects(cx);
+                view.adding = false;
+                view.path
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                Ok(())
+            },
+        );
+    }
+
+    fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, chat)) = self.selected() else {
+            return;
+        };
+        let request = self.api.post(
+            id,
+            &["interrupt"],
+            json!({"project_path":chat.project_path}),
+        );
+        self.submit(request, window, cx, |_, ack, _, _| {
+            ensure!(
+                ack["interrupted"] == true,
+                "No running turn was interrupted."
+            );
+            Ok(())
+        });
     }
 }
 
 impl Render for Spark {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = rgb(0xa0a4b2);
         let border = rgb(0x33353d);
         let accent = rgb(0xa6c4ff);
-        let sidebar = div()
-            .flex()
-            .flex_col()
-            .w(px(238.))
-            .flex_shrink_0()
-            .bg(rgb(0x16171c))
-            .border_r_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_5()
-                    .h_16()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(gpui::img(self.icon.clone()).size_7())
-                    .child("Spark"),
-            )
-            .child(
-                div()
-                    .px_5()
-                    .py_2()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("Conversations"),
-            )
-            .child(
-                div()
-                    .id("conversations")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .children(self.recent().into_iter().map(|(id, chat)| {
-                        let active = self.active.as_ref() == Some(id);
-                        let id = id.clone();
-                        let project = chat
-                            .project_path
-                            .rsplit(['/', '\\'])
-                            .next()
-                            .unwrap_or_default();
-                        let detail = if chat.running {
-                            format!("{project}  ·  Working")
-                        } else {
-                            format!("{project}  ·  {}", chat.handle)
-                        };
-                        Button::new(id.clone())
-                            .accessibility_label(chat.title.clone())
-                            .aria_selected(active)
-                            .ghost()
-                            .disabled(self.sending)
-                            .w_full()
-                            .h(px(58.))
-                            .px_3()
-                            .mb_1()
-                            .when(active, |b| b.bg(rgb(0x2a3244)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .w_full()
-                                    .min_w_0()
-                                    .child(div().truncate().text_sm().child(chat.title.clone()))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(if active || chat.running {
-                                                accent
-                                            } else {
-                                                muted
-                                            })
-                                            .child(detail),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.select(id.clone(), window, cx)
-                            }))
-                    })),
-            );
+        let sidebar = self.sidebar(window, cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         if let Some((_, chat)) = self.selected() {
@@ -477,6 +592,16 @@ impl Render for Spark {
                     )
                     .when(chat.running, |row| {
                         row.child(div().text_sm().text_color(accent).child("Working…"))
+                            .child(
+                                Button::new("interrupt")
+                                    .small()
+                                    .label("Stop")
+                                    .accessibility_label("Interrupt this turn")
+                                    .disabled(self.sending)
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.interrupt(window, cx)
+                                    })),
+                            )
                     })
                     .when(self.history.before.is_some(), |row| {
                         row.child(
@@ -487,6 +612,46 @@ impl Render for Spark {
                                 .on_click(cx.listener(|view, _, _, cx| view.earlier(cx))),
                         )
                     }),
+            );
+        }
+        if self.adding {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_6()
+                    .py_3()
+                    .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" && !view.sending {
+                            view.adding = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.path)
+                                .aria_label("Project folder")
+                                .readonly(self.sending),
+                        ),
+                    )
+                    .child(
+                        Button::new("register")
+                            .label("Add")
+                            .primary()
+                            .disabled(self.sending)
+                            .on_click(cx.listener(|view, _, window, cx| view.register(window, cx))),
+                    )
+                    .child(
+                        Button::new("cancel-path")
+                            .label("Cancel")
+                            .ghost()
+                            .disabled(self.sending)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.adding = false;
+                                cx.notify();
+                            })),
+                    ),
             );
         }
         if let Some(error) = &self.error {
@@ -513,8 +678,68 @@ impl Render for Spark {
                     ),
             );
         }
-        if self.selected().is_some() && self.history.loaded() {
-            panel = panel.child(self.transcript.clone()).child(
+        if let Some((id, chat)) = self.selected()
+            && self.history.loaded()
+        {
+            let chosen = self
+                .drafts
+                .get(id)
+                .and_then(|draft| draft.model.as_ref())
+                .map(|m| m.display.as_str())
+                .or(chat.metadata.model.as_deref())
+                .unwrap_or("Choose model");
+            panel = panel.child(self.transcript.clone());
+            if let Some(models) = &self.models {
+                panel = panel.child(
+                    div()
+                        .id("models")
+                        .mx_6()
+                        .mb_2()
+                        .flex_shrink_0()
+                        .bg(rgb(0x26282f))
+                        .rounded_lg()
+                        .p_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .px_2()
+                                .py_1()
+                                .text_color(muted)
+                                .child("Select a model for this chat"),
+                        )
+                        .max_h(px(170.))
+                        .overflow_y_scroll()
+                        .when(models.is_empty(), |list| {
+                            list.child(if self.model_list.is_some() {
+                                "Checking available models…"
+                            } else {
+                                "No models available yet. Check your provider and try again."
+                            })
+                        })
+                        .children(models.iter().map(|model| {
+                            let model = model.clone();
+                            Button::new(format!("{}:{}", model.provider, model.id))
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .justify_start()
+                                .disabled(self.sending)
+                                .label(format!("{} · {}", model.provider, model.display))
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    if let Some(id) = &view.active {
+                                        view.drafts.entry(id.clone()).or_default().model =
+                                            Some(model.clone());
+                                    }
+                                    view.models = None;
+                                    view.model_list = None;
+                                    view.composer
+                                        .update(cx, |input, cx| input.focus(window, cx));
+                                    cx.notify();
+                                }))
+                        })),
+                );
+            }
+            panel = panel.child(
                 div()
                     .flex()
                     .flex_col()
@@ -540,6 +765,29 @@ impl Render for Spark {
                             .justify_between()
                             .mt_2()
                             .child(
+                                Button::new("choose-model")
+                                    .small()
+                                    .ghost()
+                                    .label(
+                                        if self.models.is_some() {
+                                            "Close models"
+                                        } else {
+                                            chosen
+                                        }
+                                        .to_string(),
+                                    )
+                                    .disabled(self.sending || chat.running)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        if view.models.take().is_some() {
+                                            view.model_list = None;
+                                        } else {
+                                            view.models = Some(Vec::new());
+                                            view.load_models(cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 div()
                                     .text_xs()
                                     .text_color(muted)
@@ -548,7 +796,7 @@ impl Render for Spark {
                             .child(
                                 Button::new("send")
                                     .primary()
-                                    .label(if self.sending { "Sending…" } else { "Send" })
+                                    .label("Send")
                                     .disabled(!self.can_send(cx))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.send(window, cx)),
@@ -557,21 +805,56 @@ impl Render for Spark {
                     ),
             );
         } else {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .text_color(muted)
-                    .child(if self.disconnected {
-                        "Disconnected"
-                    } else if self.active.is_some() {
-                        "Loading conversation…"
-                    } else {
-                        "Open a conversation or start one in Spark."
-                    }),
-            );
+            let mut empty = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .text_color(muted);
+            if self.disconnected {
+                empty = empty.child("Disconnected");
+            } else if self.active.is_some() {
+                empty = empty.child("Loading conversation…");
+            } else if let Some(home) = self.projects.iter().find(|p| p.is_default) {
+                let path = home.project_path.clone();
+                empty = empty
+                    .child(gpui::img(self.icon.clone()).size_10())
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xeaeaf0))
+                            .child("Start a conversation"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("new-home")
+                                    .primary()
+                                    .label("New chat in Home")
+                                    .disabled(self.sending || !home.folder_exists)
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.new_chat(path.clone(), w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("add-folder")
+                                    .label("Add project")
+                                    .disabled(self.sending)
+                                    .on_click(cx.listener(|v, _, w, cx| v.add_project(w, cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .child("Use + New beside a project to chat in that folder."),
+                    );
+            }
+            panel = panel.child(empty);
         }
         div()
             .size_full()

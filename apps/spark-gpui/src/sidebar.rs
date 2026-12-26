@@ -1,0 +1,1199 @@
+//! Stable, project- and agent-grouped sidebar for Spark GPUI (native + WASM).
+//!
+//! Reference: `specs/spark-workspace.md` (Chat sidebar),
+//! `frontend/src/features/projects/model/projectChoices.ts`, and
+//! `frontend/src/features/projects/components/ProjectsSidebar.tsx`.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Rgba, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+};
+use gpui_component::{
+    Disableable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    v_flex,
+};
+
+use super::{Chat, Project, Spark};
+
+const RECENT_ROOTS: usize = 5;
+const RECENT_AGENTS: usize = 4;
+const MORE_CHATS: usize = 20;
+const FIRST_PAGE: usize = RECENT_ROOTS + MORE_CHATS;
+
+const BG: u32 = 0x16171c;
+const BORDER: u32 = 0x33353d;
+const ACTIVE_BG: u32 = 0x2a3244;
+const MUTED: u32 = 0xa0a4b2;
+const ACCENT: u32 = 0xa6c4ff;
+const WARNING: u32 = 0xf5b96b;
+const FG: u32 = 0xeaeaf0;
+
+struct ProjectMore {
+    limit: usize,
+    search: Option<(Entity<InputState>, Subscription)>,
+}
+
+/// Local UI state owned by `Spark::sidebar` (no persistence or backend mutations).
+#[derive(Default)]
+pub(super) struct SidebarState {
+    expanded: HashMap<String, bool>,
+    last_active: Option<String>,
+    more: HashMap<String, ProjectMore>,
+    /// Present when a root's agents are expanded; remembers the older idle agent
+    /// IDs folded behind "N earlier agent(s)" so live updates never shift rows.
+    expanded_agents: HashMap<String, HashSet<String>>,
+}
+
+impl SidebarState {
+    fn sync_active_project(&mut self, active: Option<&str>, chats: &HashMap<String, Chat>) {
+        if self.last_active.as_deref() == active {
+            return;
+        }
+        match active {
+            None => self.last_active = None,
+            Some(id) => {
+                if let Some(chat) = chats.get(id) {
+                    self.last_active = Some(id.to_string());
+                    self.expanded.insert(chat.project_path.clone(), true);
+                }
+            }
+        }
+    }
+
+    fn is_expanded(&self, project: &Project, active_project: Option<&str>) -> bool {
+        self.expanded
+            .get(&project.project_path)
+            .copied()
+            .unwrap_or(project.is_default || active_project == Some(project.project_path.as_str()))
+    }
+
+    fn toggle_project(&mut self, path: &str, currently_expanded: bool) {
+        if currently_expanded {
+            self.more.remove(path);
+        }
+        self.expanded.insert(path.to_string(), !currently_expanded);
+    }
+
+    fn toggle_agents(&mut self, root_id: &str, agents: &[ChatRef<'_>], active: Option<&str>) {
+        if self.expanded_agents.remove(root_id).is_some() {
+            return;
+        }
+        let older_end = agents.len().saturating_sub(RECENT_AGENTS);
+        let hidden = agents[..older_end]
+            .iter()
+            .filter(|a| !a.chat.running && !a.chat.needs_attention && active != Some(a.id))
+            .map(|a| a.id.to_string())
+            .collect();
+        self.expanded_agents.insert(root_id.to_string(), hidden);
+    }
+}
+
+impl Spark {
+    // Start on a root chat even when an agent just wrote the latest update.
+    pub(super) fn first_chat(&self) -> Option<String> {
+        self.chats
+            .iter()
+            .min_by_key(|(id, chat)| {
+                let child = local_creator_id(chat)
+                    .and_then(|creator| self.chats.get(creator))
+                    .is_some_and(|parent| parent.project_path == chat.project_path);
+                (child, std::cmp::Reverse(activity_key(chat)), *id)
+            })
+            .map(|(id, _)| id.clone())
+    }
+
+    pub(super) fn sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let _ = window;
+        self.sidebar
+            .sync_active_project(self.active.as_deref(), &self.chats);
+
+        let active_id = self.active.as_deref();
+        let active_project = active_id
+            .and_then(|id| self.chats.get(id))
+            .map(|c| c.project_path.as_str());
+        let blocks: Vec<AnyElement> = order_projects(&self.projects)
+            .into_iter()
+            .map(|project| self.render_project(project, active_id, active_project, cx))
+            .collect();
+
+        v_flex()
+            .w(px(264.))
+            .flex_shrink_0()
+            .bg(rgb(BG))
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .px_4()
+                    .h_16()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(gpui::img(self.icon.clone()).size_7())
+                            .child("Spark"),
+                    )
+                    .child(
+                        Button::new("add-project")
+                            .ghost()
+                            .xsmall()
+                            .disabled(self.sending)
+                            .accessibility_label("Add project")
+                            .label("Add project")
+                            .on_click(cx.listener(|this, _, w, cx| this.add_project(w, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("conversations")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_3()
+                    .when(blocks.is_empty(), |col| {
+                        col.child(tag("Loading projects…", rgb(MUTED)).px_3().py_2())
+                    })
+                    .children(blocks),
+            )
+    }
+
+    fn render_project(
+        &self,
+        project: &Project,
+        active_id: Option<&str>,
+        active_project: Option<&str>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let path = &project.project_path;
+        let label = project_label(project);
+        let expanded = self.sidebar.is_expanded(project, active_project);
+        let grouped = group_project_chats(path, &self.chats);
+
+        let more_entry = self.sidebar.more.get(path);
+        let more_open = more_entry.is_some();
+        let limit = more_entry.map(|m| m.limit).unwrap_or(RECENT_ROOTS);
+        let search_input = more_entry.and_then(|m| m.search.as_ref().map(|(e, _)| e.clone()));
+        let query = search_input
+            .as_ref()
+            .map(|e| e.read(cx).value().to_string())
+            .unwrap_or_default();
+
+        let view = visible_project_view(&grouped, active_id, limit, &query);
+        let show_search = more_open && (view.searchable || !query.is_empty());
+        let can_expand = view.remaining > 0 || (!more_open && view.searchable);
+
+        let header = self.render_project_header(project, label, expanded, &grouped, cx);
+        if !expanded {
+            return v_flex().gap_0p5().mb_1p5().child(header).into_any_element();
+        }
+
+        let mut rows = v_flex().gap_0p5().pl_2();
+        if show_search && let Some(input_state) = search_input {
+            rows = rows.child(render_search_bar(path, label, input_state, cx));
+        }
+
+        if grouped.all.is_empty() {
+            let empty = if project.is_default {
+                "Chats outside a repository land here."
+            } else {
+                "No chats yet."
+            };
+            rows = rows.child(tag(empty, rgb(MUTED)).px_3().py_1());
+        } else if view.visible.is_empty() {
+            rows = rows.child(tag("No matching chats", rgb(MUTED)).px_3().py_1());
+        } else {
+            for &root in &view.visible {
+                rows = rows.child(render_chat_row(
+                    root,
+                    false,
+                    active_id == Some(root.id),
+                    self.sending,
+                    cx,
+                ));
+                let agents = if view.searching {
+                    &[][..]
+                } else {
+                    grouped
+                        .agents
+                        .get(root.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[])
+                };
+                if !agents.is_empty() {
+                    rows = rows.children(self.render_agents(path, root, agents, active_id, cx));
+                }
+            }
+        }
+
+        if can_expand || (more_open && !show_search) {
+            rows = rows.child(render_more_footer(
+                path,
+                limit,
+                more_open,
+                show_search,
+                can_expand,
+                &view,
+                cx,
+            ));
+        }
+
+        v_flex()
+            .gap_0p5()
+            .mb_1p5()
+            .child(header)
+            .child(rows)
+            .into_any_element()
+    }
+
+    fn render_project_header(
+        &self,
+        project: &Project,
+        label: &str,
+        expanded: bool,
+        grouped: &ProjectChats<'_>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let path = project.project_path.clone();
+        let new_path = path.clone();
+        let missing = !project.folder_exists;
+        let any_needs_you = grouped.all.iter().any(|c| c.chat.needs_attention);
+        let any_working = grouped.all.iter().any(|c| c.chat.running);
+        let count_tag = if missing {
+            Some(("missing".to_string(), rgb(WARNING)))
+        } else if !project.is_default && !grouped.all.is_empty() {
+            Some((grouped.all.len().to_string(), rgb(MUTED)))
+        } else {
+            None
+        };
+
+        h_flex()
+            .gap_1()
+            .h_8()
+            .px_1()
+            .rounded_lg()
+            .child(
+                Button::new(SharedString::from(format!("proj-toggle:{path}")))
+                    .ghost()
+                    .xsmall()
+                    .flex_1()
+                    .min_w_0()
+                    .h_7()
+                    .px_1()
+                    .accessibility_label(format!(
+                        "{} {label}",
+                        if expanded { "Collapse" } else { "Expand" }
+                    ))
+                    .aria_expanded(expanded)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar.toggle_project(&path, expanded);
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .w_full()
+                            .min_w_0()
+                            .child(tag(if expanded { "▾" } else { "▸" }, rgb(MUTED)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if missing { MUTED } else { FG }))
+                                    .child(label.to_string()),
+                            ),
+                    ),
+            )
+            .when(!expanded && any_needs_you, |row| {
+                row.child(tag("Needs you", rgb(WARNING)))
+            })
+            .when(!expanded && !any_needs_you && any_working, |row| {
+                row.child(tag("Working…", rgb(ACCENT)))
+            })
+            .when_some(count_tag, |row, (text, color)| row.child(tag(text, color)))
+            .when(!missing, |row| {
+                row.child(
+                    Button::new(SharedString::from(format!("proj-new:{new_path}")))
+                        .ghost()
+                        .xsmall()
+                        .disabled(self.sending)
+                        .accessibility_label(format!("New chat in {label}"))
+                        .label("+ New")
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.new_chat(new_path.clone(), w, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_agents(
+        &self,
+        project_path: &str,
+        root: ChatRef<'_>,
+        agents: &[ChatRef<'_>],
+        active_id: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let hidden_older = self.sidebar.expanded_agents.get(root.id);
+        let expanded = hidden_older.is_some();
+        let (summary, tone) = agent_disclosure_summary(agents);
+        let color = match tone {
+            DisclosureTone::Warning => rgb(WARNING),
+            DisclosureTone::Working => rgb(ACCENT),
+            DisclosureTone::Muted => rgb(MUTED),
+        };
+        let root_id = root.id.to_string();
+        let proj = project_path.to_string();
+
+        let mut out = vec![
+            div()
+                .pl_4()
+                .child(
+                    Button::new(SharedString::from(format!("agents-toggle:{}", root.id)))
+                        .ghost()
+                        .xsmall()
+                        .aria_expanded(expanded)
+                        .accessibility_label(format!(
+                            "{} agents for {}, {summary}",
+                            if expanded { "Hide" } else { "Show" },
+                            root.chat.title
+                        ))
+                        .text_color(color)
+                        .label(format!("{} {summary}", if expanded { "▾" } else { "▸" }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let grouped = group_project_chats(&proj, &this.chats);
+                            let children = grouped
+                                .agents
+                                .get(root_id.as_str())
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            this.sidebar
+                                .toggle_agents(&root_id, children, this.active.as_deref());
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        ];
+
+        let (visible, earlier) = visible_agents_for_root(agents, active_id, hidden_older);
+        for agent in visible {
+            out.push(render_chat_row(
+                agent,
+                true,
+                active_id == Some(agent.id),
+                self.sending,
+                cx,
+            ));
+        }
+        if expanded && earlier > 0 {
+            let root_id = root.id.to_string();
+            out.push(
+                div()
+                    .pl_6()
+                    .child(
+                        Button::new(SharedString::from(format!("agents-earlier:{}", root.id)))
+                            .ghost()
+                            .xsmall()
+                            .text_color(rgb(MUTED))
+                            .label(format!(
+                                "{earlier} earlier agent{}",
+                                if earlier == 1 { "" } else { "s" }
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sidebar
+                                    .expanded_agents
+                                    .insert(root_id.clone(), HashSet::new());
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}
+
+fn tag(text: impl Into<SharedString>, color: Rgba) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(color)
+        .child(text.into())
+}
+
+fn render_search_bar(
+    path: &str,
+    label: &str,
+    input_state: Entity<InputState>,
+    cx: &Context<Spark>,
+) -> AnyElement {
+    let esc_path = path.to_string();
+    let less_path = path.to_string();
+    let esc_input = input_state.clone();
+    h_flex()
+        .gap_1()
+        .py_1()
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            w.prevent_default();
+            if !esc_input.read(cx).value().is_empty() {
+                esc_input.update(cx, |s, cx| s.set_value("", w, cx));
+            } else {
+                this.sidebar.more.remove(&esc_path);
+            }
+            cx.notify();
+        }))
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(&input_state)
+                    .xsmall()
+                    .aria_label(format!("Search chats in {label}")),
+            ),
+        )
+        .child(
+            Button::new(SharedString::from(format!("proj-less-s:{path}")))
+                .ghost()
+                .xsmall()
+                .text_color(rgb(MUTED))
+                .label("Less")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sidebar.more.remove(&less_path);
+                    cx.notify();
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_more_footer(
+    path: &str,
+    limit: usize,
+    more_open: bool,
+    show_search: bool,
+    can_expand: bool,
+    view: &ProjectView<'_>,
+    cx: &Context<Spark>,
+) -> AnyElement {
+    let more_path = path.to_string();
+    let less_path = path.to_string();
+    let next_limit = limit + MORE_CHATS;
+    let open_search = view.searchable;
+    let label = if view.remaining == 0 {
+        "Search chats".to_string()
+    } else if view.remaining > MORE_CHATS {
+        format!("Show {MORE_CHATS} more")
+    } else {
+        format!("{} more", view.remaining)
+    };
+
+    h_flex()
+        .gap_1()
+        .pl_2()
+        .pt_0p5()
+        .when(can_expand, |row| {
+            row.child(
+                Button::new(SharedString::from(format!("proj-more:{path}")))
+                    .ghost()
+                    .xsmall()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let entry =
+                            this.sidebar
+                                .more
+                                .entry(more_path.clone())
+                                .or_insert_with(|| ProjectMore {
+                                    limit: RECENT_ROOTS,
+                                    search: None,
+                                });
+                        entry.limit = next_limit;
+                        if open_search && entry.search.is_none() {
+                            let state =
+                                cx.new(|cx| InputState::new(w, cx).placeholder("Search chats"));
+                            let sub = cx.subscribe_in(&state, w, |_, _, ev, _, cx| {
+                                if matches!(ev, InputEvent::Change) {
+                                    cx.notify();
+                                }
+                            });
+                            state.update(cx, |s, cx| s.focus(w, cx));
+                            entry.search = Some((state, sub));
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(label)
+                            .when(view.hidden_needs_attention, |r| {
+                                r.child(tag("· Needs you", rgb(WARNING)))
+                            })
+                            .when(
+                                !view.hidden_needs_attention && view.hidden_working > 0,
+                                |r| {
+                                    r.child(tag(
+                                        format!("· {} working", view.hidden_working),
+                                        rgb(ACCENT),
+                                    ))
+                                },
+                            ),
+                    ),
+            )
+        })
+        .when(more_open && !show_search, |row| {
+            row.child(
+                Button::new(SharedString::from(format!("proj-less:{path}")))
+                    .ghost()
+                    .xsmall()
+                    .text_color(rgb(MUTED))
+                    .label("Show less")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar.more.remove(&less_path);
+                        cx.notify();
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_chat_row(
+    entry: ChatRef<'_>,
+    is_agent: bool,
+    selected: bool,
+    disabled: bool,
+    cx: &Context<Spark>,
+) -> AnyElement {
+    let id = entry.id.to_string();
+    let chat = entry.chat;
+    let dot = if chat.needs_attention {
+        Some(rgb(WARNING))
+    } else if chat.running {
+        Some(rgb(ACCENT))
+    } else {
+        None
+    };
+    let (meta, meta_color) = if chat.needs_attention {
+        (format!("{} · Needs you", chat.handle), rgb(WARNING))
+    } else if chat.running {
+        (format!("{} · Working…", chat.handle), rgb(ACCENT))
+    } else {
+        (
+            chat.handle.clone(),
+            rgb(if selected { ACCENT } else { MUTED }),
+        )
+    };
+
+    let btn = Button::new(SharedString::from(format!("chat:{id}")))
+        .accessibility_label(chat.title.clone())
+        .aria_selected(selected)
+        .ghost()
+        .disabled(disabled)
+        .w_full()
+        .h(px(46.))
+        .px_2p5()
+        .when(selected, |b| b.bg(rgb(ACTIVE_BG)))
+        .on_click(cx.listener(move |view, _, w, cx| view.select(id.clone(), w, cx)))
+        .child(
+            h_flex()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .w(px(7.))
+                        .flex_shrink_0()
+                        .when_some(dot, |slot, color| {
+                            slot.child(div().size(px(7.)).rounded_full().bg(color))
+                        }),
+                )
+                .child(
+                    v_flex()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .text_color(rgb(FG))
+                                .child(chat.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(meta_color)
+                                .child(meta),
+                        ),
+                ),
+        );
+
+    if is_agent {
+        div()
+            .ml_4()
+            .pl_2()
+            .border_l_1()
+            .border_color(rgb(BORDER))
+            .child(btn)
+            .into_any_element()
+    } else {
+        btn.into_any_element()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure ordering, grouping, visibility, and search model
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct ChatRef<'a> {
+    id: &'a str,
+    chat: &'a Chat,
+}
+
+struct ProjectChats<'a> {
+    all: Vec<ChatRef<'a>>,
+    roots: Vec<ChatRef<'a>>,
+    agents: HashMap<&'a str, Vec<ChatRef<'a>>>,
+}
+
+struct ProjectView<'a> {
+    visible: Vec<ChatRef<'a>>,
+    remaining: usize,
+    hidden_needs_attention: bool,
+    hidden_working: usize,
+    searchable: bool,
+    searching: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisclosureTone {
+    Warning,
+    Working,
+    Muted,
+}
+
+/// Home first, pinned next, then newest registrations with deterministic path tie-break.
+fn order_projects(projects: &[Project]) -> Vec<&Project> {
+    let mut ordered: Vec<&Project> = projects.iter().collect();
+    ordered.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| b.is_favorite.cmp(&a.is_favorite))
+            .then_with(|| b.created_at.cmp(&a.created_at))
+            .then_with(|| a.project_path.cmp(&b.project_path))
+    });
+    ordered
+}
+
+fn project_label(project: &Project) -> &str {
+    let name = project.display_name.trim();
+    if !name.is_empty() {
+        return name;
+    }
+    project
+        .project_path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&project.project_path)
+}
+
+/// Direct user activity timestamp (falling back to creation), stripping trailing `Z`
+/// so fractional seconds within the same UTC second sort newer than whole seconds.
+fn activity_key(chat: &Chat) -> &str {
+    let raw = chat
+        .metadata
+        .last_user_activity_at
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if chat.created_at.is_empty() {
+            &chat.updated_at
+        } else {
+            &chat.created_at
+        });
+    raw.strip_suffix('Z').unwrap_or(raw)
+}
+
+/// Only local creators in the same environment may group descendants.
+fn local_creator_id(chat: &Chat) -> Option<&str> {
+    if chat
+        .metadata
+        .created_by_environment_id
+        .as_deref()
+        .is_some_and(|env| !env.trim().is_empty())
+    {
+        return None;
+    }
+    chat.metadata
+        .created_by_conversation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+fn group_project_chats<'a>(
+    project_path: &str,
+    chats: &'a HashMap<String, Chat>,
+) -> ProjectChats<'a> {
+    let mut all: Vec<ChatRef<'a>> = chats
+        .iter()
+        .filter(|(_, chat)| chat.project_path == project_path)
+        .map(|(id, chat)| ChatRef {
+            id: id.as_str(),
+            chat,
+        })
+        .collect();
+    all.sort_by(|a, b| {
+        activity_key(b.chat)
+            .cmp(activity_key(a.chat))
+            .then_with(|| a.id.cmp(b.id))
+    });
+
+    let by_id: HashMap<&'a str, ChatRef<'a>> = all.iter().map(|c| (c.id, *c)).collect();
+    let mut roots = Vec::new();
+    let mut agents: HashMap<&'a str, Vec<ChatRef<'a>>> = HashMap::new();
+
+    for &entry in &all {
+        let mut root = entry;
+        let mut seen = HashSet::from([entry.id]);
+        let mut cycled = false;
+        while let Some(parent_id) = local_creator_id(root.chat) {
+            let Some(&parent) = by_id.get(parent_id) else {
+                break;
+            };
+            if !seen.insert(parent.id) {
+                cycled = true;
+                break;
+            }
+            root = parent;
+        }
+        if cycled || root.id == entry.id {
+            roots.push(entry);
+        } else {
+            agents.entry(root.id).or_default().push(entry);
+        }
+    }
+
+    for children in agents.values_mut() {
+        children.sort_by(|a, b| {
+            a.chat
+                .created_at
+                .trim_end_matches('Z')
+                .cmp(b.chat.created_at.trim_end_matches('Z'))
+                .then_with(|| a.id.cmp(b.id))
+        });
+    }
+    ProjectChats { all, roots, agents }
+}
+
+fn visible_project_view<'a>(
+    grouped: &ProjectChats<'a>,
+    active: Option<&str>,
+    limit: usize,
+    raw_query: &str,
+) -> ProjectView<'a> {
+    let query = raw_query.trim().to_lowercase();
+    let searching = !query.is_empty();
+    let matches: Vec<ChatRef<'a>> = if searching {
+        grouped
+            .all
+            .iter()
+            .copied()
+            .filter(|c| {
+                c.chat.title.to_lowercase().contains(&query)
+                    || c.chat.handle.to_lowercase().contains(&query)
+                    || c.chat.preview.to_lowercase().contains(&query)
+            })
+            .collect()
+    } else {
+        grouped.roots.clone()
+    };
+
+    let children_of = |id: &str| -> &[ChatRef<'a>] {
+        if searching {
+            &[]
+        } else {
+            grouped.agents.get(id).map(Vec::as_slice).unwrap_or(&[])
+        }
+    };
+
+    let active_index = active.and_then(|aid| {
+        matches
+            .iter()
+            .position(|c| c.id == aid || children_of(c.id).iter().any(|ch| ch.id == aid))
+    });
+
+    let mut visible: Vec<ChatRef<'a>> = matches.iter().take(limit).copied().collect();
+    if let Some(ix) = active_index
+        && ix >= limit
+    {
+        visible.push(matches[ix]);
+    }
+    let remaining = matches.len().saturating_sub(visible.len());
+
+    let mut hidden_needs_attention = false;
+    let mut hidden_working = 0usize;
+    for (ix, chat) in matches.iter().enumerate() {
+        if ix < limit || active_index == Some(ix) {
+            continue;
+        }
+        let children = children_of(chat.id);
+        hidden_needs_attention |=
+            chat.chat.needs_attention || children.iter().any(|c| c.chat.needs_attention);
+        hidden_working +=
+            usize::from(chat.chat.running) + children.iter().filter(|c| c.chat.running).count();
+    }
+
+    ProjectView {
+        visible,
+        remaining,
+        hidden_needs_attention,
+        hidden_working,
+        searchable: grouped.all.len() > FIRST_PAGE || !grouped.agents.is_empty(),
+        searching,
+    }
+}
+
+fn visible_agents_for_root<'a>(
+    agents: &'a [ChatRef<'a>],
+    active: Option<&str>,
+    hidden_older: Option<&HashSet<String>>,
+) -> (Vec<ChatRef<'a>>, usize) {
+    let visible: Vec<ChatRef<'a>> = agents
+        .iter()
+        .copied()
+        .filter(|a| {
+            active == Some(a.id)
+                || hidden_older
+                    .is_some_and(|hidden| !hidden.contains(a.id) || a.chat.needs_attention)
+        })
+        .collect();
+    let earlier = agents.len().saturating_sub(visible.len());
+    (visible, earlier)
+}
+
+fn agent_disclosure_summary(agents: &[ChatRef<'_>]) -> (String, DisclosureTone) {
+    let waiting = agents.iter().filter(|a| a.chat.needs_attention).count();
+    let working = agents.iter().filter(|a| a.chat.running).count();
+    if waiting > 0 {
+        (
+            format!("{waiting} need{} you", if waiting == 1 { "s" } else { "" }),
+            DisclosureTone::Warning,
+        )
+    } else if working > 0 {
+        (format!("{working} working"), DisclosureTone::Working)
+    } else {
+        (
+            format!(
+                "{} agent{}",
+                agents.len(),
+                if agents.len() == 1 { "" } else { "s" }
+            ),
+            DisclosureTone::Muted,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ChatMetadata;
+
+    const PROJ: &str = "/work/demo";
+
+    fn project(path: &str, name: &str, created_at: &str) -> Project {
+        Project {
+            project_path: path.into(),
+            display_name: name.into(),
+            created_at: created_at.into(),
+            is_default: false,
+            is_favorite: false,
+            folder_exists: true,
+        }
+    }
+
+    fn chat(id: &str, created_at: &str) -> (String, Chat) {
+        (
+            id.into(),
+            Chat {
+                title: id.into(),
+                handle: format!("{id}-handle"),
+                project_path: PROJ.into(),
+                created_at: created_at.into(),
+                updated_at: created_at.into(),
+                preview: String::new(),
+                running: false,
+                needs_attention: false,
+                metadata: ChatMetadata::default(),
+            },
+        )
+    }
+
+    #[test]
+    fn orders_home_pinned_and_empty_registered_projects_deterministically() {
+        let mut home = project("/home/me", "Home", "2026-01-01T00:00:00Z");
+        home.is_default = true;
+        let mut pinned = project("/work/pinned", "pinned", "2026-01-02T00:00:00Z");
+        pinned.is_favorite = true;
+        let list = vec![
+            project("/work/alpha", "alpha", "2026-02-01T00:00:00Z"),
+            project("/work/beta", "beta", "2026-03-01T00:00:00Z"),
+            pinned,
+            home,
+            project("/work/aaaa", "aaaa", "2026-03-01T00:00:00Z"),
+        ];
+        let paths: Vec<&str> = order_projects(&list)
+            .into_iter()
+            .map(|p| p.project_path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/home/me",
+                "/work/pinned",
+                "/work/aaaa",
+                "/work/beta",
+                "/work/alpha"
+            ]
+        );
+        assert!(
+            group_project_chats("/work/alpha", &HashMap::new())
+                .all
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn multi_agent_burst_never_displaces_five_roots_and_only_direct_sends_reorder() {
+        let mut chats = HashMap::new();
+        for id in ["a", "b", "c", "d", "e"] {
+            let (k, v) = chat(id, "2026-01-01T00:00:00Z");
+            chats.insert(k, v);
+        }
+        for i in 1..=6 {
+            let (k, mut v) = chat(&format!("r{i}"), &format!("2026-01-01T00:00:0{i}Z"));
+            v.running = true;
+            v.updated_at = "2026-12-26T12:00:00Z".into();
+            v.metadata.created_by_conversation_id = Some("a".into());
+            chats.insert(k, v);
+        }
+
+        let grouped = group_project_chats(PROJ, &chats);
+        assert_eq!(
+            grouped.roots.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec!["a", "b", "c", "d", "e"]
+        );
+        assert_eq!(
+            agent_disclosure_summary(&grouped.agents["a"]),
+            ("6 working".into(), DisclosureTone::Working)
+        );
+
+        // Background updated_at on `d` does not reorder; direct user send on `e` does.
+        chats.get_mut("d").unwrap().updated_at = "2026-12-26T23:59:59Z".into();
+        assert_eq!(
+            group_project_chats(PROJ, &chats)
+                .roots
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec!["a", "b", "c", "d", "e"]
+        );
+        chats.get_mut("e").unwrap().metadata.last_user_activity_at =
+            Some("2026-01-01T00:00:00.123456789Z".into());
+        assert_eq!(
+            group_project_chats(PROJ, &chats)
+                .roots
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec!["e", "a", "b", "c", "d"]
+        );
+    }
+
+    #[test]
+    fn hidden_selected_descendant_needs_input_remote_missing_cross_project_and_cycles() {
+        let mut chats = HashMap::new();
+        for id in ["a", "b", "c", "d", "e", "leader"] {
+            let (k, v) = chat(id, "2026-01-01T00:00:00Z");
+            chats.insert(k, v);
+        }
+        let (ak, mut av) = chat("agent", "2026-01-01T00:00:01Z");
+        av.metadata.created_by_conversation_id = Some("leader".into());
+        av.preview = "Investigated parser edge cases".into();
+        chats.insert(ak, av);
+
+        let (rk, mut rv) = chat("review", "2026-01-01T00:00:02Z");
+        rv.metadata.created_by_conversation_id = Some("agent".into());
+        rv.needs_attention = true;
+        chats.insert(rk, rv);
+
+        let (rem_k, mut rem_v) = chat("remote-child", "2026-01-01T00:00:00Z");
+        rem_v.metadata.created_by_conversation_id = Some("a".into());
+        rem_v.metadata.created_by_environment_id = Some("other-box".into());
+        chats.insert(rem_k, rem_v);
+
+        let (c1k, mut c1v) = chat("cyc1", "2025-12-01T00:00:00Z");
+        c1v.metadata.created_by_conversation_id = Some("cyc2".into());
+        chats.insert(c1k, c1v);
+        let (c2k, mut c2v) = chat("cyc2", "2025-12-01T00:00:00Z");
+        c2v.metadata.created_by_conversation_id = Some("cyc1".into());
+        chats.insert(c2k, c2v);
+
+        let grouped = group_project_chats(PROJ, &chats);
+        assert_eq!(
+            grouped.agents["leader"]
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec!["agent", "review"]
+        );
+        for root_id in ["remote-child", "cyc1", "cyc2"] {
+            assert!(grouped.roots.iter().any(|c| c.id == root_id));
+        }
+
+        // Hidden beyond 5 roots flags Needs you; selecting nested descendant surfaces it.
+        let view = visible_project_view(&grouped, Some("a"), RECENT_ROOTS, "");
+        assert_eq!(view.visible.len(), 5);
+        assert!(view.hidden_needs_attention);
+
+        let view = visible_project_view(&grouped, Some("review"), RECENT_ROOTS, "");
+        assert_eq!(view.visible.len(), 6);
+        assert_eq!(view.visible.last().unwrap().id, "leader");
+        let (vis_agents, earlier) =
+            visible_agents_for_root(&grouped.agents["leader"], Some("review"), None);
+        assert_eq!(
+            vis_agents.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec!["review"]
+        );
+        assert_eq!(earlier, 1);
+
+        // Search finds folded agents by handle and preview.
+        assert_eq!(
+            visible_project_view(&grouped, Some("a"), FIRST_PAGE, "agent-handle")
+                .visible
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec!["agent"]
+        );
+        assert_eq!(
+            visible_project_view(&grouped, Some("a"), FIRST_PAGE, "parser edge")
+                .visible
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec!["agent"]
+        );
+
+        // Missing parent promotes `agent`; cross-project creator stays root in its project.
+        chats.remove("leader");
+        let promoted = group_project_chats(PROJ, &chats);
+        assert!(promoted.roots.iter().any(|c| c.id == "agent"));
+        assert_eq!(
+            promoted.agents["agent"]
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec!["review"]
+        );
+
+        let (other_k, mut other_v) = chat("cross-proj", "2026-01-01T00:00:05Z");
+        other_v.project_path = "/work/other".into();
+        other_v.metadata.created_by_conversation_id = Some("a".into());
+        chats.insert(other_k, other_v);
+        assert_eq!(
+            group_project_chats("/work/other", &chats)
+                .roots
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec!["cross-proj"]
+        );
+    }
+
+    #[test]
+    fn needs_attention_persists_for_running_and_interrupted_and_earlier_agents_expand() {
+        let mut chats = HashMap::new();
+        let (pk, pv) = chat("parent", "2026-01-01T00:00:00Z");
+        chats.insert(pk, pv);
+        for (i, id) in ["a", "b", "c", "d", "e"].iter().enumerate() {
+            let (k, mut v) = chat(id, &format!("2026-01-01T00:00:0{}Z", i + 1));
+            v.metadata.created_by_conversation_id = Some("parent".into());
+            chats.insert(k, v);
+        }
+        chats.get_mut("d").unwrap().running = true;
+        chats.get_mut("d").unwrap().needs_attention = true;
+        chats.get_mut("e").unwrap().running = false;
+        chats.get_mut("e").unwrap().needs_attention = true;
+
+        let grouped = group_project_chats(PROJ, &chats);
+        let agents = &grouped.agents["parent"];
+        assert_eq!(
+            agent_disclosure_summary(agents),
+            ("2 need you".into(), DisclosureTone::Warning)
+        );
+
+        // Expanding shows latest 4 (`b..=e`) and folds `a` behind "1 earlier agent".
+        let mut state = SidebarState::default();
+        state.toggle_agents("parent", agents, None);
+        let (vis, earlier) =
+            visible_agents_for_root(agents, None, state.expanded_agents.get("parent"));
+        assert_eq!(
+            vis.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec!["b", "c", "d", "e"]
+        );
+        assert_eq!(earlier, 1);
+
+        state
+            .expanded_agents
+            .insert("parent".into(), HashSet::new());
+        let (vis, earlier) =
+            visible_agents_for_root(agents, None, state.expanded_agents.get("parent"));
+        assert_eq!(
+            vis.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec!["a", "b", "c", "d", "e"]
+        );
+        assert_eq!(earlier, 0);
+
+        // Clearing the running question still leaves the interrupted non-running question flagged.
+        chats.get_mut("d").unwrap().running = false;
+        chats.get_mut("d").unwrap().needs_attention = false;
+        assert_eq!(
+            agent_disclosure_summary(&group_project_chats(PROJ, &chats).agents["parent"]),
+            ("1 needs you".into(), DisclosureTone::Warning)
+        );
+
+        // Selecting a chat before its summary arrives still auto-expands its project once loaded,
+        // and lets the user manually collapse it afterwards.
+        let proj = project(PROJ, "demo", "2026-01-01T00:00:00Z");
+        let mut s = SidebarState::default();
+        s.sync_active_project(Some("late"), &chats);
+        assert!(!s.is_expanded(&proj, None));
+        let (lk, lv) = chat("late", "2026-01-01T00:00:09Z");
+        chats.insert(lk, lv);
+        s.sync_active_project(Some("late"), &chats);
+        assert!(s.is_expanded(&proj, Some(PROJ)));
+        s.toggle_project(PROJ, true);
+        s.sync_active_project(Some("late"), &chats);
+        assert!(!s.is_expanded(&proj, Some(PROJ)));
+    }
+}
