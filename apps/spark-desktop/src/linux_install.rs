@@ -782,7 +782,7 @@ pub(crate) fn check_shared_libraries(binary: &Path) -> io::Result<()> {
 
     let mut command = if !LOADER.is_empty() && Path::new(LOADER).is_file() {
         let mut c = Command::new(LOADER);
-        c.arg("--list").arg(binary);
+        c.env("LD_TRACE_LOADED_OBJECTS", "1").arg(binary);
         c
     } else {
         let mut c = Command::new("ldd");

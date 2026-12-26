@@ -83,7 +83,7 @@ check_shared_libs() {
   trap 'rm -f "$tmp_out" "$tmp_err"' EXIT INT TERM
   status=0
   if [ -n "$loader" ]; then
-    "$loader" --list "$bin_path" >"$tmp_out" 2>"$tmp_err" || status=$?
+    LD_TRACE_LOADED_OBJECTS=1 "$loader" "$bin_path" >"$tmp_out" 2>"$tmp_err" || status=$?
   elif command -v ldd >/dev/null 2>&1; then
     ldd "$bin_path" >"$tmp_out" 2>"$tmp_err" || status=$?
   else
