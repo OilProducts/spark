@@ -398,6 +398,12 @@ impl<'a> Op<'a> {
         if self.meta.created_at.trim().is_empty() {
             self.meta.created_at = self.now.clone();
         }
+        // A draft attachment may have reserved this row before its first visible commit.
+        if (self.created || self.stored_meta.revision == 0)
+            && self.meta.last_user_activity_at.is_none()
+        {
+            self.meta.last_user_activity_at = Some(crate::workspace_projects::iso_now());
+        }
         self.meta.updated_at = self.now.clone();
         let summary = summary(self.connection(), &self.conversation_id)?;
         let title = self.meta.title.trim();

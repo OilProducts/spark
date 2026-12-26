@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     BOARD_SCHEMA,
     SHARED_BOARD_SCHEMA,
     LINK_ROUTES,
+    include_str!("migrations/020_to_021.sql"),
 ];
 /// Schema version written to `store_meta` on both creation and upgrade.
 pub const STATE_DATABASE_SCHEMA_VERSION: i64 = BASELINE + MIGRATIONS.len() as i64;
