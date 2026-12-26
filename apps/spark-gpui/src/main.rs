@@ -3,6 +3,8 @@
 mod api;
 mod attachments;
 mod history;
+mod model_settings;
+mod models;
 #[cfg(not(target_family = "wasm"))]
 mod native;
 mod questions;
@@ -21,8 +23,11 @@ use gpui_component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use history::{Batch, History};
+use model_settings::{Model, ModelDiscovery, ModelSettingsView};
+use models::ModelPicker;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use spark_common::settings::ModelSettings;
 use std::collections::HashMap;
 use transcript::Transcript;
 
@@ -91,7 +96,6 @@ struct ChatMetadata {
     last_user_activity_at: Option<String>,
     created_by_conversation_id: Option<String>,
     created_by_environment_id: Option<String>,
-    model: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -112,7 +116,6 @@ struct Draft {
     attachments: attachments::Attachments,
     questions: questions::Questions,
     text: String,
-    model: Option<Model>,
     // A lost HTTP reply can follow a committed send. Reuse its ID on retry.
     retry: Option<(Value, String)>,
 }
@@ -121,10 +124,6 @@ impl Draft {
     fn turn(&self, project: &str, message: &str) -> (Value, String) {
         let mut body = json!({"message":message, "project_path":project});
         self.attachments.add_to(&mut body);
-        if let Some(model) = &self.model {
-            body["provider"] = json!(model.provider);
-            body["model"] = json!(model.id);
-        }
         let turn = self
             .retry
             .as_ref()
@@ -135,22 +134,18 @@ impl Draft {
     }
 }
 
-#[derive(Clone, Deserialize)]
-struct Model {
-    provider: String,
-    id: String,
-    display: String,
-}
-
-const NEED_MODEL: &str = "Use “Choose model” below, then send your message again.";
-
 struct Spark {
     sidebar: sidebar::SidebarState,
     projects: Vec<Project>,
     project_list: Option<Task<()>>,
     path: Entity<InputState>,
     adding: bool,
-    models: Option<Vec<Model>>,
+    picker: Option<ModelPicker>,
+    picker_focus: gpui::FocusHandle,
+    workspace_model: Option<ModelSettingsView>,
+    chat_model: Option<ModelSettingsView>,
+    settings_task: Option<Task<()>>,
+    discovery: Option<ModelDiscovery>,
     model_list: Option<Task<()>>,
     icon: std::sync::Arc<gpui::Image>,
     api: Api,
@@ -199,7 +194,12 @@ impl Spark {
             project_list: None,
             path,
             adding: false,
-            models: None,
+            picker: None,
+            picker_focus: cx.focus_handle(),
+            workspace_model: None,
+            chat_model: None,
+            settings_task: None,
+            discovery: None,
             model_list: None,
             icon: gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
@@ -257,7 +257,11 @@ impl Spark {
         self.error = None;
         self.disconnected = false;
         self.history = History::default();
-        self.models = None;
+        self.picker = None;
+        self.chat_model = None;
+        self.workspace_model = None;
+        self.discovery = None;
+        self.settings_task = None;
         self.model_list = None;
         self.older = None;
         let request = self.api.live(
@@ -303,7 +307,17 @@ impl Spark {
             Some("resync_required") if frame["resource"]["kind"] == "projects" => {
                 self.load_projects(cx)
             }
-            Some("harness.checked") if self.models.is_some() => self.load_models(cx),
+            Some("harness.checked") => self.load_models(false, cx),
+            Some("settings.changed") => {
+                self.load_settings(cx);
+                if payload["section"] == "agents" {
+                    self.load_models(false, cx);
+                }
+            }
+            Some("resync_required") if frame["resource"]["kind"] == "settings" => {
+                self.load_settings(cx);
+                self.load_models(false, cx);
+            }
             Some("conversations.snapshot" | "conversations.changes") => {
                 let batch: Batch = serde_json::from_value(payload)?;
                 if frame["type"] == "conversations.snapshot" {
@@ -327,6 +341,11 @@ impl Spark {
                     && let Some(id) = self.first_chat()
                 {
                     self.select(id, window, cx);
+                } else if frame["type"] == "conversations.snapshot" {
+                    self.load_settings(cx);
+                    if self.selected().is_some() {
+                        self.load_models(false, cx);
+                    }
                 }
                 cx.notify();
             }
@@ -357,7 +376,16 @@ impl Spark {
                     {
                         return Ok(());
                     }
+                    let changed = batch.rows.iter().any(|row| {
+                        row.kind == "conversation"
+                            && self.chat_model.as_ref().is_some_and(|model| {
+                                row.payload["settings"]["models"]["revision"] != model.revision
+                            })
+                    });
                     self.history.merge(id, batch, reset)?;
+                    if changed {
+                        self.load_settings(cx);
+                    }
                     cx.notify();
                 }
                 self.show(reset, cx);
@@ -399,8 +427,14 @@ impl Spark {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        !self.sending
-            && self.models.is_none()
+        !self.sending && self.ready_to_send(cx)
+    }
+
+    fn ready_to_send(&self, cx: &App) -> bool {
+        self.picker.is_none()
+            && self.model_list.is_none()
+            && self.settings_task.is_none()
+            && self.model_ready()
             && !self.disconnected
             && self.history.loaded()
             && self
@@ -425,15 +459,21 @@ impl Spark {
         let (body, turn) = draft.turn(&chat.project_path, &message);
         let mut payload = body.clone();
         payload["client_turn_id"] = json!(turn);
+        // Explicit selectors on a turn would permanently pin an inheriting chat.
+        let settings = self.api.settings(Some((&id, &chat.project_path)));
+        let expected = self.chat_model.clone().unwrap();
         let request = self.api.post(&id, &["turns"], payload);
         self.sending = true;
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = api::json(request).await.and_then(|ack| {
+            let result = async {
+                expected.check_current(settings, &this, cx).await?;
+                let ack = api::json(request).await?;
                 ensure!(ack["client_turn_id"] == turn, "Unconfirmed message");
-                Ok(())
-            });
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.sending = false;
                 let Some(draft) = view.drafts.get_mut(&id) else {
@@ -448,7 +488,6 @@ impl Spark {
                     Ok(()) => {
                         draft.retry = None;
                         draft.attachments = Default::default();
-                        draft.model = None;
                         view.composer.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                             input.focus(window, cx);
@@ -456,13 +495,8 @@ impl Spark {
                     }
                     Err(error) => {
                         draft.retry = Some((body, turn));
-                        // Spark's no-model response otherwise points to the React settings page.
-                        let detail = error.to_string();
-                        view.error = Some(if detail == "400 Bad Request No model is selected. Choose a model in Settings." {
-                            NEED_MODEL.to_owned()
-                        } else {
-                            format!("Send not confirmed. {error}")
-                        });
+                        view.error = Some(format!("Send not confirmed. {error}"));
+                        view.load_settings(cx);
                     }
                 }
                 cx.notify();
@@ -482,26 +516,6 @@ impl Spark {
                     Ok(projects) => view.projects = projects,
                     Err(error) => view.error = Some(format!("Could not list projects. {error}")),
                 }
-                cx.notify();
-            });
-        }));
-    }
-
-    fn load_models(&mut self, cx: &mut Context<Self>) {
-        let Some((_, chat)) = self.selected() else {
-            return;
-        };
-        let request = self.api.models(&chat.project_path);
-        self.model_list = Some(cx.spawn(async move |this, cx| {
-            let result = api::json(request)
-                .await
-                .and_then(|mut data| Ok(serde_json::from_value(data["models"].take())?));
-            let _ = this.update(cx, |view, cx| {
-                match result {
-                    Ok(models) => view.models = Some(models),
-                    Err(error) => view.error = Some(format!("Could not list models. {error}")),
-                }
-                view.model_list = None;
                 cx.notify();
             });
         }));
@@ -632,6 +646,7 @@ impl Render for Spark {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(chat.title.clone()),
                     )
+                    .child(self.model_button(true, cx))
                     .when(chat.running, |row| {
                         row.child(div().text_sm().text_color(accent).child("Working…"))
                             .child(
@@ -722,72 +737,23 @@ impl Render for Spark {
                     ),
             );
         }
-        if let Some(questions) = self.question_panel(window, cx) {
+        if let Some(picker) = &self.picker {
+            panel = panel.child(
+                div()
+                    .id("choose-settings")
+                    .flex_1()
+                    .min_h_0()
+                    .py_4()
+                    .overflow_y_scroll()
+                    .child(self.model_panel(picker, cx)),
+            );
+        } else if let Some(questions) = self.question_panel(window, cx) {
             panel = panel.child(self.transcript.clone()).child(questions);
-        } else if let Some((id, chat)) = self.selected()
+        } else if let Some((id, _)) = self.selected()
             && self.history.loaded()
             && let Some(draft) = self.drafts.get(id)
         {
-            let chosen = draft
-                .model
-                .as_ref()
-                .map(|m| m.display.as_str())
-                .or(chat.metadata.model.as_deref())
-                .unwrap_or("Choose model");
             panel = panel.child(self.transcript.clone());
-            if let Some(models) = &self.models {
-                panel = panel.child(
-                    div()
-                        .id("models")
-                        .mx_6()
-                        .mb_2()
-                        .flex_shrink_0()
-                        .bg(rgb(0x26282f))
-                        .rounded_lg()
-                        .p_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .px_2()
-                                .py_1()
-                                .text_color(muted)
-                                .child("Select a model for this chat"),
-                        )
-                        .max_h(px(170.))
-                        .overflow_y_scroll()
-                        .when(models.is_empty(), |list| {
-                            list.child(if self.model_list.is_some() {
-                                "Checking available models…"
-                            } else {
-                                "No models available yet. Check your provider and try again."
-                            })
-                        })
-                        .children(models.iter().map(|model| {
-                            let model = model.clone();
-                            Button::new(format!("{}:{}", model.provider, model.id))
-                                .ghost()
-                                .small()
-                                .w_full()
-                                .justify_start()
-                                .disabled(self.sending)
-                                .label(format!("{} · {}", model.provider, model.display))
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    if let Some(id) = &view.active {
-                                        view.drafts.entry(id.clone()).or_default().model =
-                                            Some(model.clone());
-                                    }
-                                    if view.error.as_deref() == Some(NEED_MODEL) {
-                                        view.error = None;
-                                    }
-                                    view.models = None;
-                                    view.model_list = None;
-                                    view.composer
-                                        .update(cx, |input, cx| input.focus(window, cx));
-                                    cx.notify();
-                                }))
-                        })),
-                );
-            }
             panel = panel.child(
                 div()
                     .flex()
@@ -816,29 +782,7 @@ impl Render for Spark {
                             .mt_2()
                             .gap_2()
                             .child(self.attach_button(draft, cx))
-                            .child(
-                                Button::new("choose-model")
-                                    .small()
-                                    .ghost()
-                                    .label(
-                                        if self.models.is_some() {
-                                            "Close models"
-                                        } else {
-                                            chosen
-                                        }
-                                        .to_string(),
-                                    )
-                                    .disabled(self.sending || chat.running)
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        if view.models.take().is_some() {
-                                            view.model_list = None;
-                                        } else {
-                                            view.models = Some(Vec::new());
-                                            view.load_models(cx);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
+                            .child(self.model_button(false, cx))
                             .child(
                                 div()
                                     .text_xs()
@@ -904,6 +848,7 @@ impl Render for Spark {
                                     .on_click(cx.listener(|v, _, w, cx| v.add_project(w, cx))),
                             ),
                     )
+                    .child(self.model_button(true, cx))
                     .child(
                         div()
                             .text_sm()

@@ -1,0 +1,365 @@
+//! Read both scopes together. A workspace edit can change the effective chat
+//! model without changing the chat's own revision.
+use super::*;
+use spark_common::agent_settings::{HarnessIdentity, is_acp_harness_default_model};
+
+#[derive(Clone, Default, Deserialize)]
+pub(super) struct Model {
+    pub provider: String,
+    pub id: String,
+    pub display: String,
+    pub supported_reasoning_efforts: Vec<String>,
+    pub default_reasoning_effort: Option<String>,
+    pub supported_reasoning_summaries: Vec<String>,
+    pub supported_service_tiers: Vec<String>,
+    pub reasoning_unverified: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ModelDiscovery {
+    pub models: Vec<Model>,
+    pub providers: HashMap<String, Value>,
+}
+
+impl ModelDiscovery {
+    pub fn supports(&self, choice: &ModelSettings) -> bool {
+        self.find(choice).is_some_and(|m| {
+            choice
+                .reasoning_effort
+                .as_ref()
+                .is_none_or(|e| m.supported_reasoning_efforts.contains(e))
+        })
+    }
+
+    pub fn find(&self, choice: &ModelSettings) -> Option<&Model> {
+        let provider = HarnessIdentity::parse(choice.provider.as_deref()?)
+            .ok()??
+            .selector();
+        if self.providers.get(&provider)?["status"] != "available" {
+            return None;
+        }
+        let id = choice
+            .model
+            .as_deref()
+            .filter(|id| !is_acp_harness_default_model(id))
+            .unwrap_or_default();
+        self.models
+            .iter()
+            .find(|m| m.provider == provider && m.id == id)
+    }
+}
+
+#[derive(Deserialize, Clone, PartialEq)]
+pub(super) struct ModelSettingsView {
+    pub revision: String,
+    pub stored: Option<ModelSettings>,
+    pub effective: Option<ModelSettings>,
+    pub source: String,
+    #[serde(default)]
+    pub validation_errors: Vec<String>,
+}
+
+impl ModelSettingsView {
+    pub async fn read(request: reqwest::RequestBuilder, workspace: bool) -> Result<Self> {
+        let mut data = api::json(request).await?;
+        let scope = if workspace {
+            "workspace"
+        } else {
+            "conversation"
+        };
+        ensure!(
+            data["models"]["scope"] == scope,
+            "Unexpected model settings scope"
+        );
+        Ok(serde_json::from_value(data["models"].take())?)
+    }
+
+    // A delayed GET may itself predate a change already received over SSE.
+    fn matches_current(&self, fetched: &Self, live: Option<&Self>) -> bool {
+        self == fetched && live == Some(self)
+    }
+
+    pub async fn check_current(
+        &self,
+        request: reqwest::RequestBuilder,
+        this: &gpui::WeakEntity<Spark>,
+        cx: &mut gpui::AsyncWindowContext,
+    ) -> Result<()> {
+        let fetched = Self::read(request, false).await?;
+        let current = this.update(cx, |view, cx| {
+            self.matches_current(&fetched, view.chat_model.as_ref())
+                && match &view.picker {
+                    Some(p) => {
+                        !view.disconnected
+                            && view.settings_task.is_none()
+                            && view.model_list.is_none()
+                            && p.can_save(view.discovery.as_ref())
+                    }
+                    None => view.ready_to_send(cx),
+                }
+        })?;
+        ensure!(
+            current,
+            "Chat or model settings changed. Review the current choice before retrying."
+        );
+        Ok(())
+    }
+
+    fn label(&self, workspace: bool) -> String {
+        let Some(group) = self.effective.as_ref().or(self.stored.as_ref()) else {
+            return if workspace {
+                "Workspace default · None"
+            } else {
+                "Choose model"
+            }
+            .into();
+        };
+        let scope = if workspace {
+            "Workspace default"
+        } else if self.stored.is_none() {
+            "Inherited"
+        } else {
+            "This chat"
+        };
+        let provider = group.provider.as_deref().unwrap_or("Unknown");
+        let model = group.model.as_deref().unwrap_or("Harness default");
+        let effort = group
+            .reasoning_effort
+            .as_deref()
+            .unwrap_or("default effort");
+        format!("{scope} · {provider}/{model} · {effort}")
+    }
+}
+
+const REOPEN: &str = "Model settings changed. Reopen the picker to review the current choice.";
+
+impl Spark {
+    pub(super) fn model_ready(&self) -> bool {
+        let Some(chat) = self
+            .chat_model
+            .as_ref()
+            .filter(|c| c.validation_errors.is_empty())
+        else {
+            return false;
+        };
+        let Some(choice) = &chat.effective else {
+            return false;
+        };
+        self.discovery.as_ref().is_some_and(|d| d.supports(choice))
+    }
+
+    fn model_view(&self, workspace: bool) -> Option<&ModelSettingsView> {
+        if workspace {
+            self.workspace_model.as_ref()
+        } else {
+            self.chat_model.as_ref()
+        }
+    }
+
+    pub(super) fn load_settings(&mut self, cx: &mut Context<Self>) {
+        let workspace = self.api.settings(None);
+        let chat = self
+            .selected()
+            .map(|(id, c)| self.api.settings(Some((id, &c.project_path))));
+        // Replacing the task cancels late reads on navigation or a newer live event.
+        self.settings_task = Some(cx.spawn(async move |this, cx| {
+            let default = ModelSettingsView::read(workspace, true).await;
+            let current = match chat {
+                Some(request) => ModelSettingsView::read(request, false).await.map(Some),
+                None => Ok(None),
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.settings_task = None;
+                if let Some(error) = default.as_ref().err().or(current.as_ref().err()) {
+                    view.error = Some(format!("Could not read model settings. {error}"));
+                }
+                view.workspace_model = default.ok();
+                view.chat_model = current.ok().flatten();
+                if !view.sending
+                    && let Some(picker) = &view.picker
+                    && view.model_view(picker.workspace) != Some(&picker.original)
+                {
+                    view.close_models(cx);
+                    view.error.get_or_insert_with(|| REOPEN.into());
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn load_models(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        let path = if self.picker.as_ref().is_some_and(|p| p.workspace) {
+            None
+        } else {
+            self.selected().map(|(_, c)| c.project_path.as_str())
+        };
+        let request = self.api.models(path, refresh);
+        self.model_list = Some(cx.spawn(async move |this, cx| {
+            let result = api::json(request)
+                .await
+                .and_then(|data| Ok(serde_json::from_value(data)?));
+            let _ = this.update(cx, |view, cx| {
+                if let Err(error) = &result {
+                    view.error = Some(format!("Could not list models. {error}"));
+                }
+                view.discovery = result.ok();
+                view.model_list = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn model_button(&self, workspace: bool, cx: &mut Context<Self>) -> Button {
+        let settings = self.model_view(workspace);
+        let mut label = settings
+            .map(|s| s.label(workspace))
+            .unwrap_or_else(|| "Checking settings…".into());
+        if !workspace
+            && settings.is_some_and(|s| s.effective.is_some() || !s.validation_errors.is_empty())
+            && !self.model_ready()
+        {
+            label = format!(
+                "{} · {label}",
+                if self.model_list.is_some() {
+                    "Checking"
+                } else {
+                    "Unavailable"
+                }
+            );
+        }
+        let disabled = self.sending
+            || self.disconnected
+            || self.picker.is_some()
+            || settings.is_none()
+            || self.settings_task.is_some()
+            || (!workspace && self.selected().is_some_and(|(_, c)| c.running));
+        Button::new(if workspace {
+            "workspace-model"
+        } else {
+            "choose-model"
+        })
+        .small()
+        .ghost()
+        .min_w_0()
+        .disabled(disabled)
+        .accessibility_label(label.clone())
+        .child(div().min_w_0().truncate().child(label))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            if let Some(settings) = view.model_view(workspace) {
+                view.picker = Some(ModelPicker::new(workspace, settings));
+                if view.error.as_deref() == Some(REOPEN) {
+                    view.error = None;
+                }
+                view.picker_focus.focus(window, cx);
+                if workspace {
+                    view.discovery = None;
+                }
+                view.load_models(false, cx);
+            }
+        }))
+    }
+
+    pub(super) fn close_models(&mut self, cx: &mut Context<Self>) {
+        if self.picker.take().is_some_and(|p| p.workspace) {
+            self.discovery = None;
+            self.model_list = None;
+            if self.selected().is_some() {
+                self.load_models(false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_model(
+        &mut self,
+        group: Option<ModelSettings>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        if self.sending || self.disconnected || self.settings_task.is_some() {
+            return;
+        }
+        let workspace = picker.workspace;
+        let mut inherited = None;
+        let (section, value) = if workspace {
+            ("models", json!(group))
+        } else {
+            let Some((id, c)) = self.selected() else {
+                return;
+            };
+            // The chat revision alone cannot detect a newly inherited default.
+            if picker.original.stored.is_none() {
+                inherited = Some((
+                    picker.original.clone(),
+                    self.api.settings(Some((id, &c.project_path))),
+                ));
+            }
+            (
+                "conversation_models",
+                json!({"conversation_id":id,"project_path":c.project_path,"model_settings":group}),
+            )
+        };
+        let request = self.api.patch_settings(json!({
+            "section":section,"expected_revision":picker.original.revision,"value":value
+        }));
+        self.sending = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = async {
+                if let Some((expected, settings)) = inherited {
+                    expected.check_current(settings, &this, cx).await?;
+                }
+                let ack = ModelSettingsView::read(request, workspace).await?;
+                ensure!(ack.stored == group, "Unexpected saved model");
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.sending = false;
+                view.close_models(cx);
+                if view.selected().is_none()
+                    && let Some(id) = view.first_chat()
+                {
+                    view.select(id, window, cx);
+                }
+                if let Err(error) = result {
+                    view.error = Some(format!("Model change not confirmed. {error}"));
+                }
+                // Never apply the acknowledgement over newer live settings.
+                view.load_settings(cx);
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inherited_change_invalidates_a_pending_action_even_at_the_same_chat_revision() {
+        let inherited = |effort| {
+            serde_json::from_value::<ModelSettingsView>(json!({
+                "revision":"4", "source":"workspace", "stored":null,
+                "effective":{"provider":"codex","model":"ridge","reasoning_effort":effort}
+            }))
+            .unwrap()
+        };
+        let shown = inherited("high");
+        let changed = inherited("low");
+        assert!(shown.matches_current(&shown, Some(&shown)));
+        assert!(!shown.matches_current(&changed, Some(&shown)));
+        assert!(!shown.matches_current(&shown, Some(&changed)));
+        assert!(!shown.matches_current(&shown, None));
+        let (turn, _) = Draft::default().turn("/atlas", "Which trail?");
+        assert_eq!(
+            turn,
+            json!({"project_path":"/atlas", "message":"Which trail?"})
+        );
+    }
+}

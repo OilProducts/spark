@@ -89,10 +89,29 @@ impl Api {
             .json(&serde_json::json!({"project_path":path}))
     }
 
-    pub fn models(&self, path: &str) -> RequestBuilder {
-        self.client
+    pub fn models(&self, path: Option<&str>, refresh: bool) -> RequestBuilder {
+        let request = self
+            .client
             .get(self.base.join("projects/chat-models").unwrap())
-            .query(&[("project_path", path)])
+            .query(&[("refresh", refresh)]);
+        match path {
+            Some(path) => request.query(&[("project_path", path)]),
+            None => request,
+        }
+    }
+
+    pub fn settings(&self, chat: Option<(&str, &str)>) -> RequestBuilder {
+        let request = self.client.get(self.base.join("settings").unwrap());
+        match chat {
+            Some((id, path)) => request.query(&[("conversation_id", id), ("project_path", path)]),
+            None => request,
+        }
+    }
+
+    pub fn patch_settings(&self, patch: Value) -> RequestBuilder {
+        self.client
+            .patch(self.base.join("settings").unwrap())
+            .json(&patch)
     }
 
     pub fn upload(

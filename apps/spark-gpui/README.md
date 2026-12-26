@@ -15,13 +15,19 @@ The window starts Spark’s server on a private loopback port and stops it on cl
 **Sending starts real work** with the selected agent. The provider must already be installed and authenticated. A new profile can start with no chats or model defaults.
 
 1. Select **New chat in Home** or **Add project** and enter the absolute path of an existing folder. Use **+ New** beside a project to start a chat there.
-2. Use **Choose model** if there is no default. Enter sends and Shift+Enter inserts a line. **Stop** requests an interruption.
+2. Use **Workspace default** from Home or the chat header to choose a model and an offered reasoning effort. **Save** applies the choice to all inheriting chats. **Clear default** removes it immediately. To override one chat, open **Choose model** or the model name beside **Attach**, select the model or effort, then **Save**. **Use workspace default** removes the entire chat override immediately. **Escape** cancels staged edits. Enter sends a message and Shift+Enter inserts a line. **Stop** requests an interruption.
 3. **Attach** opens the system or browser file picker. Choosing a file immediately uploads a draft copy to the connected Spark server. Check the filename, detected type and byte count. **Remove** drops the file from the draft and asks Spark to delete the unused copy. **Send** or Enter submits the files with or without text. Dismiss a failed upload before choosing a file again.
 4. Expand an agent count to see child conversations. **Needs you** marks input requests. Select or type each answer, then use **Submit answers**. An expired request can no longer resume work.
 5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. The live transcript shows the stored outcome. Keep credentials out of these forms.
 6. Switch chats or load older messages while replies stream. Message drafts and unsent nonsecret answers stay in memory per chat until exit. A changed or closed request discards its answers. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
 
 Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. Linux needs a working desktop file chooser portal. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. The transcript lists filenames. Use the shipping client for previews, downloads, drag and drop, and clipboard attachments.
+
+### Model choices
+
+A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. The picker lists discovered models only. **Refresh** rechecks providers. Sending requires an available model and supported effort. Use the shipping client for provider setup, custom IDs, summaries, service tiers and ACP session options. Check the warning before saving a change that would remove an incompatible option.
+
+Spark checks the saved revision on writes. If someone changes the selection while the picker is open, reopen it and review the latest settings. The draft message and files stay in the chat. The client rechecks inherited choices before pinning and the current choice before sending. A concurrent edit between the final check and server execution can still affect a turn because the turn endpoint has no settings precondition.
 
 ## Attach to a development server
 
