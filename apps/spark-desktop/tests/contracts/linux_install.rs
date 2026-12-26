@@ -350,6 +350,29 @@ fn installing_and_repairing_the_icon_invalidates_an_existing_theme_cache() {
         install.ensure_icon().unwrap();
         assert_eq!(theme.metadata().unwrap().modified().unwrap(), refreshed);
     }
+
+    // Existing custom regular icon file is preserved untouched.
+    fs::write(&icon, b"custom-icon").unwrap();
+    install.ensure_icon().unwrap();
+    assert_eq!(fs::read(&icon).unwrap(), b"custom-icon");
+
+    // Existing valid symlink icon is preserved untouched.
+    let target = root.path().join("personal-icon.png");
+    fs::write(&target, b"symlink-icon").unwrap();
+    fs::remove_file(&icon).unwrap();
+    symlink(&target, &icon).unwrap();
+    install.ensure_icon().unwrap();
+    assert_eq!(fs::read_link(&icon).unwrap(), target);
+    assert_eq!(fs::read(&target).unwrap(), b"symlink-icon");
+
+    // Existing dangling symlink icon is preserved untouched without erroring.
+    fs::remove_file(&icon).unwrap();
+    symlink("/missing/custom-icon.png", &icon).unwrap();
+    install.ensure_icon().unwrap();
+    assert_eq!(
+        fs::read_link(&icon).unwrap(),
+        Path::new("/missing/custom-icon.png")
+    );
 }
 
 #[test]

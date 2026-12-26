@@ -582,18 +582,19 @@ impl Installation {
 
     pub(crate) fn ensure_icon(&self) -> io::Result<()> {
         let icon = self.icon_theme.join("256x256/apps/spark-desktop.png");
-        let icon_bytes = include_bytes!("../icons/128x128@2x.png");
-        let needs_write = match fs::read(&icon) {
-            Ok(existing) => existing.as_slice() != icon_bytes.as_slice(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        match fs::symlink_metadata(&icon) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                spark_storage::write_atomic(&icon, include_bytes!("../icons/128x128@2x.png"))
+                    .map_err(io::Error::other)?;
+            }
             Err(error) => return Err(error),
-        };
-        if needs_write {
-            spark_storage::write_atomic(&icon, icon_bytes).map_err(io::Error::other)?;
+            Ok(_) => {}
         }
         // Desktops watch the theme root, not nested icon subdirectories.
-        if self.icon_theme.metadata()?.modified()? < icon.metadata()?.modified()? {
-            File::open(&self.icon_theme)?.set_modified(std::time::SystemTime::now())?;
+        if let Ok(icon_meta) = fs::metadata(&icon) {
+            if self.icon_theme.metadata()?.modified()? < icon_meta.modified()? {
+                File::open(&self.icon_theme)?.set_modified(std::time::SystemTime::now())?;
+            }
         }
         Ok(())
     }
