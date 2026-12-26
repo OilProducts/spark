@@ -29,6 +29,16 @@ Open **Provider sign-in** from Home or a chat header. Choosing a provider checks
 
 Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. Linux needs a working desktop file chooser portal. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. The transcript lists filenames. Use the shipping client for previews, downloads, drag and drop, and clipboard attachments.
 
+### Manage local chats and projects
+
+Use **…** on a sidebar row without switching chats. Check the handle and project path before making changes. **Rename** edits the title. **Fork** opens a separate chat with the history Spark copies, including notices about omitted files. Your original chat keeps its draft and attachments. Neither action sends a message.
+
+**Pin project** moves a registered project into the starred group below Home. **Unpin project** restores its normal order. A missing folder can still be removed from Spark. Home has no project actions.
+
+**Delete…** and **Remove project…** show what will be lost. Check the target, then confirm or press Escape to close. Removing a project deletes its registration, local chats, board discussions and triggers. Files on disk and learned memory stay. After deleting the selected chat, Spark prefers another chat in its project.
+
+GPUI rechecks the project path, registration or chat identity, and affected chats before deletion. The server has no atomic condition for a concurrent change between that check and the delete. Avoid managing the same target from another window at the same time.
+
 ### Model choices
 
 A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. The picker lists discovered models only. **Refresh** rechecks providers. Sending requires an available model and supported effort. Use the shipping client for advanced provider settings, custom IDs, summaries, service tiers and ACP session options. Check the warning before saving a change that would remove an incompatible option.
@@ -73,7 +83,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 ## Scope and checks
 
-Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals, sidebar management, linked environments and runs. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
+Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals, unread tracking, drag ordering, linked environments and runs. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
 cd apps/spark-gpui

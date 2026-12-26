@@ -1,4 +1,5 @@
 //! Workspace API shared by the native window and browser.
+use crate::actions::{Action as Change, Target};
 use crate::auth::{Action, Provider};
 use anyhow::{Context, Result, bail, ensure};
 use eventsource_stream::Eventsource;
@@ -84,6 +85,46 @@ impl Api {
 
     pub fn projects(&self) -> RequestBuilder {
         self.client.get(self.base.join("projects").unwrap())
+    }
+
+    pub fn summaries(&self, path: &str) -> RequestBuilder {
+        self.client
+            .get(self.base.join("projects/conversations").unwrap())
+            .query(&[("project_path", path)])
+    }
+
+    pub fn management_request(
+        &self,
+        target: &Target,
+        path: &str,
+        action: &Change,
+    ) -> Option<RequestBuilder> {
+        use serde_json::json;
+        Some(match (target, action) {
+            (Target::Chat(id), Change::Rename(title)) => {
+                let mut url = self.conversation(id);
+                url.path_segments_mut().unwrap().push("title");
+                self.client
+                    .put(url)
+                    .json(&json!({"project_path":path,"title":title}))
+            }
+            (Target::Chat(id), Change::Fork) => {
+                self.post(id, &["fork"], json!({"project_path":path}))
+            }
+            (Target::Chat(id), Change::Delete) => self
+                .client
+                .delete(self.conversation(id))
+                .query(&[("project_path", path)]),
+            (Target::Project(..), Change::Pin(pin)) => self
+                .client
+                .patch(self.base.join("projects/state").unwrap())
+                .json(&json!({"project_path":path, "is_favorite":pin})),
+            (Target::Project(..), Change::Remove) => self
+                .client
+                .delete(self.base.join("projects").unwrap())
+                .query(&[("project_path", path)]),
+            _ => return None,
+        })
     }
 
     pub fn register(&self, path: &str) -> RequestBuilder {

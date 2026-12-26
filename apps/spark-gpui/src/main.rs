@@ -1,10 +1,12 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 
+mod actions;
 mod api;
 mod attachments;
 mod auth;
 mod connect;
 mod history;
+mod manage;
 mod model_settings;
 mod models;
 #[cfg(not(target_family = "wasm"))]
@@ -142,6 +144,10 @@ struct Spark {
     project_list: Option<Task<()>>,
     path: Entity<InputState>,
     adding: bool,
+    target: Option<actions::Target>,
+    management: manage::Management,
+    action_pending: bool,
+    summary_revision: u64,
     auth: Option<auth::SignIn>,
     picker: Option<ModelPicker>,
     picker_focus: gpui::FocusHandle,
@@ -197,6 +203,10 @@ impl Spark {
             project_list: None,
             path,
             adding: false,
+            target: None,
+            management: Default::default(),
+            action_pending: false,
+            summary_revision: 0,
             auth: None,
             picker: None,
             picker_focus: cx.focus_handle(),
@@ -234,7 +244,13 @@ impl Spark {
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.active.as_ref() == Some(&id) {
+        if self.sending {
+            return;
+        }
+        if self.active.as_ref() == Some(&id) {
+            if self.target.is_some() {
+                self.close_management(window, cx);
+            }
             return;
         }
         self.adding = false;
@@ -261,6 +277,7 @@ impl Spark {
         self.error = None;
         self.disconnected = false;
         self.history = History::default();
+        self.clear_management();
         self.auth = None;
         self.picker = None;
         self.chat_model = None;
@@ -290,6 +307,7 @@ impl Spark {
                     if view.active == scope {
                         view.error = Some(error.to_string());
                         view.disconnected = true;
+                        view.clear_management();
                         cx.notify();
                     }
                 });
@@ -327,7 +345,11 @@ impl Spark {
                 self.load_models(false, cx);
             }
             Some("conversations.snapshot" | "conversations.changes") => {
+                self.summary_revision =
+                    payload["watermark"].as_str().unwrap_or_default().parse()?;
                 let batch: Batch = serde_json::from_value(payload)?;
+                let previous = self.selected().map(|(_, c)| c.project_path.clone());
+                self.check_management(&batch);
                 if frame["type"] == "conversations.snapshot" {
                     self.chats.clear();
                     self.load_projects(cx);
@@ -346,7 +368,7 @@ impl Spark {
                 if self.chats.is_empty() && self.active.take().is_some() {
                     self.connect(cx);
                 } else if self.selected().is_none()
-                    && let Some(id) = self.first_chat()
+                    && let Some(id) = self.first_chat_in(previous.as_deref())
                 {
                     self.select(id, window, cx);
                 } else if frame["type"] == "conversations.snapshot" {
@@ -439,7 +461,8 @@ impl Spark {
     }
 
     fn ready_to_send(&self, cx: &App) -> bool {
-        self.auth.is_none()
+        self.target.is_none()
+            && self.auth.is_none()
             && self.picker.is_none()
             && self.model_list.is_none()
             && self.settings_task.is_none()
@@ -522,7 +545,12 @@ impl Spark {
                 .and_then(|data| Ok(serde_json::from_value(data)?));
             let _ = this.update(cx, |view, cx| {
                 match result {
-                    Ok(projects) => view.projects = projects,
+                    Ok(projects) => {
+                        view.projects = projects;
+                        if view.target.as_ref().is_some_and(|t| t.path(view).is_none()) {
+                            view.clear_management();
+                        }
+                    }
                     Err(error) => view.error = Some(format!("Could not list projects. {error}")),
                 }
                 cx.notify();
@@ -557,31 +585,58 @@ impl Spark {
     }
 
     fn new_chat(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_management();
         self.submit(
             self.api.create(&path),
             window,
             cx,
-            move |view, data, window, cx| {
-                let Some(id) = data["conversation_id"].as_str() else {
-                    anyhow::bail!("Missing conversation ID")
-                };
-                ensure!(
-                    data["project_path"] == path,
-                    "Unexpected conversation project"
-                );
-                // The POST may finish before the summary stream reports the new chat.
-                view.chats.entry(id.to_owned()).or_insert_with(|| Chat {
-                    title: "New chat".into(),
-                    project_path: path,
-                    ..Default::default()
-                });
-                view.select(id.to_owned(), window, cx);
-                Ok(())
-            },
+            move |view, data, window, cx| view.open_created(&path, None, data, window, cx),
         );
     }
 
+    fn open_created(
+        &mut self,
+        path: &str,
+        source: Option<&str>,
+        data: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(id) = data["conversation_id"].as_str() else {
+            anyhow::bail!("Missing conversation ID")
+        };
+        ensure!(
+            !id.is_empty() && Some(id) != source && data["project_path"] == path,
+            "Unexpected conversation"
+        );
+        // A POST may beat its summary. Never recreate a chat already removed
+        // in a newer live update while the response was in flight.
+        if !self.chats.contains_key(id) {
+            ensure!(
+                data["revision"]
+                    .as_u64()
+                    .is_some_and(|r| r > self.summary_revision),
+                "This chat is no longer available."
+            );
+            self.chats.insert(
+                id.to_owned(),
+                Chat {
+                    title: "New chat".into(),
+                    project_path: path.to_owned(),
+                    handle: data["conversation_handle"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    ..Default::default()
+                },
+            );
+        }
+        self.select(id.to_owned(), window, cx);
+        Ok(())
+    }
+
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_management();
         self.auth = None;
         self.adding = true;
         self.path.update(cx, |path, cx| path.focus(window, cx));
@@ -637,7 +692,9 @@ impl Render for Spark {
         let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
-        if let Some((_, chat)) = self.selected() {
+        if self.target.is_none()
+            && let Some((_, chat)) = self.selected()
+        {
             panel = panel.child(
                 div()
                     .flex()
@@ -753,7 +810,9 @@ impl Render for Spark {
                     ),
             );
         }
-        if self.auth.is_some() {
+        if self.target.is_some() {
+            panel = panel.child(self.management_panel(cx));
+        } else if self.auth.is_some() {
             panel = panel.child(div().mt_4().child(self.connect_panel(window, cx)));
         } else if let Some(picker) = &self.picker {
             panel = panel.child(

@@ -19,6 +19,8 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::actions::Target;
+
 use super::{Chat, Project, Spark};
 
 const RECENT_ROOTS: usize = 5;
@@ -97,13 +99,23 @@ impl SidebarState {
 impl Spark {
     // Start on a root chat even when an agent just wrote the latest update.
     pub(super) fn first_chat(&self) -> Option<String> {
+        self.first_chat_in(None)
+    }
+
+    pub(super) fn first_chat_in(&self, preferred: Option<&str>) -> Option<String> {
         self.chats
             .iter()
             .min_by_key(|(id, chat)| {
+                let other_project = preferred.is_some_and(|p| chat.project_path != p);
                 let child = local_creator_id(chat)
                     .and_then(|creator| self.chats.get(creator))
                     .is_some_and(|parent| parent.project_path == chat.project_path);
-                (child, std::cmp::Reverse(activity_key(chat)), *id)
+                (
+                    other_project,
+                    child,
+                    std::cmp::Reverse(activity_key(chat)),
+                    *id,
+                )
             })
             .map(|(id, _)| id.clone())
     }
@@ -228,6 +240,7 @@ impl Spark {
                     false,
                     active_id == Some(root.id),
                     self.sending,
+                    self.sending || self.action_pending,
                     disclosure,
                     cx,
                 ));
@@ -267,6 +280,13 @@ impl Spark {
     ) -> AnyElement {
         let path = project.project_path.clone();
         let new_path = path.clone();
+        let accessible = if project.is_default {
+            label.to_owned()
+        } else {
+            format!("{label} at {path}")
+        };
+        let manage_path = path.clone();
+        let manage_created = project.created_at.clone();
         let missing = !project.folder_exists;
         let any_needs_you = grouped.all.iter().any(|c| c.chat.needs_attention);
         let any_working = grouped.all.iter().any(|c| c.chat.running);
@@ -292,7 +312,7 @@ impl Spark {
                     .h_7()
                     .px_1()
                     .accessibility_label(format!(
-                        "{} {label}",
+                        "{} {accessible}",
                         if expanded { "Collapse" } else { "Expand" }
                     ))
                     .aria_expanded(expanded)
@@ -318,6 +338,7 @@ impl Spark {
                             ),
                     ),
             )
+            .when(project.is_favorite, |row| row.child(tag("★", rgb(WARNING))))
             .when(!expanded && any_needs_you, |row| {
                 row.child(tag("Needs you", rgb(WARNING)))
             })
@@ -331,10 +352,27 @@ impl Spark {
                         .ghost()
                         .xsmall()
                         .disabled(self.sending)
-                        .accessibility_label(format!("New chat in {label}"))
+                        .accessibility_label(format!("New chat in {accessible}"))
                         .label("+ New")
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.new_chat(new_path.clone(), w, cx);
+                        })),
+                )
+            })
+            .when(!project.is_default, |row| {
+                row.child(
+                    Button::new(SharedString::from(format!("proj-manage:{manage_path}")))
+                        .ghost()
+                        .xsmall()
+                        .disabled(self.sending || self.action_pending)
+                        .accessibility_label(format!("Manage {accessible}"))
+                        .label("…")
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.manage(
+                                Target::Project(manage_path.clone(), manage_created.clone()),
+                                w,
+                                cx,
+                            );
                         })),
                 )
             })
@@ -401,6 +439,7 @@ impl Spark {
                     true,
                     active_id == Some(agent.id),
                     self.sending,
+                    self.sending || self.action_pending,
                     None,
                     cx,
                 )
@@ -582,11 +621,14 @@ fn render_chat_row(
     is_agent: bool,
     selected: bool,
     disabled: bool,
+    manage_disabled: bool,
     disclosure: Option<AnyElement>,
     cx: &Context<Spark>,
 ) -> AnyElement {
     let id = entry.id.to_string();
+    let manage_id = id.clone();
     let chat = entry.chat;
+    let accessible = format!("{} @{}", chat.title, chat.handle);
     let has_disclosure = disclosure.is_some();
     let dot = if chat.needs_attention {
         Some(rgb(WARNING))
@@ -598,7 +640,7 @@ fn render_chat_row(
     let (meta, meta_color) = chat_meta_line(chat, selected, has_disclosure);
 
     let btn = Button::new(SharedString::from(format!("chat:{id}")))
-        .accessibility_label(chat.title.clone())
+        .accessibility_label(accessible.clone())
         .aria_selected(selected)
         .ghost()
         .disabled(disabled)
@@ -628,6 +670,7 @@ fn render_chat_row(
                         .child(
                             div()
                                 .truncate()
+                                .pr(px(28.))
                                 .text_sm()
                                 .text_color(rgb(FG))
                                 .child(chat.title.clone()),
@@ -643,7 +686,18 @@ fn render_chat_row(
                 ),
         );
 
-    let row = wrap_row_with_disclosure(btn.into_any_element(), disclosure);
+    let actions = Button::new(SharedString::from(format!("chat-manage:{manage_id}")))
+        .ghost()
+        .xsmall()
+        .disabled(manage_disabled)
+        .accessibility_label(format!("Manage {accessible}"))
+        .label("…")
+        .on_click(cx.listener(move |view, _, w, cx| {
+            view.manage(Target::Chat(manage_id.clone()), w, cx);
+        }))
+        .into_any_element();
+
+    let row = wrap_row_overlays(btn.into_any_element(), actions, disclosure);
     if is_agent {
         div()
             .ml_4()
@@ -657,13 +711,14 @@ fn render_chat_row(
     }
 }
 
-/// Keeps a parent row the exact same height (46px) with or without a collapsed
-/// agent disclosure by overlaying the disclosure as a separate sibling button on
-/// the parent's second line.
-fn wrap_row_with_disclosure(row: AnyElement, disclosure: Option<AnyElement>) -> AnyElement {
-    let Some(disclosure) = disclosure else {
-        return row;
-    };
+/// Keeps every chat row the exact same height (46px) with or without a collapsed
+/// agent disclosure by overlaying the `…` actions button on line 1 and the
+/// agent disclosure on line 2 as separate occluded sibling controls.
+fn wrap_row_overlays(
+    row: AnyElement,
+    actions: AnyElement,
+    disclosure: Option<AnyElement>,
+) -> AnyElement {
     div()
         .relative()
         .w_full()
@@ -672,11 +727,21 @@ fn wrap_row_with_disclosure(row: AnyElement, disclosure: Option<AnyElement>) -> 
         .child(
             div()
                 .absolute()
-                .bottom(px(3.))
+                .top(px(3.))
                 .right_1()
                 .occlude()
-                .child(disclosure),
+                .child(actions),
         )
+        .when_some(disclosure, |el, disclosure| {
+            el.child(
+                div()
+                    .absolute()
+                    .bottom(px(3.))
+                    .right_1()
+                    .occlude()
+                    .child(disclosure),
+            )
+        })
         .into_any_element()
 }
 
@@ -748,7 +813,7 @@ fn order_projects(projects: &[Project]) -> Vec<&Project> {
     ordered
 }
 
-fn project_label(project: &Project) -> &str {
+pub(super) fn project_label(project: &Project) -> &str {
     let name = project.display_name.trim();
     if !name.is_empty() {
         return name;
@@ -1254,8 +1319,10 @@ mod tests {
         struct OverlayHarness {
             show_disclosure: bool,
             parent_clicks: usize,
+            manage_clicks: usize,
             disclosure_clicks: usize,
             row_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+            manage_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
             disclosure_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
         }
 
@@ -1286,8 +1353,25 @@ mod tests {
                         v_flex()
                             .gap_0p5()
                             .w_full()
-                            .child(div().text_sm().child("Review the route"))
+                            .child(div().text_sm().pr(px(28.)).child("Review the route"))
                             .child(div().text_xs().text_color(color).child(meta)),
+                    )
+                    .into_any_element();
+
+                let mgmt_bounds = self.manage_bounds.clone();
+                let actions = div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        *mgmt_bounds.borrow_mut() = bounds.first().copied();
+                    })
+                    .child(
+                        Button::new("test-manage")
+                            .ghost()
+                            .xsmall()
+                            .label("…")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.manage_clicks += 1;
+                                cx.notify();
+                            })),
                     )
                     .into_any_element();
 
@@ -1317,7 +1401,7 @@ mod tests {
                     .on_children_prepainted(move |bounds, _, _| {
                         *row_bounds.borrow_mut() = bounds;
                     })
-                    .child(wrap_row_with_disclosure(parent_btn, disclosure))
+                    .child(wrap_row_overlays(parent_btn, actions, disclosure))
                     .child(
                         Button::new("test-sibling")
                             .ghost()
@@ -1330,14 +1414,17 @@ mod tests {
 
         cx.update(gpui_component::init);
         let row_bounds = Rc::new(RefCell::new(Vec::new()));
+        let manage_bounds = Rc::new(RefCell::new(None));
         let disclosure_bounds = Rc::new(RefCell::new(None));
         let mut slot = None;
         let window = cx.add_window(|window, cx| {
             let h = cx.new(|_| OverlayHarness {
                 show_disclosure: false,
                 parent_clicks: 0,
+                manage_clicks: 0,
                 disclosure_clicks: 0,
                 row_bounds: row_bounds.clone(),
+                manage_bounds: manage_bounds.clone(),
                 disclosure_bounds: disclosure_bounds.clone(),
             });
             slot = Some(h.clone());
@@ -1364,16 +1451,27 @@ mod tests {
         assert_eq!(after[0].size.height, px(46.));
         assert_eq!(after[1].origin.y, sibling_y_before);
 
-        // Clicking the overlaid disclosure button only triggers disclosure, not parent selection.
+        // Clicking the overlaid `…` button only opens management, not parent selection or disclosure.
+        let mgmt = manage_bounds.borrow().expect("manage button painted");
+        cx.simulate_click(mgmt.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        harness.read_with(&cx, |h, _| {
+            assert_eq!(h.manage_clicks, 1);
+            assert_eq!(h.parent_clicks, 0);
+            assert_eq!(h.disclosure_clicks, 0);
+        });
+
+        // Clicking the overlaid disclosure button only triggers disclosure, not parent selection or manage.
         let disc = disclosure_bounds.borrow().expect("disclosure painted");
         cx.simulate_click(disc.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         harness.read_with(&cx, |h, _| {
             assert_eq!(h.disclosure_clicks, 1);
             assert_eq!(h.parent_clicks, 0);
+            assert_eq!(h.manage_clicks, 1);
         });
 
-        // Clicking the parent's top-left title area only selects the parent, not disclosure.
+        // Clicking the parent's top-left title area only selects the parent.
         let parent_top_left = point(after[0].origin.x + px(16.), after[0].origin.y + px(12.));
         cx.simulate_mouse_down(parent_top_left, MouseButton::Left, gpui::Modifiers::none());
         cx.simulate_mouse_up(parent_top_left, MouseButton::Left, gpui::Modifiers::none());
@@ -1381,6 +1479,7 @@ mod tests {
         harness.read_with(&cx, |h, _| {
             assert_eq!(h.parent_clicks, 1);
             assert_eq!(h.disclosure_clicks, 1);
+            assert_eq!(h.manage_clicks, 1);
         });
     }
 }
