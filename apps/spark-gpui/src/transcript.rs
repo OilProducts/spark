@@ -1968,21 +1968,34 @@ fn render_code_actions(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let diagram = lang.as_deref() == Some("mermaid") && enable_copy;
 
     h_flex()
         .items_center()
         .gap_1p5()
-        .children(lang.filter(|l| !l.trim().is_empty()).map(|lang| {
-            div()
-                .px_1p5()
-                .py(px(1.))
-                .rounded_sm()
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border)
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(lang)
+        .children(
+            lang.filter(|l| !diagram && !l.trim().is_empty())
+                .map(|lang| {
+                    div()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded_sm()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(lang)
+                }),
+        )
+        .children(diagram.then(|| {
+            let source = code.clone();
+            Button::new("view-diagram")
+                .debug_selector(|| "view-diagram".into())
+                .ghost()
+                .xsmall()
+                .label("View diagram")
+                .on_click(move |_, window, cx| crate::diagram::open(source.clone(), window, cx))
         }))
         .children(
             enable_copy.then(|| copy_button("code-copy", code.to_string(), theme.muted_foreground)),
@@ -2555,6 +2568,32 @@ mod tests {
             let state = v.texts["msg:m"].state.read(app);
             assert_eq!(state.rendered_text().as_str().trim(), "For $$1$$ dot.");
         });
+    }
+
+    #[gpui::test]
+    fn mermaid_preview_opens_only_on_request_and_closes_on_escape(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant","status":"complete"})];
+        let answer = json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"complete",
+            "content":"```mermaid\ngraph TD; A-->B\n```\n\n```rust\nfn main() {}\n```"});
+        set_owned(&t, &turns, &[answer], true, &mut cx);
+        cx.run_until_parked();
+        let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let initial = tree(&mut cx);
+        assert_eq!(initial.matches("View diagram").count(), 1);
+        assert!(!initial.contains("Mermaid diagram"));
+        let button = cx.debug_bounds("view-diagram").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let modal = tree(&mut cx);
+        assert!(modal.contains("Mermaid diagram") && modal.contains("Image"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!tree(&mut cx).contains("Mermaid diagram"));
+        cx.update(|w, cx| crate::diagram::open("graph TD; A-->".into(), w, cx));
+        cx.run_until_parked();
+        assert!(tree(&mut cx).contains("Preview unavailable"));
     }
 
     #[gpui::test]

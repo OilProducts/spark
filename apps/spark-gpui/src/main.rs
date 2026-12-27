@@ -13,6 +13,7 @@ mod browse;
 mod browse_view;
 mod connect;
 mod controls;
+mod diagram;
 mod favorites;
 mod graph;
 mod graph_controls;
