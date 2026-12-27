@@ -513,7 +513,7 @@ impl Spark {
                     Some("agents" | "codex" | "claude_code")
                 ) {
                     self.load_models(false, cx);
-                    if self.usage.is_some() {
+                    if self.showing_limits() {
                         self.refresh_usage(cx);
                     }
                 }
@@ -523,7 +523,7 @@ impl Spark {
                 self.triggers.generation += 1;
                 self.load_settings(cx);
                 self.load_models(false, cx);
-                if self.usage.is_some() {
+                if self.showing_limits() {
                     self.refresh_usage(cx);
                 }
             }
@@ -1101,13 +1101,12 @@ impl Render for Spark {
             let completing = self.completion(cx).is_some();
             let (action, hint) = if completing {
                 ("Insert", "Enter to insert")
-            } else if matches!(
-                slash::parse(&self.composer.read(cx).value()),
-                Ok(slash::Intent::Local(_))
-            ) {
-                ("Open", "Enter to open")
             } else {
-                ("Send", "Enter to send · Shift+Enter for newline")
+                match slash::parse(&self.composer.read(cx).value()) {
+                    Ok(slash::Intent::Local(_)) => ("Open", "Enter to open"),
+                    Ok(slash::Intent::Setting(..)) => ("Save", "Enter to save for this chat"),
+                    _ => ("Send", "Enter to send · Shift+Enter for newline"),
+                }
             };
             let composer = div()
                 .flex()

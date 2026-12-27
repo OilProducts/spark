@@ -8,8 +8,8 @@ use gpui_component::h_flex;
 
 use super::*;
 
-fn hint_text(controls: &Controls) -> &'static str {
-    controls.hint.unwrap_or(match controls.current {
+fn hint_text(controls: &Controls) -> &str {
+    controls.hint.as_deref().unwrap_or(match controls.current {
         Mode::Chat => "/plan or /chat [message]",
         Mode::Plan => "Ask for a plan before edits",
     })
@@ -136,7 +136,7 @@ impl Spark {
                     .text_xs()
                     .whitespace_normal()
                     .text_color(rgb(hint_color))
-                    .child(hint),
+                    .child(hint.to_owned()),
             );
         row.a11y_disabled(false).into_any_element()
     }
@@ -158,7 +158,7 @@ mod tests {
         };
         assert_eq!(row_a11y(&row), "Mode: Plan. Ask for a plan before edits");
         assert!(button_a11y(Mode::Chat, &row).starts_with("Switch to Chat"));
-        row.hint = Some("Review the draft.");
+        row.hint = Some("Review the draft.".into());
         row.can_plan = true;
         assert_eq!(
             button_a11y(Mode::Plan, &row),

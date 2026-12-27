@@ -18,6 +18,102 @@ pub(super) struct ModelPicker {
     draft: Option<ModelSettings>,
 }
 
+impl ModelDiscovery {
+    fn match_model(&self, query: &str) -> Result<&Model, &'static str> {
+        let query = query.to_lowercase();
+        let mut exact = Vec::new();
+        let mut partial = Vec::new();
+        for model in &self.models {
+            let provider = &model.provider;
+            if self
+                .providers
+                .get(provider)
+                .is_none_or(|s| s["status"] != "available")
+            {
+                continue;
+            }
+            let label = provider_label(Some(self), provider);
+            let names = [&model.id, &model.display];
+            let keys = names.into_iter().flat_map(|name| {
+                [
+                    name.to_lowercase(),
+                    format!("{provider}/{name}").to_lowercase(),
+                    format!("{label}/{name}").to_lowercase(),
+                ]
+            });
+            let mut contains = false;
+            for key in keys {
+                if key.trim() == query {
+                    exact.push(model);
+                    contains = false;
+                    break;
+                }
+                contains |= key.contains(&query);
+            }
+            if contains {
+                partial.push(model);
+            }
+        }
+        let matches = if exact.is_empty() { partial } else { exact };
+        let first = matches.first().ok_or("No available match. Check /model.")?;
+        if matches
+            .iter()
+            .any(|m| m.id != first.id || m.provider != first.provider)
+        {
+            return Err("Multiple matches. Specify provider/model or open /model.");
+        }
+        Ok(first)
+    }
+
+    // Use the picker's selection rules, but require explicit review of losses.
+    pub(super) fn command(
+        &self,
+        current: &ModelSettingsView,
+        command: &str,
+        arg: &str,
+    ) -> Result<ModelSettings, &'static str> {
+        let mut picker = ModelPicker::new(false, current);
+        match command {
+            "/model" => {
+                let model = self.match_model(arg)?;
+                picker.select_model(&model.provider, &model.id, Some(self));
+                if cleared_hidden_note(picker.base(), picker.draft.as_ref()).is_some() {
+                    return Err("This removes other settings. Review the change in /model.");
+                }
+            }
+            "/effort" => {
+                let model = picker
+                    .effective()
+                    .and_then(|m| self.find(m))
+                    .ok_or("Choose an available model with /model first.")?;
+                let level = if arg.eq_ignore_ascii_case("default") {
+                    None
+                } else {
+                    let names = effort_display_names(self.providers.get(&model.provider));
+                    let arg = arg.to_lowercase();
+                    let mut matches = model.supported_reasoning_efforts.iter().filter(|e| {
+                        e.to_lowercase() == arg
+                            || names.get(*e).is_some_and(|n| n.to_lowercase() == arg)
+                    });
+                    let level = matches
+                        .next()
+                        .ok_or("Unsupported effort. Check /model or use /effort default.")?;
+                    if matches.any(|other| other != level) {
+                        return Err("Ambiguous effort. Choose a level in /model.");
+                    }
+                    Some(level.clone())
+                };
+                picker.select_effort(level, Some(self));
+            }
+            _ => return Err("Unknown model command."),
+        }
+        picker
+            .draft
+            .filter(|m| m.validate().is_ok() && self.supports(m))
+            .ok_or("Selection unavailable. Review it in /model.")
+    }
+}
+
 impl ModelPicker {
     pub(super) fn new(workspace: bool, view: &ModelSettingsView) -> Self {
         Self {
@@ -630,6 +726,58 @@ mod tests {
             validation_errors: Vec::new(),
             source: source.into(),
         }
+    }
+
+    #[test]
+    fn named_choices_require_one_available_match_and_explicit_review_of_losses() {
+        let mut disc = sample_discovery();
+        let empty = view_of(None, None, "workspace");
+        let pick = |query| {
+            disc.command(&empty, "/model", query)
+                .unwrap()
+                .model
+                .unwrap()
+        };
+        assert_eq!(pick("gPt-5"), "gpt-5");
+        assert_eq!(pick("5 MiNi"), "gpt-5-mini");
+        assert_eq!(pick("claude-CODE/CLAUDE-sonnet"), "claude-sonnet");
+        assert_eq!(pick("Claude Code/Claude Sonnet"), "claude-sonnet");
+        assert!(disc.command(&empty, "/model", "gpt").is_err());
+        assert!(disc.command(&empty, "/effort", "high").is_err());
+        let inherited = view_of(
+            None,
+            Some(ModelSettings {
+                provider: Some("codex".into()),
+                model: Some("gpt-5".into()),
+                service_tier: Some("fast".into()),
+                ..Default::default()
+            }),
+            "workspace",
+        );
+        assert!(disc.command(&inherited, "/model", "mini").is_err());
+        let choice = disc.command(&inherited, "/effort", "HIGH").unwrap();
+        assert_eq!(choice.service_tier.as_deref(), Some("fast"));
+        assert_eq!(choice.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(choice.model.as_deref(), Some("gpt-5"));
+        assert!(!inherited.confirms(&choice));
+        disc.providers.get_mut("codex").unwrap()["status"] = json!("unavailable");
+        assert!(disc.command(&empty, "/model", "gpt-5").is_err());
+    }
+
+    #[test]
+    fn effort_uses_advertised_names_and_pins_the_harness_default() {
+        let disc = sample_discovery();
+        let empty = view_of(None, None, "workspace");
+        let base = disc
+            .command(&empty, "/model", "Plain ACP/Harness default")
+            .unwrap();
+        let inherited = view_of(None, Some(base.clone()), "workspace");
+        let deep = disc.command(&inherited, "/effort", "dEeP tHiNk").unwrap();
+        assert_eq!(deep.reasoning_effort.as_deref(), Some("deep"));
+        assert!(disc.command(&inherited, "/effort", "high").is_err());
+        let saved = view_of(Some(deep.clone()), Some(deep.clone()), "conversation");
+        assert!(saved.confirms(&deep));
+        assert_eq!(disc.command(&saved, "/effort", "DEFAULT").unwrap(), base);
     }
 
     #[test]

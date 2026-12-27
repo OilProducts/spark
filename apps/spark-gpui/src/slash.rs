@@ -51,29 +51,30 @@ const COMMANDS: &[Command] = &[
     command!(
         "/model",
         " [name]",
-        "Open the model picker. Omit the name here."
+        "Choose a model or open the model picker."
     ),
     command!(
         "/effort",
         " <level>",
-        "Use the model picker to change effort."
+        "Set a supported effort or use default."
     ),
     command!("/instructions", "", "Edit pinned instructions."),
     command!("/context", "", "Check the context window in Usage."),
     command!("/usage", "", "Inspect token counts and plan limits."),
     command!("/help", "", "Browse all commands."),
-    command!("/skills", "", "Browse skills in the shipping client."),
+    command!("/skills", "", "Find bundled skills to ask for by name."),
     command!("/agents", "", "Open the agent graph for this chat."),
     command!(
         "/status",
         "",
-        "Inspect chat details in the shipping client."
+        "Check this chat, activity, model and context."
     ),
 ];
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Intent<'a> {
     Local(&'static str),
+    Setting(&'static str, &'a str),
     Send(Option<Mode>, &'a str),
 }
 
@@ -97,12 +98,10 @@ pub(super) fn parse(text: &str) -> Result<Intent<'_>, &'static str> {
         return Err(cmd.usage);
     }
     match cmd.name {
-        "/model" if !arg.is_empty() => Err("Use /model without a name to choose a model."),
-        "/effort" => Err("Use /model to choose an effort."),
-        "/new" | "/fork" | "/rename" | "/skills" | "/status" => Err(cmd.description),
-        "/help" | "/instructions" | "/agents" | "/usage" | "/context" | "/model" => {
-            Ok(Local(cmd.name))
-        }
+        "/model" | "/effort" if !arg.is_empty() => Ok(Setting(cmd.name, arg)),
+        "/new" | "/fork" | "/rename" => Err(cmd.description),
+        "/help" | "/instructions" | "/agents" | "/usage" | "/context" | "/model" | "/skills"
+        | "/status" => Ok(Local(cmd.name)),
         "/plan" | "/chat" => {
             let nested = arg.split(space).next().unwrap_or("");
             if COMMANDS.iter().any(|c| c.name == nested) {
@@ -316,6 +315,15 @@ impl Spark {
                 self.refresh_usage(cx);
             }
             "/model" => self.open_models(false, w, cx),
+            "/skills" | "/status" => {
+                self.usage = Some(if name == "/skills" {
+                    usage::Usage::Skills
+                } else {
+                    usage::Usage::Status
+                });
+                self.picker_focus.focus(w, cx);
+                cx.notify();
+            }
             _ => return,
         }
         if !self.chat_visible() {
@@ -359,18 +367,12 @@ mod tests {
                 assert!(parse(&format!("{} extra", cmd.name)).is_err());
             }
         }
-        for text in [
-            "/new",
-            "/fork",
-            "/rename Trail",
-            "/skills",
-            "/status",
-            "/effort low",
-            "/model custom",
-        ] {
+        for text in ["/new", "/fork", "/rename Trail"] {
             assert!(parse(text).is_err());
         }
         for text in [
+            "/status",
+            "/skills",
             "/usage",
             "/instructions",
             "/model",
@@ -381,6 +383,14 @@ mod tests {
             assert_eq!(parse(text), Ok(Local(text)));
         }
         assert_eq!(parse("/"), Ok(Local("/help")));
+        assert_eq!(
+            parse(" /model  Codex Test "),
+            Ok(Setting("/model", "Codex Test"))
+        );
+        assert_eq!(
+            parse("/effort\tDeep Think"),
+            Ok(Setting("/effort", "Deep Think"))
+        );
     }
 
     #[gpui::test]

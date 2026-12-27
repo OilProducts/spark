@@ -121,9 +121,10 @@ GPUI rechecks the project path, registration or chat identity, and affected chat
 Type `/` at the start of a local workspace message or use the **/** button. Narrow the list with a prefix like `/re`. Use ↑ or ↓ to choose, then Tab or click to insert. Enter completes a partial command. Press Enter again to run it once any required text is ready. Shift+Enter adds a line. Escape or a click outside dismisses the list and keeps the text.
 
 - `/help` opens the list. `/instructions`, `/agents`, `/context`, `/usage` and bare `/model` open existing panels without sending a turn. Attached files stay in the draft.
+- `/status` shows this chat’s identity, activity, pinned instruction state, model, context and loaded usage. `/skills` lists the 13 bundled skills. Both read local data without running a skill or checking plan limits. Close or press Escape to return.
 - The [task commands](../../docs/chat-commands.md) `/swarm`, `/council`, `/solo`, `/research`, `/review`, `/verify`, `/hillclimb`, `/handoff` and `/recap` send the command as written. The server supplies the task instructions. Some tasks can recruit other chats and use their quotas.
 - Send `/compact` alone after a completed reply in an idle chat without files. It asks the model for a checkpoint. The transcript stays visible. Check the result in `/context`.
-- `/new`, `/fork`, `/rename`, `/effort`, `/model` with a name, `/skills` and `/status` show guidance and keep the draft. Names are case-sensitive. Unknown names and paths such as `/review/notes.txt` are ordinary messages.
+- `/new`, `/fork` and `/rename` show guidance and keep the draft. Names are case-sensitive. Unknown names and paths such as `/review/notes.txt` are ordinary messages.
 
 ### Chat and Plan
 
@@ -134,6 +135,10 @@ Send `/plan` or `/chat` alone to change mode without starting a turn. Add a mess
 If another client changes mode while you write, select the mode for your draft before sending. Mode-only changes check the chat settings revision and preserve inherited models. A concurrent turn can still start after the final check. If a send is unconfirmed, retry the same draft and mode in this window to reuse its turn ID. Check the chat before changing either.
 
 ### Model choices
+
+In an idle chat, type `/model <name>` to match an available model by ID, display name or `provider/name`. Matching ignores case and prefers an exact match, then a unique substring. Use `/effort <level>` with an offered value, its display name or `default`. Check the resolved choice above the message, then press Enter or **Save**. Both commands pin the choice to this chat, keep files and send no turn. Use bare `/model` to review changes that would drop other options.
+
+The command stays in the draft if verification fails. Check the current selection before retrying. If the exact override is already saved, a retry confirms it without writing again. The server checks the chat revision. A workspace edit or new turn can still race the final client check.
 
 A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. The picker lists discovered models only. **Refresh** rechecks providers. Sending requires an available model and supported effort. Use the shipping client for advanced provider settings, custom IDs, summaries, service tiers and ACP session options. Check the warning before saving a change that would remove an incompatible option.
 

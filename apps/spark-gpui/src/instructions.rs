@@ -78,18 +78,22 @@ impl Spark {
         Some((id, self.drafts.get(id)?.instructions.as_ref()?))
     }
 
-    pub(super) fn instructions_button(&self, id: &str, chat: &Chat, cx: &Context<Self>) -> Button {
+    pub(super) fn instructions_state(&self, id: &str, chat: &Chat, cx: &App) -> (bool, bool) {
         let draft = self.drafts.get(id).and_then(|d| d.instructions.as_ref());
-        let label = match draft {
-            Some(ed) if ed.busy => "Instructions · Saving…",
-            Some(ed) if ed.dirty(cx) => "Instructions · Unsaved",
-            _ if !draft
-                .map_or(chat.pinned(), |ed| ed.saved(chat).1)
-                .is_empty() =>
-            {
-                "Instructions · Pinned"
-            }
-            _ => "Instructions",
+        let saved = draft.map_or(chat.pinned(), |ed| ed.saved(chat).1);
+        (!saved.is_empty(), draft.is_some_and(|ed| ed.dirty(cx)))
+    }
+
+    pub(super) fn instructions_button(&self, id: &str, chat: &Chat, cx: &Context<Self>) -> Button {
+        let (pinned, dirty) = self.instructions_state(id, chat, cx);
+        let label = if self.instructions_editor().is_some_and(|(_, ed)| ed.busy) {
+            "Instructions · Saving…"
+        } else if dirty {
+            "Instructions · Unsaved"
+        } else if pinned {
+            "Instructions · Pinned"
+        } else {
+            "Instructions"
         };
         let id = id.to_owned();
         Button::new("instructions")

@@ -1,5 +1,4 @@
-//! Persistent workspace chat mode. An explicit command with text or files is
-//! one turn, never a settings change followed by a second write.
+//! Composer dispatch. Chat settings and turns share one identity and revision check.
 use super::*;
 use slash::{Intent, parse, space};
 
@@ -25,7 +24,7 @@ pub(super) struct Controls {
     pub current: Mode,
     pub can_chat: bool,
     pub can_plan: bool,
-    pub hint: Option<&'static str>,
+    pub hint: Option<String>,
 }
 
 impl Chat {
@@ -118,6 +117,17 @@ impl Spark {
                 .is_some_and(|m| m.revision == rev.to_string())
     }
 
+    fn model_change(&self, name: &str, arg: &str) -> Result<ModelSettings, &'static str> {
+        let current = self
+            .chat_model
+            .as_ref()
+            .ok_or("Check model settings before saving.")?;
+        self.discovery
+            .as_ref()
+            .ok_or("Model list unavailable. Refresh in /model.")?
+            .command(current, name, arg)
+    }
+
     fn intent<'a>(
         &self,
         text: &'a str,
@@ -135,6 +145,17 @@ impl Spark {
                 }
                 if self.history.before.is_none() && !self.history.has_reply() {
                     return Err("Wait for a completed reply before /compact.");
+                }
+            }
+            Intent::Setting(..) => {
+                if chat.running {
+                    return Err("Wait for the turn to finish before changing models.");
+                }
+                if draft.attachments.pending() {
+                    return Err("Wait for file operations to finish.");
+                }
+                if !chat.mode().is_some_and(|(_, rev)| self.mode_ready(rev)) {
+                    return Err("Waiting for current chat settings.");
                 }
             }
             Intent::Local("/model") if self.models_locked(false) => {
@@ -162,15 +183,22 @@ impl Spark {
         let plan = self.model_ready() && self.plan_supported();
         let text = self.composer.read(cx).value();
         let hint = match self.intent(&text, d, c) {
-            Err(error) => Some(error),
+            Err(error) => Some(error.into()),
             Ok(Intent::Local(_)) => None,
-            _ if !ready => Some("Checking settings…"),
-            _ if c.running => Some("Modes locked during a turn."),
+            Ok(Intent::Setting(name, arg)) => Some(match self.model_change(name, arg) {
+                Ok(group) => format!(
+                    "Save for this chat · {}",
+                    model_settings::choice_label(&group)
+                ),
+                Err(error) => error.into(),
+            }),
+            _ if !ready => Some("Checking settings…".into()),
+            _ if c.running => Some("Modes locked during a turn.".into()),
             Ok(Intent::Send(None, _)) if changed => {
-                Some("Mode changed. Select a mode for this draft.")
+                Some("Mode changed. Select a mode for this draft.".into())
             }
-            _ if !plan && current == Mode::Plan => Some("Plan unavailable. Switch to Chat."),
-            _ if !plan => Some("Plan unavailable for this provider."),
+            _ if !plan && current == Mode::Plan => Some("Plan unavailable. Switch to Chat.".into()),
+            _ if !plan => Some("Plan unavailable for this provider.".into()),
             _ => None,
         };
         Some(Controls {
@@ -205,6 +233,7 @@ impl Spark {
         let (mode, msg) = match self.intent(&text, d, c) {
             Ok(Intent::Send(mode, msg)) => (mode, msg),
             Ok(Intent::Local(_)) => return true,
+            Ok(Intent::Setting(name, arg)) => return self.model_change(name, arg).is_ok(),
             Err(_) => return false,
         };
         if !self.mode_ready(revision)
@@ -240,7 +269,7 @@ impl Spark {
         {
             return;
         }
-        self.dispatch(Some(mode), None, false, w, cx);
+        self.dispatch(Intent::Send(Some(mode), ""), false, w, cx);
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -252,28 +281,36 @@ impl Spark {
             return;
         }
         self.slash.reset(false);
-        let (id, c) = self.selected().unwrap();
-        let d = &self.drafts[id];
         let text = self.composer.read(cx).value();
-        let (mode, message) = match parse(&text) {
-            Ok(Intent::Send(mode, message)) => (mode, message),
-            Ok(Intent::Local(name)) => return self.run_shortcut(name, window, cx),
-            Err(_) => return,
-        };
-        let turn = (!message.is_empty() || d.attachments.has_files())
-            .then(|| d.turn(&c.project_path, message, mode));
-        self.dispatch(mode, turn, true, window, cx);
+        if let Ok(intent) = parse(&text) {
+            self.dispatch(intent, true, window, cx);
+        }
     }
 
     fn dispatch(
         &mut self,
-        mode: Option<Mode>,
-        turn: Option<(Value, String, Option<Mode>)>,
+        intent: Intent<'_>,
         consume: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (id, c) = self.selected().unwrap();
+        let (mode, turn, model) = match intent {
+            Intent::Local(name) => return self.run_shortcut(name, w, cx),
+            Intent::Setting(name, arg) => {
+                let Ok(group) = self.model_change(name, arg) else {
+                    return;
+                };
+                (None, None, Some(group))
+            }
+            Intent::Send(mode, msg) => {
+                let d = &self.drafts[id];
+                let turn = (consume && (!msg.is_empty() || d.attachments.has_files()))
+                    .then(|| d.turn(&c.project_path, msg, mode));
+                (mode, turn, None)
+            }
+        };
+        let epoch = self.slash.epoch;
         let id = id.to_owned();
         let original = c.mode().unwrap();
         let path = c.project_path.clone();
@@ -283,13 +320,16 @@ impl Spark {
         let expected = self.chat_model.clone().unwrap();
         // One scoped read checks identity, activity, mode and the effective
         // model (including a changed inherited default).
-        let check = self.api.latest(&id, &path);
-        let needs_idle =
-            mode.is_some() || turn.as_ref().is_some_and(|t| t.0["message"] == "/compact");
+        let api = self.api.clone();
+        let needs_idle = model.is_some()
+            || mode.is_some()
+            || turn.as_ref().is_some_and(|t| t.0["message"] == "/compact");
         let request = if let Some((body, client, _)) = &turn {
             let mut payload = body.clone();
             payload["client_turn_id"] = json!(client);
             self.api.post(&id, &["turns"], payload)
+        } else if let Some(group) = &model {
+            self.patch_chat_model(&id, &path, &expected.revision, Some(group))
         } else if let Some(mode) = mode {
             self.api.chat_mode(&id, &path, original.1, mode)
         } else {
@@ -306,11 +346,11 @@ impl Spark {
                     && v.history.generation.as_ref() == Some(&generation)
                     && v.chats.get(&id).is_some_and(identity)
             };
-            let fresh = api::json(check)
-                .await
-                .ok()
-                .and_then(|data| serde_json::from_value(data).ok())
-                .and_then(|batch| scoped_chat(batch, &id, &generation));
+            let read = || async {
+                let data = api::json(api.latest(&id, &path)).await.ok()?;
+                scoped_chat(serde_json::from_value(data).ok()?, &id, &generation)
+            };
+            let fresh = read().await;
             let proceed = this
                 .update(cx, |v, cx| {
                     let Some((row, settings)) = fresh else {
@@ -324,7 +364,15 @@ impl Spark {
                         && row.mode() == Some(original)
                         && expected.matches_current(&settings, v.chat_model.as_ref())
                         && (!needs_idle || (!row.running && !live.running))
-                        && if consume {
+                        && if let Some(group) = &model {
+                            let text = v.composer.read(cx).value();
+                            let Ok(Intent::Setting(name, arg)) = parse(&text) else {
+                                return false;
+                            };
+                            epoch == v.slash.epoch
+                                && v.ready_to_send(cx)
+                                && v.model_change(name, arg).as_ref() == Ok(group)
+                        } else if consume {
                             v.ready_to_send(cx)
                         } else {
                             !v.drafts[&id].questions.is_pending()
@@ -333,7 +381,35 @@ impl Spark {
                         }
                 })
                 .unwrap_or(false);
-            let result = if proceed {
+            let result = if !proceed {
+                Err("Nothing sent. Reload and check this chat and its settings.")
+            } else if let Some(group) = &model {
+                // A retry after a lost response may already be saved. The
+                // checked scoped read above confirms this without another PATCH.
+                if expected.confirms(group) {
+                    Ok(None)
+                } else {
+                    let ack = ModelSettingsView::read(request, false).await;
+                    match ack {
+                        Ok(saved) if saved.confirms(group) => {
+                            let verified = read().await.filter(|(row, current)| {
+                                identity(row)
+                                    && *current == saved
+                                    && row.mode().is_some_and(|(m, r)| {
+                                        m == original.0
+                                            && r > original.1
+                                            && r.to_string() == saved.revision
+                                    })
+                            });
+                            verified.map(|(row, _)| Some(row)).ok_or(
+                                "Could not confirm current model settings. Review this chat.",
+                            )
+                        }
+                        Err(e) => Err(model_failure(&e.to_string())),
+                        _ => Err(MODEL_UNCONFIRMED),
+                    }
+                }
+            } else {
                 let client = turn.as_ref().map(|t| t.1.as_str());
                 let result = api::json(request)
                     .await
@@ -360,8 +436,6 @@ impl Spark {
                     }
                     Ok(row)
                 })
-            } else {
-                Err("Nothing sent. Reload and check this chat and its settings.")
             };
             let _ = this.update_in(cx, |v, w, cx| {
                 v.sending = false;
@@ -378,6 +452,17 @@ impl Spark {
                 let Some(draft) = v.drafts.get_mut(&id) else {
                     return;
                 };
+                let result = result.and_then(|row| {
+                    let (_, revision) = row.as_ref().and_then(Chat::mode).unwrap_or(original);
+                    let superseded = v.chats[&id].mode().is_none_or(|(_, r)| r > revision)
+                        || v.chat_model
+                            .as_ref()
+                            .is_some_and(|m| m.revision.parse::<i64>().is_ok_and(|r| r > revision));
+                    if model.is_some() && (epoch != v.slash.epoch || v.disconnected || superseded) {
+                        return Err("Model changed again. Review the current selection.");
+                    }
+                    Ok(row)
+                });
                 match result {
                     Ok(row) => {
                         let chat = v.chats.get_mut(&id).unwrap();
@@ -387,16 +472,15 @@ impl Spark {
                         if turn.is_some() {
                             draft.retry = None;
                             draft.attachments = Default::default();
-                        } else if chat.metadata.chat_mode != mode {
+                        } else if mode.is_some() && chat.metadata.chat_mode != mode {
                             v.error = Some("Mode changed again. Check the current mode.".into());
                         }
                         if consume {
-                            draft.composed_in = None;
                             v.composer.update(cx, |s, cx| s.set_value("", w, cx));
                         } else {
                             draft.composed_in = mode;
-                            v.track_draft_mode(cx);
                         }
+                        v.track_draft_mode(cx);
                         if v.chat_visible() {
                             v.composer.update(cx, |s, cx| s.focus(w, cx));
                         }
@@ -408,12 +492,22 @@ impl Spark {
                         v.error = Some(msg.into());
                     }
                 }
-                if mode.is_some() || v.error.is_some() {
+                if model.is_some() || mode.is_some() || v.error.is_some() {
                     v.load_settings(cx);
                 }
             });
         })
         .detach();
+    }
+}
+
+const MODEL_UNCONFIRMED: &str = "Model change not confirmed. Check this chat before retrying.";
+
+fn model_failure(error: &str) -> &'static str {
+    match error.split_whitespace().next() {
+        Some("409") => "Settings changed. Review the current selection before retrying.",
+        Some("400" | "403" | "404" | "422") => "Model change rejected. Check the chat and model.",
+        _ => MODEL_UNCONFIRMED,
     }
 }
 

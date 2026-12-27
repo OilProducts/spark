@@ -1,9 +1,13 @@
 //! Provider limits are on demand. Chat usage comes only from the active live history.
 use super::*;
 
-pub(super) struct Usage {
-    pub providers: Vec<Provider>,
-    _reads: Vec<Task<()>>,
+pub(super) enum Usage {
+    Limits {
+        providers: Vec<Provider>,
+        _reads: Vec<Task<()>>,
+    },
+    Status,
+    Skills,
 }
 
 pub(super) struct Provider {
@@ -221,6 +225,59 @@ impl Spark {
         vec![("Selected chat", chat), ("Context and tokens", metrics)]
     }
 
+    pub(super) fn showing_limits(&self) -> bool {
+        matches!(self.usage, Some(Usage::Limits { .. }))
+    }
+
+    pub(super) fn status_lines(&self, cx: &App) -> Vec<(&'static str, Vec<String>)> {
+        let mut rows = self.usage_lines();
+        let Some((id, chat)) = self.selected() else {
+            return rows;
+        };
+        if self.disconnected || !self.history.loaded() || !self.overview.summaries {
+            return vec![("Selected chat", vec!["Chat status unavailable.".into()])];
+        }
+        let (pinned, dirty) = self.instructions_state(id, chat, cx);
+        let mut details = vec![
+            format!(
+                "This machine · {} · {}",
+                if chat.running { "Running turn" } else { "Idle" },
+                if chat.metadata.inbox_paused {
+                    "Inbox paused"
+                } else {
+                    "Inbox active"
+                }
+            ),
+            chat.metadata.chat_mode.map_or_else(
+                || "Mode unavailable".into(),
+                |m| format!("{} mode", m.label()),
+            ),
+            format!(
+                "Instructions · {}{}",
+                if pinned { "Pinned" } else { "None" },
+                if dirty { " (unsaved edits)" } else { "" }
+            ),
+        ];
+        if let Ok(t) = triggers::utc(&chat.updated_at) {
+            details.push(format!("Updated {t}"));
+        }
+        let model = match &self.chat_model {
+            _ if self.settings_task.is_some() => "Checking settings…".into(),
+            None => "Settings unavailable.".into(),
+            Some(m)
+                if m.stored.is_none()
+                    && m.effective.is_none()
+                    && m.validation_errors.is_empty() =>
+            {
+                "No model selected.".into()
+            }
+            Some(_) => self.model_label(false),
+        };
+        details.push(model);
+        rows.insert(1, ("Activity and model", details));
+        rows
+    }
+
     pub(super) fn usage_button(&self, cx: &Context<Self>) -> Button {
         let mut title = String::from("Usage");
         if self.chat_visible()
@@ -237,17 +294,17 @@ impl Spark {
             .xsmall()
             .label(title.clone())
             .accessibility_label(title)
-            .aria_selected(self.usage.is_some())
+            .aria_selected(self.showing_limits())
             .disabled(self.sending || self.action_pending)
             .on_click(cx.listener(|v, e: &gpui::ClickEvent, w, cx| {
                 if e.click_count() != 1 {
                     return;
                 }
-                if v.usage.is_some() {
+                if v.showing_limits() {
                     v.close_usage(w, cx);
                     return;
                 }
-                if !v.chat_visible() && !v.overview_visible() {
+                if v.usage.is_none() && !v.chat_visible() && !v.overview_visible() {
                     v.open_overview(w, cx);
                 }
                 v.picker_focus.focus(w, cx);
@@ -283,21 +340,21 @@ impl Spark {
             reads.push(cx.spawn(async move |this, cx| {
                 let result = read(request, name, key == "antigravity").await;
                 let _ = this.update(cx, |v, cx| {
-                    let Some(panel) = v.usage.as_mut() else {
+                    let Some(Usage::Limits { providers, .. }) = v.usage.as_mut() else {
                         return;
                     };
                     match result {
-                        Ok(Some(provider)) => panel.providers[ix] = provider,
+                        Ok(Some(provider)) => providers[ix] = provider,
                         Ok(None) => {
-                            panel.providers.remove(ix);
+                            providers.remove(ix);
                         } // Optional harness is last.
-                        Err(_) => panel.providers[ix].plan = Plan::Failed,
+                        Err(_) => providers[ix].plan = Plan::Failed,
                     }
                     cx.notify();
                 });
             }));
         }
-        self.usage = Some(Usage {
+        self.usage = Some(Usage::Limits {
             providers,
             _reads: reads,
         });

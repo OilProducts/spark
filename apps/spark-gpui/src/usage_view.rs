@@ -1,10 +1,9 @@
-//! Shared native and Wasm read-only local Usage panel: current chat context and
-//! token summaries first, followed by per-provider subscription plan windows
-//! with bounded visual meters and Tab-accessible labels at 650×420+.
+//! Shared native and Wasm read-only local Usage, Chat status, and Bundled skills panels
+//! with Tab-accessible sections at 650×420+.
 
 use crate::graph_view::{ACCENT, MUTED, WARNING, note};
 use crate::triggers_view::{card, heading, section};
-use crate::usage::{Limit, Plan, Provider};
+use crate::usage::{Limit, Plan, Provider, Usage};
 use gpui::{AnyElement, Role, SharedString, relative};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::scroll::ScrollableElement as _;
@@ -14,6 +13,50 @@ use super::*;
 
 const ERROR: u32 = 0xffab99;
 const TRACK: u32 = 0x353944;
+const SKILLS_HINT: &str = "Ask the agent to use a skill by name in a normal message (for example, \"Use the verify skill to check this change\").";
+
+const BUNDLED_SKILLS: &[(&str, &str)] = &[
+    (
+        "audit-remediation",
+        "Triage and resolve findings from an audit in batches.",
+    ),
+    (
+        "bug-report",
+        "Reproduce a defect, fix the cause and check the repair.",
+    ),
+    (
+        "catch-up",
+        "Recover decisions and commitments after an interruption.",
+    ),
+    (
+        "coordinator",
+        "Direct other chats and check their work without editing files yourself.",
+    ),
+    ("council", "Compare independent judgments on a decision."),
+    (
+        "delegate",
+        "Give another conversation a specific contribution to own.",
+    ),
+    (
+        "pr-evidence",
+        "Capture and review screenshots, video and test results for a pull request.",
+    ),
+    (
+        "research-and-evaluation",
+        "Compare options and test the recommendation against evidence.",
+    ),
+    (
+        "software-change",
+        "Resolve a design question and deliver the change.",
+    ),
+    (
+        "software-delivery",
+        "Implement and verify an agreed change.",
+    ),
+    ("takeover", "Transfer responsibility between conversations."),
+    ("triage", "Sort incoming messages and requests by priority."),
+    ("verify", "Check a result before relying on it."),
+];
 
 fn meter_color(percent: f64) -> u32 {
     if percent >= 90.0 {
@@ -133,6 +176,11 @@ impl Spark {
         let Some(usage) = self.usage.as_ref() else {
             return div().into_any_element();
         };
+        let title = match usage {
+            Usage::Limits { .. } => "Usage",
+            Usage::Status => "Chat status",
+            Usage::Skills => "Bundled skills",
+        };
         let nav_disabled = self.sending || self.action_pending;
 
         let header = h_flex()
@@ -146,31 +194,33 @@ impl Spark {
                 div()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Usage"),
+                    .child(title),
             )
             .child(
                 h_flex()
                     .gap_1()
-                    .child(
-                        Button::new("usage-refresh")
-                            .ghost()
-                            .xsmall()
-                            .label("Refresh")
-                            .accessibility_label("Refresh usage")
-                            .disabled(nav_disabled)
-                            .on_click(cx.listener(|v, event: &gpui::ClickEvent, w, cx| {
-                                if event.click_count() == 1 {
-                                    v.picker_focus.focus(w, cx);
-                                    v.refresh_usage(cx);
-                                }
-                            })),
-                    )
+                    .when(self.showing_limits(), |row| {
+                        row.child(
+                            Button::new("usage-refresh")
+                                .ghost()
+                                .xsmall()
+                                .label("Refresh")
+                                .accessibility_label("Refresh usage")
+                                .disabled(nav_disabled)
+                                .on_click(cx.listener(|v, event: &gpui::ClickEvent, w, cx| {
+                                    if event.click_count() == 1 {
+                                        v.picker_focus.focus(w, cx);
+                                        v.refresh_usage(cx);
+                                    }
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("usage-close")
                             .ghost()
                             .xsmall()
                             .label("Close")
-                            .accessibility_label("Close usage")
+                            .accessibility_label(format!("Close {}", title.to_lowercase()))
                             .on_click(cx.listener(|v, event: &gpui::ClickEvent, w, cx| {
                                 if event.click_count() == 1 {
                                     v.close_usage(w, cx);
@@ -180,17 +230,31 @@ impl Spark {
             );
 
         let mut body = v_flex().w_full().gap_2p5();
-        for (title, lines) in self.usage_lines() {
-            body = body.child(section(title, lines));
-        }
-
-        body = body.child(heading("Plan limits", MUTED));
-        for (ix, provider) in usage.providers.iter().enumerate() {
-            body = body.child(provider_card(ix, provider));
+        match usage {
+            Usage::Limits { providers, .. } => {
+                for (title, lines) in self.usage_lines() {
+                    body = body.child(section(title, lines));
+                }
+                body = body.child(heading("Plan limits", MUTED));
+                for (ix, provider) in providers.iter().enumerate() {
+                    body = body.child(provider_card(ix, provider));
+                }
+            }
+            Usage::Status => {
+                for (title, lines) in self.status_lines(cx) {
+                    body = body.child(section(title, lines));
+                }
+            }
+            Usage::Skills => {
+                body = body.child(section("How to use", vec![SKILLS_HINT.to_owned()]));
+                for &(name, summary) in BUNDLED_SKILLS {
+                    body = body.child(section(name, vec![summary.to_owned()]));
+                }
+            }
         }
 
         v_flex()
-            .id("usage-panel")
+            .id(title)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -198,7 +262,12 @@ impl Spark {
             .p_3()
             .gap_2p5()
             .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
-                if event.keystroke.key == "escape" {
+                if !event.is_held
+                    && event.keystroke.key == "escape"
+                    && !event.keystroke.modifiers.modified()
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
                     v.close_usage(w, cx);
                 }
             }))
@@ -266,5 +335,20 @@ mod tests {
             window_a11y("Claude Code", &without_reset),
             "Claude Code · Weekly window: 19% used"
         );
+    }
+
+    #[test]
+    fn lists_all_bundled_skills_once() {
+        assert_eq!(BUNDLED_SKILLS.len(), 13);
+        let names: std::collections::BTreeSet<&str> =
+            BUNDLED_SKILLS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.len(), 13);
+        assert!(!names.contains("How to use"));
+        assert!(
+            BUNDLED_SKILLS
+                .iter()
+                .all(|(n, d)| !n.is_empty() && !d.is_empty())
+        );
+        assert!(SKILLS_HINT.contains("skill by name"));
     }
 }

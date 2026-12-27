@@ -60,6 +60,13 @@ pub(super) struct ModelSettingsView {
 }
 
 impl ModelSettingsView {
+    pub(super) fn confirms(&self, group: &ModelSettings) -> bool {
+        self.source == "conversation"
+            && self.stored.as_ref() == Some(group)
+            && self.effective == self.stored
+            && self.validation_errors.is_empty()
+    }
+
     pub async fn read(request: reqwest::RequestBuilder, workspace: bool) -> Result<Self> {
         let mut data = api::json(request).await?;
         let scope = if workspace {
@@ -119,14 +126,18 @@ impl ModelSettingsView {
         } else {
             "This chat"
         };
-        let provider = group.provider.as_deref().unwrap_or("Unknown");
-        let model = group.model.as_deref().unwrap_or("Harness default");
-        let effort = group
-            .reasoning_effort
-            .as_deref()
-            .unwrap_or("default effort");
-        format!("{scope} · {provider}/{model} · {effort}")
+        format!("{scope} · {}", choice_label(group))
     }
+}
+
+pub(super) fn choice_label(group: &ModelSettings) -> String {
+    let provider = group.provider.as_deref().unwrap_or("Unknown");
+    let model = group.model.as_deref().unwrap_or("Harness default");
+    let effort = group
+        .reasoning_effort
+        .as_deref()
+        .unwrap_or("default effort");
+    format!("{provider}/{model} · {effort}")
 }
 
 const REOPEN: &str = "Model settings changed. Reopen the picker to review the current choice.";
@@ -209,7 +220,7 @@ impl Spark {
         cx.notify();
     }
 
-    pub(super) fn model_button(&self, workspace: bool, cx: &mut Context<Self>) -> Button {
+    pub(super) fn model_label(&self, workspace: bool) -> String {
         let settings = self.model_view(workspace);
         let mut label = settings
             .map(|s| s.label(workspace))
@@ -227,6 +238,11 @@ impl Spark {
                 }
             );
         }
+        label
+    }
+
+    pub(super) fn model_button(&self, workspace: bool, cx: &mut Context<Self>) -> Button {
+        let label = self.model_label(workspace);
         Button::new(if workspace {
             "workspace-model"
         } else {
@@ -283,6 +299,19 @@ impl Spark {
         cx.notify();
     }
 
+    pub(super) fn patch_chat_model(
+        &self,
+        id: &str,
+        path: &str,
+        revision: &str,
+        group: Option<&ModelSettings>,
+    ) -> reqwest::RequestBuilder {
+        self.api.patch_settings(json!({
+            "section":"conversation_models","expected_revision":revision,
+            "value":{"conversation_id":id, "project_path":path,"model_settings":group}
+        }))
+    }
+
     pub(super) fn save_model(
         &mut self,
         group: Option<ModelSettings>,
@@ -295,8 +324,11 @@ impl Spark {
         }
         let workspace = picker.workspace;
         let mut inherited = None;
-        let (section, value) = if workspace {
-            ("models", json!(group))
+        let revision = &picker.original.revision;
+        let request = if workspace {
+            self.api.patch_settings(
+                json!({"section":"models","expected_revision":revision,"value":group}),
+            )
         } else {
             let Some((id, c)) = self.selected() else {
                 return;
@@ -308,14 +340,8 @@ impl Spark {
                     self.api.settings(Some((id, &c.project_path))),
                 ));
             }
-            (
-                "conversation_models",
-                json!({"conversation_id":id,"project_path":c.project_path,"model_settings":group}),
-            )
+            self.patch_chat_model(id, &c.project_path, revision, group.as_ref())
         };
-        let request = self.api.patch_settings(json!({
-            "section":section,"expected_revision":picker.original.revision,"value":value
-        }));
         self.sending = true;
         self.error = None;
         cx.notify();
