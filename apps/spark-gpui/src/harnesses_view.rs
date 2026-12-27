@@ -14,8 +14,8 @@ use gpui_component::{h_flex, v_flex};
 use super::*;
 
 const TEXT: u32 = 0xeaeaf0;
-const ALLOW_NOTE: &str = "Allow once when offered, otherwise allow always.";
-const DENY_NOTE: &str = "Refuse every permission request.";
+pub(super) const ALLOW_NOTE: &str = "Allow once when offered, otherwise allow always.";
+pub(super) const DENY_NOTE: &str = "Refuse every permission request.";
 const REMOVE_WARNING: &str = "Saved settings for this registration will be deleted. Chats using it will stop working until it is added again.";
 
 fn identity(name: &str, id: &str) -> String {
@@ -51,7 +51,7 @@ fn confirm_a11y(review: &Review) -> String {
     }
 }
 
-fn action(
+pub(super) fn action(
     id: String,
     label: impl Into<SharedString>,
     a11y: impl Into<SharedString>,
@@ -96,7 +96,7 @@ fn action(
         .into_any_element()
 }
 
-fn scroll_box(id: String, body: impl IntoElement) -> AnyElement {
+pub(super) fn scroll_box(id: String, body: impl IntoElement) -> AnyElement {
     div()
         .flex_1()
         .min_h_0()
@@ -112,6 +112,9 @@ impl Spark {
         let Some(panel) = self.harnesses.as_ref() else {
             return div().into_any_element();
         };
+        if let Some(ed) = &self.harness_editor {
+            return self.harness_editor_panel(ed, panel.epoch, cx);
+        }
         let epoch = panel.epoch;
         let saving = self.sending;
         let header = h_flex()
@@ -131,6 +134,14 @@ impl Spark {
                 row.child(
                     h_flex()
                         .gap_1()
+                        .child(action(
+                            format!("harnesses-add:{epoch}"),
+                            "Add ACP",
+                            "Add ACP agent manually",
+                            true,
+                            saving || panel.loading() || panel.agents.is_none(),
+                            cx.listener(move |v, _: &(), w, cx| v.open_editor(epoch, None, w, cx)),
+                        ))
                         .child(action(
                             format!("harnesses-recheck:{epoch}"),
                             if panel.loading() {
@@ -269,6 +280,19 @@ impl Spark {
                             .justify_between()
                             .gap_2()
                             .child(info.a11y_disabled(false))
+                            .when(row.actionable() && row.kind == Kind::Registered, |r| {
+                                let target = row.id.clone();
+                                r.child(action(
+                                    format!("harnesses-edit:{epoch}:{ix}"),
+                                    "Edit",
+                                    format!("Edit {who}"),
+                                    false,
+                                    disabled,
+                                    cx.listener(move |v, _: &(), w, cx| {
+                                        v.open_editor(epoch, Some(&target), w, cx)
+                                    }),
+                                ))
+                            })
                             .when_some(btn, |r, b| r.child(b)),
                     ),
                 );

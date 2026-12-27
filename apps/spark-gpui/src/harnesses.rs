@@ -1,7 +1,7 @@
-//! Workspace discovery. Only a currently detected program can become a new registration.
+//! Workspace discovery and revision-checked changes to individual ACP registrations.
 use super::*;
 use auth::{Action, Provider};
-use spark_common::agent_settings::validate_harness_id;
+use spark_common::agent_settings::{HIDDEN_ENV_VALUE, validate_harness_id};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,7 +39,7 @@ pub(super) struct Panel {
     pub review: Option<Review>,
     pub notice: Option<&'static str>,
     accounts: [&'static str; 2],
-    agents: Option<Agents>,
+    pub agents: Option<Agents>,
     read: Option<Task<()>>,
     catalog: Option<Task<()>>,
     receipt: Option<Result<Agents, &'static str>>,
@@ -52,9 +52,9 @@ impl Panel {
 }
 
 #[derive(Deserialize, PartialEq)]
-struct Agents {
-    revision: String,
-    acp_harnesses: BTreeMap<String, Value>,
+pub(super) struct Agents {
+    pub revision: String,
+    pub acp_harnesses: BTreeMap<String, Value>,
     detected_acp_harnesses: Vec<Detected>,
 }
 
@@ -128,24 +128,33 @@ impl Agents {
         })
     }
 
-    // Build the single-ID patch and the complete registration map expected back.
     fn patch(&mut self, review: &Review) -> Option<Value> {
         let id = &review.id;
         let registration = if review.command.is_some() {
             let d = self.detected(id)?;
-            let value = json!({"name":d.name, "executable":d.executable, "args":d.args,
-                "env":{}, "permission_policy":if review.deny {"deny"} else {"allow"}});
-            self.acp_harnesses
-                .insert(id.clone(), json!({"registration":value,"error":null}));
-            value
+            json!({"name":d.name, "executable":d.executable, "args":d.args,
+                "env":{}, "permission_policy":if review.deny {"deny"} else {"allow"}})
         } else {
             self.acp_harnesses.remove(id)?;
             Value::Null
         };
-        Some(
-            json!({"section":"acp_harness","expected_revision":self.revision,
-            "value":{"id":id,"registration":registration}}),
-        )
+        Some(self.change(id, registration))
+    }
+
+    // Only the PATCH carries replacements. Compare receipts with the full redacted registry.
+    fn change(&mut self, id: &str, mut registration: Value) -> Value {
+        let patch = json!({"section":"acp_harness","expected_revision":self.revision,
+            "value":{"id":id,"registration":registration}});
+        if !registration.is_null() {
+            if let Some(env) = registration["env"].as_object_mut() {
+                for value in env.values_mut() {
+                    *value = json!(HIDDEN_ENV_VALUE);
+                }
+            }
+            self.acp_harnesses
+                .insert(id.into(), json!({"registration":registration,"error":null}));
+        }
+        patch
     }
 
     fn rows(&self, providers: &Value, accounts: [&str; 2]) -> Vec<Row> {
@@ -269,8 +278,8 @@ fn acp_status(provider: &Value, invalid: bool) -> &'static str {
     }
 }
 
-const UNCONFIRMED: &str = "Change unconfirmed. Check the registrations before trying again.";
-const SAVED: &str = "Registration change saved.";
+const UNCONFIRMED: &str = "Change unconfirmed. Check before retrying.";
+const SAVED: &str = "Registration change saved. Hidden values cannot be verified.";
 const CHANGED: &str = "Settings or detected programs changed. Review the list again.";
 
 impl Spark {
@@ -342,6 +351,7 @@ impl Spark {
                         if now.revision == saved.revision
                             && now.acp_harnesses == saved.acp_harnesses =>
                     {
+                        v.harness_editor = None;
                         Some(SAVED)
                     }
                     (_, Some(Ok(_))) => Some(UNCONFIRMED),
@@ -431,6 +441,14 @@ impl Spark {
     }
 
     pub(super) fn confirm_harness(&mut self, epoch: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let edit = if self.harness_editor.is_some() {
+            let Ok(change) = self.editor_registration(cx) else {
+                return;
+            };
+            Some(change)
+        } else {
+            None
+        };
         let Some(p) = self
             .harnesses
             .as_mut()
@@ -443,7 +461,7 @@ impl Spark {
             cx.notify();
             return;
         }
-        if p.agents.is_none() || p.review.is_none() {
+        if p.agents.is_none() || (p.review.is_none() && edit.is_none()) {
             return;
         }
         let api = self.api.clone();
@@ -461,7 +479,11 @@ impl Spark {
                         return None;
                     }
                     let mut expected = current.take()?;
-                    let patch = expected.patch(p.review.as_ref()?)?;
+                    let patch = if let Some((id, registration)) = edit {
+                        expected.change(&id, json!(registration))
+                    } else {
+                        expected.patch(p.review.as_ref()?)?
+                    };
                     Some((patch, expected))
                 })
                 .ok()
@@ -536,6 +558,85 @@ mod tests {
         data["agents"]["detected_acp_harnesses"] = json!([duplicate]);
         data["agents"]["detected_acp_harnesses"][0]["args"] = json!(["acp", "extra"]);
         assert!(Agents::parse(data).is_none());
+    }
+
+    #[gpui::test]
+    fn editing_preserves_hidden_keys_and_instruction_templates(cx: &mut gpui::TestAppContext) {
+        use harness_editor::Edit;
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                let original = json!({
+                    "name":"Forest", "executable":"forest-test",
+                    "args":["","two\nlines","  trail  "], "permission_policy":"deny",
+                    "env":{"MAP":HIDDEN_ENV_VALUE},
+                    "system_instructions":{
+                        "env":{"LABEL":{"text":HIDDEN_ENV_VALUE},"VIEW":{"json":HIDDEN_ENV_VALUE}},
+                        "args":[],"config":{}
+                    }
+                });
+                let agents = Agents::parse(json!({"agents":{
+                    "revision":"one", "detected_acp_harnesses":[],
+                    "acp_harnesses":{"codex":{"registration":original,"error":null}}
+                }}))
+                .unwrap();
+                v.harnesses = Some(Panel {
+                    agents: Some(agents),
+                    ..Default::default()
+                });
+                v.disconnected = false;
+                v.open_editor(0, Some("codex"), w, cx);
+                let edit = |v: &mut Spark, action, w: &mut Window, cx: &mut Context<Spark>| {
+                    v.edit_harness(v.harnesses.as_ref().unwrap().epoch, action, w, cx);
+                };
+                assert_eq!(v.editor_registration(cx).unwrap_err(), "No changes.");
+                edit(v, Edit::Replace(0), w, cx);
+                let field = v.harness_editor.as_ref().unwrap().env[0].value.clone();
+                assert!(
+                    field.read(cx).presentation().is_masked() && field.read(cx).value().is_empty()
+                );
+                field.update(cx, |s, cx| s.set_value(HIDDEN_ENV_VALUE, w, cx));
+                assert!(v.editor_registration(cx).is_err());
+                field.update(cx, |s, cx| s.set_value("sample", w, cx));
+                let (id, updated) = v.editor_registration(cx).unwrap();
+                assert_eq!(id, "codex");
+                let expected = v.harnesses.as_mut().unwrap().agents.as_mut().unwrap();
+                let patch = expected.change(&id, json!(updated));
+                assert_eq!(patch["value"]["registration"]["env"]["MAP"], "sample");
+                assert_eq!(expected.acp_harnesses[&id]["registration"], original);
+                edit(v, Edit::Keep(0), w, cx);
+                assert_eq!(v.editor_registration(cx).unwrap_err(), "No changes.");
+                edit(v, Edit::Replace(0), w, cx);
+                let blank = &v.harness_editor.as_ref().unwrap().env[0].value;
+                assert!(*blank != field && blank.read(cx).value().is_empty());
+                edit(v, Edit::Keep(0), w, cx);
+                edit(v, Edit::AddVariable, w, cx);
+                let key = v.harness_editor.as_ref().unwrap().env[1].key.clone();
+                for invalid in ["SPARK_HOME", "MAP", "A=B", ""] {
+                    key.update(cx, |s, cx| s.set_value(invalid, w, cx));
+                    assert!(v.editor_registration(cx).is_err());
+                }
+                edit(v, Edit::Remove(1), w, cx);
+                edit(v, Edit::Policy(false), w, cx);
+                assert_eq!(
+                    v.editor_registration(cx).unwrap().1.env["MAP"],
+                    HIDDEN_ENV_VALUE
+                );
+                v.harnesses
+                    .as_mut()
+                    .unwrap()
+                    .agents
+                    .as_mut()
+                    .unwrap()
+                    .revision = "two".into();
+                assert!(v.editor_registration(cx).is_err());
+                edit(v, Edit::Cancel, w, cx);
+                assert!(v.harness_editor.as_ref().unwrap().discard);
+                edit(v, Edit::Cancel, w, cx);
+                assert!(!v.harness_editor.as_ref().unwrap().discard);
+            });
+        });
     }
 
     #[test]

@@ -14,6 +14,8 @@ mod controls;
 mod graph;
 mod graph_controls;
 mod graph_view;
+mod harness_editor;
+mod harness_editor_view;
 mod harnesses;
 mod harnesses_view;
 mod history;
@@ -222,6 +224,7 @@ struct Spark {
     graph: graph::Graph,
     controls: controls::Controls,
     harnesses: Option<harnesses::Panel>,
+    harness_editor: Option<harness_editor::Editor>,
     usage: Option<usage::Usage>,
     instructions_open: bool,
     instructions_epoch: u64,
@@ -354,6 +357,7 @@ impl Spark {
             triggers: Default::default(),
             schedule: Default::default(),
             harnesses: None,
+            harness_editor: None,
             usage: None,
             instructions_open: false,
             instructions_epoch: 0,

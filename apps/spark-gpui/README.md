@@ -15,8 +15,12 @@ The window starts Spark’s server on a private loopback port and stops it on cl
 **Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Overview → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. The last result can remain visible while a background check finishes.
 
 - For a detected ACP agent, choose **Add**, review its ID and command, then choose **Add agent**. Only register programs you trust. The server runs the program to check it. **Allow** automatically grants permission once when offered, otherwise always. **Deny** refuses permission requests. Registration leaves **Workspace default** unchanged.
+- Choose **Add ACP** for manual setup. Start with a template or enter an ID, name and program. **Edit** keeps the registered ID fixed. Enter one argument per line. Existing blank or multiline arguments use a JSON string array so every argument survives. **Add agent** or **Save** applies the change. Spark can run the program on the server immediately.
+- Keep secrets out of arguments. In **Environment**, use **Replace** to enter a masked value, **Keep saved** to abandon it or **Remove** to drop the variable. Unchanged values and instruction templates stay on the server. Entries that cannot be edited losslessly need repair on the server.
 - **Remove** opens a separate confirmation. Check the exact ID. **Remove agent** deletes the registration and its saved settings. Chats that depend on it stop working until you restore the agent or change their model. Invalid IDs require repair outside this preview.
 - Escape backs out of a review. If a change is unconfirmed, **Recheck** and inspect the registered ID and permission policy before trying again. The server checks the settings revision on write. Changes to the program on disk after the final check can still affect what runs.
+
+The window keeps one manual draft across navigation. Reopen **Models & accounts** to resume. Escape or **Cancel** asks before discarding changes. A save checks the settings revision and the full redacted registration list. Hidden values cannot be read back. Replacing a hidden value with the identical value can leave the revision unchanged and the save unconfirmed. If settings changed, check them and reopen a fresh draft before saving.
 
 Open **Provider sign-in** from Overview or a chat header. Choosing a provider checks its connection. A model can be listed while the provider is signed out.
 
@@ -215,7 +219,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 ## Scope and checks
 
-Use the shipping client for manual ACP registration, editing, ACP sign-in, secret questions, unsupported requests, other approvals and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
+Use the shipping client for ACP sign-in, secret questions, unsupported requests, other approvals and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
 cd apps/spark-gpui
