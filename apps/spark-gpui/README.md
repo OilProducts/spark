@@ -21,6 +21,14 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 - For Claude Code, **Unset** normally bypasses permission checks. **Default** explicitly selects the CLI’s default mode. Spark automatically allows ordinary tool requests from the CLI. Chat Plan mode takes precedence over this setting.
 - Save checks the revision and verifies the complete stored settings on readback. A conflict or unconfirmed save leaves your draft open. Use **Recheck** before trying again. If settings changed, discard and reopen to edit the latest values. Unsupported settings require repair on the server.
 
+### Agent environment and diagnostics
+
+Open **Overview → Models & accounts → Environment**. Choose how ACP programs inherit the **server’s** environment. **Core only** passes a limited set including HOME and PATH. **All** can expose secrets, even during discovery immediately after Save. **None** omits inherited variables, so programs found through PATH can become unavailable. Registration variables and values supplied by Spark still apply. These settings affect new launches.
+
+**Agent trace** is a separate flag from the Codex protocol log. **Unset** defaults to off. **Off** and **On** store explicit choices. The server’s `SPARK_DEBUG_AGENT_TRACE` overrides the stored flag. This build resolves the flag but does not write an agent trace.
+
+**Save** checks the entire agents section. If it changed elsewhere, discard and reopen to edit the latest values. The preview refuses unsupported or unreadable settings. It omits the shipping client’s repair action because the server’s repair defaults can reset the whole native settings table when one field is invalid.
+
 ### ACP agents
 
 - For a detected ACP agent, choose **Add**, review its ID and command, then choose **Add agent**. Only register programs you trust. The server runs the program to check it. **Allow** automatically grants permission once when offered, otherwise always. **Deny** refuses permission requests. Registration leaves **Workspace default** unchanged.

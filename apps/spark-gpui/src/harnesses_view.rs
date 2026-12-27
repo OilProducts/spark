@@ -174,6 +174,14 @@ impl Spark {
                     h_flex()
                         .gap_1()
                         .child(action(
+                            format!("environment:{epoch}"),
+                            "Environment",
+                            "Agent environment and diagnostics",
+                            false,
+                            saving || panel.loading() || panel.agents.is_none(),
+                            cx.listener(move |v, _: &(), w, cx| v.open_native(epoch, None, w, cx)),
+                        ))
+                        .child(action(
                             format!("harnesses-add:{epoch}"),
                             "Add ACP",
                             "Add ACP agent manually",
@@ -343,7 +351,7 @@ impl Spark {
                                     false,
                                     disabled,
                                     cx.listener(move |v, _: &(), w, cx| {
-                                        v.open_native(epoch, provider, w, cx)
+                                        v.open_native(epoch, Some(provider), w, cx)
                                     }),
                                 ))
                             })

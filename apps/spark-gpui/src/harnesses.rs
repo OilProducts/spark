@@ -315,6 +315,7 @@ fn acp_status(provider: &Value, invalid: bool) -> &'static str {
 }
 
 const UNCONFIRMED: &str = "Change unconfirmed. Check before retrying.";
+const SHARED_SAVED: &str = "Agent environment and diagnostics saved.";
 const BUILTIN_SAVED: &str = "Settings saved. Restart the server to apply directory changes.";
 const SAVED: &str = "Registration change saved. Hidden values cannot be verified.";
 const CHANGED: &str = "Settings or detected programs changed. Review the list again.";
@@ -398,11 +399,21 @@ impl Spark {
                     (Some(now), Some(Ok(saved)))
                         if now.revision == saved.revision && now.matches_saved(&saved) =>
                     {
-                        v.harness_editor = None;
-                        Some(if builtin { BUILTIN_SAVED } else { SAVED })
+                        Some(match v.harness_editor.take() {
+                            Some(harness_editor::Draft::Native(ed)) if ed.provider.is_none() => {
+                                SHARED_SAVED
+                            }
+                            Some(harness_editor::Draft::Native(_)) => BUILTIN_SAVED,
+                            _ => SAVED,
+                        })
                     }
                     (_, Some(Ok(_))) => Some(UNCONFIRMED),
-                    (_, None) if changed && matches!(p.notice, Some(SAVED | BUILTIN_SAVED)) => None,
+                    (_, None)
+                        if changed
+                            && matches!(p.notice, Some(SAVED | BUILTIN_SAVED | SHARED_SAVED)) =>
+                    {
+                        None
+                    }
                     _ => p.notice,
                 };
                 if builtin && p.agents.is_some() {
@@ -764,6 +775,7 @@ mod tests {
         assert!(Agents::parse(data).unwrap().native.is_none());
         let mut data = settings();
         data["agents"]["stored"]["native"]["agent_trace"] = json!(false);
+        data["agents"]["effective"]["native"]["agent_trace"] = json!(false);
         assert!(!Agents::parse(data).unwrap().matches_saved(&original));
     }
 
@@ -786,7 +798,7 @@ mod tests {
                     ..Default::default()
                 });
                 v.disconnected = false;
-                v.open_native(0, Provider::Claude, w, cx);
+                v.open_native(0, Some(Provider::Claude), w, cx);
                 let Some(Draft::Native(ed)) = &v.harness_editor else {
                     panic!()
                 };
@@ -794,7 +806,7 @@ mod tests {
                     v.native_status(ed.fields[0].key)
                         .contains("override-program")
                 );
-                assert_eq!(ed.choice, 0);
+                assert_eq!(ed.groups[0].1, 0);
                 assert!(v.editor_change(cx).is_err());
                 let modes = [
                     "default",
@@ -805,22 +817,22 @@ mod tests {
                     "auto",
                 ];
                 for (ix, mode) in modes.into_iter().enumerate() {
-                    v.choose_native(1, ix + 1, cx);
+                    v.choose_native(1, 0, ix + 1, cx);
                     let mut expected = data["agents"]["stored"].clone();
                     expected["native"]["claude_permission_mode"] = json!(mode);
                     let wanted =
                         json!({"section":"agents","expected_revision":"one","value":expected});
                     assert_eq!(patch(v, cx), wanted);
                 }
-                v.choose_native(1, 0, cx);
+                v.choose_native(1, 0, 0, cx);
                 assert!(v.editor_change(cx).is_err());
                 v.edit_harness(1, Edit::Cancel, w, cx);
-                v.open_native(2, Provider::Codex, w, cx);
+                v.open_native(2, Some(Provider::Codex), w, cx);
                 let Some(Draft::Native(ed)) = &v.harness_editor else {
                     panic!()
                 };
                 let seed = ed.fields[2].input.clone();
-                v.choose_native(3, 2, cx);
+                v.choose_native(3, 0, 2, cx);
                 let mut expected = data["agents"]["stored"].clone();
                 expected["native"]["codex_jsonrpc_trace"] = json!(true);
                 assert_eq!(patch(v, cx)["value"], expected);
@@ -849,7 +861,74 @@ mod tests {
                 let Some(Draft::Native(ed)) = &v.harness_editor else {
                     panic!()
                 };
-                assert!(!ed.discard && ed.choice == 2);
+                assert!(!ed.discard && ed.groups[0].1 == 2);
+            });
+        });
+    }
+
+    #[test]
+    fn shared_settings_refuse_unreadable_or_inconsistent_sections() {
+        for (path, value) in [
+            ("/stored/environment_inheritance", json!("future")),
+            ("/effective/environment_inheritance", json!("inherit_all")),
+            ("/effective/native/agent_trace", Value::Null),
+            ("/effective/native/agent_trace", json!(false)),
+            ("/validation_errors", json!(["invalid"])),
+        ] {
+            let mut data = settings();
+            *data["agents"].pointer_mut(path).unwrap() = value;
+            data["agents"]["repair_defaults"] = settings()["agents"]["stored"].take();
+            assert!(Agents::parse(data).unwrap().native.is_none(), "{path}");
+        }
+    }
+
+    #[gpui::test]
+    fn environment_and_trace_save_only_the_staged_settings(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                let mut data = settings();
+                data["agents"]["sources"]["native.agent_trace"] =
+                    json!("environment: SPARK_DEBUG_AGENT_TRACE");
+                data["agents"]["effective"]["native"]["agent_trace"] = json!(false);
+                v.harnesses = Some(Panel {
+                    agents: Agents::parse(data.clone()),
+                    ..Default::default()
+                });
+                v.disconnected = false;
+                v.open_native(0, None, w, cx);
+                assert_eq!(v.native_status("agent_trace"), "Environment override · Off");
+                assert_eq!(v.editor_change(cx).err(), Some("No changes."));
+
+                let original = &data["agents"]["stored"];
+                let policies = ["inherit_core_only", "inherit_all", "inherit_none"];
+                for (index, policy) in policies.into_iter().enumerate() {
+                    v.choose_native(1, 0, index, cx);
+                    for (ix, trace) in [None, Some(false), Some(true)].into_iter().enumerate() {
+                        v.choose_native(1, 1, ix, cx);
+                        let mut expected = original.clone();
+                        expected["environment_inheritance"] = json!(policy);
+                        expected["native"]["agent_trace"] = json!(trace);
+                        if &expected == original {
+                            assert_eq!(v.editor_change(cx).err(), Some("No changes."));
+                            continue;
+                        }
+                        let mut agents = Agents::parse(data.clone()).unwrap();
+                        let patch = agents.apply(v.editor_change(cx).unwrap()).unwrap();
+                        let wanted = json!({
+                            "section": "agents", "expected_revision": "one", "value": expected
+                        });
+                        assert_eq!(patch, wanted);
+                    }
+                }
+                v.choose_native(1, 0, 1, cx);
+                let panel = v.harnesses.as_mut().unwrap();
+                panel.agents.as_mut().unwrap().revision = "changed".into();
+                assert_eq!(
+                    v.editor_change(cx).err(),
+                    Some("Settings changed. Discard and reopen.")
+                );
             });
         });
     }

@@ -1,8 +1,8 @@
-//! Edit only stored built-in settings. Startup paths and overrides are display-only.
+//! Edit the stored agent settings. Startup paths and overrides are display-only.
 use super::*;
 use auth::Provider;
 use harness_editor::Draft;
-use spark_common::agent_settings::{NativeAgentSettings, SessionConfig};
+use spark_common::agent_settings::{EnvironmentInheritancePolicy as Policy, SessionConfig};
 
 #[derive(PartialEq)]
 pub(super) struct Settings {
@@ -24,6 +24,8 @@ impl Settings {
             || !effective.acp_harnesses.is_empty()
             || effective.native.claude_permission_mode.is_none()
             || effective.native.codex_jsonrpc_trace.is_none()
+            || effective.native.agent_trace.is_none()
+            || effective.environment_inheritance != stored.environment_inheritance
             || json!(stored) != view["stored"]
             || json!(effective) != view["effective"]
             || ["codex_runtime_root", "codex_seed_dir", "claude_config_dir"]
@@ -32,7 +34,12 @@ impl Settings {
         {
             return None;
         }
+        let label_for = |setting| Some(choices(setting)[selection(setting, &effective)?].0);
         let mut labels = HashMap::new();
+        labels.insert(
+            Setting::Environment.key().into(),
+            format!("In use · {}", label_for(Setting::Environment)?),
+        );
         for (key, value) in view["stored"]["native"].as_object()? {
             let source = sources[format!("native.{key}")].as_str()?;
             if [value, &active[key]]
@@ -45,16 +52,19 @@ impl Settings {
                 "Environment override"
             } else if source.starts_with("CLI override") {
                 "CLI override"
+            } else if key == "agent_trace" {
+                if effective.native.agent_trace != Some(stored.native.agent_trace.unwrap_or(false))
+                {
+                    return None;
+                }
+                "Resolved"
             } else {
                 "In use"
             };
             let used = match key.as_str() {
-                "claude_permission_mode" => {
-                    choices(Provider::Claude)[selection(Provider::Claude, &effective.native)?].0
-                }
-                "codex_jsonrpc_trace" => {
-                    choices(Provider::Codex)[selection(Provider::Codex, &effective.native)?].0
-                }
+                "claude_permission_mode" => label_for(Setting::ClaudeMode)?,
+                "codex_jsonrpc_trace" => label_for(Setting::CodexLog)?,
+                "agent_trace" => label_for(Setting::Trace)?,
                 "codex_binary" => active[key].as_str().unwrap_or("codex on PATH"),
                 "claude_binary" => active[key].as_str().unwrap_or("claude on PATH"),
                 "claude_config_dir" => active[key].as_str().unwrap_or("Spark runtime directory"),
@@ -66,15 +76,55 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Setting {
+    CodexLog,
+    ClaudeMode,
+    Environment,
+    Trace,
+}
+
+impl Setting {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::CodexLog => "codex_jsonrpc_trace",
+            Self::ClaudeMode => "claude_permission_mode",
+            Self::Environment => "environment_inheritance",
+            Self::Trace => "agent_trace",
+        }
+    }
+}
+
+const POLICIES: [Policy; 3] = [
+    Policy::InheritCoreOnly,
+    Policy::InheritAll,
+    Policy::InheritNone,
+];
+const FLAGS: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
 // Display label, consequence and stored Claude CLI mode (empty means unset).
-pub(super) fn choices(provider: Provider) -> &'static [(&'static str, &'static str, &'static str)] {
-    match provider {
-        Provider::Codex => &[
+pub(super) fn choices(setting: Setting) -> &'static [(&'static str, &'static str, &'static str)] {
+    match setting {
+        Setting::Environment => &[
+            (
+                "Core only",
+                "Pass core variables such as HOME and PATH.",
+                "",
+            ),
+            ("All", "Inherit all server variables.", ""),
+            ("None", "Omit inherited server variables.", ""),
+        ],
+        Setting::Trace => &[
+            ("Unset", "The flag defaults to off.", ""),
+            ("Off", "Explicitly disable the flag.", ""),
+            ("On", "Explicitly enable the flag.", ""),
+        ],
+        Setting::CodexLog => &[
             ("Unset", "Logging is normally off.", ""),
             ("Off", "Disable protocol logging.", ""),
             ("On", "Save protocol traffic on the server.", ""),
         ],
-        Provider::Claude => &[
+        Setting::ClaudeMode => &[
             ("Unset", "Spark normally passes bypassPermissions.", ""),
             (
                 "Default",
@@ -106,10 +156,15 @@ pub(super) fn choices(provider: Provider) -> &'static [(&'static str, &'static s
     }
 }
 
-fn selection(provider: Provider, n: &NativeAgentSettings) -> Option<usize> {
-    match provider {
-        Provider::Codex => Some(n.codex_jsonrpc_trace.map_or(0, |b| 1 + usize::from(b))),
-        Provider::Claude => choices(provider)
+fn selection(setting: Setting, config: &SessionConfig) -> Option<usize> {
+    let n = &config.native;
+    match setting {
+        Setting::CodexLog => FLAGS.iter().position(|f| *f == n.codex_jsonrpc_trace),
+        Setting::Trace => FLAGS.iter().position(|f| *f == n.agent_trace),
+        Setting::Environment => POLICIES
+            .iter()
+            .position(|p| *p == config.environment_inheritance),
+        Setting::ClaudeMode => choices(setting)
             .iter()
             .position(|c| c.2 == n.claude_permission_mode.as_deref().unwrap_or_default()),
     }
@@ -124,10 +179,9 @@ pub(super) struct Field {
 pub(super) struct Editor {
     revision: String,
     original: SessionConfig,
-    pub provider: Provider,
+    pub provider: Option<Provider>,
     pub fields: Vec<Field>,
-    pub choice: usize,
-    pub choice_key: &'static str,
+    pub groups: Vec<(Setting, usize)>,
     pub discard: bool,
     pub scroll: gpui::ScrollHandle,
 }
@@ -148,17 +202,26 @@ impl Editor {
             Ok(())
         };
         match self.provider {
-            Provider::Codex => {
+            Some(Provider::Codex) => {
                 update(0, &mut n.codex_binary)?;
                 update(1, &mut n.codex_runtime_root)?;
                 update(2, &mut n.codex_seed_dir)?;
-                n.codex_jsonrpc_trace = [None, Some(false), Some(true)][self.choice];
             }
-            Provider::Claude => {
+            Some(Provider::Claude) => {
                 update(0, &mut n.claude_binary)?;
                 update(1, &mut n.claude_config_dir)?;
-                n.claude_permission_mode =
-                    (self.choice != 0).then(|| choices(self.provider)[self.choice].2.into());
+            }
+            None => {}
+        }
+        for &(setting, index) in &self.groups {
+            match setting {
+                Setting::CodexLog => n.codex_jsonrpc_trace = FLAGS[index],
+                Setting::ClaudeMode => {
+                    n.claude_permission_mode =
+                        (index != 0).then(|| choices(setting)[index].2.into())
+                }
+                Setting::Environment => config.environment_inheritance = POLICIES[index],
+                Setting::Trace => n.agent_trace = FLAGS[index],
             }
         }
         n.validate().map_err(|_| "Check the settings.")?;
@@ -196,7 +259,7 @@ impl Spark {
     pub(super) fn open_native(
         &mut self,
         epoch: u64,
-        provider: Provider,
+        provider: Option<Provider>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -213,24 +276,19 @@ impl Spark {
         let Some(a) = &p.agents else { return };
         let Some(s) = &a.native else {
             p.notice = Some(
-                "Cannot safely edit built-in settings. Check the server configuration and recheck.",
+                "Cannot safely edit agent settings. Check the server configuration and recheck.",
             );
             cx.notify();
             return;
         };
         let n = &s.stored.native;
-        let Some(choice) = selection(provider, n) else {
-            p.notice = Some("Unsupported permission mode. Check the server configuration.");
-            cx.notify();
-            return;
-        };
         let mut field = |label, key, text: &Option<String>| Field {
             label,
             key,
             input: harness_editor::input(text.as_deref().unwrap_or_default(), false, w, cx),
         };
-        let (fields, choice_key) = match provider {
-            Provider::Codex => (
+        let (fields, settings): (_, &[Setting]) = match provider {
+            Some(Provider::Codex) => (
                 vec![
                     field("Program", "codex_binary", &n.codex_binary),
                     field(
@@ -240,9 +298,9 @@ impl Spark {
                     ),
                     field("Codex seed directory", "codex_seed_dir", &n.codex_seed_dir),
                 ],
-                "codex_jsonrpc_trace",
+                &[Setting::CodexLog],
             ),
-            Provider::Claude => (
+            Some(Provider::Claude) => (
                 vec![
                     field("Program", "claude_binary", &n.claude_binary),
                     field(
@@ -251,16 +309,25 @@ impl Spark {
                         &n.claude_config_dir,
                     ),
                 ],
-                "claude_permission_mode",
+                &[Setting::ClaudeMode],
             ),
+            None => (vec![], &[Setting::Environment, Setting::Trace]),
         };
+        let mut groups = Vec::new();
+        for &setting in settings {
+            let Some(index) = selection(setting, &s.stored) else {
+                p.notice = Some("Unsupported agent setting. Check the server configuration.");
+                cx.notify();
+                return;
+            };
+            groups.push((setting, index));
+        }
         self.harness_editor = Some(Draft::Native(Editor {
             revision: a.revision.clone(),
             original: s.stored.clone(),
             provider,
             fields,
-            choice,
-            choice_key,
+            groups,
             discard: false,
             scroll: Default::default(),
         }));
@@ -270,18 +337,25 @@ impl Spark {
         cx.notify();
     }
 
-    pub(super) fn choose_native(&mut self, epoch: u64, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn choose_native(
+        &mut self,
+        epoch: u64,
+        group: usize,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(Draft::Native(ed)) = &mut self.harness_editor
             && !ed.discard
             && !self.sending
-            && index < choices(ed.provider).len()
+            && let Some((setting, selected)) = ed.groups.get_mut(group)
+            && index < choices(*setting).len()
             && self
                 .harnesses
                 .as_ref()
                 .is_some_and(|p| p.epoch == epoch && !p.login)
         {
-            ed.choice = index;
-            ed.scroll.scroll_to_bottom();
+            *selected = index;
+            ed.scroll.scroll_to_item(ed.fields.len() + group);
             cx.notify();
         }
     }

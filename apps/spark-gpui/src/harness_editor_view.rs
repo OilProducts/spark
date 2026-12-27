@@ -66,7 +66,10 @@ impl Spark {
             Draft::Native(ed) => (
                 ed.discard,
                 true,
-                format!("{} settings", ed.provider.label()),
+                ed.provider.map_or_else(
+                    || "Environment & diagnostics".to_owned(),
+                    |provider| format!("{} settings", provider.label()),
+                ),
                 &ed.scroll,
             ),
         };
