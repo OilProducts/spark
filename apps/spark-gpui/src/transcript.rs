@@ -343,9 +343,11 @@ impl Transcript {
             .style(style)
             .markdown_extensions(
                 MarkdownExtensions::default()
-                    .parser_revision(1)
+                    .parser_revision(2)
                     .raw_html(false)
-                    .plugin(NoFetchImagePlugin),
+                    .plugin(NoFetchImagePlugin)
+                    .plugin(crate::math::Math::Inline)
+                    .plugin(crate::math::Math::Display),
             )
             .link(|link, _| safe_http_url(link.url.as_ref()).map(|u| link.clone().url(u)))
             .on_link_click(|url, _, _, cx| {
@@ -2511,6 +2513,45 @@ mod tests {
             seg["status"] = json!("complete");
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn streamed_math_waits_for_fences_and_preserves_source(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant","status":"streaming"})];
+        let mut answer =
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"streaming"});
+        let literal = r"$5 and $10. `$$x$$` and $$\unknown{x}$$.";
+        let block = r"$$
+\sum_{k=1}^{n} k = \frac{n(n+1)}{2}";
+        answer["content"] = json!(format!("{literal}\n\n{block}"));
+        set_owned(&t, &turns, std::slice::from_ref(&answer), true, &mut cx);
+        cx.run_until_parked();
+        let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(!tree(&mut cx).contains("Formula "));
+        t.read_with(&cx, |v, app| {
+            let text = v.texts["msg:m"].state.read(app).rendered_text();
+            assert!(
+                text.as_str()
+                    .contains(r"$5 and $10. $$x$$ and $$\unknown{x}$$.")
+            );
+        });
+        answer["content"] = json!(format!("{literal}\n\n{block}\n$$"));
+        set_owned(&t, &turns, std::slice::from_ref(&answer), false, &mut cx);
+        cx.run_until_parked();
+        assert!(tree(&mut cx).contains(r"Formula \\sum"));
+        answer["content"] = json!("For $$1$$ dot.");
+        set_owned(&t, &turns, &[answer], false, &mut cx);
+        cx.run_until_parked();
+        assert!(tree(&mut cx).contains("Formula 1"));
+        // A baseline outside the measured box substitutes plain text with the same label.
+        #[cfg(debug_assertions)]
+        assert!(cx.debug_bounds("math").is_some());
+        t.read_with(&cx, |v, app| {
+            let state = v.texts["msg:m"].state.read(app);
+            assert_eq!(state.rendered_text().as_str().trim(), "For $$1$$ dot.");
         });
     }
 

@@ -27,6 +27,7 @@ mod instructions;
 mod instructions_view;
 mod keys;
 mod manage;
+mod math;
 mod mode;
 mod mode_view;
 mod model_settings;
