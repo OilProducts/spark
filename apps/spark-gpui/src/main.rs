@@ -15,6 +15,8 @@ mod model_settings;
 mod models;
 #[cfg(not(target_family = "wasm"))]
 mod native;
+mod overview;
+mod overview_view;
 mod questions;
 mod sidebar;
 mod transcript;
@@ -101,6 +103,8 @@ struct Project {
 
 #[derive(Default, Deserialize)]
 struct ChatMetadata {
+    #[serde(default)]
+    inbox_paused: bool,
     last_user_activity_at: Option<String>,
     created_by_conversation_id: Option<String>,
     created_by_environment_id: Option<String>,
@@ -112,6 +116,7 @@ struct Chat {
     created_at: String,
     needs_attention: bool,
     preview: String,
+    preview_role: Option<String>,
     title: String,
     handle: String,
     project_path: String,
@@ -146,9 +151,11 @@ impl Draft {
 struct Spark {
     sidebar: sidebar::SidebarState,
     inbox: attention::Inbox,
+    overview: overview::Overview,
     board: board::Board,
     projects: Vec<Project>,
     project_list: Option<Task<()>>,
+    project_error: Option<String>,
     path: Entity<InputState>,
     adding: bool,
     target: Option<actions::Target>,
@@ -208,7 +215,12 @@ impl Spark {
             sidebar: Default::default(),
             projects: Vec::new(),
             project_list: None,
+            project_error: None,
             inbox: Default::default(),
+            overview: overview::Overview {
+                open: true,
+                ..Default::default()
+            },
             board: board::Board::new(window, cx),
             path,
             adding: false,
@@ -256,6 +268,16 @@ impl Spark {
         if self.sending {
             return;
         }
+        if self.overview.open {
+            self.overview.open = false;
+            self.overview.resume_board = false;
+            self.adding = false;
+            self.auth = None;
+            self.close_models(cx);
+            if self.active.as_ref() == Some(&id) {
+                self.composer.update(cx, |s, cx| s.focus(window, cx));
+            }
+        }
         if self.active.as_ref() == Some(&id) {
             if self.target.is_some() {
                 self.close_management(window, cx);
@@ -288,6 +310,11 @@ impl Spark {
         self.error = None;
         self.disconnected = false;
         self.history = History::default();
+        self.overview.summaries = false;
+        self.overview.trigger_status = Some("Checking triggers…");
+        self.overview.triggers = None;
+        self.project_list = None;
+        self.inbox.read = None;
         self.inbox.question = None;
         self.clear_management();
         self.auth = None;
@@ -342,7 +369,22 @@ impl Spark {
             Some("resync_required") if frame["resource"]["kind"] == "peers" => {
                 self.refresh_inbox(cx)
             }
-            Some("projects.changed") => self.load_projects(cx),
+            Some("trigger.snapshot") => {
+                let mut payload = payload;
+                self.overview.apply_triggers(Ok(payload
+                    .get_mut("triggers")
+                    .map(Value::take)
+                    .unwrap_or_default()));
+                cx.notify();
+            }
+            Some("trigger.upsert" | "trigger.delete") => self.refresh_triggers(cx),
+            Some("resync_required") if frame["resource"]["kind"] == "trigger" => {
+                self.refresh_triggers(cx)
+            }
+            Some("projects.changed") => {
+                self.load_projects(cx);
+                self.refresh_triggers(cx);
+            }
             Some("resync_required") if frame["resource"]["kind"] == "projects" => {
                 self.load_projects(cx)
             }
@@ -376,6 +418,7 @@ impl Spark {
                     self.refresh_inbox(cx);
                 }
                 if frame["type"] == "conversations.snapshot" {
+                    self.overview.summaries = true;
                     self.chats.clear();
                     self.load_projects(cx);
                 } else if batch.rows.is_empty() {
@@ -395,9 +438,15 @@ impl Spark {
                     }
                 }
                 self.drafts.retain(|id, _| self.chats.contains_key(id));
-                if self.chats.is_empty() && self.active.take().is_some() {
+                if self.active.is_some()
+                    && self.selected().is_none()
+                    && (self.chats.is_empty() || self.overview.open)
+                {
+                    self.active = None;
+                    self.overview.open = true;
                     self.connect(cx);
-                } else if self.selected().is_none()
+                } else if self.active.is_some()
+                    && self.selected().is_none()
                     && let Some(id) = self.first_chat_in(previous.as_deref())
                 {
                     self.select(id, window, cx);
@@ -507,7 +556,9 @@ impl Spark {
     }
 
     fn ready_to_send(&self, cx: &App) -> bool {
-        !self.inbox.open
+        !self.overview.open
+            && !self.adding
+            && !self.inbox.open
             && !self.board.open
             && self.target.is_none()
             && self.auth.is_none()
@@ -588,10 +639,17 @@ impl Spark {
     fn load_projects(&mut self, cx: &mut Context<Self>) {
         let request = self.api.projects();
         self.project_list = Some(cx.spawn(async move |this, cx| {
-            let result = api::json(request)
-                .await
-                .and_then(|data| Ok(serde_json::from_value(data)?));
+            let result = api::json(request).await.and_then(|data| {
+                let projects: Vec<Project> = serde_json::from_value(data)?;
+                ensure!(
+                    projects.iter().any(|p| p.is_default),
+                    "Missing Home project."
+                );
+                Ok(projects)
+            });
             let _ = this.update(cx, |view, cx| {
+                view.project_list = None;
+                view.project_error = None;
                 match result {
                     Ok(projects) => {
                         view.projects = projects;
@@ -600,7 +658,9 @@ impl Spark {
                             view.clear_management();
                         }
                     }
-                    Err(error) => view.error = Some(format!("Could not list projects. {error}")),
+                    Err(error) => {
+                        view.project_error = Some(format!("Could not list projects. {error}"))
+                    }
                 }
                 cx.notify();
             });
@@ -633,7 +693,24 @@ impl Spark {
         .detach();
     }
 
+    fn can_create(&self) -> bool {
+        !self.sending
+            && !self.action_pending
+            && !self.disconnected
+            && self.overview.summaries
+            && self.project_list.is_none()
+            && self.project_error.is_none()
+    }
+
     fn new_chat(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_create()
+            || !self
+                .projects
+                .iter()
+                .any(|p| p.project_path == path && p.folder_exists)
+        {
+            return;
+        }
         self.board.hide();
         self.inbox.open = false;
         self.clear_management();
@@ -687,6 +764,9 @@ impl Spark {
     }
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_create() {
+            return;
+        }
         self.board.hide();
         self.inbox.open = false;
         self.clear_management();
@@ -697,6 +777,9 @@ impl Spark {
     }
 
     fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.adding || !self.can_create() {
+            return;
+        }
         let path = self.path.read(cx).value().trim().to_owned();
         if path.is_empty() {
             self.error = Some("Enter an absolute path to an existing project folder.".into());
@@ -745,7 +828,8 @@ impl Render for Spark {
         let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
-        if !self.inbox.open
+        if !self.overview.open
+            && !self.inbox.open
             && !self.board.open
             && self.target.is_none()
             && let Some((_, chat)) = self.selected()
@@ -824,7 +908,7 @@ impl Render for Spark {
                         Button::new("register")
                             .label("Add")
                             .primary()
-                            .disabled(self.sending)
+                            .disabled(!self.can_create())
                             .on_click(cx.listener(|view, _, window, cx| view.register(window, cx))),
                     )
                     .child(
@@ -839,7 +923,11 @@ impl Render for Spark {
                     ),
             );
         }
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.as_ref().or(self
+            .project_error
+            .as_ref()
+            .filter(|_| !self.overview_visible()))
+        {
             panel = panel.child(
                 div()
                     .flex()
@@ -883,6 +971,8 @@ impl Render for Spark {
                     .overflow_y_scroll()
                     .child(self.model_panel(picker, cx)),
             );
+        } else if self.overview.open {
+            panel = panel.child(self.overview_panel(cx));
         } else if let Some(questions) = self.question_panel(window, cx) {
             panel = panel.child(self.transcript.clone()).child(questions);
         } else if let Some((id, _)) = self.selected()
@@ -953,50 +1043,6 @@ impl Render for Spark {
                 empty = empty.child("Disconnected");
             } else if self.active.is_some() {
                 empty = empty.child("Loading conversation…");
-            } else if let Some(home) = self.projects.iter().find(|p| p.is_default) {
-                let path = home.project_path.clone();
-                empty = empty
-                    .child(gpui::img(self.icon.clone()).size_10())
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xeaeaf0))
-                            .child("Start a conversation"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("new-home")
-                                    .primary()
-                                    .label("New chat in Home")
-                                    .disabled(self.sending || !home.folder_exists)
-                                    .on_click(cx.listener(move |v, _, w, cx| {
-                                        v.new_chat(path.clone(), w, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("add-folder")
-                                    .label("Add project")
-                                    .disabled(self.sending)
-                                    .on_click(cx.listener(|v, _, w, cx| v.add_project(w, cx))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .max_w_full()
-                            .child(self.auth_button(cx))
-                            .child(self.model_button(true, cx)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .child("Use + New beside a project to chat in that folder."),
-                    );
             }
             panel = panel.child(empty);
         }

@@ -196,7 +196,7 @@ impl Spark {
 
     pub(super) fn close_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.auth = None;
-        if self.selected().is_some() {
+        if !self.overview.open && self.selected().is_some() {
             self.composer
                 .update(cx, |input, cx| input.focus(window, cx));
         }
@@ -379,6 +379,10 @@ mod tests {
                 });
                 view.composer
                     .update(cx, |s, cx| s.set_value("Draft", window, cx));
+                assert!(view.overview_visible());
+                view.send(window, cx);
+                assert!(!view.sending);
+                view.select("chat".into(), window, cx);
                 assert!(view.can_send(cx));
 
                 view.open_auth(Provider::Claude, window, cx);

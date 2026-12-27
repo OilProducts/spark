@@ -14,6 +14,42 @@ pub(super) struct AttentionItem {
 }
 
 impl AttentionItem {
+    pub fn key(&self, ix: usize) -> String {
+        format!(
+            "{}:{}:{}:{}:{ix}",
+            self.kind,
+            self.conversation_id.as_deref().unwrap_or(""),
+            self.id,
+            self.updated_at
+        )
+    }
+
+    pub fn metadata(&self) -> String {
+        let mut meta = self.project_path.clone();
+        if let Some(h) = &self.conversation_handle
+            && self.kind != "user_request"
+        {
+            meta = format!("@{h} · {meta}");
+        }
+        let time = crate::board_view::readable_utc(&self.updated_at);
+        if !time.is_empty() {
+            meta.push_str(&format!(" · {time}"));
+        }
+        meta
+    }
+
+    pub fn ask(&self) -> &str {
+        self.question
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if self.kind == "user_request" {
+                "Waiting for your reply."
+            } else {
+                "Waiting for your answer in this chat."
+            })
+    }
+
     pub fn display_title(&self) -> String {
         if self.kind == "user_request" {
             let who = self
@@ -36,6 +72,7 @@ impl AttentionItem {
 #[derive(Default)]
 pub(super) struct Inbox {
     pub open: bool,
+    pub focus_reply: bool,
     pub items: Option<Vec<AttentionItem>>,
     pub failure: Option<String>,
     pub notice: Option<String>,
@@ -160,6 +197,7 @@ impl Spark {
         self.adding = false;
         self.board.hide();
         self.inbox.open = true;
+        self.inbox.focus_reply = false;
         self.picker_focus.focus(window, cx);
         self.refresh_inbox(cx);
     }
@@ -168,7 +206,7 @@ impl Spark {
         self.inbox.open = false;
         self.inbox.replying = None;
         self.inbox.notice = None;
-        if self.selected().is_some() {
+        if !self.overview.open && self.selected().is_some() {
             self.composer.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
@@ -180,7 +218,10 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.inbox.open || !self.inbox.contains(item) || self.sending {
+        if !(self.inbox.open || self.overview_visible())
+            || !self.inbox.contains(item)
+            || self.sending
+        {
             return;
         }
         let Some(id) = item.conversation_id.as_ref().filter(|id| {
@@ -188,6 +229,9 @@ impl Spark {
                 .get(*id)
                 .is_some_and(|chat| chat.project_path == item.project_path)
         }) else {
+            if !self.inbox.open {
+                self.open_inbox(window, cx);
+            }
             self.inbox.notice = Some("Source chat unavailable. Refresh the Inbox.".into());
             cx.notify();
             return;
@@ -201,6 +245,42 @@ impl Spark {
                 self.show(false, cx);
             }
         }
+    }
+
+    pub(super) fn begin_reply(
+        &mut self,
+        item: &AttentionItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inbox.sending.is_some() || !self.inbox.contains(item) || item.kind != "user_request"
+        {
+            return;
+        }
+        self.inbox.notice = None;
+        let draft = self
+            .inbox
+            .drafts
+            .entry(item.id.clone())
+            .or_insert_with(|| {
+                let input = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .placeholder("Write your answer…")
+                        .auto_grow(2, 6)
+                        .submit_on_enter(false)
+                });
+                cx.subscribe(&input, |_, _, ev, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+                .detach();
+                input
+            })
+            .clone();
+        self.inbox.replying = Some(item.id.clone());
+        draft.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
     }
 
     pub(super) fn answer_inbox_request(&mut self, item: &AttentionItem, cx: &mut Context<Self>) {

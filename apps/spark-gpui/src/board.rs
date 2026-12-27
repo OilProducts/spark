@@ -328,6 +328,14 @@ impl Spark {
         self.auth = None;
         self.close_models(cx);
         self.adding = false;
+        if std::mem::take(&mut self.overview.resume_board)
+            && self.board.registered_in(&self.projects)
+        {
+            self.board.open = true;
+            self.picker_focus.focus(window, cx);
+            self.refresh_board(cx);
+            return;
+        }
         let Some(path) = self
             .selected()
             .map(|(_, c)| &c.project_path)
@@ -350,7 +358,7 @@ impl Spark {
             return;
         }
         self.board.hide();
-        if self.selected().is_some() {
+        if !self.overview.open && self.selected().is_some() {
             self.composer.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();

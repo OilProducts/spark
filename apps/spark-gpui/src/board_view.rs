@@ -261,7 +261,7 @@ impl Spark {
             .into_any_element()
     }
 
-    fn render_project_chooser(&self, disabled: bool, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_project_chooser(&self, disabled: bool, cx: &Context<Self>) -> AnyElement {
         let projects = order_projects(&self.projects);
         let mut list = v_flex().gap_1p5();
         if projects.is_empty() {
@@ -275,9 +275,15 @@ impl Spark {
             if !project.folder_exists {
                 heading.push_str(" · Missing folder");
             }
-            let selected = self.board.project_path == project.project_path;
+            let board = self.board.open;
+            let selected = board && self.board.project_path == project.project_path;
             let path = project.project_path.clone();
-            let a11y = format!("Select board project {heading} ({path})");
+            let action = if board {
+                "Select board project"
+            } else {
+                "New chat in"
+            };
+            let a11y = format!("{action} {heading} ({path})");
             list = list.child(
                 Button::new(SharedString::from(format!("board-proj:{path}")))
                     .small()
@@ -287,7 +293,7 @@ impl Spark {
                     .justify_start()
                     .when(!selected, |b| b.ghost())
                     .when(selected, |b| b.primary())
-                    .disabled(disabled)
+                    .disabled(disabled || (!board && !project.folder_exists))
                     .accessibility_label(a11y)
                     .child(
                         v_flex()
@@ -297,7 +303,12 @@ impl Spark {
                             .child(note(if selected { 0x33353d } else { MUTED }, path.clone())),
                     )
                     .on_click(cx.listener(move |v, _, w, cx| {
-                        v.select_board_project(path.clone(), w, cx);
+                        if board {
+                            v.select_board_project(path.clone(), w, cx);
+                        } else if v.overview_visible() && v.overview.choosing {
+                            v.overview.choosing = false;
+                            v.new_chat(path.clone(), w, cx);
+                        }
                     })),
             );
         }
@@ -677,7 +688,7 @@ fn render_topic_row(topic: &Topic, epoch: u64, disabled: bool, cx: &Context<Spar
         .into_any_element()
 }
 
-fn project_display(path: &str, projects: &[Project]) -> String {
+pub(super) fn project_display(path: &str, projects: &[Project]) -> String {
     if path.is_empty() {
         return "Choose project".into();
     }
@@ -711,7 +722,7 @@ fn display_author(author: &str) -> &str {
     if author == "user" { "User" } else { author }
 }
 
-fn readable_utc(raw: &str) -> String {
+pub(super) fn readable_utc(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();

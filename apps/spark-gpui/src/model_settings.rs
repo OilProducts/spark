@@ -322,7 +322,8 @@ impl Spark {
             let _ = this.update_in(cx, |view, window, cx| {
                 view.sending = false;
                 view.close_models(cx);
-                if view.selected().is_none()
+                if !view.overview.open
+                    && view.selected().is_none()
                     && let Some(id) = view.first_chat()
                 {
                     view.select(id, window, cx);

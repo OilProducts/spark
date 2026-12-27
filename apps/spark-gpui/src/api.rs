@@ -62,6 +62,7 @@ impl Api {
                 ("include_projects", "true"),
                 ("include_peers", "true"),
                 ("include_settings", "true"),
+                ("include_triggers", "true"),
             ]);
         if let Some((id, project)) = active {
             request = request.query(&[
@@ -118,6 +119,10 @@ impl Api {
             None => self.base.join("board"),
         };
         self.client.post(url.unwrap()).json(body)
+    }
+
+    pub fn triggers(&self) -> RequestBuilder {
+        self.client.get(self.base.join("triggers").unwrap())
     }
 
     pub fn attention(&self) -> RequestBuilder {

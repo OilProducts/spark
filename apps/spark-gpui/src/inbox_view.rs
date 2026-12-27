@@ -4,7 +4,7 @@
 
 use crate::attention::AttentionItem;
 use gpui::{AnyElement, SharedString};
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{h_flex, scroll::ScrollableElement as _, v_flex};
 
 use super::*;
 
@@ -26,7 +26,7 @@ impl Spark {
         let any_sending = self.inbox.sending.is_some();
         let loading = self.inbox.read.is_some();
         let has_failure = self.inbox.failure.is_some();
-        let (active, snoozed): (Vec<&AttentionItem>, Vec<&AttentionItem>) = self
+        let (mut active, snoozed): (Vec<&AttentionItem>, Vec<&AttentionItem>) = self
             .inbox
             .items
             .as_deref()
@@ -34,6 +34,12 @@ impl Spark {
             .iter()
             .partition(|item| !self.inbox.snoozed.contains(*item));
 
+        // An Overview shortcut can target a request far down the list.
+        if self.inbox.focus_reply
+            && let Some(id) = &self.inbox.replying
+        {
+            active.sort_by_key(|i| i.kind != "user_request" || i.id != *id);
+        }
         let heading = if !active.is_empty() {
             format!("Inbox ({})", active.len())
         } else {
@@ -90,13 +96,7 @@ impl Spark {
                 c.child(note(WARNING, n.clone()))
             });
 
-        let mut list = v_flex()
-            .id("inbox-list")
-            .flex_1()
-            .min_h_0()
-            .max_w(px(640.))
-            .overflow_y_scroll()
-            .gap_3();
+        let mut list = v_flex().flex_1().min_h_0().max_w(px(640.)).gap_3();
 
         if active.is_empty() && snoozed.is_empty() {
             if !has_failure && !self.disconnected {
@@ -147,7 +147,11 @@ impl Spark {
                 }
             }))
             .child(header)
-            .child(list)
+            .child(list.overflow_y_scrollbar().id(if self.inbox.focus_reply {
+                "inbox-target"
+            } else {
+                "inbox-list"
+            }))
             .into_any_element()
     }
 
@@ -162,39 +166,10 @@ impl Spark {
         let any_sending = self.inbox.sending.is_some();
         let this_sending = is_request && self.inbox.sending.as_deref() == Some(item.id.as_str());
         let is_replying = is_request && self.inbox.replying.as_deref() == Some(item.id.as_str());
-        let key = format!(
-            "{}:{}:{}:{}:{ix}",
-            item.kind,
-            item.conversation_id.as_deref().unwrap_or(""),
-            item.id,
-            item.updated_at
-        );
+        let key = item.key(ix);
         let title = item.display_title();
-        let mut meta = item.project_path.clone();
-        if let Some(h) = &item.conversation_handle
-            && !is_request
-        {
-            meta = format!("@{h} · {meta}");
-        }
-        let timestamp = item
-            .updated_at
-            .trim_end_matches('Z')
-            .split('.')
-            .next()
-            .unwrap_or_default();
-        if !timestamp.is_empty() {
-            meta.push_str(&format!(" · {} UTC", timestamp.replace('T', " ")));
-        }
-        let ask = item
-            .question
-            .as_deref()
-            .map(str::trim)
-            .filter(|q| !q.is_empty())
-            .unwrap_or(if is_request {
-                "Waiting for your reply."
-            } else {
-                "Waiting for your answer in this chat."
-            });
+        let meta = item.metadata();
+        let ask = item.ask();
         let a11y = format!("{title} · {meta} ({}) · {ask}", item.id);
 
         let mut actions = h_flex().flex_wrap().gap_2();
@@ -208,33 +183,7 @@ impl Spark {
                     .accessibility_label(format!("Reply to {a11y}"))
                     .label("Reply")
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        if view.inbox.sending.is_some() || !view.inbox.contains(&reply_item) {
-                            return;
-                        }
-                        view.inbox.notice = None;
-                        let draft = view
-                            .inbox
-                            .drafts
-                            .entry(reply_item.id.clone())
-                            .or_insert_with(|| {
-                                let input = cx.new(|cx| {
-                                    TextareaState::new(window, cx)
-                                        .placeholder("Write your answer…")
-                                        .auto_grow(2, 6)
-                                        .submit_on_enter(false)
-                                });
-                                cx.subscribe(&input, |_, _, ev, cx| {
-                                    if matches!(ev, InputEvent::Change) {
-                                        cx.notify();
-                                    }
-                                })
-                                .detach();
-                                input
-                            })
-                            .clone();
-                        view.inbox.replying = Some(reply_item.id.clone());
-                        draft.update(cx, |s, cx| s.focus(window, cx));
-                        cx.notify();
+                        view.begin_reply(&reply_item, window, cx);
                     })),
             );
         }

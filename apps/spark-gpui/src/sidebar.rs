@@ -129,6 +129,7 @@ impl Spark {
         self.sidebar
             .sync_active_project(self.active.as_deref(), &self.chats);
 
+        let overview = self.overview_button(cx);
         let active_id = self.active.as_deref();
         let active_project = active_id
             .and_then(|id| self.chats.get(id))
@@ -163,12 +164,13 @@ impl Spark {
                         Button::new("add-project")
                             .ghost()
                             .xsmall()
-                            .disabled(self.sending)
+                            .disabled(!self.can_create())
                             .accessibility_label("Add project")
                             .label("Add project")
                             .on_click(cx.listener(|this, _, w, cx| this.add_project(w, cx))),
                     ),
             )
+            .child(div().px_3().pb_2().child(overview))
             .child(
                 div()
                     .id("conversations")
@@ -178,7 +180,18 @@ impl Spark {
                     .px_2()
                     .pb_3()
                     .when(blocks.is_empty(), |col| {
-                        col.child(tag("Loading projects…", rgb(MUTED)).px_3().py_2())
+                        col.child(
+                            tag(
+                                if self.project_error.is_some() || self.disconnected {
+                                    "Projects unavailable"
+                                } else {
+                                    "Loading projects…"
+                                },
+                                rgb(MUTED),
+                            )
+                            .px_3()
+                            .py_2(),
+                        )
                     })
                     .children(blocks),
             )
@@ -383,7 +396,7 @@ impl Spark {
                     Button::new(SharedString::from(format!("proj-new:{new_path}")))
                         .ghost()
                         .xsmall()
-                        .disabled(self.sending)
+                        .disabled(!self.can_create())
                         .accessibility_label(format!("New chat in {accessible}"))
                         .label("+ New")
                         .on_click(cx.listener(move |this, _, w, cx| {
@@ -1085,6 +1098,7 @@ mod tests {
         (
             id.into(),
             Chat {
+                preview_role: None,
                 title: id.into(),
                 handle: format!("{id}-handle"),
                 project_path: PROJ.into(),

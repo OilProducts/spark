@@ -61,7 +61,7 @@ impl Spark {
 
     pub(super) fn close_management(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_management();
-        if self.selected().is_some() {
+        if !self.overview.open && self.selected().is_some() {
             self.composer
                 .update(cx, |input, cx| input.focus(window, cx));
         }

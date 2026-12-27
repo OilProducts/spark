@@ -1,0 +1,615 @@
+//! Shared native and Wasm local Overview landing view across projects.
+//! Shows fresh-profile guidance, Needs you (active Inbox items plus read-only
+//! trigger issues), Recent chats / Continue with safe previews, and Running now,
+//! responsive down to 650×420.
+
+use std::collections::HashSet;
+
+use crate::attention::AttentionItem;
+use crate::board_view::{project_display, readable_utc};
+use crate::overview::TriggerIssue;
+use gpui::{AnyElement, SharedString};
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{h_flex, v_flex};
+
+use super::*;
+
+const MUTED: u32 = 0xa0a4b2;
+const ACCENT: u32 = 0xa6c4ff;
+const WARNING: u32 = 0xf5b96b;
+const ERROR: u32 = 0xffab99;
+const NEEDS_YOU_LIMIT: usize = 3;
+
+fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .text_xs()
+        .whitespace_normal()
+        .text_color(rgb(color))
+        .child(text.into())
+}
+
+fn card(id: String) -> Button {
+    Button::new(SharedString::from(id))
+        .ghost()
+        .w_full()
+        .h_auto()
+        .p_3()
+        .rounded_xl()
+        .bg(rgb(0x26282f))
+        .border_1()
+        .border_color(rgb(0x424653))
+}
+
+impl Spark {
+    pub(super) fn overview_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let nav_disabled = self.sending || self.action_pending;
+        let write_disabled = !self.can_create();
+        let status = self.overview_status();
+        let all_attention = self.inbox.items.as_deref().unwrap_or_default();
+        let active_attention: Vec<_> = all_attention
+            .iter()
+            .filter(|i| !self.inbox.snoozed.contains(i))
+            .collect();
+        let snoozed_count = all_attention.len() - active_attention.len();
+        let issues = &self.overview.issues;
+        let fresh = status.is_none()
+            && self.chats.is_empty()
+            && all_attention.is_empty()
+            && issues.is_empty();
+
+        let running = running_chats(&self.chats);
+        let recent = recent_chats(
+            &self.chats,
+            &active_attention,
+            self.active.as_deref(),
+            !running.is_empty(),
+        );
+        let home = self
+            .projects
+            .iter()
+            .find(|p| p.is_default && p.folder_exists)
+            .map(|p| p.project_path.clone());
+
+        let header = v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .max_w(px(760.))
+            .gap_1()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Overview"),
+                            )
+                            .child(note(
+                                if status.is_some() { WARNING } else { MUTED },
+                                status.unwrap_or("Across all projects"),
+                            )),
+                    )
+                    .child(
+                        Button::new("overview-refresh")
+                            .ghost()
+                            .xsmall()
+                            .label("Refresh")
+                            .disabled(nav_disabled)
+                            .on_click(cx.listener(|v, _, _, cx| v.refresh_overview(cx))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .when_some(home, |row, home_path| {
+                        row.child(
+                            Button::new("overview-new-home")
+                                .primary()
+                                .xsmall()
+                                .label("New chat in Home")
+                                .disabled(write_disabled)
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.overview.choosing = false;
+                                    v.new_chat(home_path.clone(), w, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("overview-new-project-toggle")
+                            .xsmall()
+                            .ghost()
+                            .label(if self.overview.choosing {
+                                "▾ Choose project"
+                            } else {
+                                "▸ New chat in…"
+                            })
+                            .disabled(write_disabled)
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.picker_focus.focus(w, cx);
+                                v.overview.choosing = !v.overview.choosing;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("overview-add-project")
+                            .ghost()
+                            .xsmall()
+                            .label("Add project")
+                            .disabled(write_disabled)
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.overview.choosing = false;
+                                v.add_project(w, cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(self.model_button(true, cx).min_w_0())
+                    .child(self.auth_button(cx).flex_shrink_0()),
+            );
+        let mut body = v_flex().w_full().flex_1().min_h_0().max_w(px(760.)).gap_4();
+
+        if self.overview.choosing {
+            body = body
+                .child("Start a new chat in")
+                .child(self.render_project_chooser(write_disabled, cx));
+        } else if fresh {
+            body = body.child(
+                v_flex()
+                    .items_center()
+                    .gap_2()
+                    .p_4()
+                    .child(gpui::img(self.icon.clone()).size_10())
+                    .rounded_xl()
+                    .bg(rgb(0x26282f))
+                    .border_1()
+                    .border_color(rgb(0x424653))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("New to Spark?"),
+                    )
+                    .child(note(
+                        MUTED,
+                        "Choose Home to start a chat, or add a project folder.",
+                    )),
+            );
+        } else {
+            body = body.child(self.render_needs_you(
+                &active_attention,
+                issues,
+                snoozed_count,
+                status.is_some(),
+                nav_disabled || self.inbox.sending.is_some(),
+                cx,
+            ));
+            if !recent.is_empty() {
+                body = body.child(self.render_chat_section(
+                    "Recent chats",
+                    &recent,
+                    false,
+                    nav_disabled,
+                    cx,
+                ));
+            }
+            if !running.is_empty() {
+                body = body.child(self.render_chat_section(
+                    "Running now",
+                    &running,
+                    true,
+                    nav_disabled,
+                    cx,
+                ));
+            }
+        }
+
+        v_flex()
+            .id("overview-panel")
+            .track_focus(&self.picker_focus)
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .p_4()
+            .gap_3()
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && view.overview.choosing {
+                    view.overview.choosing = false;
+                    cx.notify();
+                }
+            }))
+            .child(header)
+            .child(body.overflow_y_scrollbar().id(if self.overview.choosing {
+                "overview-choices"
+            } else {
+                "overview-cards"
+            }))
+            .into_any_element()
+    }
+
+    fn render_needs_you(
+        &self,
+        active: &[&AttentionItem],
+        issues: &[TriggerIssue],
+        snoozed_count: usize,
+        has_status: bool,
+        nav_disabled: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let total = active.len() + issues.len();
+        let limit = if self.overview.expanded {
+            total
+        } else {
+            NEEDS_YOU_LIMIT
+        };
+        let mut col = v_flex().gap_2().child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if total > 0 { WARNING } else { MUTED }))
+                .child(if total > 0 {
+                    format!("Needs you ({total})")
+                } else {
+                    "Needs you".into()
+                }),
+        );
+
+        if total == 0 {
+            if !has_status {
+                col = col.child(note(
+                    MUTED,
+                    if snoozed_count > 0 {
+                        format!(
+                            "Nothing active is waiting on you · {snoozed_count} snoozed in Inbox."
+                        )
+                    } else {
+                        "Nothing is waiting on you.".into()
+                    },
+                ));
+            }
+            return col.into_any_element();
+        }
+
+        for (ix, item) in active.iter().take(limit).enumerate() {
+            let is_req = item.kind == "user_request";
+            let title = item.display_title();
+            let meta = item.metadata();
+            let ask = item.ask().to_owned();
+            let action = if is_req {
+                "Reply in Inbox →"
+            } else {
+                "Answer in chat →"
+            };
+            let a11y = format!("{action} {title} · {meta} ({}) · {ask}", item.id);
+            let open_item = (*item).clone();
+            col = col.child(
+                card(format!("overview-need:{}", item.key(ix)))
+                    .disabled(nav_disabled)
+                    .accessibility_label(a11y)
+                    .on_click(cx.listener(move |v, _, w, cx| v.overview_item(&open_item, w, cx)))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(note(if is_req { ACCENT } else { WARNING }, title))
+                                    .child(note(ACCENT, action)),
+                            )
+                            .child(div().text_sm().whitespace_normal().child(ask))
+                            .when(!meta.is_empty(), |c| c.child(note(MUTED, meta))),
+                    ),
+            );
+        }
+
+        for (ix, issue) in issues
+            .iter()
+            .take(limit.saturating_sub(active.len()))
+            .enumerate()
+        {
+            let project = project_display(&issue.project_path, &self.projects);
+            col = col.child(
+                v_flex()
+                    .id(SharedString::from(format!(
+                        "overview-trigger:{}:{ix}",
+                        issue.id
+                    )))
+                    .gap_1()
+                    .p_3()
+                    .rounded_xl()
+                    .bg(rgb(0x26282f))
+                    .border_1()
+                    .border_color(rgb(0x424653))
+                    .child(note(ERROR, format!("Trigger · {}", issue.label)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_normal()
+                            .child(issue.title.clone()),
+                    )
+                    .when(!issue.detail.trim().is_empty(), |c| {
+                        c.child(note(MUTED, issue.detail.clone()))
+                    })
+                    .when(!project.is_empty(), |c| c.child(note(MUTED, project))),
+            );
+        }
+
+        if total > NEEDS_YOU_LIMIT {
+            let expanded = self.overview.expanded;
+            col = col.child(
+                h_flex().child(
+                    Button::new("overview-needs-more")
+                        .ghost()
+                        .xsmall()
+                        .aria_expanded(expanded)
+                        .label(if expanded {
+                            "Show fewer".into()
+                        } else {
+                            format!("Show {} more", total - NEEDS_YOU_LIMIT)
+                        })
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.overview.expanded = !v.overview.expanded;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+
+        if !has_status && snoozed_count > 0 {
+            col = col.child(note(MUTED, format!("{snoozed_count} snoozed in Inbox.")));
+        }
+        col.into_any_element()
+    }
+
+    fn render_chat_section(
+        &self,
+        title: &'static str,
+        chats: &[(&str, &Chat)],
+        is_running: bool,
+        nav_disabled: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut col = v_flex().gap_2().child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if is_running { ACCENT } else { MUTED }))
+                .child(format!("{title} ({})", chats.len())),
+        );
+
+        for &(id, chat) in chats {
+            let project = project_display(&chat.project_path, &self.projects);
+            let ts = readable_utc(&chat.updated_at);
+            let preview = (!is_running).then(|| chat_preview(chat)).flatten();
+            let mut meta_parts = Vec::new();
+            if !chat.handle.is_empty() {
+                meta_parts.push(format!("@{}", chat.handle));
+            }
+            if !project.is_empty() {
+                meta_parts.push(project);
+            }
+            if chat.metadata.inbox_paused {
+                meta_parts.push("Inbox paused".into());
+            }
+            if !ts.is_empty() {
+                meta_parts.push(ts);
+            }
+            let meta = meta_parts.join(" · ");
+            let action = if is_running {
+                "Open →"
+            } else {
+                "Continue →"
+            };
+            let chat_id = id.to_owned();
+            let path = chat.project_path.clone();
+
+            col = col.child(
+                card(format!(
+                    "overview-{}:{id}",
+                    if is_running { "run" } else { "recent" }
+                ))
+                .disabled(nav_disabled)
+                .accessibility_label(format!("{action} {} · {meta}", chat.title))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.overview_chat(chat_id.clone(), path.clone(), w, cx);
+                }))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .whitespace_normal()
+                                        .child(chat.title.clone()),
+                                )
+                                .child(note(ACCENT, action)),
+                        )
+                        .when_some(preview, |c, text| c.child(note(MUTED, text)))
+                        .when(!meta.is_empty(), |c| c.child(note(MUTED, meta))),
+                ),
+            );
+        }
+        col.into_any_element()
+    }
+}
+
+fn time_key(raw: &str) -> &str {
+    raw.strip_suffix('Z').unwrap_or(raw)
+}
+
+fn running_chats(chats: &HashMap<String, Chat>) -> Vec<(&str, &Chat)> {
+    let mut list: Vec<(&str, &Chat)> = chats
+        .iter()
+        .filter(|(_, c)| c.running && !c.needs_attention)
+        .map(|(id, c)| (id.as_str(), c))
+        .collect();
+    sort_chats(&mut list);
+    list
+}
+
+fn sort_chats(list: &mut [(&str, &Chat)]) {
+    list.sort_by(|(aid, a), (bid, b)| {
+        time_key(&b.updated_at)
+            .cmp(time_key(&a.updated_at))
+            .then_with(|| aid.cmp(bid))
+    });
+}
+
+fn recent_chats<'a>(
+    chats: &'a HashMap<String, Chat>,
+    active_attention: &[&AttentionItem],
+    selected_id: Option<&str>,
+    has_running: bool,
+) -> Vec<(&'a str, &'a Chat)> {
+    let waiting: HashSet<&str> = active_attention
+        .iter()
+        .filter_map(|item| item.conversation_id.as_deref())
+        .collect();
+    let mut available: Vec<(&str, &Chat)> = chats
+        .iter()
+        .filter(|(id, c)| !c.running && !waiting.contains(id.as_str()))
+        .map(|(id, c)| (id.as_str(), c))
+        .collect();
+    sort_chats(&mut available);
+    if let Some(i) = available
+        .iter()
+        .position(|(id, _)| Some(*id) == selected_id)
+        && i > 1
+    {
+        available[1..=i].rotate_right(1);
+    }
+    available.truncate(if has_running { 2 } else { 3 });
+    available
+}
+
+fn chat_preview(chat: &Chat) -> Option<String> {
+    let text = chat.preview.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if chat.preview_role.as_deref() != Some("user") {
+        return Some(text.to_owned());
+    }
+    if is_inbox_delivery_preview(text) {
+        return Some("Inbox delivery".into());
+    }
+    Some(format!("You · {text}"))
+}
+
+fn is_inbox_delivery_preview(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("[Inbox: ") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0
+        && (rest[digits..].starts_with(" event delivered asynchronously")
+            || rest[digits..].starts_with(" events delivered asynchronously"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_chat(id: &str, updated_at: &str, running: bool, needs_attention: bool) -> (String, Chat) {
+        (
+            id.into(),
+            Chat {
+                title: format!("Chat {id}"),
+                handle: format!("{id}-handle"),
+                project_path: "/tmp/atlas".into(),
+                updated_at: updated_at.into(),
+                running,
+                needs_attention,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn chat_preview_redacts_inbox_delivery_payloads_and_labels_user_text() {
+        let mut chat = Chat {
+            preview_role: Some("user".into()),
+            preview: "[Inbox: 2 events delivered asynchronously (peer message). Private peer text]"
+                .into(),
+            ..Default::default()
+        };
+        assert_eq!(chat_preview(&chat).as_deref(), Some("Inbox delivery"));
+
+        chat.preview = "[Inbox: 1 event delivered asynchronously]".into();
+        assert_eq!(chat_preview(&chat).as_deref(), Some("Inbox delivery"));
+
+        chat.preview = "Check the trail map".into();
+        assert_eq!(
+            chat_preview(&chat).as_deref(),
+            Some("You · Check the trail map")
+        );
+
+        chat.preview_role = Some("assistant".into());
+        assert_eq!(chat_preview(&chat).as_deref(), Some("Check the trail map"));
+
+        chat.preview = "   ".into();
+        assert_eq!(chat_preview(&chat), None);
+    }
+
+    #[test]
+    fn recent_and_running_sorting_excludes_waiting_and_retains_active_chat() {
+        let chats = HashMap::from([
+            mk_chat("c-run", "2026-01-31T10:05:00Z", true, false),
+            mk_chat("c-run-wait", "2026-01-31T10:06:00Z", true, true),
+            mk_chat("c-newest", "2026-01-31T10:04:00.500Z", false, false),
+            mk_chat("c-mid", "2026-01-31T10:04:00Z", false, false),
+            mk_chat("c-selected", "2026-01-31T09:00:00Z", false, false),
+            mk_chat("c-waiting", "2026-01-31T10:07:00Z", false, false),
+        ]);
+        let waiting = AttentionItem {
+            kind: "user_request".into(),
+            id: "req-1".into(),
+            title: Some("quiet-pine".into()),
+            question: Some("Approve?".into()),
+            project_path: "/tmp/atlas".into(),
+            conversation_id: Some("c-waiting".into()),
+            conversation_handle: Some("quiet-pine".into()),
+            updated_at: "2026-01-31T10:07:00Z".into(),
+        };
+
+        let running = running_chats(&chats);
+        assert_eq!(
+            running.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec!["c-run"]
+        );
+
+        let recent_busy = recent_chats(&chats, &[&waiting], Some("c-selected"), true);
+        assert_eq!(
+            recent_busy.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec!["c-newest", "c-selected"]
+        );
+
+        let recent_idle = recent_chats(&chats, &[&waiting], Some("c-selected"), false);
+        assert_eq!(
+            recent_idle.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec!["c-newest", "c-selected", "c-mid"]
+        );
+    }
+}
