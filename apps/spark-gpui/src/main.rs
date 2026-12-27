@@ -59,9 +59,10 @@ use gpui::{
     WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
-    Disableable, Root, Sizable, Theme, ThemeMode,
+    Disableable, Root, Sizable, Theme, ThemeMode, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    notification::Notification,
     scroll::ScrollableElement as _,
 };
 use history::{Batch, History};
@@ -535,10 +536,23 @@ impl Spark {
         {
             self.sidebar.reveal(&peer.path);
             self.select(peer.id.clone(), window, cx);
-        } else {
-            self.error
-                .get_or_insert_with(|| "Peer chat unavailable.".into());
             cx.notify();
+        } else {
+            window.push_notification(
+                Notification::new()
+                    .id::<transcript::PeerChat>()
+                    .content(|_, _, _| {
+                        let message = "Peer chat unavailable.";
+                        div()
+                            .id("peer-unavailable")
+                            .role(gpui::Role::Status)
+                            .aria_label(message)
+                            .text_sm()
+                            .child(message)
+                            .into_any_element()
+                    }),
+                cx,
+            );
         }
     }
 
@@ -2166,6 +2180,7 @@ mod nav_tests {
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|w, cx| {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            let _root = cx.new(|cx| Root::new(app.clone(), w, cx));
             app.update(cx, |v, cx| {
                 v.live = None;
                 v.receive(chat_frame("conversations.snapshot", 10), w, cx)
@@ -2181,15 +2196,25 @@ mod nav_tests {
                     path: "/west".into(),
                     handle: "blue-sky".into(),
                 };
+                v.drafts.get_mut("b").unwrap().error = Some("Send failed".into());
                 v.open_peer(&peer, w, cx);
                 assert_eq!(v.active.as_deref(), Some("b"));
-                assert_eq!(v.error.as_deref(), Some("Peer chat unavailable."));
+                assert_eq!(v.drafts["b"].error.as_deref(), Some("Send failed"));
+                assert_eq!(w.notifications(cx).len(), 1);
+                assert!(v.error.is_none());
                 peer.path = "/east".into();
                 peer.handle = "old-handle".into();
                 v.open_peer(&peer, w, cx);
                 assert_eq!(v.active.as_deref(), Some("b"));
 
                 peer.handle = "blue-sky".into();
+                let target = actions::Target::Chat(peer.id.clone());
+                v.pending_actions
+                    .insert(target.clone(), actions::Action::Delete);
+                v.open_peer(&peer, w, cx);
+                assert_eq!(v.active.as_deref(), Some("b"));
+                assert_eq!(w.notifications(cx).len(), 1);
+                v.pending_actions.remove(&target);
                 v.drafts.entry("a".into()).or_default().text = "Other draft".into();
                 v.open_peer(&peer, w, cx);
                 assert_eq!(v.active.as_deref(), Some("a"));

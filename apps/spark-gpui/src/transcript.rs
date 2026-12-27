@@ -721,7 +721,8 @@ impl Transcript {
                     gpui_base::Button::new(format!("open-{}", row.key))
                         .key_context("PeerChat")
                         .min_w_0()
-                        .h_5()
+                        .px_1()
+                        .py_0p5()
                         .cursor_pointer()
                         .text_color(rgb(crate::ui::ACCENT))
                         .rounded_sm()
@@ -730,7 +731,7 @@ impl Transcript {
                         .hover(|s| s.underline())
                         .focus_visible(|s| s.border_color(theme.primary))
                         .accessibility_label(format!("Open {sender}"))
-                        .child(label)
+                        .child(label.line_height(gpui::relative(1.5)))
                         .on_click(open(peer.clone()))
                         .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
                             accessible(&gpui::ClickEvent::default(), w, cx)
@@ -1256,7 +1257,7 @@ fn peer_message(peer: &Value, source: Option<&str>, content: String) -> RowKind 
         && peer["conversation_kind"] == "chat"
         && !id.is_empty()
         && !path.is_empty()
-        && !handle.is_empty()
+        && !handle.trim().is_empty()
         && source.is_none_or(|s| s == id))
     .then(|| PeerChat {
         id: id.into(),
@@ -2519,6 +2520,18 @@ mod tests {
         cx.simulate_accessibility_activation();
         let peer = json!({"conversation_id":"b", "project_path":"/east", "conversation_kind":"chat",
             "conversation_handle":"blue-sky", "title":"Guide"});
+        for (key, value) in [
+            ("conversation_handle", "blue-sky@west"),
+            ("conversation_handle", " "),
+            ("conversation_kind", "role"),
+        ] {
+            let mut incomplete = peer.clone();
+            incomplete[key] = json!(value);
+            assert!(matches!(
+                peer_message(&incomplete, None, String::new()),
+                RowKind::Peer { target: None, .. }
+            ));
+        }
         let mut remote = peer.clone();
         remote["environment_id"] = json!("west");
         remote["environment_label"] = json!("West ridge");
