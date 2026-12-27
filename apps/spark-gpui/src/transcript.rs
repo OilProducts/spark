@@ -309,7 +309,11 @@ impl Transcript {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
         };
-        if !self.texts.contains_key(&row.key)
+        // TextView installs the safe Markdown rules during layout. A collapsed
+        // body has no TextView and must not start a default parse on its own.
+        let collapsed = matches!(&row.kind, RowKind::Thinking { id, .. } if self.collapsed_thinking.contains(id));
+        if !collapsed
+            && !self.texts.contains_key(&row.key)
             && let Some(markdown) = row.markdown_source()
         {
             self.texts
@@ -459,7 +463,7 @@ impl Transcript {
 
             RowKind::Thinking { id, details, .. } => {
                 let (title, body) = summary_parts(details);
-                let expanded = !self.collapsed_thinking.contains(id);
+                let expanded = !collapsed;
                 let mut col = v_flex()
                     .w_full()
                     .min_w_0()
@@ -1778,7 +1782,14 @@ mod tests {
     }
 
     fn mount(cx: &mut TestAppContext) -> (Entity<Transcript>, VisualTestContext) {
-        cx.update(gpui_component::init);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_http_client(gpui::http_client::FakeHttpClient::create(
+                |req| async move {
+                    panic!("Transcript requested {}", req.uri());
+                },
+            ));
+        });
         let mut slot = None;
         let window = cx.add_window(|window, cx| {
             let t = cx.new(Transcript::new);
@@ -2057,6 +2068,43 @@ mod tests {
         transcript.read_with(&cx, |t, _| {
             assert_eq!(t.epoch, 2);
             assert!(t.sent.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn collapsed_reasoning_waits_for_safe_markdown_on_expand(cx: &mut TestAppContext) {
+        let (transcript, mut cx) = mount(cx);
+        let turn = json!({"id":"a", "role":"assistant", "status":"complete"});
+        // Long messages are parsed asynchronously. A later parse could mask a first-frame fetch.
+        let body = format!(
+            "**Route**\n![Map](https://example.invalid/map.png)\n\n<b>Trail</b>\n\n{}",
+            "Path ".repeat(1000)
+        );
+        let segment = json!({"id":"r", "turn_id":"a", "kind":"reasoning", "status":"complete", "content":body});
+        set_owned(&transcript, &[turn], &[segment], true, &mut cx);
+        let toggle = |cx: &mut VisualTestContext| {
+            transcript.update(cx, |t, cx| {
+                Transcript::toggle_set(&mut t.collapsed_thinking, "r");
+                t.remeasure_row(0, cx);
+            });
+            cx.run_until_parked();
+        };
+        let show = |enabled, cx: &mut VisualTestContext| {
+            transcript.update(cx, |t, cx| t.set_show_thinking(enabled, false, cx));
+            cx.run_until_parked();
+        };
+        show(true, &mut cx);
+        toggle(&mut cx);
+        show(false, &mut cx);
+        show(true, &mut cx);
+        let prepared_while_collapsed =
+            transcript.read_with(&cx, |t, _| t.texts.contains_key("think:r"));
+        toggle(&mut cx);
+        assert!(!prepared_while_collapsed);
+        transcript.read_with(&cx, |t, cx| {
+            let text = t.texts["think:r"].state.read(cx).rendered_text();
+            assert!(text.as_str().contains("[image: Map]"));
+            assert!(text.as_str().contains("<b>Trail</b>"));
         });
     }
 
