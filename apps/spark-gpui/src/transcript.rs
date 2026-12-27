@@ -1364,9 +1364,6 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                     }
                     "tool_call" => {
                         if let Some(tc) = seg.get("tool_call") {
-                            // Provider call IDs can repeat across turns. Stream updates use segment IDs.
-                            let key = format!("tool:{sid}");
-                            let tc_id = opt_s(tc, "id").unwrap_or(sid);
                             let detail = opt_s(tc, "command")
                                 .or_else(|| {
                                     tc.get("file_paths")
@@ -1378,11 +1375,12 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                                 .or_else(|| opt_s(tc, "summary"))
                                 .or_else(|| opt_s(tc, "progress"))
                                 .unwrap_or_default();
+                            // Provider call IDs can repeat across turns. Use the segment for both streaming and expansion.
                             rows.push(row(
-                                key,
+                                format!("tool:{sid}"),
                                 true,
                                 RowKind::Tool {
-                                    id: tc_id,
+                                    id: sid,
                                     title: opt_s(tc, "title").unwrap_or_else(|| "Tool".into()),
                                     detail,
                                     status: opt_s(tc, "status")
@@ -1887,7 +1885,7 @@ mod tests {
             assert!(!t.texts.contains_key("think:r"));
             check(t, &[&thinking, &tool, &answer]);
             t.set_show_thinking(true, false, cx);
-            t.expanded_tools.insert("call".into());
+            t.expanded_tools.insert("s".into());
             tool["tool_call"]["output"] = json!("first line\nsecond line");
             assert!(t.update_stream(&tool, cx));
             check(t, &[&thinking, &tool, &answer]);
@@ -1996,7 +1994,10 @@ mod tests {
         cx.run_until_parked();
         transcript.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 4));
         transcript.update(&mut cx, |t, cx| {
-            Transcript::toggle_set(&mut t.expanded_tools, "tc1");
+            Transcript::toggle_set(&mut t.expanded_tools, "s2");
+            assert!(
+                matches!(&t.rows[2].kind, RowKind::Tool { id, .. } if t.expanded_tools.contains(id))
+            );
             t.remeasure_row(2, cx);
         });
         cx.run_until_parked();
