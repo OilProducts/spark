@@ -36,6 +36,13 @@ struct CachedText {
 
 pub(super) struct ToggleThinking(pub bool);
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct PeerChat {
+    pub id: String,
+    pub path: String,
+    pub handle: String,
+}
+
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
     scroller: Entity<MessageScrollerState>,
@@ -55,6 +62,7 @@ pub struct Transcript {
 
 impl EventEmitter<FileEvent> for Transcript {}
 impl EventEmitter<ToggleThinking> for Transcript {}
+impl EventEmitter<PeerChat> for Transcript {}
 
 impl Transcript {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -684,7 +692,7 @@ impl Transcript {
             }
 
             RowKind::Peer {
-                id,
+                target,
                 outgoing,
                 sender,
                 content,
@@ -693,6 +701,44 @@ impl Transcript {
                     format!("→ Sent to {sender}")
                 } else {
                     format!("← {sender}")
+                };
+                let label = div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading);
+                let heading = if let Some(peer) = target {
+                    let epoch = self.epoch;
+                    let open = |peer: PeerChat| {
+                        cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                            if e.click_count() == 1 && this.epoch == epoch {
+                                cx.emit(peer.clone());
+                            }
+                        })
+                    };
+                    let accessible = open(peer.clone());
+                    gpui_base::Button::new(format!("open-{}", row.key))
+                        .key_context("PeerChat")
+                        .min_w_0()
+                        .px_1()
+                        .py_0p5()
+                        .cursor_pointer()
+                        .text_color(rgb(crate::ui::ACCENT))
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .hover(|s| s.underline())
+                        .focus_visible(|s| s.border_color(theme.primary))
+                        .accessibility_label(format!("Open {sender}"))
+                        .child(label.line_height(gpui::relative(1.5)))
+                        .on_click(open(peer.clone()))
+                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                            accessible(&gpui::ClickEvent::default(), w, cx)
+                        })
+                        .into_any_element()
+                } else {
+                    label.into_any_element()
                 };
                 let mut card = v_flex()
                     .id(SharedString::from(row.key.clone()))
@@ -720,17 +766,10 @@ impl Transcript {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(heading),
-                            )
+                            .child(heading)
                             .children((!content.is_empty()).then(|| {
                                 copy_button(
-                                    format!("copy-p-{id}"),
+                                    format!("copy-{}", row.key),
                                     content.clone(),
                                     theme.muted_foreground,
                                 )
@@ -1131,7 +1170,7 @@ enum RowKind {
         truncated: bool,
     },
     Peer {
-        id: String,
+        target: Option<PeerChat>,
         outgoing: bool,
         sender: String,
         content: String,
@@ -1187,13 +1226,50 @@ fn opt_s(val: &Value, key: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-fn peer_name(val: Option<&Value>) -> String {
-    val.and_then(|p| {
-        opt_s(p, "title")
-            .or_else(|| opt_s(p, "conversation_handle"))
-            .or_else(|| opt_s(p, "label"))
-    })
-    .unwrap_or_else(|| "Peer".into())
+// Incoming events identify their sender in source. Outgoing segments carry a recipient.
+fn peer_message(peer: &Value, source: Option<&str>, content: String) -> RowKind {
+    let id = s(peer, "conversation_id");
+    let path = s(peer, "project_path");
+    let handle = s(peer, "conversation_handle");
+    let mut sender = opt_s(peer, "title")
+        .or_else(|| opt_s(peer, "conversation_handle"))
+        .or_else(|| opt_s(peer, "label"))
+        .unwrap_or_else(|| "Peer".into());
+    if !handle.is_empty() && handle != sender {
+        sender = if handle.contains('@') {
+            format!("{sender} ({handle})")
+        } else {
+            format!("{sender} @{handle}")
+        };
+    }
+    // Remote IDs and titles can coincide with local chats. Keep the origin visible.
+    let remote = !peer["environment_id"].is_null()
+        || !peer["environment_label"].is_null()
+        || handle.contains('@')
+        || source.is_some_and(|s| s.contains('@'));
+    if remote {
+        sender = match opt_s(peer, "environment_label").or_else(|| opt_s(peer, "environment_id")) {
+            Some(label) => format!("Remote · {label} · {sender}"),
+            None => format!("Remote · {sender}"),
+        };
+    }
+    let target = (!remote
+        && peer["conversation_kind"] == "chat"
+        && !id.is_empty()
+        && !path.is_empty()
+        && !handle.trim().is_empty()
+        && source.is_none_or(|s| s == id))
+    .then(|| PeerChat {
+        id: id.into(),
+        path: path.into(),
+        handle: handle.into(),
+    });
+    RowKind::Peer {
+        target,
+        sender,
+        outgoing: source.is_none(),
+        content,
+    }
 }
 
 fn row(key: String, indented: bool, kind: RowKind) -> Row {
@@ -1231,12 +1307,11 @@ fn push_inbox(rows: &mut Vec<Row>, source: &Value, status: &str) -> bool {
         let key = format!("inbox:{ev_id}");
         // A batch can mix peer messages with user replies and runtime events.
         let kind = match s(ev, "kind") {
-            "thread.message" if !message.trim().is_empty() => RowKind::Peer {
-                id: ev_id,
-                outgoing: false,
-                sender: peer_name(payload.get("sender")),
-                content: message.to_owned(),
-            },
+            "thread.message" if !message.trim().is_empty() => peer_message(
+                &payload["sender"],
+                Some(s(ev, "source")),
+                message.to_owned(),
+            ),
             other => RowKind::Notice {
                 text: match other {
                     "thread.message" => "Peer message unavailable",
@@ -1516,12 +1591,7 @@ fn build_all_rows(
                     "peer_message" => rows.push(row(
                         format!("peer:{sid}"),
                         true,
-                        RowKind::Peer {
-                            id: sid,
-                            outgoing: true,
-                            sender: peer_name(seg.get("recipient")),
-                            content: seg_content,
-                        },
+                        peer_message(&seg["recipient"], None, seg_content),
                     )),
                     "context_compaction" => rows.push(row(
                         format!("notice:{sid}"),
@@ -2442,6 +2512,54 @@ mod tests {
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn peer_actions_require_local_identities_in_both_directions(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let peer = json!({"conversation_id":"b", "project_path":"/east", "conversation_kind":"chat",
+            "conversation_handle":"blue-sky", "title":"Guide"});
+        for (key, value) in [
+            ("conversation_handle", "blue-sky@west"),
+            ("conversation_handle", " "),
+            ("conversation_kind", "role"),
+        ] {
+            let mut incomplete = peer.clone();
+            incomplete[key] = json!(value);
+            assert!(matches!(
+                peer_message(&incomplete, None, String::new()),
+                RowKind::Peer { target: None, .. }
+            ));
+        }
+        let mut remote = peer.clone();
+        remote["environment_id"] = json!("west");
+        remote["environment_label"] = json!("West ridge");
+        let turn = json!({"id":"t", "role":"user","inbox_events":[
+            {"id":"one","kind":"thread.message","source":"b",
+             "payload":{"sender":peer, "message":"![Map](https://example.invalid/map.png)"}},
+            {"id":"two","kind":"thread.message","source":"b",
+             "payload":{"sender":remote, "message":"Remote"}},
+            {"id":"three","kind":"thread.message","source":"other",
+             "payload":{"sender":peer, "message":"Mismatched sender"}}
+        ]});
+        let sent = |id: &str, recipient: &Value| {
+            json!({"id":id, "turn_id":"a",
+            "kind":"peer_message", "recipient":recipient, "content":"Which path?"})
+        };
+        set_owned(
+            &t,
+            &[turn, json!({"id":"a","role":"assistant"})],
+            &[sent("local", &peer), sent("remote", &remote)],
+            true,
+            &mut cx,
+        );
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert_eq!(tree.matches("Open Guide @blue-sky").count(), 2);
+        assert!(tree.contains("Message from Remote · West ridge"));
+        assert!(tree.contains("Message sent to Remote · West ridge"));
+        assert!(!tree.contains("Open Remote"));
     }
 
     #[test]
