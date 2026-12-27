@@ -921,6 +921,7 @@ impl Spark {
                         view.history_syncing = false;
                         view.error = Some(error.to_string());
                         view.disconnected = true;
+                        view.clear_sent(cx);
                         view.invalidate_usage(None);
                         view.history.clear_transient();
                         view.sync_progress(cx);
@@ -1714,7 +1715,7 @@ impl Render for Spark {
         let border = rgb(0x33353d);
         let accent = rgb(0xa6c4ff);
         let visible = self.visible_panel();
-        if !visible.is_chat() || self.disconnected {
+        if !visible.is_chat() {
             self.clear_sent(cx);
         }
         if self.slash.open && !self.slash_enabled(cx) {
@@ -1903,18 +1904,15 @@ impl Render for Spark {
             Panel::Harnesses => panel = panel.child(self.harnesses_panel(cx)),
             Panel::Overview => panel = panel.child(self.overview_panel(cx)),
             Panel::Chat => {
-                // GPUI replays cached paint but rebuilds the accessibility tree each frame.
-                let transcript = if window.is_a11y_active() {
-                    self.transcript.clone().into_element()
-                } else {
-                    self.transcript.clone().cached(
-                        gpui::StyleRefinement::default()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .min_w_0(),
-                    )
-                };
+                let transcript = gpui_base::cached_unless_a11y(
+                    self.transcript.clone().into(),
+                    gpui::StyleRefinement::default()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .min_w_0(),
+                    window,
+                );
                 if let Some(questions) = self.question_panel(window, cx) {
                     panel = panel.child(transcript).child(questions);
                 } else if let Some((id, _)) = self.selected()
