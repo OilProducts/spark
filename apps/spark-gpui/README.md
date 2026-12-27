@@ -195,6 +195,14 @@ Send `/plan` or `/chat` alone to change mode without starting a turn. Add a mess
 
 If another client changes mode while you write, select the mode for your draft before sending. Mode-only changes check the chat settings revision and preserve inherited models. A concurrent turn can still start after the final check. If a send is unconfirmed, retry the same draft and mode in this window to reuse its turn ID. Check the chat before changing either.
 
+### Automatic chat titles
+
+In **Overview → Utility model**, select **On**, review the provider and model, then **Save**. Spark can send the first message and reply to that provider to name a new chat. Saving starts no turn or title request. **Off → Save** removes the utility choice. **Cancel** or Escape discards staged changes.
+
+Utility work starts off and never inherits or changes a chat model. On suggests Codex `gpt-5.6-luna`, then Claude Code `claude-sonnet-5-5`, based on provider availability. A suggested ID can be saved even if discovery omits it. The provider may still reject it. With neither available, recheck and choose a model. ACP cannot run title requests.
+
+Save checks the workspace revision, receipt and readback. If settings changed, cancel and reopen before editing. Use Overview **Refresh** to recheck unavailable settings. Automatic titles run after the first completed exchange in an untitled chat. If generation fails the derived title stays.
+
 ### Model choices
 
 In an idle chat, type `/model <name>` to match an available model by ID, display name or `provider/name`. Matching ignores case and prefers an exact match, then a unique substring. Use `/effort <level>` with an offered value, its display name or `default`. Check the resolved choice above the message, then press Enter or **Save**. Both commands pin the choice to this chat, keep files and send no turn. Use bare `/model` to review changes that would drop other options.

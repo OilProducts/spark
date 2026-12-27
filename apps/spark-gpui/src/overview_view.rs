@@ -181,8 +181,10 @@ impl Spark {
                     .w_full()
                     .min_w_0()
                     .gap_2()
-                    .child(self.model_button(true, cx).min_w_0())
-                    .child(self.auth_button(cx).flex_shrink_0()),
+                    .flex_wrap()
+                    .child(self.model_button(PickerScope::Workspace, cx).min_w_0())
+                    .child(self.auth_button(cx).flex_shrink_0())
+                    .child(self.model_button(PickerScope::Utility, cx).max_w_full()),
             );
         let mut body = v_flex().w_full().flex_1().min_h_0().max_w(px(760.)).gap_4();
 

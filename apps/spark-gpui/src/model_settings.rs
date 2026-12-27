@@ -1,4 +1,4 @@
-//! Read both scopes together. A workspace edit can change the effective chat
+//! Read the workspace choices together. A workspace edit can change the effective chat
 //! model without changing the chat's own revision.
 use super::*;
 use spark_common::agent_settings::{HarnessIdentity, is_acp_harness_default_model};
@@ -68,7 +68,10 @@ impl ModelSettingsView {
     }
 
     pub async fn read(request: reqwest::RequestBuilder, workspace: bool) -> Result<Self> {
-        let mut data = api::json(request).await?;
+        Self::parse(api::json(request).await?, workspace)
+    }
+
+    fn parse(mut data: Value, workspace: bool) -> Result<Self> {
         let scope = if workspace {
             "workspace"
         } else {
@@ -79,6 +82,42 @@ impl ModelSettingsView {
             "Unexpected model settings scope"
         );
         Ok(serde_json::from_value(data["models"].take())?)
+    }
+
+    // Both workspace sections must come from the same document. Missing keys
+    // must never be interpreted as a deliberate null (utility inference off).
+    fn utility(data: &Value) -> Option<Self> {
+        let value = data.get("utility_models")?;
+        let view: Self = serde_json::from_value(value.clone()).ok()?;
+        if value["scope"] != "workspace"
+            || view.source != "workspace"
+            || data["models"]["scope"] != "workspace"
+            || view.revision.trim().is_empty()
+            || data["models"]["revision"] != view.revision
+            || value["validation_errors"] != json!([])
+            || value.get("stored")? != &json!(view.stored)
+            || value.get("effective")? != &value["stored"]
+        {
+            return None;
+        }
+        if let Some(group) = &view.stored {
+            group.validate().ok()?;
+            // Older API clients could store an ACP choice. Permit replacing it or
+            // turning it off, but never offer it for new utility work.
+            let provider = group.provider.as_deref()?;
+            let harness = HarnessIdentity::parse(provider).ok()??;
+            if harness.selector() != provider
+                || (!matches!(harness, HarnessIdentity::Acp(_))
+                    && is_acp_harness_default_model(group.model.as_deref()?))
+            {
+                return None;
+            }
+        }
+        Some(view)
+    }
+
+    async fn read_utility(request: reqwest::RequestBuilder) -> Option<Self> {
+        Self::utility(&api::json(request).await.ok()?)
     }
 
     // A delayed GET may itself predate a change already received over SSE.
@@ -140,6 +179,8 @@ pub(super) fn choice_label(group: &ModelSettings) -> String {
     format!("{provider}/{model} · {effort}")
 }
 
+const UNVERIFIED: &str = "Utility settings could not be verified. Nothing sent.";
+const UNCONFIRMED: &str = "Utility model change unconfirmed. Check settings before retrying.";
 const REOPEN: &str = "Model settings changed. Reopen the picker to review the current choice.";
 
 impl Spark {
@@ -157,11 +198,11 @@ impl Spark {
         self.discovery.as_ref().is_some_and(|d| d.supports(choice))
     }
 
-    fn model_view(&self, workspace: bool) -> Option<&ModelSettingsView> {
-        if workspace {
-            self.workspace_model.as_ref()
-        } else {
-            self.chat_model.as_ref()
+    fn model_view(&self, scope: PickerScope) -> Option<&ModelSettingsView> {
+        match scope {
+            PickerScope::Workspace => self.workspace_model.as_ref(),
+            PickerScope::Utility => self.utility_model.as_ref(),
+            PickerScope::Chat => self.chat_model.as_ref(),
         }
     }
 
@@ -172,7 +213,9 @@ impl Spark {
             .map(|(id, c)| self.api.settings(Some((id, &c.project_path))));
         // Replacing the task cancels late reads on navigation or a newer live event.
         self.settings_task = Some(cx.spawn(async move |this, cx| {
-            let default = ModelSettingsView::read(workspace, true).await;
+            let data = api::json(workspace).await;
+            let utility = data.as_ref().ok().and_then(ModelSettingsView::utility);
+            let default = data.and_then(|data| ModelSettingsView::parse(data, true));
             let current = match chat {
                 Some(request) => ModelSettingsView::read(request, false).await.map(Some),
                 None => Ok(None),
@@ -185,9 +228,21 @@ impl Spark {
                 }
                 view.workspace_model = default.ok();
                 view.chat_model = current.ok().flatten();
-                if !view.sending
+                view.utility_model = utility;
+                // Only the latest read can confirm a write, including when our
+                // own settings event supersedes the first readback.
+                if let Some(receipt) = view.utility_receipt.take() {
+                    view.sending = false;
+                    match receipt {
+                        Ok(saved) if Some(&saved) == view.utility_model.as_ref() => {
+                            view.close_models(cx);
+                        }
+                        result => view.error = Some(result.err().unwrap_or(UNCONFIRMED).into()),
+                    }
+                } else if !view.sending
                     && let Some(picker) = &view.picker
-                    && view.model_view(picker.workspace) != Some(&picker.original)
+                    && picker.scope != PickerScope::Utility
+                    && view.model_view(picker.scope) != Some(&picker.original)
                 {
                     view.close_models(cx);
                     view.error.get_or_insert_with(|| REOPEN.into());
@@ -212,7 +267,11 @@ impl Spark {
             }
             s.invalidate();
         }
-        let path = if self.picker.as_ref().is_some_and(|p| p.workspace) {
+        let path = if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.scope != PickerScope::Chat)
+        {
             None
         } else {
             self.selected().map(|(_, c)| c.project_path.as_str())
@@ -234,8 +293,27 @@ impl Spark {
         cx.notify();
     }
 
-    pub(super) fn model_label(&self, workspace: bool) -> String {
-        let settings = self.model_view(workspace);
+    pub(super) fn model_label(&self, scope: PickerScope) -> String {
+        let settings = self.model_view(scope);
+        if scope == PickerScope::Utility {
+            return match settings {
+                Some(view) => match &view.stored {
+                    Some(group)
+                        if group
+                            .provider
+                            .as_deref()
+                            .is_some_and(HarnessIdentity::is_acp) =>
+                    {
+                        "Utility model · Unsupported ACP".into()
+                    }
+                    Some(group) => format!("Utility model · {}", choice_label(group)),
+                    None => "Utility model · Off".into(),
+                },
+                None if self.settings_task.is_some() => "Utility model · Checking…".into(),
+                None => "Utility model · Unavailable".into(),
+            };
+        }
+        let workspace = scope == PickerScope::Workspace;
         let mut label = settings
             .map(|s| s.label(workspace))
             .unwrap_or_else(|| "Checking settings…".into());
@@ -255,30 +333,30 @@ impl Spark {
         label
     }
 
-    pub(super) fn model_button(&self, workspace: bool, cx: &mut Context<Self>) -> Button {
-        let label = self.model_label(workspace);
-        Button::new(if workspace {
-            "workspace-model"
-        } else {
-            "choose-model"
+    pub(super) fn model_button(&self, scope: PickerScope, cx: &mut Context<Self>) -> Button {
+        let label = self.model_label(scope);
+        Button::new(match scope {
+            PickerScope::Workspace => "workspace-model",
+            PickerScope::Utility => "utility-model",
+            PickerScope::Chat => "choose-model",
         })
         .small()
         .ghost()
         .flex_initial()
         .min_w_24()
-        .disabled(self.models_locked(workspace))
+        .disabled(self.models_locked(scope))
         .accessibility_label(label.clone())
         .child(div().min_w_0().truncate().child(label))
-        .on_click(cx.listener(move |view, _, window, cx| view.open_models(workspace, window, cx)))
+        .on_click(cx.listener(move |view, _, window, cx| view.open_models(scope, window, cx)))
     }
 
-    pub(super) fn models_locked(&self, workspace: bool) -> bool {
+    pub(super) fn models_locked(&self, scope: PickerScope) -> bool {
         self.sending
             || self.disconnected
             || self.picker.is_some()
-            || self.model_view(workspace).is_none()
+            || self.model_view(scope).is_none()
             || self.settings_task.is_some()
-            || (!workspace
+            || (scope == PickerScope::Chat
                 && self.selected().is_some_and(|(id, c)| {
                     c.running
                         || !self.draft_available(c)
@@ -288,19 +366,22 @@ impl Spark {
 
     pub(super) fn open_models(
         &mut self,
-        workspace: bool,
+        scope: PickerScope,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.models_locked(workspace)
-            && let Some(settings) = self.model_view(workspace)
+        if !self.models_locked(scope)
+            && let Some(settings) = self.model_view(scope)
         {
-            self.picker = Some(ModelPicker::new(workspace, settings));
-            if self.error.as_deref() == Some(REOPEN) {
+            self.picker = Some(ModelPicker::new(scope, settings));
+            if self.error.as_deref() == Some(REOPEN)
+                || (scope == PickerScope::Utility
+                    && matches!(self.error.as_deref(), Some(UNCONFIRMED | UNVERIFIED)))
+            {
                 self.error = None;
             }
             self.picker_focus.focus(window, cx);
-            if workspace {
+            if scope != PickerScope::Chat {
                 self.discovery = None;
             }
             self.load_models(false, cx);
@@ -308,7 +389,11 @@ impl Spark {
     }
 
     pub(super) fn close_models(&mut self, cx: &mut Context<Self>) {
-        if self.picker.take().is_some_and(|p| p.workspace) {
+        if self
+            .picker
+            .take()
+            .is_some_and(|p| p.scope != PickerScope::Chat)
+        {
             self.discovery = None;
             self.model_list = None;
             if self.selected().is_some() {
@@ -331,6 +416,52 @@ impl Spark {
         }))
     }
 
+    fn utility_ready(&self, group: &Option<ModelSettings>) -> bool {
+        !self.disconnected
+            && self.settings_task.is_none()
+            && self.model_list.is_none()
+            && self.picker.as_ref().is_some_and(|p| {
+                p.scope == PickerScope::Utility
+                    && self.utility_model.as_ref() == Some(&p.original)
+                    && &p.draft == group
+                    && p.can_save(self.discovery.as_ref())
+            })
+    }
+
+    fn save_utility(&mut self, group: Option<ModelSettings>, cx: &mut Context<Self>) {
+        let Some(original) = self.utility_model.clone() else {
+            return;
+        };
+        if !self.utility_ready(&group) {
+            return;
+        }
+        let api = self.api.clone();
+        self.sending = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let current = ModelSettingsView::read_utility(api.settings(None)).await;
+            let ready = current.as_ref() == Some(&original)
+                && this.update(cx, |v, _| {
+                    v.utility_model == current && v.utility_ready(&group)
+                }).unwrap_or(false);
+            let receipt = if ready {
+                let patch = api.patch_settings(json!({
+                    "section": "utility_models", "expected_revision": original.revision, "value": group
+                }));
+                ModelSettingsView::read_utility(patch).await
+                    .filter(|ack| ack.stored == group && ack.revision != original.revision)
+                    .ok_or(UNCONFIRMED)
+            } else {
+                Err(UNVERIFIED)
+            };
+            this.update(cx, |v, cx| {
+                v.utility_receipt = Some(receipt);
+                v.load_settings(cx);
+            }).ok();
+        }).detach();
+    }
+
     pub(super) fn save_model(
         &mut self,
         group: Option<ModelSettings>,
@@ -341,7 +472,11 @@ impl Spark {
         if self.sending || self.disconnected || self.settings_task.is_some() {
             return;
         }
-        let workspace = picker.workspace;
+        if picker.scope == PickerScope::Utility {
+            self.save_utility(group, cx);
+            return;
+        }
+        let workspace = picker.scope == PickerScope::Workspace;
         let mut inherited = None;
         let mut blank = None;
         let revision = &picker.original.revision;
@@ -425,6 +560,51 @@ impl Spark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utility_requires_an_explicit_complete_selection_at_the_workspace_revision() {
+        let mut data = json!({
+            "models": {"scope": "workspace", "revision": "one"},
+            "utility_models": {"scope": "workspace", "source": "workspace", "revision": "one",
+                "stored": null, "effective": null, "validation_errors": []}
+        });
+        let read = ModelSettingsView::utility;
+        assert!(read(&data).unwrap().stored.is_none());
+        for key in ["stored", "effective", "validation_errors"] {
+            let mut missing = data.clone();
+            missing["utility_models"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(read(&missing).is_none());
+        }
+        let group = ModelSettings {
+            provider: Some("codex".into()),
+            model: Some("custom".into()),
+            service_tier: Some("fast".into()),
+            ..Default::default()
+        };
+        data["utility_models"]["stored"] = json!(group);
+        assert!(read(&data).is_none());
+        data["utility_models"]["effective"] = json!(group);
+        assert_eq!(read(&data).unwrap().stored, Some(group));
+        for (key, value) in [
+            ("scope", json!("conversation")),
+            ("source", json!("conversation")),
+            ("revision", json!("other")),
+            ("validation_errors", json!(["invalid"])),
+        ] {
+            let mut bad = data.clone();
+            bad["utility_models"][key] = value;
+            assert!(read(&bad).is_none());
+        }
+        for model in [json!(null), json!(""), json!("   ")] {
+            for key in ["stored", "effective"] {
+                data["utility_models"][key]["model"] = model.clone();
+            }
+            assert!(read(&data).is_none());
+        }
+    }
 
     #[test]
     fn an_inherited_change_invalidates_a_pending_action_even_at_the_same_chat_revision() {

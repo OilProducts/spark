@@ -212,7 +212,7 @@ impl Spark {
                     return Err("Waiting for current chat settings.");
                 }
             }
-            Intent::Local("/model") if self.models_locked(false) => {
+            Intent::Local("/model") if self.models_locked(PickerScope::Chat) => {
                 return Err("Model picker unavailable. Wait for an idle chat and settings.");
             }
             Intent::Local("/instructions") if self.disconnected || !self.overview.summaries => {

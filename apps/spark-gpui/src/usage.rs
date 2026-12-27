@@ -283,7 +283,7 @@ impl Spark {
             {
                 "No model selected.".into()
             }
-            Some(_) => self.model_label(false),
+            Some(_) => self.model_label(PickerScope::Chat),
         };
         details.push(model);
         rows.insert(1, ("Activity and model", details));

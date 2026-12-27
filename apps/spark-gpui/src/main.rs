@@ -59,10 +59,11 @@ use gpui_component::{
     Disableable, Root, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    scroll::ScrollableElement as _,
 };
 use history::{Batch, History};
 use model_settings::{Model, ModelDiscovery, ModelSettingsView};
-use models::ModelPicker;
+use models::{ModelPicker, PickerScope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spark_common::settings::ModelSettings;
@@ -252,6 +253,8 @@ struct Spark {
     mode_focus: gpui::FocusHandle,
     picker_focus: gpui::FocusHandle,
     workspace_model: Option<ModelSettingsView>,
+    utility_model: Option<ModelSettingsView>,
+    utility_receipt: Option<Result<ModelSettingsView, &'static str>>,
     chat_model: Option<ModelSettingsView>,
     settings_task: Option<Task<()>>,
     discovery: Option<ModelDiscovery>,
@@ -327,6 +330,7 @@ impl Spark {
                 window.defer(cx, |window, _| window.refresh());
             } else if (view.usage.is_some()
                 || view.harnesses.is_some()
+                || view.picker.is_some()
                 || view.instructions_open
                 || view.adding.is_some())
                 && target.as_ref() == Some(&view.picker_focus)
@@ -384,6 +388,8 @@ impl Spark {
             mode_focus: cx.focus_handle(),
             picker_focus: cx.focus_handle(),
             workspace_model: None,
+            utility_model: None,
+            utility_receipt: None,
             chat_model: None,
             settings_task: None,
             discovery: None,
@@ -542,6 +548,7 @@ impl Spark {
         self.picker = None;
         self.chat_model = None;
         self.workspace_model = None;
+        self.utility_model = None;
         self.discovery = None;
         self.settings_task = None;
         self.model_list = None;
@@ -1243,7 +1250,7 @@ impl Render for Spark {
                         .when(chat.registration.is_none(), |row| {
                             row.child(self.graph_button(true, cx))
                         })
-                        .child(self.model_button(true, cx))
+                        .child(self.model_button(PickerScope::Workspace, cx))
                         .child(self.auth_button(cx))
                     })
                     .when(self.history.before.is_some(), |row| {
@@ -1311,12 +1318,12 @@ impl Render for Spark {
         } else if let Some(picker) = &self.picker {
             panel = panel.child(
                 div()
-                    .id("choose-settings")
                     .flex_1()
                     .min_h_0()
                     .py_4()
-                    .overflow_y_scroll()
-                    .child(self.model_panel(picker, cx)),
+                    .child(self.model_panel(picker, cx))
+                    .overflow_y_scrollbar()
+                    .id("choose-settings"),
             );
         } else if self.graph.open {
             self.initial_focus();
@@ -1391,7 +1398,7 @@ impl Render for Spark {
                         .gap_1()
                         .child(self.attach_button(draft, cx))
                         .child(self.slash_button(cx))
-                        .child(self.model_button(false, cx))
+                        .child(self.model_button(PickerScope::Chat, cx))
                         .child(
                             div()
                                 .text_xs()
@@ -1478,10 +1485,11 @@ impl Render for Spark {
                     "space" => "space",
                     _ => return,
                 };
-                if w.context_stack()
-                    .iter()
-                    .any(|k| k.contains("ThinkingSummary") || k.contains("ThinkingToggle"))
-                {
+                if w.context_stack().iter().any(|k| {
+                    k.contains("ThinkingSummary")
+                        || k.contains("ThinkingToggle")
+                        || k.contains("ModelPicker")
+                }) {
                     view.slash.hold(key, cx);
                 }
             }))

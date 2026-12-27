@@ -390,7 +390,7 @@ impl Spark {
                 self.picker_focus.focus(w, cx);
                 self.refresh_usage(cx);
             }
-            "/model" => self.open_models(false, w, cx),
+            "/model" => self.open_models(PickerScope::Chat, w, cx),
             "/skills" | "/status" => {
                 self.usage = Some(if name == "/skills" {
                     usage::Usage::Skills

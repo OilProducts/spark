@@ -115,6 +115,7 @@ impl Spark {
             self.preferences.notice = None;
         }
         self.load_preferences(cx);
+        self.load_settings(cx);
         if !self.disconnected && self.overview.summaries {
             self.refresh_triggers(cx);
         }
