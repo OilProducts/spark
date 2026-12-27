@@ -32,7 +32,8 @@ impl Overview {
 
 impl Spark {
     pub(super) fn overview_visible(&self) -> bool {
-        self.adding.is_none()
+        self.harnesses.is_none()
+            && self.adding.is_none()
             && self.usage.is_none()
             && self.overview.open
             && !self.triggers.open

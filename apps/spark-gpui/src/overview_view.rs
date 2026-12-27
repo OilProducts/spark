@@ -122,6 +122,17 @@ impl Spark {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
+                    .child(
+                        Button::new("overview-harnesses")
+                            .xsmall()
+                            .label("Models & accounts")
+                            .disabled(nav_disabled)
+                            .on_click(cx.listener(|v, e: &gpui::ClickEvent, w, cx| {
+                                if e.click_count() == 1 {
+                                    v.open_harnesses(w, cx);
+                                }
+                            })),
+                    )
                     .when_some(home, |row, (home_path, registered)| {
                         row.child(
                             Button::new("overview-new-home")

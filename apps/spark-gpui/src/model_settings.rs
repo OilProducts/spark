@@ -179,8 +179,9 @@ impl Spark {
             };
             let _ = this.update(cx, |view, cx| {
                 view.settings_task = None;
-                if let Some(error) = default.as_ref().err().or(current.as_ref().err()) {
-                    view.error = Some(format!("Could not read model settings. {error}"));
+                if default.is_err() || current.is_err() {
+                    view.error =
+                        Some("Could not read model settings. Reload to check again.".into());
                 }
                 view.workspace_model = default.ok();
                 view.chat_model = current.ok().flatten();
@@ -198,6 +199,9 @@ impl Spark {
     }
 
     pub(super) fn load_models(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        if self.selected().is_none() && self.picker.is_none() {
+            return;
+        }
         let path = if self.picker.as_ref().is_some_and(|p| p.workspace) {
             None
         } else {
@@ -209,8 +213,8 @@ impl Spark {
                 .await
                 .and_then(|data| Ok(serde_json::from_value(data)?));
             let _ = this.update(cx, |view, cx| {
-                if let Err(error) = &result {
-                    view.error = Some(format!("Could not list models. {error}"));
+                if result.is_err() {
+                    view.error = Some("Could not list models. Reload to check again.".into());
                 }
                 view.discovery = result.ok();
                 view.model_list = None;

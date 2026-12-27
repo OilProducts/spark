@@ -14,6 +14,8 @@ mod controls;
 mod graph;
 mod graph_controls;
 mod graph_view;
+mod harnesses;
+mod harnesses_view;
 mod history;
 mod inbox_view;
 mod instructions;
@@ -219,6 +221,7 @@ struct Spark {
     inbox: attention::Inbox,
     graph: graph::Graph,
     controls: controls::Controls,
+    harnesses: Option<harnesses::Panel>,
     usage: Option<usage::Usage>,
     instructions_open: bool,
     instructions_epoch: u64,
@@ -314,7 +317,10 @@ impl Spark {
                 view.mode_focus.focus(window, cx);
                 // GPUI suppresses refresh inside the focus-lost draw pass.
                 window.defer(cx, |window, _| window.refresh());
-            } else if (view.usage.is_some() || view.instructions_open || view.adding.is_some())
+            } else if (view.usage.is_some()
+                || view.harnesses.is_some()
+                || view.instructions_open
+                || view.adding.is_some())
                 && target.as_ref() == Some(&view.picker_focus)
             {
                 view.picker_focus.focus(window, cx);
@@ -347,6 +353,7 @@ impl Spark {
             controls: Default::default(),
             triggers: Default::default(),
             schedule: Default::default(),
+            harnesses: None,
             usage: None,
             instructions_open: false,
             instructions_epoch: 0,
@@ -485,6 +492,7 @@ impl Spark {
 
     fn leave_chat_tools(&mut self) {
         self.adding = None;
+        self.harnesses = None;
         self.usage = None;
         self.instructions_open = false;
         self.instructions_epoch += 1;
@@ -590,7 +598,17 @@ impl Spark {
                 self.load_projects(cx);
                 self.refresh_triggers(cx);
             }
-            Some("harness.checked") => self.load_models(false, cx),
+            Some("harness.checked") => {
+                self.load_models(false, cx);
+                // The effective harness default is validated against the cached ACP probe.
+                if payload["provider"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("acp:"))
+                {
+                    self.load_settings(cx);
+                }
+                self.check_harnesses(false, cx);
+            }
             Some("settings.changed") if payload["section"] == "preferences" => {
                 self.load_preferences(cx)
             }
@@ -600,6 +618,9 @@ impl Spark {
                     self.triggers.generation += 1;
                 }
                 self.load_settings(cx);
+                if payload["scope"] == "workspace" {
+                    self.load_harnesses(false, cx);
+                }
                 if matches!(
                     payload["section"].as_str(),
                     Some("agents" | "codex" | "claude_code")
@@ -615,6 +636,7 @@ impl Spark {
                 self.schedule.reset_topic();
                 self.triggers.generation += 1;
                 self.load_settings(cx);
+                self.load_harnesses(false, cx);
                 self.load_models(false, cx);
                 if self.showing_limits() {
                     self.refresh_usage(cx);
@@ -721,6 +743,7 @@ impl Spark {
                     self.select(id, window, cx);
                 } else if frame["type"] == "conversations.snapshot" {
                     self.load_settings(cx);
+                    self.load_harnesses(false, cx);
                     if self.selected().is_some() {
                         self.load_models(false, cx);
                     }
@@ -1271,6 +1294,8 @@ impl Render for Spark {
             panel = panel.child(self.instructions_panel(cx));
         } else if self.usage.is_some() {
             panel = panel.child(self.usage_panel(cx));
+        } else if self.harnesses.is_some() {
+            panel = panel.child(self.harnesses_panel(cx));
         } else if self.overview.open {
             panel = panel.child(self.overview_panel(cx));
         } else if let Some(questions) = self.question_panel(window, cx) {
