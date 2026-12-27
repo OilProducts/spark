@@ -159,11 +159,17 @@ pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
         } else {
             None
         };
+        let board = t.source_type == "board_reply";
         let schedule = (chat
-            && t.source_type == "schedule"
+            && (t.source_type == "schedule"
+                || (board
+                    && t.source["topic_id"]
+                        .as_u64()
+                        .is_some_and(schedule::valid_topic)))
             && !t.revision.is_empty()
             && !matches!(key.1.as_str(), "." | ".."))
         .then(|| schedule::Definition {
+            board,
             revision: t.revision,
             protected: t.protected,
             name: t.name.clone(),
@@ -256,6 +262,7 @@ impl Spark {
     }
 
     pub(super) fn refresh_triggers(&mut self, cx: &mut Context<Self>) {
+        self.schedule.reset_topic();
         if self.disconnected {
             self.connect(cx);
             return;

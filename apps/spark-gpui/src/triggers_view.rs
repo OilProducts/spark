@@ -144,6 +144,7 @@ impl Spark {
             _ => String::new(),
         };
         let mut header = h_flex()
+            .flex_wrap()
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Triggers"));
         if editing {
@@ -187,6 +188,16 @@ impl Spark {
                         },
                         cx,
                     )),
+            );
+        }
+        if !editing && !has_selected {
+            header = header.child(
+                Button::new("new-board-reply")
+                    .xsmall()
+                    .label("New Board reply trigger")
+                    .accessibility_label("New Board reply trigger")
+                    .disabled(nav_disabled || status.is_some())
+                    .on_click(on_action(epoch, Action::NewBoard, cx)),
             );
         }
         let notice = if self.schedule.busy {
@@ -298,10 +309,7 @@ impl Spark {
 
         if self.triggers.items.is_empty() {
             if status.is_none() && self.triggers.invalid.is_empty() {
-                col = col.child(card().child(note(
-                    MUTED,
-                    "No triggers yet. Triggers are read-only in this view.",
-                )));
+                col = col.child(card().child(note(MUTED, "No triggers yet.")));
             }
             return col.into_any_element();
         }
@@ -428,7 +436,11 @@ impl Spark {
                 format!("Last triggered: {}", t.last.as_deref().unwrap_or("Never")),
                 format!(
                     "Next run: {}",
-                    t.next.as_deref().unwrap_or("None scheduled")
+                    if t.enabled && t.schedule.as_ref().is_some_and(|d| d.board) {
+                        "On new replies"
+                    } else {
+                        t.next.as_deref().unwrap_or("None scheduled")
+                    }
                 ),
                 format!("Last result: {}", t.result.unwrap_or("Never")),
             ],

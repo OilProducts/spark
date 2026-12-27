@@ -15,7 +15,7 @@ pub(super) struct Access {
 }
 
 impl Access {
-    fn read(value: &Value) -> Result<Self> {
+    pub(super) fn read(value: &Value) -> Result<Self> {
         let access: Self = serde::Deserialize::deserialize(value)?;
         ensure!(
             value.get("binding").is_some()

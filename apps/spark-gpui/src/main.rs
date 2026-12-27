@@ -336,6 +336,7 @@ impl Spark {
         self.history = History::default();
         self.overview.summaries = false;
         self.triggers.reset_reads();
+        self.schedule.reset_topic();
         self.project_list = None;
         self.inbox.read = None;
         self.graph.reset_feeds();
@@ -403,6 +404,7 @@ impl Spark {
                 self.refresh_inbox(cx)
             }
             Some("trigger.snapshot") => {
+                self.schedule.reset_topic();
                 let mut payload = payload;
                 self.triggers.apply(Ok(payload
                     .get_mut("triggers")
@@ -424,6 +426,10 @@ impl Spark {
             }
             Some("harness.checked") => self.load_models(false, cx),
             Some("settings.changed") => {
+                if payload["section"] == "triggers" {
+                    self.schedule.reset_topic();
+                    self.triggers.generation += 1;
+                }
                 self.load_settings(cx);
                 if matches!(
                     payload["section"].as_str(),
@@ -433,6 +439,8 @@ impl Spark {
                 }
             }
             Some("resync_required") if frame["resource"]["kind"] == "settings" => {
+                self.schedule.reset_topic();
+                self.triggers.generation += 1;
                 self.load_settings(cx);
                 self.load_models(false, cx);
             }

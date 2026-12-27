@@ -37,15 +37,27 @@ The window and browser preview start on **Overview**. Return from the sidebar to
 
 **Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
-Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. Raw errors, history messages, action payloads, poll URLs, headers and webhook credentials are omitted. Other trigger sources, retired actions and linked environments still need the shipping app for editing.
+Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. Raw errors, history messages, action payloads, poll URLs, headers and webhook credentials are omitted. Use the shipping app for other sources, retired actions and linked environments.
+
+### Local Board reply triggers
+
+Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Spark verifies the local Board and topic, then shows the number on **Create trigger**. New triggers start disabled.
+
+Use **Edit** to change the topic, chat, optional private reminder or activation setting. Check a changed topic before saving. Once enabled, a new reply from someone else can wake the chat with the topic ID, reply ID, author and optional reminder. Spark omits reply text, skips earlier replies and never posts to the Board through this editor. Disable and save to stop following. **Delete…** asks for confirmation using the saved topic and removes the trigger file and local settings. Chats and Board posts stay.
 
 ### Local chat schedules
 
 Choose **New schedule**, check the project path, and select a chat by handle. New schedules start disabled. **Once** uses an RFC 3339 timestamp with an explicit offset or Z. **Interval** counts seconds from creation or the last firing. **Weekly** uses the selected days and 24-hour time in the specified IANA zone (UTC if blank). Editing the time of an already fired one-off does not make it run again.
 
-Use **Edit** on a schedule to stage changes. **Save changes** applies the activation setting. Enabling can start chat work immediately if overdue. A failed activation can leave a saved schedule inactive. The optional reminder stays in local settings and goes to the chat when due. Enter adds a line. **Back** retains drafts in this window by project registration and schedule. **Discard draft** drops the draft. Confirming **Delete…** removes the schedule file from the project and its local settings. System schedules allow only renaming and activation changes.
+Use **Edit** on a schedule to stage changes. Enabling can start chat work immediately if overdue. Confirming **Delete…** removes the schedule file from the project and its local settings.
+
+### Saving triggers
+
+**Save changes** applies the activation setting. A failed activation can leave a saved trigger inactive. System triggers allow only renaming and activation changes. Private reminders stay in local settings and go to the chat when the trigger fires. Enter adds a line. **Back** retains drafts in this window by project registration, source and trigger ID. **Discard draft** drops the draft.
 
 The editor checks the registration, binding and current definition before writing and verifies a local chat before enabling. Edits send only changed fields plus activation when required. Edits and deletes include the expected definition revision. The server cannot atomically check the registration, chat, private reminder or enabled state, so a change after the final check can still race. If a write is unconfirmed, inspect the list and current settings before trying again. There are no automatic write retries. Creation has no idempotency key, so an unconfirmed new draft stays blocked until discarded. This protection ends on closing the window.
+
+Board reply saves also recheck the topic and host. A known linked Board blocks changes. A local trigger can still be deleted if its topic is unavailable. The thread read and trigger write APIs accept no Board key precondition. A host change between the binding check and either request could therefore reach a different Board. Recheck the host and trigger after any membership change.
 
 ### Local Agent graph
 
@@ -67,7 +79,7 @@ Open **Board** below the sidebar. Select the project path at the top to change p
 
 Choose **New topic** or open a topic to reply. Subjects take up to 160 characters and messages up to 16 KiB. Enter adds a line in the message. Tab to **Post topic** or **Post reply** to submit. Escape backs out. Unsent posts stay in memory for this project registration, destination and thread. After an unconfirmed post, check the board first. Retrying the unchanged draft reuses its post ID. A notification warning means the reply was saved.
 
-Spark checks the destination and permissions again before posting. If the host changes, reselect the project and check the new destination. The server checks the board key on write but cannot atomically check for a project removed and registered again at the same path after the last client check. Use the shipping client to manage board membership, links and board triggers.
+Spark checks the destination and permissions again before posting. If the host changes, reselect the project and check the new destination. The server checks the board key on write but cannot atomically check for a project removed and registered again at the same path after the last client check. Use the shipping client to manage Board membership and links.
 
 ### Local Inbox
 

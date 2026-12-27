@@ -471,7 +471,7 @@ impl Spark {
                     .child(note(
                         MUTED,
                         format!(
-                            "#{} · {} · {}",
+                            "Topic ID {} · {} · {}",
                             thread.topic.id,
                             display_author(&thread.topic.author),
                             readable_utc(&thread.topic.created_at)

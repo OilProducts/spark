@@ -1,4 +1,4 @@
-//! Local chat schedules. Private bindings and activation aren't versioned by the definition.
+//! Local chat schedules and Board reply triggers. Private bindings and activation aren't versioned by the definition.
 use super::*;
 use reqwest::Method;
 
@@ -6,11 +6,12 @@ const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const CHANGED: &str =
     "Schedule changed. Your draft is kept. Discard it to load the current schedule.";
 pub(super) const CHECK_FAILED: &str =
-    "Nothing sent. Refresh and review the schedule and destination.";
+    "Nothing sent. Refresh and review the trigger and destination.";
 const UNCERTAIN: &str = "Creation not confirmed. Check the list before discarding this draft. Creating again could duplicate it.";
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Definition {
+    pub board: bool,
     pub name: String,
     pub revision: String,
     pub protected: bool,
@@ -23,12 +24,20 @@ pub(super) struct Definition {
 impl Definition {
     fn body(&self, path: &str, original: Option<&Self>) -> Result<Value, &'static str> {
         let Some(old) = original else {
+            let source_type = if self.board {
+                "board_reply"
+            } else {
+                "schedule"
+            };
             return Ok(
-                json!({"project_path":path,"source_type":"schedule","source":self.source,
+                json!({"project_path":path,"source_type":source_type,"source":self.source,
                 "name":self.name,"enabled":self.enabled,"action":{"mode":"conversation",
                 "conversation_id":self.chat,"message":self.reminder}}),
             );
         };
+        if self.board != old.board {
+            return Err("Trigger source changed. Reload the trigger.");
+        }
         let mut body = json!({"expected_revision":old.revision});
         if self.name != old.name {
             body["name"] = json!(self.name);
@@ -36,7 +45,7 @@ impl Definition {
         let rebound = self.chat != old.chat || self.reminder != old.reminder;
         let timing = self.source != old.source;
         if old.protected && (rebound || timing) {
-            return Err("System schedules only allow name and activation changes.");
+            return Err("System triggers only allow name and activation changes.");
         }
         if self.chat != old.chat {
             body["action"]["conversation_id"] = json!(self.chat);
@@ -47,7 +56,7 @@ impl Definition {
         if timing {
             body["source"] = self.source.clone();
         }
-        // Rebinding or changing timing disarms a schedule until explicitly reactivated.
+        // Rebinding or changing the source disarms a trigger until explicitly reactivated.
         if self.enabled != old.enabled || (self.enabled && (timing || rebound)) {
             body["enabled"] = json!(self.enabled);
         }
@@ -78,6 +87,8 @@ pub(super) enum Kind {
 #[derive(Clone)]
 pub(super) enum Action {
     New,
+    NewBoard,
+    CheckTopic,
     Edit,
     Project(String),
     ChooseChat,
@@ -92,10 +103,14 @@ pub(super) enum Action {
     Back,
 }
 
-type Key = (String, String, Option<String>); // path, registration, trigger ID (None for new)
+// Include the source so new schedules and new Board replies have separate drafts.
+type Key = (String, String, Option<String>, bool); // path, registration, trigger ID, Board reply
 
 #[derive(Default)]
 pub(super) struct Schedule {
+    pub new_board: bool,
+    checking: Option<Task<()>>,
+    checked: Option<Result<(String, u64), &'static str>>,
     pub page: Page,
     pub epoch: u64,
     pub busy: bool,
@@ -105,6 +120,8 @@ pub(super) struct Schedule {
 }
 
 pub(super) struct Editor {
+    pub board: bool,
+    pub topic: Entity<InputState>,
     pub path: String,
     pub id: Option<String>,
     pub original_name: String,
@@ -127,7 +144,12 @@ pub(super) struct Editor {
 
 impl Editor {
     fn key(&self) -> Key {
-        (self.path.clone(), self.registered.clone(), self.id.clone())
+        (
+            self.path.clone(),
+            self.registered.clone(),
+            self.id.clone(),
+            self.board,
+        )
     }
 
     fn new(
@@ -154,7 +176,14 @@ impl Editor {
                 s
             })
         };
-        Self {
+        let ed = Self {
+            board: key.3,
+            topic: input(
+                &source["topic_id"]
+                    .as_u64()
+                    .map(|id| id.to_string())
+                    .unwrap_or_default(),
+            ),
             path: key.0,
             registered: key.1,
             id: key.2,
@@ -194,14 +223,33 @@ impl Editor {
                 s
             }),
             original,
+        };
+        if ed.board {
+            cx.subscribe(&ed.topic, |v, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && v.schedule
+                        .editor
+                        .as_ref()
+                        .is_some_and(|ed| ed.topic == input)
+                {
+                    v.schedule.reset_topic();
+                    cx.notify();
+                }
+            })
+            .detach();
         }
+        ed
+    }
+
+    pub fn topic_id(&self, cx: &App) -> Option<u64> {
+        parse_topic(self.topic.read(cx).value().trim())
     }
 
     fn values(&self, cx: &App) -> Result<Definition, &'static str> {
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
         let name = text(&self.name);
         if name.is_empty() {
-            return Err("Enter a schedule name.");
+            return Err("Enter a trigger name.");
         }
         let old = self.original.as_ref();
         if let Some(original) = old.filter(|d| d.protected) {
@@ -211,6 +259,26 @@ impl Editor {
                 ..original.clone()
             });
         }
+        let source = self.source(cx)?;
+        let note = self.reminder.read(cx).value().trim().to_owned();
+        Ok(Definition {
+            board: self.board,
+            name,
+            source,
+            reminder: (!note.is_empty()).then_some(note),
+            chat: self.chat.clone(),
+            enabled: self.enabled,
+            protected: false,
+            revision: old.map(|d| d.revision.clone()).unwrap_or_default(),
+        })
+    }
+
+    fn source(&self, cx: &App) -> Result<Value, &'static str> {
+        if self.board {
+            return Ok(json!({"topic_id":self.topic_id(cx).ok_or(INVALID_TOPIC)?}));
+        }
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let old = self.original.as_ref();
         let source = match self.kind {
             Kind::Once => json!({"kind":"once","run_at":text(&self.once)}),
             Kind::Interval => {
@@ -254,21 +322,18 @@ impl Editor {
         triggers::source_summary("schedule", &source).map_err(
             |_| "Check the date, time and zone. Once needs a timestamp with Z or an offset.",
         )?;
-        let note = self.reminder.read(cx).value().trim().to_owned();
-        Ok(Definition {
-            name,
-            source,
-            reminder: (!note.is_empty()).then_some(note),
-            chat: self.chat.clone(),
-            enabled: self.enabled,
-            protected: false,
-            revision: old.map(|d| d.revision.clone()).unwrap_or_default(),
-        })
+        Ok(source)
     }
 }
 
 impl Schedule {
+    pub fn reset_topic(&mut self) {
+        self.checking = None;
+        self.checked = None;
+    }
+
     pub fn leave(&mut self, cx: &App) {
+        self.reset_topic();
         if let Some(ed) = self.editor.take()
             && (self.busy || ed.values(cx).ok().as_ref() != ed.original.as_ref() || ed.id.is_none())
         {
@@ -280,11 +345,102 @@ impl Schedule {
     }
 }
 
+const INVALID_TOPIC: &str = "Enter a positive Board topic ID.";
+const LINKED: &str = "Linked Board. Only local Boards can be managed here.";
+const UNAVAILABLE: &str = "Cannot verify this local topic. Check the project and topic ID.";
+
+pub(super) fn valid_topic(id: u64) -> bool {
+    // Keep IDs round-trippable in the shipping client.
+    (1..=9_007_199_254_740_991).contains(&id)
+}
+
+fn parse_topic(text: &str) -> Option<u64> {
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|n| valid_topic(*n))
+}
+
+fn local_key(data: &Value, path: &str) -> Result<String, &'static str> {
+    let access = board::Access::read(data).map_err(|_| UNAVAILABLE)?;
+    if access.binding.is_some() {
+        return Err(LINKED);
+    }
+    if !access
+        .board_key
+        .split_once(':')
+        .is_some_and(|(host, project)| !host.is_empty() && project == path)
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(access.board_key)
+}
+
+async fn local_board(api: &Api, path: &str) -> Result<String, &'static str> {
+    local_key(
+        &api::json(api.board_binding(path))
+            .await
+            .map_err(|_| UNAVAILABLE)?,
+        path,
+    )
+}
+
+async fn verify_topic(api: &Api, path: &str, id: u64) -> Result<(String, u64), &'static str> {
+    // The thread endpoint proxies linked Boards, so inspect the binding first.
+    let key = local_board(api, path).await?;
+    let request = api
+        .board_page(path, Some(id), "", None)
+        .query(&[("last", 1)]);
+    let page = api::json(request).await.map_err(|_| UNAVAILABLE)?;
+    if local_key(&page, path)? != key || page["topic"]["id"] != id {
+        return Err(UNAVAILABLE);
+    }
+    Ok((key, id))
+}
+
 fn local(chat: &Chat, path: &str) -> bool {
     chat.project_path == path && chat.scope == "workspace" && chat.metadata.revision > 0
 }
 
 impl Spark {
+    pub(super) fn topic_ready(&self, ed: &Editor, cx: &App) -> bool {
+        matches!(&self.schedule.checked, Some(Ok((_,id))) if ed.topic_id(cx)==Some(*id))
+    }
+
+    pub(super) fn topic_status(&self, ed: &Editor, cx: &App) -> String {
+        let Some(id) = ed.topic_id(cx) else {
+            return INVALID_TOPIC.into();
+        };
+        if self.topic_ready(ed, cx) {
+            return format!("Verified on this machine · Topic #{id}");
+        }
+        if self.schedule.checking.is_some() {
+            return "Checking local Board…".into();
+        }
+        match &self.schedule.checked {
+            Some(Err(msg)) => msg.to_string(),
+            _ => "Check the local topic before saving.".into(),
+        }
+    }
+
+    fn check_topic(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = self.schedule.editor.as_ref().filter(|ed| ed.board) else {
+            return;
+        };
+        let Some(id) = ed.topic_id(cx) else { return };
+        let path = ed.path.clone();
+        let api = self.api.clone();
+        self.schedule.checked = None;
+        self.schedule.checking = Some(cx.spawn(async move |this, cx| {
+            let result = verify_topic(&api, &path, id).await;
+            let _ = this.update(cx, |v, cx| {
+                v.schedule.checking = None;
+                v.schedule.checked = Some(result);
+                cx.notify();
+            });
+        }));
+    }
+
     pub(super) fn schedule_chats(&self, path: &str) -> Vec<&str> {
         let mut ids: Vec<_> = self
             .chats
@@ -318,7 +474,14 @@ impl Spark {
                 .current()
                 .is_none_or(|t| t.key.0 != ed.path || &t.key.1 != id || t.schedule != ed.original)
         {
-            return Some(CHANGED);
+            return Some(if ed.board {
+                "Trigger changed. Discard this draft to load the current trigger."
+            } else {
+                CHANGED
+            });
+        }
+        if matches!(self.schedule.checked, Some(Err(LINKED))) {
+            return Some(LINKED);
         }
         self.triggers_status()
     }
@@ -345,7 +508,8 @@ impl Spark {
         self.schedule.epoch += 1;
         cx.notify();
         match action {
-            New if page == Page::Inspector && self.triggers.selected.is_none() => {
+            New | NewBoard if page == Page::Inspector && self.triggers.selected.is_none() => {
+                self.schedule.new_board = matches!(action, NewBoard);
                 self.schedule.page = Page::Projects
             }
             Edit | Project(_) if self.triggers_status().is_none() => {
@@ -372,6 +536,9 @@ impl Spark {
                     path.clone(),
                     p.created_at.clone(),
                     trigger.map(|t| t.key.1.clone()),
+                    trigger.map_or(self.schedule.new_board, |t| {
+                        t.schedule.as_ref().unwrap().board
+                    }),
                 );
                 self.schedule.editor = Some(
                     self.schedule
@@ -380,7 +547,9 @@ impl Spark {
                         .unwrap_or_else(|| Editor::new(key, trigger, w, cx)),
                 );
                 self.schedule.page = Page::Form;
+                self.check_topic(cx);
             }
+            CheckTopic if page == Page::Form => self.check_topic(cx),
             Back if matches!(page, Page::Confirm | Page::Chats) => self.schedule.page = Page::Form,
             Back => self.schedule.leave(cx),
             Discard if page == Page::Form => {
@@ -423,6 +592,10 @@ impl Spark {
             return;
         }
         let ed = self.schedule.editor.as_ref().unwrap();
+        if ed.board && !delete && !self.topic_ready(ed, cx) {
+            return;
+        }
+        let topic = self.schedule.checked.clone().and_then(Result::ok);
         let key = ed.key();
         let original = ed.original.clone();
         let mut target = None;
@@ -472,7 +645,15 @@ impl Spark {
         let api = self.api.clone();
         self.schedule.busy = true;
         cx.spawn(async move |this, cx| {
-            let checked = preflight(&api, &key, original.as_ref(), target.as_deref()).await;
+            let checked = preflight(
+                &api,
+                &key,
+                original.as_ref(),
+                target.as_deref(),
+                topic,
+                delete,
+            )
+            .await;
             let proceed = this
                 .update(cx, |v, cx| {
                     let current = v.schedule.epoch == epoch
@@ -537,7 +718,11 @@ impl Spark {
                             s.page = Page::Form;
                         }
                         s.notice = Some(if matches!(failure, WriteFailure::Rejected) {
-                            "Request rejected. Check the time, zone and chat."
+                            if key.3 {
+                                "Request rejected. Check the Board topic and chat."
+                            } else {
+                                "Request rejected. Check the time, zone and chat."
+                            }
                         } else if key.2.is_none() {
                             if let Some(ed) = s.editor.as_mut().or_else(|| s.drafts.get_mut(&key)) {
                                 ed.uncertain = true;
@@ -572,8 +757,17 @@ async fn preflight(
     key: &Key,
     old: Option<&Definition>,
     target: Option<&str>,
+    topic: Option<(String, u64)>,
+    delete: bool,
 ) -> Result<()> {
-    let (path, registered, id) = key;
+    let (path, registered, id, board) = key;
+    if *board && !delete {
+        let (key, id) = topic.as_ref().ok_or_else(|| anyhow::anyhow!(UNAVAILABLE))?;
+        let (current, _) = verify_topic(api, path, *id)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        ensure!(&current == key);
+    }
     let projects: Vec<Project> = serde_json::from_value(api::json(api.projects()).await?)?;
     ensure!(
         projects
@@ -593,6 +787,11 @@ async fn preflight(
         let t = one(api::json(api.schedule(Method::GET, path, id)).await?)?;
         ensure!(&t.key.0 == path && &t.key.1 == id && t.schedule.as_ref() == old);
     }
+    if *board {
+        // Check the host last, even when deleting a trigger for a missing topic.
+        let current = local_board(api, path).await.map_err(anyhow::Error::msg)?;
+        ensure!(topic.is_none_or(|(key, _)| key == current));
+    }
     Ok(())
 }
 
@@ -605,8 +804,14 @@ fn acknowledged(
         return None;
     }
     let Some(desired) = desired else {
-        return (key.2.is_some() && data["status"] == "deleted")
-            .then_some((None, "Schedule deleted."));
+        return (key.2.is_some() && data["status"] == "deleted").then_some((
+            None,
+            if key.3 {
+                "Board reply trigger deleted."
+            } else {
+                "Schedule deleted."
+            },
+        ));
     };
     let t = one(data).ok()?;
     let mut saved = t.schedule?;
@@ -623,7 +828,15 @@ fn acknowledged(
     }
     Some((
         Some(t.key.1),
-        if inactive {
+        if desired.board {
+            if inactive {
+                "Saved but inactive. Check the Board topic and target chat."
+            } else if desired.enabled {
+                "Board reply trigger saved and enabled."
+            } else {
+                "Board reply trigger saved. Delivery disabled."
+            }
+        } else if inactive {
             "Saved but inactive. Check the schedule and target chat."
         } else if desired.enabled {
             "Schedule saved and enabled."
@@ -642,6 +855,105 @@ mod tests {
             "source_type":"schedule","source":{"kind":"once","run_at":"2046-06-01T09:15:37.123-06:00"},
             "enabled":false,"protected":false,"state":{"recent_history":[]},
             "action":{"mode":"conversation","conversation_id":"map","message":"draft"}})
+    }
+
+    #[test]
+    fn board_topics_require_a_safe_positive_integer_and_local_project() {
+        for bad in ["0", "-3", "+4", "1.5", "1e2", "9007199254740992"] {
+            assert_eq!(parse_topic(bad), None);
+        }
+        assert_eq!(parse_topic("003"), Some(3));
+        let mut access = json!({"binding":null,"board_key":"here:/East","can_post":false});
+        assert_eq!(local_key(&access, "/East").unwrap(), "here:/East");
+        assert!(local_key(&access, "/West").is_err());
+        access["binding"] = json!({"environment_id":"other","project_path":"/East"});
+        assert_eq!(local_key(&access, "/East"), Err(LINKED));
+    }
+
+    #[test]
+    fn board_topic_change_rearms_only_an_enabled_custom_trigger() {
+        let mut data = row();
+        data["source_type"] = json!("board_reply");
+        data["source"] = json!({"topic_id":1});
+        let mut old = one(data.clone()).unwrap().schedule.unwrap();
+        let mut new = old.clone();
+        new.source = json!({"topic_id":3});
+        let create = new.body("/East", None).unwrap();
+        assert_eq!(create["source_type"], "board_reply");
+        assert_eq!(create["enabled"], false);
+        let mut patch = json!({"expected_revision":"v1","source":{"topic_id":3}});
+        assert_eq!(new.body("/East", Some(&old)).unwrap(), patch);
+        old.enabled = true;
+        new.enabled = true;
+        patch["enabled"] = json!(true);
+        assert_eq!(new.body("/East", Some(&old)).unwrap(), patch);
+        old.protected = true;
+        assert!(new.body("/East", Some(&old)).is_err());
+        let key = (
+            "/East".into(),
+            "registered".into(),
+            Some("survey".into()),
+            true,
+        );
+        data["enabled"] = json!(true);
+        assert!(acknowledged(&key, Some(&new), data.clone()).is_none());
+        data["source"] = new.source.clone();
+        assert!(acknowledged(&key, Some(&new), data.clone()).is_some());
+        data["source"]["topic_id"] = json!(0);
+        assert!(one(data.clone()).unwrap().schedule.is_none());
+        data["source"]["topic_id"] = json!(3);
+        data["action"]["mode"] = json!("unsupported");
+        assert!(one(data).unwrap().schedule.is_none());
+    }
+
+    #[gpui::test]
+    fn new_board_reply_keeps_a_separate_draft_and_requires_a_current_check(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            spark.update(cx, |v, cx| {
+                v.live = None;
+                v.overview.summaries = true;
+                v.projects.push(Project {
+                    project_path: "/East".into(),
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                v.triggers.apply(Ok(json!([])));
+                v.open_triggers(None, w, cx);
+                let mut act =
+                    |v: &mut Spark, action| v.schedule_action(v.schedule.epoch, action, w, cx);
+                act(v, Action::NewBoard);
+                act(v, Action::Project("/East".into()));
+                let ed = v.schedule.editor.as_ref().unwrap();
+                assert!(ed.board && !ed.enabled);
+                ed.topic.update(cx, |s, cx| s.set_value("3", w, cx));
+                ed.name
+                    .update(cx, |s, cx| s.set_value("Board draft", w, cx));
+                v.schedule.checked = Some(Ok(("local:/East".into(), 1)));
+                assert!(!v.topic_ready(ed, cx));
+                v.schedule_action(v.schedule.epoch, Action::Save, w, cx);
+                assert!(!v.schedule.busy);
+                for action in [Action::Back, Action::New, Action::Project("/East".into())] {
+                    v.schedule_action(v.schedule.epoch, action, w, cx);
+                }
+                let ed = v.schedule.editor.as_ref().unwrap();
+                assert!(!ed.board && ed.name.read(cx).value().is_empty());
+                for action in [
+                    Action::Back,
+                    Action::NewBoard,
+                    Action::Project("/East".into()),
+                ] {
+                    v.schedule_action(v.schedule.epoch, action, w, cx);
+                }
+                let ed = v.schedule.editor.as_ref().unwrap();
+                assert_eq!(ed.values(cx).unwrap().name, "Board draft");
+                assert_eq!(ed.topic_id(cx), Some(3));
+                assert!(!v.topic_ready(ed, cx) && !v.can_send(cx));
+            });
+        });
     }
 
     #[test]
@@ -672,7 +984,12 @@ mod tests {
 
     #[test]
     fn acknowledgements_require_exact_binding_and_distinguish_failed_activation() {
-        let key = ("/East".into(), "created".into(), Some("survey".into()));
+        let key = (
+            "/East".into(),
+            "created".into(),
+            Some("survey".into()),
+            false,
+        );
         let mut data = row();
         let mut wanted = one(data.clone()).unwrap().schedule.unwrap();
         wanted.enabled = true;
