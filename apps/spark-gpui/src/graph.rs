@@ -464,7 +464,7 @@ impl Spark {
         {
             return;
         }
-        self.leave_panels(cx);
+        self.leave_overlays(cx);
         self.overlay = Some(Overlay::Graph);
         self.graph.choosing = false;
         self.graph.requests_only = false;

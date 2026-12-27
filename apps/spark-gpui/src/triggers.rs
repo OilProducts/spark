@@ -315,8 +315,8 @@ impl Spark {
         {
             return;
         }
-        self.leave_panels(cx);
-        self.overlay = Some(Overlay::Triggers);
+        self.leave_overlays(cx);
+        self.page = BasePage::Triggers;
         self.triggers.selected = key;
         self.picker_focus.focus(window, cx);
         cx.notify();
@@ -324,8 +324,8 @@ impl Spark {
 
     pub(super) fn close_triggers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.schedule.leave(cx);
-        if self.overlay == Some(Overlay::Triggers) {
-            self.overlay = None;
+        if self.page == BasePage::Triggers {
+            self.page = BasePage::Overview;
         }
         self.return_from_panel(window, cx);
     }

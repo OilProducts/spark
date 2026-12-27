@@ -188,7 +188,7 @@ impl Spark {
         {
             return;
         }
-        self.leave_panels(cx);
+        self.leave_overlays(cx);
         self.auth = Some(SignIn::new(provider));
         self.picker_focus.focus(window, cx);
         self.auth_action(Action::Status, cx);
@@ -413,7 +413,7 @@ mod tests {
                 view.overlay = Some(Overlay::Instructions);
                 view.send(window, cx);
                 assert!(!view.sending);
-                view.leave_panels(cx);
+                view.leave_overlays(cx);
                 assert!(view.can_send(cx));
                 view.refresh_usage(cx);
                 view.send(window, cx);

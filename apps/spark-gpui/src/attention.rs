@@ -190,7 +190,7 @@ impl Spark {
             return;
         }
         if !self.panel_is(Panel::Inbox) {
-            self.leave_panels(cx);
+            self.leave_overlays(cx);
             self.overlay = Some(Overlay::Inbox);
         }
         self.inbox.focus_reply = false;

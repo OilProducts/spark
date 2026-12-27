@@ -4,7 +4,6 @@ use attention::AttentionItem;
 
 #[derive(Default)]
 pub(super) struct Overview {
-    pub open: bool,
     pub choosing: bool,
     pub expanded: bool,
     pub resume_board: bool,
@@ -61,8 +60,8 @@ impl Spark {
         if self.panel_is(Panel::Board) {
             self.overview.resume_board = true;
         }
-        self.leave_panels(cx);
-        self.overview.open = true;
+        self.leave_overlays(cx);
+        self.page = BasePage::Overview;
         self.picker_focus.focus(window, cx);
         cx.notify();
     }

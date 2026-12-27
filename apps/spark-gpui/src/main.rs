@@ -255,11 +255,17 @@ impl Panel {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum BasePage {
+    Chat,
+    Overview,
+    Triggers,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Overlay {
     Board,
     Inbox,
     Graph,
-    Triggers,
     Instructions,
 }
 
@@ -275,6 +281,7 @@ struct Spark {
     harnesses: Option<harnesses::Panel>,
     harness_editor: Option<harness_editor::Draft>,
     usage: Option<usage::Usage>,
+    page: BasePage,
     overlay: Option<Overlay>,
     instructions_epoch: u64,
     overview: overview::Overview,
@@ -408,12 +415,10 @@ impl Spark {
             harnesses: None,
             harness_editor: None,
             usage: None,
+            page: BasePage::Overview,
             overlay: None,
             instructions_epoch: 0,
-            overview: overview::Overview {
-                open: true,
-                ..Default::default()
-            },
+            overview: Default::default(),
             board: board::Board::new(window, cx),
             path,
             adding: None,
@@ -472,8 +477,8 @@ impl Spark {
         }
         let keep_overlay = matches!(self.overlay, Some(Overlay::Board | Overlay::Inbox));
         if !keep_overlay && !self.chat_visible() {
-            self.leave_panels(cx);
-            self.overview.open = false;
+            self.leave_overlays(cx);
+            self.page = BasePage::Chat;
             self.overview.resume_board = false;
             if self.active.as_ref() == Some(&id) {
                 self.return_from_panel(window, cx);
@@ -549,18 +554,18 @@ impl Spark {
             Panel::ModelPicker
         } else if self.overlay == Some(Overlay::Graph) {
             Panel::Graph
-        } else if self.overlay == Some(Overlay::Triggers) {
-            Panel::Triggers
         } else if self.overlay == Some(Overlay::Instructions) {
             Panel::Instructions
         } else if self.usage.is_some() {
             Panel::Usage
         } else if self.harnesses.is_some() {
             Panel::Harnesses
-        } else if self.overview.open {
-            Panel::Overview
         } else {
-            Panel::Chat
+            match self.page {
+                BasePage::Triggers => Panel::Triggers,
+                BasePage::Overview => Panel::Overview,
+                BasePage::Chat => Panel::Chat,
+            }
         }
     }
 
@@ -577,12 +582,15 @@ impl Spark {
     }
 
     fn show_chat_header(&self) -> bool {
-        self.visible_panel().keeps_chat_header() && !self.overview.open && self.selected().is_some()
+        self.page == BasePage::Chat
+            && self.visible_panel().keeps_chat_header()
+            && self.selected().is_some()
     }
 
-    /// Exit any open overlay or tool panel while preserving per-chat drafts,
-    /// schedule drafts, board state, and an active ACP sign-in attempt.
-    fn leave_panels(&mut self, cx: &mut Context<Self>) {
+    /// Exit any open overlay or tool panel and disarm an active schedule edit
+    /// or confirmation while preserving the underlying base page (including the
+    /// Triggers inspector), drafts, board state, and an active ACP sign-in.
+    fn leave_overlays(&mut self, cx: &mut Context<Self>) {
         self.adding = None;
         self.harnesses = None;
         if self
@@ -597,6 +605,9 @@ impl Spark {
         self.auth = None;
         self.close_models(cx);
         self.overview.choosing = false;
+        if self.page == BasePage::Triggers {
+            self.schedule.leave(cx);
+        }
         match self.overlay.take() {
             Some(Overlay::Board) => self.board.hide(),
             Some(Overlay::Inbox) => {
@@ -604,7 +615,6 @@ impl Spark {
                 self.inbox.notice = None;
             }
             Some(Overlay::Graph) => self.controls.close(),
-            Some(Overlay::Triggers) => self.schedule.leave(cx),
             Some(Overlay::Instructions) => self.instructions_epoch += 1,
             None => {}
         }
@@ -956,7 +966,7 @@ impl Spark {
                 if self.active.is_some()
                     && self.selected().is_none()
                     && (self.chats.is_empty()
-                        || self.overview.open
+                        || self.page != BasePage::Chat
                         || matches!(
                             self.visible_panel(),
                             Panel::Graph | Panel::Usage | Panel::Instructions
@@ -967,7 +977,9 @@ impl Spark {
                         self.instructions_epoch += 1;
                     }
                     self.active = None;
-                    self.overview.open = true;
+                    if self.page == BasePage::Chat {
+                        self.page = BasePage::Overview;
+                    }
                     self.connect(cx);
                 } else if self.active.is_some()
                     && self.selected().is_none()
@@ -1276,7 +1288,7 @@ impl Spark {
             },
             ..Default::default()
         }));
-        self.leave_panels(cx);
+        self.leave_overlays(cx);
         self.select(id, window, cx);
     }
 
@@ -1803,19 +1815,21 @@ mod nav_tests {
                 v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
                 assert_eq!(v.schedule.page, schedule::Page::Confirm);
 
-                // Interrupt via Add project, then Escape (cancel_browse).
+                // Interrupt via Add project, then Escape (cancel_browse) returns to the
+                // same trigger inspector with Confirm disarmed and the edited draft kept.
                 v.add_project(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Browse);
                 assert_eq!(v.schedule.page, schedule::Page::Inspector);
                 assert!(v.schedule.editor.is_none());
                 let browse_epoch = v.adding.as_ref().unwrap().epoch;
                 v.cancel_browse(browse_epoch, w, cx);
-                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert_eq!(v.visible_panel(), Panel::Triggers);
+                assert_eq!(v.triggers.selected.as_ref(), Some(&key));
                 assert_eq!(v.schedule.page, schedule::Page::Inspector);
                 assert!(v.picker_focus.is_focused(w));
 
-                // Reopening Edit restores the preserved draft; interrupting via Board also disarms.
-                v.open_triggers(Some(key.clone()), w, cx);
+                // Reopening Edit restores the preserved draft; interrupting via Board, Inbox,
+                // or Manage also disarms Confirm and returns to the same trigger inspector.
                 v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
                 assert_eq!(
                     v.schedule
@@ -1834,29 +1848,29 @@ mod nav_tests {
                 assert_eq!(v.visible_panel(), Panel::Board);
                 assert_eq!(v.schedule.page, schedule::Page::Inspector);
                 v.close_board(w, cx);
-                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert_eq!(v.visible_panel(), Panel::Triggers);
+                assert_eq!(v.triggers.selected.as_ref(), Some(&key));
 
-                // Interrupting via Inbox also disarms Confirm and preserves the draft.
-                v.open_triggers(Some(key), w, cx);
                 v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
-                assert_eq!(
-                    v.schedule
-                        .editor
-                        .as_ref()
-                        .unwrap()
-                        .name
-                        .read(cx)
-                        .value()
-                        .as_ref(),
-                    "Edited check"
-                );
                 v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
                 assert_eq!(v.schedule.page, schedule::Page::Confirm);
                 v.open_inbox(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Inbox);
                 assert_eq!(v.schedule.page, schedule::Page::Inspector);
                 v.close_inbox(w, cx);
-                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert_eq!(v.visible_panel(), Panel::Triggers);
+                assert_eq!(v.triggers.selected.as_ref(), Some(&key));
+
+                v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
+                v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
+                assert_eq!(v.schedule.page, schedule::Page::Confirm);
+                v.manage(actions::Target::Chat("a".into()), w, cx);
+                assert_eq!(v.visible_panel(), Panel::Manage);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                v.close_management(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Triggers);
+                assert_eq!(v.triggers.selected.as_ref(), Some(&key));
+                assert!(v.picker_focus.is_focused(w));
 
                 // 3. Incoming reply behind ModelPicker keeps chat header visible, stays unread
                 // until dismissed, preserves draft, and restores composer focus.

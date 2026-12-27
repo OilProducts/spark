@@ -565,7 +565,7 @@ impl Spark {
                 cx.notify();
                 if !same(v) {
                     if v.selected().is_none()
-                        && !v.overview.open
+                        && v.page == BasePage::Chat
                         && let Some(next) = v.first_chat()
                     {
                         v.select(next, w, cx);

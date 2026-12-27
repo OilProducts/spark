@@ -420,7 +420,7 @@ impl Spark {
         if !self.models_locked(scope)
             && let Some(settings) = self.model_view(scope).cloned()
         {
-            self.leave_panels(cx);
+            self.leave_overlays(cx);
             let mut picker = ModelPicker::new(scope, &settings);
             let search = cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Search models or enter a custom ID")
@@ -584,7 +584,7 @@ impl Spark {
     ) {
         self.sending = false;
         self.close_models(cx);
-        if !self.overview.open
+        if self.page == BasePage::Chat
             && self.selected().is_none()
             && let Some(id) = self.first_chat()
         {
@@ -786,7 +786,7 @@ mod tests {
                 v.live = None;
                 v.disconnected = false;
                 v.error = None;
-                v.overview.open = true;
+                v.page = BasePage::Overview;
                 v.active = Some("chat-1".into());
                 v.chats.insert(
                     "chat-1".into(),

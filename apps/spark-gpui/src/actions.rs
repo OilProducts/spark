@@ -235,7 +235,7 @@ impl Spark {
         if self.sending || self.action_pending || self.disconnected || target.path(self).is_none() {
             return;
         }
-        self.leave_panels(cx);
+        self.leave_overlays(cx);
         self.target = Some(target);
         self.picker_focus.focus(window, cx);
         cx.notify();
@@ -444,7 +444,7 @@ mod tests {
             cx.new(|cx| Spark::new(Api::offline(), w, cx))
                 .update(cx, |v, cx| {
                     v.active = Some("a".into());
-                    v.overview.open = false;
+                    v.page = BasePage::Chat;
                     v.overview.summaries = true;
                     v.history.generation = Some("one".into());
                     let chat = v.chats.entry("a".into()).or_default();

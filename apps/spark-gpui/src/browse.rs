@@ -75,7 +75,7 @@ impl Spark {
         if !self.can_create() || self.adding.is_some() {
             return;
         }
-        self.leave_panels(cx);
+        self.leave_overlays(cx);
         self.adding = Some(Browser::default());
         self.load_folder(None, w, cx);
     }

@@ -319,9 +319,11 @@ impl Spark {
         if self.sending || self.action_pending || self.panel_is(Panel::Board) {
             return;
         }
-        let resume = self.overview.resume_board && self.board.registered_in(&self.projects);
-        let path = (!resume).then(|| {
-            self.selected()
+        let path = if self.overview.resume_board && self.board.registered_in(&self.projects) {
+            None
+        } else {
+            let Some(path) = self
+                .selected()
                 .map(|(_, c)| &c.project_path)
                 .filter(|path| self.projects.iter().any(|p| &p.project_path == *path))
                 .or_else(|| {
@@ -330,19 +332,20 @@ impl Spark {
                         .map(|p| &p.project_path)
                 })
                 .cloned()
-        });
-        if !resume && matches!(path, Some(None)) {
-            return;
-        }
-        self.leave_panels(cx);
+            else {
+                return;
+            };
+            Some(path)
+        };
+        self.leave_overlays(cx);
         self.overview.resume_board = false;
         self.overlay = Some(Overlay::Board);
-        if resume {
+        if let Some(path) = path {
+            self.select_board_project(path, window, cx);
+        } else {
             self.picker_focus.focus(window, cx);
             self.refresh_board(cx);
-            return;
         }
-        self.select_board_project(path.flatten().unwrap(), window, cx);
     }
 
     pub(super) fn close_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {

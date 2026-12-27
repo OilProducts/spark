@@ -832,7 +832,7 @@ mod tests {
             let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             spark.update(cx, |s, cx| {
                 s.live = None;
-                s.overview.open = false;
+                s.page = BasePage::Chat;
                 s.active = Some("chat".into());
                 s.chats.insert("chat".into(), Chat::default());
                 s.drafts.entry("chat".into()).or_default();
