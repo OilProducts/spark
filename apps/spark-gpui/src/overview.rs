@@ -110,7 +110,7 @@ impl Spark {
     }
 
     pub(super) fn refresh_overview(&mut self, cx: &mut Context<Self>) {
-        if !self.preferences.busy() {
+        if !self.preferences.saving {
             self.preferences.notice = None;
         }
         self.load_preferences(cx);

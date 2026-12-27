@@ -57,7 +57,7 @@ pub(super) struct State {
     client: Option<String>,
     view: Option<Preferences>,
     reading: Option<Task<()>>,
-    saving: bool,
+    pub saving: bool,
     pub moved: Option<(gpui::FocusHandle, String)>,
     receipt: Option<Result<Preferences, &'static str>>,
     show: bool,
