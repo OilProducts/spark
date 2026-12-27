@@ -26,6 +26,9 @@ eventsource-stream = "0.2"
 futures-util = "0.3"
 uuid = { version = "1", features = ["v4", "js"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 spark-agent-adapter = { path = "../../crates/spark-agent-adapter" }
 spark-http = { path = "../../crates/spark-http" }

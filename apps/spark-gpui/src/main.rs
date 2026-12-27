@@ -106,9 +106,9 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
                 ..Default::default()
             },
             move |window, cx| {
-                #[cfg(target_family = "wasm")]
-                attachments::web::watch(window, cx);
                 let view = cx.new(|cx| Spark::new(api, window, cx));
+                #[cfg(target_family = "wasm")]
+                attachments::web::watch(window, cx, view.downgrade());
                 cx.new(|cx| Root::new(view, window, cx))
             },
         )
@@ -286,6 +286,8 @@ impl Spark {
             },
         )
         .detach();
+        #[cfg(not(target_family = "wasm"))]
+        slash::guard_paste(window, cx);
         let path =
             cx.new(|cx| InputState::new(window, cx).placeholder("Absolute project folder path"));
         cx.subscribe(&path, |this, _, event, cx| {

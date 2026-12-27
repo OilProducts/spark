@@ -157,10 +157,57 @@ pub(super) fn bind_keys(cx: &mut App) {
     );
 }
 
+// A shortcut can start on another control and repeat into the composer.
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn guard_paste(window: &mut Window, cx: &mut Context<Spark>) {
+    cx.observe_keystrokes(|view, event, _, cx| {
+        let stroke = &event.keystroke;
+        match stroke.key.as_str() {
+            "v" if stroke.modifiers.control || stroke.modifiers.platform => {
+                view.slash.hold("v", cx)
+            }
+            "insert" if stroke.modifiers.shift => view.slash.hold("insert", cx),
+            _ => {}
+        }
+    })
+    .detach();
+    cx.observe_window_activation(window, |v, w, cx| {
+        // Key-up can land in another window. X11 reports stale modifiers on
+        // return, so check once before allowing a possible repeat to paste.
+        let held = &v.slash.held;
+        if !w.is_window_active() || !(held.contains_key("v") || held.contains_key("insert")) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if cx.compositor_name() == "X11" {
+            use x11rb::protocol::xproto::KeyButMask as Mask;
+            let mask = x11_modifiers();
+            for (key, modifier) in [("v", Mask::CONTROL | Mask::MOD4), ("insert", Mask::SHIFT)] {
+                if v.slash.held.remove(key).is_some() && mask.is_none_or(|m| m.intersects(modifier))
+                {
+                    // A fresh unmodified letter must still reach the editor.
+                    v.slash.block(key, true, cx);
+                }
+            }
+            return;
+        }
+        v.slash.release("v");
+        v.slash.release("insert");
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn x11_modifiers() -> Option<x11rb::protocol::xproto::KeyButMask> {
+    use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    Some(conn.query_pointer(root).ok()?.reply().ok()?.mask)
+}
+
 #[derive(Default)]
 pub(super) struct Picker {
-    enter: Option<Subscription>,
-    tab: Option<Subscription>,
+    held: HashMap<&'static str, Subscription>,
     pub epoch: u64,
     pub open: bool,
     pub index: usize,
@@ -171,21 +218,21 @@ impl Picker {
     // X11 repeats arrive as fresh presses. Suppress them until key-up,
     // even if completion moved focus into a different chat or editor.
     pub(super) fn hold(&mut self, key: &'static str, cx: &mut App) {
+        self.block(key, false, cx)
+    }
+
+    fn block(&mut self, key: &'static str, modified_only: bool, cx: &mut App) {
         let guard = cx.intercept_keystrokes(move |e, w, cx| {
-            if e.keystroke.key == key {
+            if e.keystroke.key == key && (!modified_only || e.keystroke.modifiers.modified()) {
                 w.prevent_default();
                 cx.stop_propagation();
             }
         });
-        if key == "enter" {
-            self.enter = Some(guard)
-        } else {
-            self.tab = Some(guard)
-        }
+        self.held.insert(key, guard);
     }
 
     pub(super) fn first_enter(&mut self, cx: &mut App) -> bool {
-        if self.enter.is_some() {
+        if self.held.contains_key("enter") {
             return false;
         }
         self.hold("enter", cx);
@@ -193,11 +240,7 @@ impl Picker {
     }
 
     pub fn release(&mut self, key: &str) {
-        match key {
-            "enter" => self.enter = None,
-            "tab" => self.tab = None,
-            _ => {}
-        }
+        self.held.remove(key);
     }
 
     pub fn reset(&mut self, open: bool) {
@@ -310,7 +353,7 @@ impl Spark {
                     return;
                 };
                 if key == "tab" {
-                    if !event.is_held && self.slash.tab.is_none() {
+                    if !event.is_held && !self.slash.held.contains_key("tab") {
                         self.slash.hold("tab", cx);
                         self.insert_slash(self.slash.epoch, cmd, w, cx);
                     }
@@ -495,7 +538,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn completion_and_newline_consume_repeats_until_key_up(cx: &mut gpui::TestAppContext) {
+    fn composer_shortcuts_consume_repeats_until_key_up(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         cx.update(bind_keys);
         let mut view = None;
@@ -549,5 +592,20 @@ mod tests {
         cx.simulate_event(up());
         cx.simulate_event(down("enter"));
         assert_eq!(text(&cx), "/");
+        cx.simulate_event(up());
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("note".into())));
+        let paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        cx.simulate_event(down(paste));
+        cx.simulate_event(down(paste));
+        assert_eq!(text(&cx), "/note");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: down(paste).keystroke,
+        });
+        cx.simulate_event(down(paste));
+        assert_eq!(text(&cx), "/notenote");
     }
 }

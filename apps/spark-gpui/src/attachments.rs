@@ -1,6 +1,7 @@
 //! Draft uploads and on-demand access to files on saved messages.
 use super::*;
 use anyhow::Context as _;
+use gpui::Focusable as _;
 use image::{ImageDecoder, ImageFormat};
 use std::sync::Arc;
 
@@ -519,6 +520,31 @@ impl Spark {
         );
     }
 
+    fn paste_focused(&self, w: &Window, cx: &App) -> bool {
+        self.chat_visible() && self.composer.focus_handle(cx).is_focused(w)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn paste(&mut self, _: &gpui_component::input::Paste, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.paste_focused(w, cx) {
+            return;
+        }
+        // Read once. ClipboardItem::text() would turn file entries into path text.
+        cx.stop_propagation();
+        if !self.sending
+            && self.composer.read(cx).is_editable()
+            && let Some(item) = cx.read_from_clipboard()
+        {
+            let (text, files) = clipboard_paste::split(item);
+            if !files.is_empty() {
+                self.change_files(None, Some(files), cx);
+            }
+            if !text.is_empty() {
+                self.composer.update(cx, |s, cx| s.replace(text, w, cx));
+            }
+        }
+    }
+
     pub(super) fn file_target(
         &self,
         composer: gpui::Div,
@@ -526,6 +552,8 @@ impl Spark {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let epoch = self.slash.epoch;
+        #[cfg(not(target_family = "wasm"))]
+        let composer = composer.capture_action(cx.listener(Self::paste));
         composer.when(self.can_attach(draft), |area| {
             // GPUI converts external drags to mouse moves after its modality check.
             // Replay the first move after typing so GPUI can hit-test this drop.
@@ -545,7 +573,13 @@ impl Spark {
                     return;
                 }
                 #[cfg(not(target_family = "wasm"))]
-                let batch: Vec<_> = _paths.paths().iter().take(MAX_FILES + 1).cloned().collect();
+                let batch: Vec<_> = _paths
+                    .paths()
+                    .iter()
+                    .take(MAX_FILES + 1)
+                    .cloned()
+                    .map(Picked::Path)
+                    .collect();
                 #[cfg(target_family = "wasm")]
                 let batch: Vec<_> = web::dropped(MAX_FILES + 1).iter().collect();
                 if !batch.is_empty() {
@@ -563,7 +597,14 @@ fn check_size(size: u64, remaining: usize) -> Result<()> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-type Picked = std::path::PathBuf;
+#[path = "clipboard_paste.rs"]
+mod clipboard_paste;
+
+#[cfg(not(target_family = "wasm"))]
+enum Picked {
+    Path(std::path::PathBuf),
+    Image(gpui::Image),
+}
 
 #[cfg(not(target_family = "wasm"))]
 fn pick(cx: &App) -> impl Future<Output = Result<Vec<Picked>>> + use<> {
@@ -579,13 +620,24 @@ fn pick(cx: &App) -> impl Future<Output = Result<Vec<Picked>>> + use<> {
             .ok()
             .and_then(Result::ok)
             .context("Could not open file picker.")?
-            .unwrap_or_default())
+            .unwrap_or_default()
+            .into_iter()
+            .take(MAX_FILES + 1)
+            .map(Picked::Path)
+            .collect())
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
-async fn read_file(path: Picked, remaining: usize) -> Result<(String, Vec<u8>)> {
+async fn read_file(picked: Picked, remaining: usize) -> Result<(String, Vec<u8>)> {
     use std::io::Read;
+    let path = match picked {
+        Picked::Path(path) => path,
+        Picked::Image(image) => {
+            check_size(image.bytes.len() as u64, remaining)?;
+            return Ok((format!("image.{}", image.format.extension()), image.bytes));
+        }
+    };
     tokio::task::spawn_blocking(move || {
         ensure!(path.is_absolute(), "Choose a local file.");
         let name = path
@@ -633,7 +685,33 @@ pub(super) mod web {
         export function dropped(limit) {
             return transfer ? Array.prototype.slice.call(transfer.files, 0, limit) : []
         }
-        export function listen(dispatch) {
+        export function listen(dispatch, paste, limit) {
+            const input = document.querySelector('textarea')
+            // Let the browser deliver the paste event instead of requesting
+            // clipboard-read permission through the editor's Paste action.
+            input.addEventListener('keydown', e => {
+                const shortcut = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v'
+                    || e.shiftKey && e.key === 'Insert'
+                if (!shortcut || e.altKey) return
+                if (e.repeat) e.preventDefault()
+                if (e.repeat || paste()) e.stopImmediatePropagation()
+            }, true)
+            input.addEventListener('paste', e => {
+                const data = e.clipboardData
+                if (!data?.files.length) return
+                // GPUI would otherwise await the image and deliver any accompanying
+                // text to whichever input happens to have focus at that time.
+                e.stopImmediatePropagation()
+                e.preventDefault()
+                if (document.activeElement !== input) return
+                paste(Array.prototype.slice.call(data.files, 0, limit))
+                const text = data.getData('text/plain')
+                if (text) {
+                    const plain = new DataTransfer()
+                    plain.setData('text/plain', text)
+                    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: plain }))
+                }
+            }, true)
             const canvas = document.querySelector('canvas')
             for (const type of ['dragover','dragleave','drop']) {
                 canvas.addEventListener(type, event => {
@@ -650,13 +728,34 @@ pub(super) mod web {
         #[wasm_bindgen(js_name=chooseFiles)]
         fn choose_files(limit: usize) -> js_sys::Promise;
         pub(super) fn dropped(limit: usize) -> js_sys::Array;
-        fn listen(dispatch: JsValue);
+        fn listen(dispatch: JsValue, paste: JsValue, limit: usize);
     }
 
     // GPUI web suppresses navigation but does not forward file drags. Let GPUI
     // hit-test the composer. Only the synchronous drop handler reads real Files.
-    pub(crate) fn watch(window: &Window, cx: &App) {
+    pub(crate) fn watch(window: &Window, cx: &App, view: gpui::WeakEntity<Spark>) {
         use gpui::{FileDropEvent::*, PlatformInput::FileDrop};
+        let mut composer = window.to_async(cx);
+        let paste = Closure::new(move |files: JsValue| {
+            composer
+                .update(|w, cx| {
+                    view.update(cx, |v, cx| {
+                        if !v.paste_focused(w, cx) {
+                            return false;
+                        }
+                        if !files.is_undefined() {
+                            v.change_files(
+                                None,
+                                Some(js_sys::Array::from(&files).iter().collect()),
+                                cx,
+                            );
+                        }
+                        true
+                    })
+                    .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        });
         let mut window = window.to_async(cx);
         let cb = Closure::new(move |kind: String, x: f32, y: f32| {
             let position = gpui::point(px(x), px(y));
@@ -677,7 +776,7 @@ pub(super) mod web {
                 }
             });
         });
-        listen(cb.into_js_value());
+        listen(cb.into_js_value(), paste.into_js_value(), MAX_FILES + 1);
     }
     pub(super) fn pick(_: &App) -> impl Future<Output = Result<Vec<Picked>>> + use<> {
         let choice = choose_files(MAX_FILES + 1);
