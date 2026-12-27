@@ -447,7 +447,6 @@ impl Spark {
             .ghost()
             .xsmall()
             .label("Agent graph")
-            .disabled(self.sending || self.action_pending)
             .on_click(cx.listener(move |v, _, w, cx| v.open_graph(focus.clone(), w, cx)))
     }
 
@@ -457,11 +456,9 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending
-            || self.action_pending
-            || focus
-                .as_ref()
-                .is_some_and(|(id, p)| !self.graph_target(id, p))
+        if focus
+            .as_ref()
+            .is_some_and(|(id, p)| !self.graph_target(id, p))
         {
             return;
         }

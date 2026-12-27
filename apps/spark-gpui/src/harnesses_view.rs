@@ -74,11 +74,9 @@ impl Spark {
                     ),
                     format!("View sign-in for acp:{}", s.id),
                     true,
-                    self.sending,
+                    false,
                     cx.listener(|v, _: &(), w, cx| {
-                        if let Some(p) = &mut v.harnesses
-                            && !v.sending
-                        {
+                        if let Some(p) = &mut v.harnesses {
                             p.login = true;
                             v.picker_focus.focus(w, cx);
                             cx.notify();
@@ -96,7 +94,8 @@ impl Spark {
             return self.harness_editor_panel(ed, panel.epoch, cx);
         }
         let epoch = panel.epoch;
-        let saving = self.sending;
+        let saving = self.harness_saving();
+        let checking = panel.checking();
         let header = h_flex()
             .flex_shrink_0()
             .flex_wrap()
@@ -132,14 +131,10 @@ impl Spark {
                         ))
                         .child(action(
                             format!("harnesses-recheck:{epoch}"),
-                            if panel.loading() {
-                                "Checking…"
-                            } else {
-                                "Recheck"
-                            },
+                            if checking { "Checking…" } else { "Recheck" },
                             "Recheck local agents",
                             false,
-                            saving || panel.loading(),
+                            saving || checking,
                             cx.listener(move |v, _: &(), w, cx| v.recheck_harnesses(epoch, w, cx)),
                         ))
                         .child(action(
@@ -147,7 +142,7 @@ impl Spark {
                             "Close",
                             "Close Models & accounts",
                             false,
-                            saving,
+                            false,
                             cx.listener(move |v, _: &(), w, cx| v.close_harnesses(epoch, w, cx)),
                         )),
                 )
@@ -166,11 +161,7 @@ impl Spark {
             .p_3()
             .gap_2p5()
             .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, w, cx| {
-                if !v.sending
-                    && !e.is_held
-                    && e.keystroke.key == "escape"
-                    && !e.keystroke.modifiers.modified()
-                {
+                if !e.is_held && e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
                     w.prevent_default();
                     cx.stop_propagation();
                     v.close_harnesses(epoch, w, cx);
@@ -183,9 +174,12 @@ impl Spark {
 
     fn harness_list(&self, panel: &Panel, cx: &Context<Self>) -> AnyElement {
         let epoch = panel.epoch;
-        let disabled = self.sending || panel.loading();
+        let saving = self.harness_saving();
+        let disabled = saving || panel.loading();
         let mut body = v_flex().w_full().min_w_0().gap_2p5();
-        if let Some(msg) = panel.notice {
+        if saving {
+            body = body.child(section("Status", vec!["Saving agent changes…".into()]));
+        } else if let Some(msg) = panel.notice {
             body = body.child(section("Status", vec![msg.to_owned()]));
         }
         if panel.rows.is_empty() && panel.loading() {
@@ -319,7 +313,7 @@ impl Spark {
 
     fn harness_review(&self, panel: &Panel, review: &Review, cx: &Context<Self>) -> AnyElement {
         let epoch = panel.epoch;
-        let saving = self.sending;
+        let saving = self.harness_saving();
         let is_add = review.command.is_some();
         let name = &review.name;
         let who = identity(name, &review.id);

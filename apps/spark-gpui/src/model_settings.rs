@@ -165,31 +165,7 @@ impl ModelSettingsView {
 
     // A delayed GET may itself predate a change already received over SSE.
     pub(super) fn matches_current(&self, fetched: &Self, live: Option<&Self>) -> bool {
-        self == fetched && live == Some(self)
-    }
-
-    pub async fn check_current(
-        &self,
-        request: reqwest::RequestBuilder,
-        this: &gpui::WeakEntity<Spark>,
-        cx: &mut gpui::AsyncWindowContext,
-    ) -> Result<()> {
-        let fetched = Self::read(request, false).await?;
-        let current = this.update(cx, |view, _| {
-            self.matches_current(&fetched, view.chat_model.as_ref())
-                && !view.disconnected
-                && !view.settings_busy()
-                && view.model_list.is_none()
-                && view
-                    .picker
-                    .as_ref()
-                    .is_some_and(|p| p.can_save(view.discovery.as_ref()))
-        })?;
-        ensure!(
-            current,
-            "Chat or model settings changed. Review the current choice before retrying."
-        );
-        Ok(())
+        self == fetched && live.is_none_or(|known| known == self)
     }
 
     fn label(&self, workspace: bool) -> String {
@@ -225,13 +201,6 @@ pub(super) fn choice_label(group: &ModelSettings) -> String {
 const UNCONFIRMED: &str = "Utility model change unconfirmed. Check settings before retrying.";
 const REOPEN: &str = "Model settings changed. Reopen the picker to review the current choice.";
 
-pub(super) struct LoadedSettings {
-    pub default: Result<ModelSettingsView>,
-    pub current: Result<Option<ModelSettingsView>>,
-    pub utility: Option<ModelSettingsView>,
-    pub agents: Option<harnesses::Agents>,
-}
-
 impl Spark {
     pub(super) fn model_ready(&self) -> bool {
         let Some(chat) = self
@@ -258,17 +227,43 @@ impl Spark {
     }
 
     pub(super) fn settings_busy(&self) -> bool {
-        self.settings_task.is_some() || self.awaiting_live_sync
+        self.chat_settings_task.is_some() || self.awaiting_live_sync
+    }
+
+    pub(super) fn model_busy(&self, scope: PickerScope) -> bool {
+        if scope == PickerScope::Chat {
+            self.settings_busy()
+                || self.chat_settings_failed
+                || self
+                    .active
+                    .as_deref()
+                    .is_some_and(|id| self.chat_write_pending(id) || self.chat_action_pending(id))
+        } else {
+            self.awaiting_live_sync
+                || self.workspace_settings_failed
+                || self.settings_task.is_some()
+                || self.saving_workspace_model.is_some()
+        }
+    }
+
+    pub(super) fn model_saving(&self) -> bool {
+        self.picker.as_ref().is_some_and(|p| match p.scope {
+            PickerScope::Chat => self
+                .active
+                .as_ref()
+                .and_then(|id| self.drafts.get(id))
+                .is_some_and(|d| d.saving_model.is_some()),
+            _ => self.saving_workspace_model.is_some(),
+        })
     }
 
     pub(super) fn load_settings(&mut self, cx: &mut Context<Self>) {
+        self.load_workspace_settings(cx);
+        self.load_chat_settings(cx);
+    }
+
+    pub(super) fn load_workspace_settings(&mut self, cx: &mut Context<Self>) {
         let workspace = self.api.settings(None);
-        let chat = self
-            .selected()
-            .map(|(id, c)| self.api.settings(Some((id, &c.project_path))));
-        let scope = self.active.clone();
-        let epoch = self.chat_epoch;
-        // Replacing the task cancels late reads on navigation or a newer live event.
         self.settings_task = Some(cx.spawn(async move |this, cx| {
             let data = api::json(workspace).await;
             let utility = data.as_ref().ok().and_then(ModelSettingsView::utility);
@@ -277,55 +272,74 @@ impl Spark {
                 .ok()
                 .and_then(|d| harnesses::Agents::parse(json!({"agents": d["agents"]})));
             let default = data.and_then(|data| ModelSettingsView::parse(data, true));
-            let current = match chat {
-                Some(request) => ModelSettingsView::read(request, false).await.map(Some),
-                None => Ok(None),
-            };
             let _ = this.update(cx, |view, cx| {
-                view.apply_settings(
-                    scope,
-                    epoch,
-                    LoadedSettings {
-                        default,
-                        current,
-                        utility,
-                        agents,
-                    },
-                    cx,
-                );
+                view.apply_workspace_settings(default, utility, agents, cx)
             });
         }));
         cx.notify();
     }
 
-    pub(super) fn apply_settings(
+    pub(super) fn load_chat_settings(&mut self, cx: &mut Context<Self>) {
+        let Some((id, c)) = self.selected() else {
+            return;
+        };
+        let request = self.api.settings(Some((id, &c.project_path)));
+        let id = id.to_owned();
+        let epoch = self.chat_epoch;
+        self.chat_settings_task = Some(cx.spawn(async move |this, cx| {
+            let result = ModelSettingsView::read(request, false).await;
+            let _ = this.update(cx, |v, cx| v.apply_chat_settings(&id, epoch, result, cx));
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn apply_chat_settings(
         &mut self,
-        scope: Option<String>,
+        id: &str,
         epoch: u64,
-        loaded: LoadedSettings,
+        result: Result<ModelSettingsView>,
         cx: &mut Context<Self>,
     ) {
-        if self.active != scope || self.chat_epoch != epoch {
+        if self.active.as_deref() != Some(id) || self.chat_epoch != epoch {
             return;
         }
-        self.settings_task = None;
-        if loaded.default.is_err() || loaded.current.is_err() {
-            self.error.get_or_insert_with(|| {
-                "Could not read model settings. Reload to check again.".into()
-            });
+        self.chat_settings_task = None;
+        self.chat_settings_failed = result.is_err();
+        if let Ok(settings) = result {
+            self.chat_model = Some(settings);
         }
-        self.workspace_model = loaded.default.ok();
-        self.chat_model = loaded.current.ok().flatten();
-        self.utility_model = loaded.utility;
+        self.check_picker(PickerScope::Chat, self.chat_settings_failed, cx);
+    }
+
+    pub(super) fn apply_workspace_settings(
+        &mut self,
+        default: Result<ModelSettingsView>,
+        utility: Option<ModelSettingsView>,
+        agents: Option<harnesses::Agents>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_task = None;
+        self.workspace_settings_failed = default.is_err();
+        if let Ok(settings) = default {
+            self.workspace_model = Some(settings);
+        }
+        self.utility_model = utility;
         if let Some(s) = &mut self.acp_sign_in
-            && !s.matches(loaded.agents.as_ref())
+            && !s.matches(agents.as_ref())
         {
             s.invalidate();
         }
-        if !self.sending
-            && let Some(picker) = &self.picker
-            && picker.scope != PickerScope::Utility
-            && self.model_view(picker.scope) != Some(&picker.original)
+        self.check_picker(PickerScope::Workspace, self.workspace_settings_failed, cx);
+    }
+
+    fn check_picker(&mut self, scope: PickerScope, failed: bool, cx: &mut Context<Self>) {
+        if failed {
+            self.error.get_or_insert_with(|| "Could not refresh model settings. Shown choices may be stale. Reload to check again.".into());
+        } else if !self.model_saving()
+            && self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.scope == scope && self.model_view(scope) != Some(&p.original))
         {
             self.close_models(cx);
             self.error.get_or_insert_with(|| REOPEN.into());
@@ -333,7 +347,7 @@ impl Spark {
         cx.notify();
     }
 
-    fn model_scope(&self) -> Option<String> {
+    pub(super) fn model_scope(&self) -> Option<String> {
         if self
             .picker
             .as_ref()
@@ -369,12 +383,15 @@ impl Spark {
                 if view.model_scope() != scope_path {
                     return;
                 }
+                view.catalog_failed = result.is_err();
                 if result.is_err() {
                     view.error.get_or_insert_with(|| {
                         "Could not list models. Reload to check again.".into()
                     });
                 }
-                view.discovery = result.ok();
+                if let Ok(catalog) = result {
+                    view.discovery = Some(catalog);
+                }
                 view.model_list = None;
                 cx.notify();
             });
@@ -398,7 +415,7 @@ impl Spark {
                     Some(group) => format!("Utility model · {}", choice_label(group)),
                     None => "Utility model · Off".into(),
                 },
-                None if self.settings_busy() => "Utility model · Checking…".into(),
+                None if self.settings_task.is_some() => "Utility model · Checking…".into(),
                 None => "Utility model · Unavailable".into(),
             };
         }
@@ -440,11 +457,10 @@ impl Spark {
     }
 
     pub(super) fn models_locked(&self, scope: PickerScope) -> bool {
-        self.sending
+        self.model_busy(scope)
             || self.disconnected
             || self.picker.is_some()
             || self.model_view(scope).is_none()
-            || self.settings_busy()
             || (scope == PickerScope::Chat
                 && self.selected().is_some_and(|(id, c)| {
                     c.running
@@ -520,14 +536,13 @@ impl Spark {
     pub(super) fn save_model(
         &mut self,
         group: Option<ModelSettings>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
         let scope = picker.scope;
-        if self.sending
+        if self.model_busy(scope)
             || self.disconnected
-            || self.settings_busy()
             || self.model_view(scope) != Some(&picker.original)
         {
             return;
@@ -535,11 +550,13 @@ impl Spark {
         if (scope == PickerScope::Utility || group.is_some())
             && (group != picker.draft
                 || self.model_list.is_some()
+                || (self.catalog_failed && group.is_some())
                 || !picker.can_save(self.discovery.as_ref()))
         {
             return;
         }
         let mut inherited = None;
+        let mut target = None;
         let mut blank = None;
         let revision = picker.original.revision.clone();
         let request = match scope {
@@ -557,16 +574,17 @@ impl Spark {
                 let Some((id, c)) = self.selected() else {
                     return;
                 };
-                if !self.draft_available(c) {
+                if c.running || !self.draft_available(c) {
                     return;
                 }
+                target = Some((
+                    id.to_owned(),
+                    c.project_path.clone(),
+                    c.handle.clone(),
+                    c.created_at.clone(),
+                ));
                 if let Some(stamp) = &c.registration {
-                    blank = Some((
-                        self.api.clone(),
-                        id.to_owned(),
-                        c.project_path.clone(),
-                        stamp.clone(),
-                    ));
+                    blank = Some((self.api.clone(), c.project_path.clone(), stamp.clone()));
                 }
                 // The chat revision alone cannot detect a newly inherited default.
                 if picker.original.stored.is_none() {
@@ -578,24 +596,69 @@ impl Spark {
                 self.patch_chat_model(id, &c.project_path, &revision, group.as_ref())
             }
         };
-        self.sending = true;
+        let generation = self.summary_generation.clone();
+        let model_epoch = self.model_epoch;
         self.error = None;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        let chat = target.as_ref().map(|t| t.0.clone());
+        let task = cx.spawn(async move |this, cx| {
             let result = async {
-                if let Some((api, _, path, stamp)) = &blank {
-                    api.check_project(path, stamp).await?;
-                }
-                if let Some((expected, settings)) = inherited {
-                    expected.check_current(settings, &this, cx).await?;
-                }
-                if let Some((_, id, _, stamp)) = &blank {
+                if let Some((id, path, handle, created)) = &target {
+                    let registration = async {
+                        if let Some((api, path, stamp)) = &blank {
+                            api.check_project(path, stamp).await?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    let current = async {
+                        if let Some((expected, settings)) = inherited {
+                            Ok(Some((
+                                expected,
+                                ModelSettingsView::read(settings, false).await?,
+                            )))
+                        } else {
+                            Ok(None)
+                        }
+                    };
+                    let (_, checked) = futures_util::try_join!(registration, current)?;
                     ensure!(
-                        this.update(cx, |v, _| v.active.as_ref() == Some(id)
-                            && v.blank_current(id, stamp)
-                            && v.chat_model.as_ref().is_some_and(|m| m.revision == "0")
-                            && !v.settings_busy())?,
-                        "Draft changed."
+                        this.update(cx, |v, _| {
+                            let Some(c) = v.chat_or_draft(id) else {
+                                return false;
+                            };
+                            if v.disconnected
+                                || v.summary_generation != generation
+                                || c.project_path != *path
+                                || c.handle != *handle
+                                || c.created_at != *created
+                                || c.running
+                                || c.metadata
+                                    .settings_revision
+                                    .is_none_or(|r| r.to_string() != revision)
+                                || blank
+                                    .as_ref()
+                                    .is_some_and(|(_, _, stamp)| !v.blank_current(id, stamp))
+                            {
+                                return false;
+                            }
+                            let active = v.active.as_ref() == Some(id);
+                            if let Some((expected, fetched)) = &checked
+                                && (v.model_epoch != model_epoch
+                                    || !expected.matches_current(
+                                        fetched,
+                                        v.chat_model.as_ref().filter(|_| active),
+                                    ))
+                            {
+                                return false;
+                            }
+                            !active
+                                || v.picker.as_ref().is_none_or(|p| {
+                                    p.scope != PickerScope::Chat
+                                        || group.is_none()
+                                        || p.can_save(v.discovery.as_ref())
+                                })
+                        })?,
+                        "Chat or model settings changed."
                     );
                 }
                 if scope == PickerScope::Utility {
@@ -609,42 +672,70 @@ impl Spark {
                 Ok::<_, anyhow::Error>(())
             }
             .await;
-            let _ = this.update_in(cx, |view, window, cx| {
-                view.finish_model_save(scope, blank.is_some(), result, window, cx);
+            let _ = this.update(cx, |view, cx| {
+                view.finish_model_save(
+                    scope,
+                    target.as_ref().map(|t| t.0.as_str()),
+                    blank.is_some(),
+                    result,
+                    cx,
+                );
             });
-        })
-        .detach();
+        });
+        if let Some(id) = chat {
+            let draft = self.drafts.entry(id).or_default();
+            draft.saving_model = Some(task);
+            draft.error = None;
+        } else {
+            self.saving_workspace_model = Some(task);
+        }
     }
 
     fn finish_model_save(
         &mut self,
         scope: PickerScope,
+        chat: Option<&str>,
         blank: bool,
         result: Result<()>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sending = false;
-        self.close_models(cx);
-        if self.page == BasePage::Chat
-            && self.selected().is_none()
-            && let Some(id) = self.first_chat()
-        {
-            self.select(id, window, cx);
-        }
-        if let Err(error) = result {
-            self.error = Some(if scope == PickerScope::Utility {
+        let error = result.err().map(|error| {
+            if scope == PickerScope::Utility {
                 UNCONFIRMED.into()
             } else if blank {
                 "Model change not confirmed. Check this draft and project.".into()
             } else {
                 format!("Model change not confirmed. {error}")
-            });
+            }
+        });
+        if let Some(id) = chat {
+            let Some(draft) = self.drafts.get_mut(id) else {
+                return;
+            };
+            draft.saving_model = None;
+            draft.error = error;
+            cx.notify();
+            if self.active.as_deref() != Some(id) {
+                return;
+            }
+        } else {
+            self.saving_workspace_model = None;
+            if error.is_some() {
+                self.error = error;
+            }
+        }
+        if self.picker.as_ref().is_some_and(|p| p.scope == scope) {
+            self.close_models(cx);
         }
         // Never apply the acknowledgement over newer live settings.
         if !self.disconnected {
-            self.load_settings(cx);
+            match scope {
+                PickerScope::Chat => self.load_chat_settings(cx),
+                PickerScope::Utility => self.load_workspace_settings(cx),
+                PickerScope::Workspace => self.load_settings(cx),
+            }
         }
+        cx.notify();
     }
 }
 
@@ -763,7 +854,9 @@ mod tests {
         assert!(shown.matches_current(&shown, Some(&shown)));
         assert!(!shown.matches_current(&changed, Some(&shown)));
         assert!(!shown.matches_current(&shown, Some(&changed)));
-        assert!(!shown.matches_current(&shown, None));
+        // A different active chat has no live settings for this operation.
+        assert!(shown.matches_current(&shown, None));
+        assert!(!shown.matches_current(&changed, None));
         let (turn, _, _) = Draft::default().turn("/atlas", "Which trail?", None);
         assert_eq!(
             turn,
@@ -854,41 +947,30 @@ mod tests {
                 stale.draft = Some(group_a.clone());
                 v.picker = Some(stale);
                 v.save_model(Some(group_a.clone()), w, cx);
-                assert!(!v.sending);
+                assert!(v.saving_workspace_model.is_none());
 
                 let mut picker = ModelPicker::new(PickerScope::Utility, &original);
                 picker.draft = Some(group_a.clone());
                 v.picker = Some(picker);
                 v.save_model(None, w, cx);
-                assert!(!v.sending);
+                assert!(v.saving_workspace_model.is_none());
 
                 // Rejected save completion releases sending immediately and starts a replaceable read.
-                v.sending = true;
+                v.saving_workspace_model = Some(Task::ready(()));
                 v.finish_model_save(
                     PickerScope::Utility,
+                    None,
                     false,
                     Err(anyhow::anyhow!("500 rejected")),
-                    w,
                     cx,
                 );
-                assert!(!v.sending);
+                assert!(v.saving_workspace_model.is_none());
                 assert!(v.picker.is_none());
                 assert!(v.settings_task.is_some());
                 assert_eq!(v.error.as_deref(), Some(UNCONFIRMED));
 
                 // A failing follow-up read must not clobber UNCONFIRMED.
-                let epoch = v.chat_epoch;
-                v.apply_settings(
-                    v.active.clone(),
-                    epoch,
-                    LoadedSettings {
-                        default: Err(anyhow::anyhow!("read failed")),
-                        current: Ok(None),
-                        utility: None,
-                        agents: None,
-                    },
-                    cx,
-                );
+                v.apply_workspace_settings(Err(anyhow::anyhow!("read failed")), None, None, cx);
                 assert_eq!(v.error.as_deref(), Some(UNCONFIRMED));
                 assert!(v.utility_model.is_none());
                 v.load_settings(cx);
@@ -911,7 +993,7 @@ mod tests {
                 v.live = None;
                 v.disconnected = true;
                 v.error = Some("503 stream failed".into());
-                assert!(!v.sending && !v.action_pending);
+                assert!(v.saving_workspace_model.is_none() && v.pending_actions.is_empty());
 
                 // Successful save completion never overwrites newer live utility settings.
                 let newer = view_of("rev-3", Some(&group_b));
@@ -919,9 +1001,9 @@ mod tests {
                 v.error = None;
                 v.utility_model = Some(newer.clone());
                 v.picker = Some(ModelPicker::new(PickerScope::Utility, &original));
-                v.sending = true;
-                v.finish_model_save(PickerScope::Utility, false, Ok(()), w, cx);
-                assert!(!v.sending);
+                v.saving_workspace_model = Some(Task::ready(()));
+                v.finish_model_save(PickerScope::Utility, None, false, Ok(()), cx);
+                assert!(v.saving_workspace_model.is_none());
                 assert!(v.picker.is_none());
                 assert!(v.error.is_none());
                 assert_eq!(v.utility_model, Some(newer));

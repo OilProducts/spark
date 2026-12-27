@@ -2,13 +2,20 @@
 use super::*;
 use std::time::Duration;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Provider {
     Codex,
     Claude,
 }
 
 impl Provider {
+    fn key(self) -> &'static str {
+        match self {
+            Provider::Codex => "codex",
+            Provider::Claude => "claude",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
@@ -156,9 +163,7 @@ impl Spark {
             .small()
             .ghost()
             .label("Provider sign-in")
-            .disabled(
-                self.sending || self.picker.is_some() || self.auth.is_some() || self.disconnected,
-            )
+            .disabled(self.picker.is_some() || self.auth.is_some() || self.disconnected)
             .on_click(cx.listener(|view, _, window, cx| {
                 let group = view
                     .chat_model
@@ -179,19 +184,17 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending
-            || self.picker.is_some()
-            || self
-                .auth
-                .as_ref()
-                .is_some_and(|a| a.provider == provider || a.busy)
-        {
+        if self.picker.is_some() || self.auth.as_ref().is_some_and(|a| a.provider == provider) {
             return;
         }
         self.leave_overlays(cx);
-        self.auth = Some(SignIn::new(provider));
+        self.invalidate_usage(Some(provider.key()));
+        let mut auth = SignIn::new(provider);
+        auth.busy = self.auth_writes.contains_key(&provider);
+        self.auth = Some(auth);
         self.picker_focus.focus(window, cx);
         self.auth_action(Action::Status, cx);
+        cx.notify();
     }
 
     pub(super) fn close_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -211,9 +214,12 @@ impl Spark {
         auth.error = None;
         let provider = auth.provider;
         let api = self.api.clone();
-        // One task owns the request and its status checks. Switching providers,
-        // cancelling or closing drops it, including any outstanding poll.
-        auth.task = Some(cx.spawn(async move |this, cx| {
+        // Keep a submitted command alive across navigation. Status polls belong
+        // to the open panel and never keep a sign-in URL or code alive on close.
+        let writing = !matches!(action, Action::Status);
+        auth.task = None;
+        let key = provider.key();
+        let task = cx.spawn(async move |this, cx| {
             let mut action = action;
             loop {
                 let mut response = api::json(api.connection(provider, &action)).await;
@@ -223,9 +229,28 @@ impl Spark {
                 }
                 action = Action::Status;
                 let poll = this.update(cx, |view, cx| {
-                    let Some(auth) = view.auth.as_mut().filter(|a| a.provider == provider) else {
+                    let command = view.auth_writes.remove(&provider);
+                    let visible = view.auth.as_ref().is_some_and(|a| a.provider == provider);
+                    if command.is_some()
+                        || !response
+                            .as_ref()
+                            .is_ok_and(|data| data["status"] == "connected")
+                    {
+                        view.usage_changed(Some(key), cx);
+                    }
+                    if !visible {
+                        let mut result = SignIn::new(provider);
+                        result.apply(response);
+                        if let Some(reason) = result.error {
+                            view.error = Some(format!("{} · {reason}", provider.label()));
+                        }
+                        cx.notify();
                         return false;
-                    };
+                    }
+                    let auth = view.auth.as_mut().unwrap();
+                    if command.is_some() {
+                        auth.task = command;
+                    }
                     auth.apply(response);
                     let pending = auth.pending().is_some_and(|c| c.login_url.is_some());
                     if auth
@@ -243,7 +268,13 @@ impl Spark {
                 }
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
-        }));
+        });
+        if writing {
+            self.auth_writes.insert(provider, task);
+            self.invalidate_usage(Some(key));
+        } else {
+            auth.task = Some(task);
+        }
         cx.notify();
     }
 
@@ -390,14 +421,14 @@ mod tests {
                     .update(cx, |s, cx| s.set_value("Draft", window, cx));
                 assert!(view.overview_visible());
                 view.send(window, cx);
-                assert!(!view.sending);
+                assert!(!view.send_pending("chat"));
                 view.select("chat".into(), window, cx);
                 assert!(view.can_send(cx));
 
                 view.composer
                     .update(cx, |s, cx| s.set_value(" \u{feff}\n", window, cx));
                 view.send(window, cx);
-                assert!(!view.can_send(cx) && !view.sending);
+                assert!(!view.can_send(cx) && !view.send_pending("chat"));
                 view.composer
                     .update(cx, |s, cx| s.set_value("/plan", window, cx));
                 assert!(view.can_send(cx));
@@ -412,17 +443,17 @@ mod tests {
                 view.drafts.get_mut("chat").unwrap().composed_in = Some(mode::Mode::Chat);
                 view.overlay = Some(Overlay::Instructions);
                 view.send(window, cx);
-                assert!(!view.sending);
+                assert!(!view.send_pending("chat"));
                 view.leave_overlays(cx);
                 assert!(view.can_send(cx));
                 view.refresh_usage(cx);
                 view.send(window, cx);
-                assert!(!view.sending);
+                assert!(!view.send_pending("chat"));
                 view.close_usage(window, cx);
                 assert!(view.can_send(cx));
                 view.open_graph(Some(("chat".into(), String::new())), window, cx);
                 view.send(window, cx);
-                assert!(!view.sending);
+                assert!(!view.send_pending("chat"));
                 view.open_agent("chat".into(), "/wrong".into(), window, cx);
                 assert!(view.panel_is(Panel::Graph));
                 view.close_graph(window, cx);
@@ -435,7 +466,7 @@ mod tests {
                 assert!(code.read(cx).presentation().is_masked());
                 code.update(cx, |s, cx| s.set_value("test", window, cx));
                 view.send(window, cx);
-                assert!(!view.sending);
+                assert!(!view.send_pending("chat"));
                 let auth = view.auth.as_mut().unwrap();
                 auth.apply(Ok(pending));
                 assert_eq!(
@@ -446,6 +477,18 @@ mod tests {
                     json!({"status":"pending","login_url":"https://example.test/new"}),
                 ));
                 assert!(auth.code.is_none());
+
+                // A write outlives its panel. Reopening the same provider must
+                // not dispatch a duplicate or reveal the old code.
+                view.auth_action(Action::Cancel, cx);
+                assert!(view.auth_writes.contains_key(&Provider::Claude));
+                view.open_auth(Provider::Codex, window, cx);
+                assert_eq!(view.auth.as_ref().unwrap().provider.label(), "Codex");
+                view.open_auth(Provider::Claude, window, cx);
+                let auth = view.auth.as_ref().unwrap();
+                assert!(auth.busy && auth.task.is_none() && auth.code.is_none());
+                view.close_auth(window, cx);
+                assert!(view.auth_writes.contains_key(&Provider::Claude));
                 view.close_auth(window, cx);
                 assert!(view.can_send(cx));
                 assert_eq!(view.composer.read(cx).value().as_ref(), "Draft");

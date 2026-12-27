@@ -71,7 +71,7 @@ fn confirm_delete_a11y(board: bool, name: &str, id: &str, project: &str, summary
 impl Spark {
     pub(super) fn trigger_editor_panel(&self, cx: &Context<Self>) -> AnyElement {
         let epoch = self.schedule.epoch;
-        let busy = self.schedule.busy;
+        let busy = self.schedule.busy();
         match (self.schedule.page, &self.schedule.editor) {
             (Page::Projects, _) => {
                 self.render_schedule_projects(epoch, busy || self.triggers_status().is_some(), cx)

@@ -26,6 +26,7 @@ impl Row {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Review {
     pub id: String,
     pub name: String,
@@ -34,6 +35,11 @@ pub(super) struct Review {
 }
 
 #[derive(Default)]
+pub(super) struct WriteState {
+    pub saving: bool,
+    pub notice: Option<&'static str>,
+}
+
 pub(super) struct Panel {
     pub epoch: u64,
     pub login: bool,
@@ -41,15 +47,50 @@ pub(super) struct Panel {
     pub review: Option<Review>,
     pub notice: Option<&'static str>,
     accounts: [&'static str; 2],
+    providers: Value,
     pub agents: Option<Agents>,
+    load_gen: u64,
     read: Option<Task<()>>,
     catalog: Option<Task<()>>,
-    receipt: Option<Result<Agents, &'static str>>,
+    account_reads: [Option<Task<()>>; 2],
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            epoch: 0,
+            login: false,
+            rows: Vec::new(),
+            review: None,
+            notice: None,
+            accounts: ["Checking sign-in…"; 2],
+            providers: Value::Null,
+            agents: None,
+            load_gen: 0,
+            read: None,
+            catalog: None,
+            account_reads: [None, None],
+        }
+    }
 }
 
 impl Panel {
     pub fn loading(&self) -> bool {
-        self.read.is_some() || (self.rows.is_empty() && self.catalog.is_some())
+        self.read.is_some() || self.agents.is_none()
+    }
+
+    pub fn checking(&self) -> bool {
+        self.read.is_some()
+            || self.catalog.is_some()
+            || self.account_reads.iter().any(Option::is_some)
+    }
+
+    fn rebuild_rows(&mut self) {
+        if let Some(a) = &self.agents {
+            self.rows = a.rows(&self.providers, self.accounts, self.catalog.is_some());
+        } else {
+            self.rows.clear();
+        }
     }
 }
 
@@ -62,13 +103,37 @@ pub(super) struct Agents {
     detected_acp_harnesses: Vec<Detected>,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Detected {
     id: String,
     name: String,
     executable: String,
     args: Vec<String>,
+}
+
+struct Snapshot {
+    revision: String,
+    native_stored: Option<spark_common::agent_settings::SessionConfig>,
+    acp_harnesses: BTreeMap<String, Value>,
+    detected: Vec<Detected>,
+}
+
+impl Snapshot {
+    fn matches(&self, other: &Agents) -> bool {
+        self.revision == other.revision
+            && self.acp_harnesses == other.acp_harnesses
+            && self.detected == other.detected_acp_harnesses
+            && self.native_stored.as_ref() == other.native.as_ref().map(|n| &n.stored)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WriteKind {
+    Review,
+    AcpDraft,
+    NativeShared,
+    NativeBuiltin,
 }
 
 pub(super) enum Change {
@@ -87,6 +152,15 @@ impl Agents {
                     json!({"section":"agents","expected_revision":self.revision,"value":native.stored}),
                 )
             }
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            revision: self.revision.clone(),
+            native_stored: self.native.as_ref().map(|n| n.stored.clone()),
+            acp_harnesses: self.acp_harnesses.clone(),
+            detected: self.detected_acp_harnesses.clone(),
         }
     }
 
@@ -187,7 +261,7 @@ impl Agents {
         patch
     }
 
-    fn rows(&self, providers: &Value, accounts: [&str; 2]) -> Vec<Row> {
+    fn rows(&self, providers: &Value, accounts: [&str; 2], catalog_checking: bool) -> Vec<Row> {
         let mut rows = vec![];
         for ((id, provider), account) in [
             ("codex", Provider::Codex),
@@ -200,7 +274,7 @@ impl Agents {
                 id: id.into(),
                 name: provider.label().into(),
                 kind: Kind::Builtin,
-                status: native_status(&providers[id], account),
+                status: native_status(&providers[id], account, catalog_checking),
                 methods: None,
                 capabilities: vec![],
             });
@@ -218,7 +292,7 @@ impl Agents {
                 continue;
             }
             let info = &providers[format!("acp:{id}")];
-            let status = acp_status(info, !entry["error"].is_null());
+            let status = acp_status(info, !entry["error"].is_null(), catalog_checking);
             let capabilities = [
                 ("model_selection", "Model choice"),
                 ("reasoning_effort", "Reasoning effort"),
@@ -282,23 +356,30 @@ async fn account(api: &Api, provider: Provider) -> &'static str {
     }
 }
 
-fn native_status(provider: &Value, connection: &str) -> String {
-    let program = match (
-        provider["status"].as_str(),
-        provider["setup_status"].as_str(),
-    ) {
-        (Some("checking"), _) => "Checking program…",
-        (_, Some("not_installed")) => return "Not installed".into(),
-        (Some("available"), Some("ready")) => "Installed",
-        (_, Some("unreachable")) => "Not responding",
-        _ => "Program not verified",
+fn native_status(provider: &Value, connection: &str, catalog_checking: bool) -> String {
+    let program = if catalog_checking && provider.is_null() {
+        "Checking program…"
+    } else {
+        match (
+            provider["status"].as_str(),
+            provider["setup_status"].as_str(),
+        ) {
+            (Some("checking"), _) => "Checking program…",
+            (_, Some("not_installed")) => return "Not installed".into(),
+            (Some("available"), Some("ready")) => "Installed",
+            (_, Some("unreachable")) => "Not responding",
+            _ => "Program not verified",
+        }
     };
     format!("{program} · {connection}")
 }
 
-fn acp_status(provider: &Value, invalid: bool) -> &'static str {
+fn acp_status(provider: &Value, invalid: bool, catalog_checking: bool) -> &'static str {
     if invalid {
         return "Misconfigured";
+    }
+    if catalog_checking && provider.is_null() {
+        return "Checking…";
     }
     match (
         provider["status"].as_str(),
@@ -321,13 +402,18 @@ const SAVED: &str = "Registration change saved. Hidden values cannot be verified
 const CHANGED: &str = "Settings or detected programs changed. Review the list again.";
 
 impl Spark {
+    pub(super) fn harness_saving(&self) -> bool {
+        self.harness_write.saving
+    }
+
     pub(super) fn open_harnesses(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.overview_visible() || self.sending || self.action_pending {
+        if !self.overview_visible() {
             return;
         }
         self.leave_overlays(cx);
         self.harnesses = Some(Panel {
             login: self.acp_sign_in.is_some(),
+            notice: self.harness_write.notice.take(),
             ..Default::default()
         });
         self.picker_focus.focus(w, cx);
@@ -335,11 +421,11 @@ impl Spark {
     }
 
     pub(super) fn recheck_harnesses(&mut self, epoch: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.sending
+        if !self.harness_saving()
             && let Some(p) = self
                 .harnesses
                 .as_mut()
-                .filter(|p| p.epoch == epoch && !p.loading() && p.review.is_none())
+                .filter(|p| p.epoch == epoch && !p.checking() && p.review.is_none())
         {
             p.notice = None;
             self.picker_focus.focus(w, cx);
@@ -351,38 +437,21 @@ impl Spark {
     pub(super) fn load_harnesses(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let Some(p) = &mut self.harnesses else { return };
         p.epoch += 1;
-        // An event racing preflight invalidates it. Once sent, verify on the newest read.
-        if self.sending && p.receipt.is_none() {
-            return;
+        p.load_gen = p.load_gen.wrapping_add(1);
+        let load_id = p.load_gen;
+        if refresh {
+            p.accounts = ["Checking sign-in…"; 2];
+            p.rebuild_rows();
         }
-
-        // Workspace discovery can differ from the active chat's project.
-        p.catalog = None;
-        p.rows.clear();
-        // Checking the write must never wait on a separate provider sign-in probe.
-        let builtin = p.receipt.is_some()
-            && matches!(self.harness_editor, Some(harness_editor::Draft::Native(_)));
-        let accounts = p.receipt.as_ref().map(|_| p.accounts);
         let api = self.api.clone();
         p.read = Some(cx.spawn(async move |this, cx| {
             let next = Agents::read(&api).await;
-            let accounts = if let Some(cached) = accounts {
-                cached
-            } else {
-                let (codex, claude) = futures_util::join!(
-                    account(&api, Provider::Codex),
-                    account(&api, Provider::Claude)
-                );
-                [codex, claude]
-            };
             this.update(cx, |v, cx| {
                 let Some(p) = &mut v.harnesses else { return };
-                p.read = None;
-                let receipt = p.receipt.take();
-
-                if receipt.is_some() {
-                    v.sending = false;
+                if p.load_gen != load_id {
+                    return;
                 }
+                p.read = None;
                 let changed = p.agents != next;
                 if changed && p.review.take().is_some() {
                     p.notice = Some(CHANGED);
@@ -393,62 +462,93 @@ impl Spark {
                     s.invalidate();
                 }
                 p.agents = next;
-                p.accounts = accounts;
-                p.notice = match (&p.agents, receipt) {
-                    (None, None) => Some("Could not verify registrations. Recheck to try again."),
-                    (_, Some(Err(msg))) => Some(msg),
-                    (Some(now), Some(Ok(saved)))
-                        if now.revision == saved.revision && now.matches_saved(&saved) =>
-                    {
-                        Some(match v.harness_editor.take() {
-                            Some(harness_editor::Draft::Native(ed)) if ed.provider.is_none() => {
-                                SHARED_SAVED
-                            }
-                            Some(harness_editor::Draft::Native(_)) => BUILTIN_SAVED,
-                            _ => SAVED,
-                        })
-                    }
-                    (_, Some(Ok(_))) => Some(UNCONFIRMED),
-                    (_, None)
-                        if changed
-                            && matches!(p.notice, Some(SAVED | BUILTIN_SAVED | SHARED_SAVED)) =>
-                    {
-                        None
-                    }
-                    _ => p.notice,
-                };
-                if builtin && p.agents.is_some() {
-                    // Refresh the new program's account after unlocking the window.
-                    v.load_harnesses(true, cx);
+                if p.agents.is_none() {
+                    p.providers = Value::Null;
+                    p.rows.clear();
+                    p.notice = Some("Could not verify registrations. Recheck to try again.");
                 } else {
-                    v.check_harnesses(refresh, cx);
+                    if changed && matches!(p.notice, Some(SAVED | BUILTIN_SAVED | SHARED_SAVED)) {
+                        p.notice = None;
+                    }
+                    p.rebuild_rows();
+                    if let Some(s) = &mut v.acp_sign_in
+                        && s.phase != acp_sign_in::Phase::Checking
+                        && !p.providers.is_null()
+                    {
+                        s.check_catalog(p);
+                    }
                 }
                 cx.notify();
             })
             .ok();
         }));
+        self.check_harnesses(refresh, cx);
+        self.probe_accounts(load_id, cx);
         cx.notify();
     }
 
-    pub(super) fn check_harnesses(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        let Some(p) = self
-            .harnesses
-            .as_mut()
-            .filter(|p| p.read.is_none() && p.agents.is_some())
-        else {
+    fn probe_accounts(&mut self, load_id: u64, cx: &mut Context<Self>) {
+        let Some(p) = self.harnesses.as_mut() else {
             return;
         };
+        for (ix, (provider, usage_key)) in
+            [(Provider::Codex, "codex"), (Provider::Claude, "claude")]
+                .into_iter()
+                .enumerate()
+        {
+            let api = self.api.clone();
+            p.account_reads[ix] = Some(cx.spawn(async move |this, cx| {
+                let status = account(&api, provider).await;
+                this.update(cx, |v, cx| {
+                    let Some(p) = &mut v.harnesses else { return };
+                    if p.load_gen != load_id {
+                        return;
+                    }
+                    p.account_reads[ix] = None;
+                    let prev = p.accounts[ix];
+                    p.accounts[ix] = status;
+                    p.rebuild_rows();
+                    if status != "Signed in" || (prev != "Checking sign-in…" && prev != status) {
+                        v.usage_changed(Some(usage_key), cx);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+    }
+
+    pub(super) fn check_harnesses(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        // Preserve ACP sign-in preflight deferral: never race or invalidate Phase::Checking.
+        if self
+            .acp_sign_in
+            .as_ref()
+            .is_some_and(|s| s.phase == acp_sign_in::Phase::Checking)
+        {
+            return;
+        }
+        let Some(p) = self.harnesses.as_mut() else {
+            return;
+        };
+        let load_id = p.load_gen;
         let api = self.api.clone();
         p.catalog = Some(cx.spawn(async move |this, cx| {
             let models = api::json(api.models(None, refresh)).await;
             this.update(cx, |v, cx| {
                 let Some(p) = &mut v.harnesses else { return };
+                if p.load_gen != load_id {
+                    return;
+                }
                 p.catalog = None;
-                if let Some(a) = &p.agents {
-                    p.rows = a.rows(&models.unwrap_or_default()["providers"], p.accounts);
-                    if let Some(s) = &mut v.acp_sign_in {
-                        s.check_catalog(p);
-                    }
+                p.providers = models
+                    .map(|m| m["providers"].clone())
+                    .unwrap_or(Value::Null);
+                p.rebuild_rows();
+                if p.agents.is_some()
+                    && let Some(s) = &mut v.acp_sign_in
+                    && s.phase != acp_sign_in::Phase::Checking
+                {
+                    s.check_catalog(p);
                 }
                 if refresh && v.selected().is_some() {
                     v.load_models(false, cx);
@@ -460,9 +560,7 @@ impl Spark {
     }
 
     pub(super) fn close_harnesses(&mut self, epoch: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.sending
-            && let Some(p) = self.harnesses.as_mut().filter(|p| p.epoch == epoch)
-        {
+        if let Some(p) = self.harnesses.as_mut().filter(|p| p.epoch == epoch) {
             if p.review.take().is_some() {
                 p.epoch += 1;
             } else {
@@ -479,11 +577,9 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(p) = self
-            .harnesses
-            .as_mut()
-            .filter(|p| p.epoch == epoch && !p.loading() && p.review.is_none() && !self.sending)
-        else {
+        let Some(p) = self.harnesses.as_mut().filter(|p| {
+            p.epoch == epoch && !p.loading() && p.review.is_none() && !self.harness_write.saving
+        }) else {
             return;
         };
         let Some(a) = &p.agents else { return };
@@ -499,7 +595,7 @@ impl Spark {
         if let Some(r) = self
             .harnesses
             .as_mut()
-            .filter(|p| p.epoch == epoch && !self.sending)
+            .filter(|p| p.epoch == epoch && !self.harness_write.saving)
             .and_then(|p| p.review.as_mut())
         {
             r.deny = deny;
@@ -508,18 +604,28 @@ impl Spark {
     }
 
     pub(super) fn confirm_harness(&mut self, epoch: u64, w: &mut Window, cx: &mut Context<Self>) {
-        let edit = if self.harness_editor.is_some() {
+        if self.harness_saving() {
+            return;
+        }
+        let (edit, kind) = if let Some(draft) = &self.harness_editor {
             let Ok(change) = self.editor_change(cx) else {
                 return;
             };
-            Some(change)
+            let kind = match draft {
+                harness_editor::Draft::Native(ed) if ed.provider.is_none() => {
+                    WriteKind::NativeShared
+                }
+                harness_editor::Draft::Native(_) => WriteKind::NativeBuiltin,
+                harness_editor::Draft::Acp(_) => WriteKind::AcpDraft,
+            };
+            (Some(change), kind)
         } else {
-            None
+            (None, WriteKind::Review)
         };
         let Some(p) = self
             .harnesses
             .as_mut()
-            .filter(|p| p.epoch == epoch && !p.loading() && !self.sending)
+            .filter(|p| p.epoch == epoch && !p.loading())
         else {
             return;
         };
@@ -528,54 +634,96 @@ impl Spark {
             cx.notify();
             return;
         }
-        if p.agents.is_none() || (p.review.is_none() && edit.is_none()) {
+        let Some(snapshot) = p.agents.as_ref().map(Agents::snapshot) else {
             return;
-        }
+        };
+        let review = if edit.is_none() {
+            let Some(review) = p.review.clone() else {
+                return;
+            };
+            Some(review)
+        } else {
+            None
+        };
         let api = self.api.clone();
-        self.sending = true;
+        p.review = None;
         p.notice = None;
+        self.harness_write.notice = None;
+        self.harness_write.saving = true;
         self.picker_focus.focus(w, cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             // PATH can change without changing the settings revision.
             let mut current = Agents::read(&api).await;
-            let change = this
-                .update(cx, |v, _| {
-                    let p = v.harnesses.as_ref()?;
-                    if v.disconnected || p.epoch != epoch || p.agents != current {
-                        return None;
-                    }
-                    let mut expected = current.take()?;
-                    let patch = if let Some(change) = edit {
-                        expected.apply(change)?
-                    } else {
-                        expected.patch(p.review.as_ref()?)?
-                    };
-                    Some((patch, expected))
-                })
-                .ok()
-                .flatten();
-            let receipt = if let Some((patch, expected)) = change {
-                api::json(api.patch_settings(patch))
+            let connected = this.update(cx, |v, _| !v.disconnected).unwrap_or(false);
+            let change = if connected && current.as_ref().is_some_and(|c| snapshot.matches(c)) {
+                let mut expected = current.take().unwrap();
+                let patch = if let Some(change) = edit {
+                    expected.apply(change)
+                } else {
+                    review.as_ref().and_then(|r| expected.patch(r))
+                };
+                patch.map(|patch| (patch, expected))
+            } else {
+                None
+            };
+            let (confirmed, msg, verified) = if let Some((patch, expected)) = change {
+                let receipt = api::json(api.patch_settings(patch))
                     .await
                     .ok()
                     .and_then(Agents::parse)
-                    .filter(|a| a.revision != expected.revision && a.matches_saved(&expected))
-                    .ok_or(UNCONFIRMED)
+                    .filter(|a| a.revision != expected.revision && a.matches_saved(&expected));
+                let verified = Agents::read(&api).await;
+                match (&verified, receipt) {
+                    (Some(now), Some(saved))
+                        if now.revision == saved.revision && now.matches_saved(&saved) =>
+                    {
+                        let msg = match kind {
+                            WriteKind::NativeShared => SHARED_SAVED,
+                            WriteKind::NativeBuiltin => BUILTIN_SAVED,
+                            WriteKind::Review | WriteKind::AcpDraft => SAVED,
+                        };
+                        (true, msg, verified)
+                    }
+                    _ => (false, UNCONFIRMED, verified),
+                }
             } else {
-                Err(if current.is_none() {
+                let msg = if !connected || current.is_none() {
                     "Could not verify the change. Nothing sent."
                 } else {
                     CHANGED
-                })
+                };
+                (false, msg, current)
             };
             this.update(cx, |v, cx| {
+                v.harness_write.saving = false;
+                if confirmed {
+                    if !matches!(kind, WriteKind::Review) {
+                        v.harness_editor = None;
+                    }
+                    v.usage_changed(None, cx);
+                }
+                if let Some(s) = &mut v.acp_sign_in
+                    && !s.matches(verified.as_ref())
+                {
+                    s.invalidate();
+                }
                 if let Some(p) = &mut v.harnesses {
-                    p.review = None;
-                    p.receipt = Some(receipt);
-                    v.load_harnesses(false, cx);
+                    p.epoch += 1;
+                    // The verified read supersedes the registration read only.
+                    // Leave independent sign-in probes in flight.
+                    p.read = None;
+                    p.agents = verified;
+                    p.rebuild_rows();
+                    p.notice = Some(msg);
+                    if confirmed && matches!(kind, WriteKind::NativeBuiltin) {
+                        // Refresh the new program's account after unlocking.
+                        v.load_harnesses(true, cx);
+                    } else {
+                        v.check_harnesses(false, cx);
+                    }
                 } else {
-                    v.sending = false;
+                    v.harness_write.notice = Some(msg);
                 }
                 v.load_settings(cx);
                 v.load_models(false, cx);
@@ -600,7 +748,7 @@ mod tests {
             "":invalid
         },"detected_acp_harnesses":[{"id":"agy","name":"Antigravity","executable":"agy","args":["acp"]}]}});
         let mut agents = Agents::parse(data.clone()).unwrap();
-        let rows = agents.rows(&Value::Null, ["Signed out"; 2]);
+        let rows = agents.rows(&Value::Null, ["Signed out"; 2], false);
         assert!(!rows[2].actionable());
         assert!(agents.review("").is_none());
         let remove = agents.review("codex").unwrap();
@@ -714,19 +862,25 @@ mod tests {
     fn availability_requires_consistent_program_and_account_reports() {
         let ready = json!({"status":"available","setup_status":"ready"});
         assert_eq!(
-            native_status(&ready, "Signed out"),
+            native_status(&ready, "Signed out", false),
             "Installed · Signed out"
         );
-        assert_eq!(acp_status(&ready, true), "Misconfigured");
+        assert_eq!(
+            native_status(&Value::Null, "Checking sign-in…", true),
+            "Checking program… · Checking sign-in…"
+        );
+        assert_eq!(acp_status(&ready, true, false), "Misconfigured");
+        assert_eq!(acp_status(&Value::Null, false, true), "Checking…");
         assert_eq!(
             acp_status(
                 &json!({"status":"unavailable","setup_status":"ready"}),
+                false,
                 false
             ),
             "Not verified"
         );
         assert_eq!(
-            acp_status(&json!({"setup_status":"unauthenticated"}), false),
+            acp_status(&json!({"setup_status":"unauthenticated"}), false, false),
             "Signed out"
         );
     }
@@ -930,6 +1084,54 @@ mod tests {
                     v.editor_change(cx).err(),
                     Some("Settings changed. Discard and reopen.")
                 );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn harness_rows_show_before_probes_defer_sign_in_and_survive_close_during_save(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                let agents = Agents::parse(settings()).unwrap();
+                let mut panel = Panel {
+                    agents: Some(agents),
+                    providers: json!({
+                        "codex": {"status": "available", "setup_status": "ready"},
+                        "acp:codex": {"status": "unavailable", "setup_status": "unauthenticated", "auth_methods": []}
+                    }),
+                    ..Default::default()
+                };
+                panel.rebuild_rows();
+                assert_eq!(panel.rows[0].status, "Installed · Checking sign-in…");
+                assert!(panel.rows[2].methods.is_some());
+                assert!(!panel.loading());
+
+                // ACP sign-in Phase::Checking defers catalog probes in check_harnesses.
+                v.harnesses = Some(panel);
+                let epoch = v.harnesses.as_ref().unwrap().epoch;
+                v.open_acp_sign_in(epoch, "codex", w, cx);
+                v.acp_sign_in.as_mut().unwrap().phase = acp_sign_in::Phase::Checking;
+                v.check_harnesses(false, cx);
+                assert!(v.harnesses.as_ref().unwrap().catalog.is_none());
+                assert!(!v.acp_sign_in.as_ref().unwrap().is_stale());
+                v.acp_sign_in = None;
+
+                // Closing during an active harness write is allowed and outcome surfaces on reopen.
+                v.harness_write.saving = true;
+                let epoch = v.harnesses.as_ref().unwrap().epoch;
+                v.close_harnesses(epoch, w, cx);
+                assert!(v.harnesses.is_none());
+                v.harness_write.saving = false;
+                v.harness_write.notice = Some(SAVED);
+                v.open_harnesses(w, cx);
+                assert_eq!(v.harnesses.as_ref().unwrap().notice, Some(SAVED));
+                assert!(v.harness_write.notice.is_none());
             });
         });
     }

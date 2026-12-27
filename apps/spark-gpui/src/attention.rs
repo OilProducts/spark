@@ -76,7 +76,7 @@ pub(super) struct Inbox {
     pub failure: Option<String>,
     pub notice: Option<String>,
     pub snoozed: Vec<AttentionItem>,
-    pub sending: Option<String>,
+    pub sending: std::collections::HashSet<String>,
     pub replying: Option<String>,
     pub drafts: HashMap<String, Entity<TextareaState>>,
     pub read: Option<Task<()>>,
@@ -125,7 +125,7 @@ impl Inbox {
         if let Some(id) = &self.replying
             && !self.drafts.contains_key(id)
         {
-            if self.sending.as_ref() != Some(id) {
+            if !self.sending.contains(id) {
                 self.notice = Some("This request is no longer open.".into());
             }
             self.replying = None;
@@ -134,8 +134,7 @@ impl Inbox {
     }
 
     pub fn can_answer(&self, item: &AttentionItem) -> bool {
-        self.sending.is_none()
-            && self.read.is_none()
+        !self.sending.contains(&item.id)
             && self.failure.is_none()
             && item.kind == "user_request"
             && self.replying.as_ref() == Some(&item.id)
@@ -186,9 +185,6 @@ impl Spark {
     }
 
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.action_pending {
-            return;
-        }
         if !self.panel_is(Panel::Inbox) {
             self.leave_overlays(cx);
             self.overlay = Some(Overlay::Inbox);
@@ -213,10 +209,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !(self.panel_is(Panel::Inbox) || self.overview_visible())
-            || !self.inbox.contains(item)
-            || self.sending
-        {
+        if !(self.panel_is(Panel::Inbox) || self.overview_visible()) || !self.inbox.contains(item) {
             return;
         }
         let Some(id) = item.conversation_id.as_ref().filter(|id| {
@@ -248,7 +241,9 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.inbox.sending.is_some() || !self.inbox.contains(item) || item.kind != "user_request"
+        if self.inbox.sending.contains(&item.id)
+            || !self.inbox.contains(item)
+            || item.kind != "user_request"
         {
             return;
         }
@@ -291,20 +286,22 @@ impl Spark {
         }
         let request = self.api.resolve_request(&item.id, text.trim());
         let item = item.clone();
-        self.inbox.sending = Some(item.id.clone());
+        self.inbox.sending.insert(item.id.clone());
         self.inbox.notice = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = api::json(request).await;
             let _ = this.update(cx, |v, cx| {
                 let inbox = &mut v.inbox;
-                inbox.sending = None;
+                inbox.sending.remove(&item.id);
                 let who = item.display_title();
                 inbox.notice = Some(
                     if result.is_ok_and(|ack| ack["id"] == item.id && ack["status"] == "resolved") {
-                        inbox.drafts.remove(&item.id);
-                        if inbox.replying.as_ref() == Some(&item.id) {
-                            inbox.replying = None;
+                        if inbox.contains(&item) {
+                            inbox.drafts.remove(&item.id);
+                            if inbox.replying.as_ref() == Some(&item.id) {
+                                inbox.replying = None;
+                            }
                         }
                         if let Some(items) = &mut inbox.items {
                             items.retain(|i| *i != item);
@@ -351,9 +348,15 @@ mod tests {
         inbox.apply(items(payload));
         assert_eq!(inbox.drafts[&target.id], draft);
         assert!(inbox.can_answer(&target));
-        inbox.sending = Some(target.id.clone());
+        inbox.sending.insert(target.id.clone());
         assert!(!inbox.can_answer(&target));
-        inbox.sending = None;
+        let mut other = target.clone();
+        other.id = "request-2".into();
+        inbox.items.as_mut().unwrap().push(other.clone());
+        inbox.replying = Some(other.id.clone());
+        assert!(inbox.can_answer(&other));
+        inbox.sending.remove(&target.id);
+        inbox.replying = Some(target.id.clone());
         inbox.apply(items(json!({"items":[question]})));
         assert!(inbox.drafts.is_empty() && inbox.replying.is_none());
         assert!(!inbox.can_answer(&target));

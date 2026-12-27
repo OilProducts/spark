@@ -506,8 +506,7 @@ impl Spark {
     pub(super) fn graph_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let d = self.graph_detail();
         let status = self.graph_status();
-        let nav_disabled = self.sending || self.action_pending;
-        let open_disabled = nav_disabled || self.disconnected || !self.overview.summaries;
+        let open_disabled = self.disconnected || !self.overview.summaries;
         let (requests_only, list_mode, choosing) = (
             self.graph.requests_only,
             self.graph.list,
@@ -523,20 +522,13 @@ impl Spark {
             .map(|id| chat_full(id, &self.chats, &self.projects))
             .unwrap_or_else(|| "Choose conversation".into());
 
-        let header = self.graph_header(
-            &d.members,
-            !d.choices.is_empty(),
-            &focus_label,
-            status,
-            nav_disabled,
-            cx,
-        );
+        let header = self.graph_header(&d.members, !d.choices.is_empty(), &focus_label, status, cx);
         let mut body = v_flex().w_full().gap_3();
 
         if self.controls.open {
             body = body.child(self.graph_controls_panel(&d.members, cx));
         } else if choosing {
-            body = body.child(self.render_graph_chooser(&d.choices, d.focus, nav_disabled, cx));
+            body = body.child(self.render_graph_chooser(&d.choices, d.focus, cx));
         } else {
             if !list_mode && !d.members.is_empty() {
                 let arrow_lbl = if requests_only {
@@ -680,7 +672,7 @@ impl Spark {
         has_choices: bool,
         focus_label: &str,
         status: Option<&'static str>,
-        nav_disabled: bool,
+
         cx: &Context<Self>,
     ) -> AnyElement {
         let (choosing, list_mode, req_only) = (
@@ -723,7 +715,6 @@ impl Spark {
                                     .ghost()
                                     .xsmall()
                                     .label("Refresh")
-                                    .disabled(nav_disabled)
                                     .on_click(cx.listener(|v, _, w, cx| {
                                         v.picker_focus.focus(w, cx);
                                         v.refresh_graph(cx);
@@ -751,7 +742,7 @@ impl Spark {
                             .max_w(px(260.))
                             .aria_expanded(choosing)
                             .accessibility_label(format!("Focus conversation: {focus_label}"))
-                            .disabled(nav_disabled || !has_choices)
+                            .disabled(!has_choices)
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.picker_focus.focus(w, cx);
                                 v.controls.close();
@@ -894,7 +885,7 @@ impl Spark {
         &self,
         choices: &[&str],
         focus: Option<&str>,
-        nav_disabled: bool,
+
         cx: &Context<Self>,
     ) -> AnyElement {
         let mut col = v_flex()
@@ -907,7 +898,6 @@ impl Spark {
             col = col.child(
                 card_btn(format!("graph-choice:{id}"), is_focus)
                     .p_2p5()
-                    .disabled(nav_disabled)
                     .accessibility_label(format!(
                         "Focus {} · {state}{}",
                         chat_full(id, &self.chats, &self.projects),

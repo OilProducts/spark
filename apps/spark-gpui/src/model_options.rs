@@ -108,7 +108,7 @@ impl Spark {
             toggle_caption,
             toggle_a11y,
             open || has_unavailable,
-            self.sending,
+            self.model_saving(),
             cx.listener(move |view, _, _, cx| {
                 if let Some(p) = view.picker.as_mut() {
                     p.more = Some(!open);

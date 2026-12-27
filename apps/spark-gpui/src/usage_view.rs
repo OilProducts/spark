@@ -75,11 +75,17 @@ fn limit_detail(limit: &Limit) -> String {
     }
 }
 
-fn plan_message(plan: &Plan) -> Option<(u32, &'static str)> {
+const REFRESHING_NOTE: &str = "Last reported · refreshing…";
+
+fn plan_message(plan: &Plan, refreshing: bool) -> Option<(u32, &'static str)> {
     match plan {
         Plan::Checking => Some((MUTED, "Checking plan limits…")),
         Plan::Unavailable => Some((MUTED, "Plan limits unavailable.")),
         Plan::Failed => Some((ERROR, "Could not check plan limits. Refresh to retry.")),
+        Plan::Reported(limits) if limits.is_empty() && refreshing => Some((
+            MUTED,
+            "No subscription plan limits reported. Last reported · refreshing…",
+        )),
         Plan::Reported(limits) if limits.is_empty() => {
             Some((MUTED, "No subscription plan limits reported."))
         }
@@ -91,12 +97,20 @@ fn provider_status_a11y(name: &str, message: &str) -> String {
     format!("{name} · {message}")
 }
 
-fn window_a11y(provider_name: &str, limit: &Limit) -> String {
-    format!("{provider_name} · {}: {}", limit.label, limit_detail(limit))
+fn window_a11y(provider_name: &str, limit: &Limit, refreshing: bool) -> String {
+    if refreshing {
+        format!(
+            "{provider_name} · {}: {} · {REFRESHING_NOTE}",
+            limit.label,
+            limit_detail(limit)
+        )
+    } else {
+        format!("{provider_name} · {}: {}", limit.label, limit_detail(limit))
+    }
 }
 
 fn provider_card(ix: usize, provider: &Provider) -> AnyElement {
-    if let Some((color, message)) = plan_message(&provider.plan) {
+    if let Some((color, message)) = plan_message(&provider.plan, provider.refreshing) {
         return card()
             .id(SharedString::from(format!("usage-provider:{ix}")))
             .role(Role::Group)
@@ -118,13 +132,16 @@ fn provider_card(ix: usize, provider: &Provider) -> AnyElement {
         unreachable!();
     };
     let mut col = card();
+    if provider.refreshing {
+        col = col.child(note(MUTED, REFRESHING_NOTE));
+    }
     for (win_ix, limit) in limits.iter().enumerate() {
         // Focus each window row individually so Tab reveals every window at 650×420.
         col = col.child(
             v_flex()
                 .id(SharedString::from(format!("usage-win:{ix}:{win_ix}")))
                 .role(Role::Group)
-                .aria_label(window_a11y(&provider.name, limit))
+                .aria_label(window_a11y(&provider.name, limit, provider.refreshing))
                 .tab_index(0)
                 .rounded_md()
                 .p_1()
@@ -180,7 +197,6 @@ impl Spark {
             Usage::Status => "Chat status",
             Usage::Skills => "Bundled skills",
         };
-        let nav_disabled = self.sending || self.action_pending;
 
         let header = h_flex()
             .flex_shrink_0()
@@ -205,7 +221,7 @@ impl Spark {
                                 .xsmall()
                                 .label("Refresh")
                                 .accessibility_label("Refresh usage")
-                                .disabled(nav_disabled)
+                                .disabled(self.disconnected)
                                 .on_click(cx.listener(|v, event: &gpui::ClickEvent, w, cx| {
                                     if event.click_count() == 1 {
                                         v.picker_focus.focus(w, cx);
@@ -284,27 +300,29 @@ mod tests {
         assert_eq!(meter_color(70.0), WARNING);
         assert_eq!(meter_color(90.0), ERROR);
 
-        let (_, checking) = plan_message(&Plan::Checking).unwrap();
+        let (_, checking) = plan_message(&Plan::Checking, false).unwrap();
         assert_eq!(
             provider_status_a11y("Codex", checking),
             "Codex · Checking plan limits…"
         );
-        let (_, unavailable) = plan_message(&Plan::Unavailable).unwrap();
+        let (_, unavailable) = plan_message(&Plan::Unavailable, false).unwrap();
         assert_eq!(
             provider_status_a11y("Claude Code", unavailable),
             "Claude Code · Plan limits unavailable."
         );
-        let (fail_color, failed) = plan_message(&Plan::Failed).unwrap();
+        let (fail_color, failed) = plan_message(&Plan::Failed, false).unwrap();
         assert_eq!(fail_color, ERROR);
         assert_eq!(
             provider_status_a11y("Codex", failed),
             "Codex · Could not check plan limits. Refresh to retry."
         );
-        let (_, empty) = plan_message(&Plan::Reported(Vec::new())).unwrap();
+        let (_, empty) = plan_message(&Plan::Reported(Vec::new()), false).unwrap();
         assert_eq!(
             provider_status_a11y("Codex", empty),
             "Codex · No subscription plan limits reported."
         );
+        let (_, empty_refreshing) = plan_message(&Plan::Reported(Vec::new()), true).unwrap();
+        assert!(empty_refreshing.contains(REFRESHING_NOTE));
 
         let with_reset = Limit {
             label: "5-hour window".into(),
@@ -317,12 +335,16 @@ mod tests {
             reset: None,
         };
         assert_eq!(
-            window_a11y("Claude Code", &with_reset),
+            window_a11y("Claude Code", &with_reset, false),
             "Claude Code · 5-hour window: 72% used · reset 2026-12-27 05:00:00 UTC"
         );
         assert_eq!(
-            window_a11y("Claude Code", &without_reset),
+            window_a11y("Claude Code", &without_reset, false),
             "Claude Code · Weekly window: 19% used"
+        );
+        assert_eq!(
+            window_a11y("Claude Code", &without_reset, true),
+            "Claude Code · Weekly window: 19% used · Last reported · refreshing…"
         );
     }
 

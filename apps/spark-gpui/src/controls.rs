@@ -23,6 +23,8 @@ pub(super) struct Controls {
     members: HashSet<String>,
     hidden: HashSet<String>,
     turns: HashMap<String, String>,
+    // Once confirmed, the second check follows the turns across navigation.
+    confirmed: HashMap<String, String>,
 }
 
 impl Controls {
@@ -54,7 +56,7 @@ impl Controls {
 
     // Inspect each event, even when several arrive before the next render.
     pub fn observe(&mut self, id: &str, old: Option<&Chat>, new: &Chat) {
-        if self.selected.contains(id)
+        if (self.selected.contains(id) || self.confirmed.contains_key(id))
             && old.is_none_or(|c| {
                 c.project_path != new.project_path
                     || c.created_at != new.created_at
@@ -66,6 +68,7 @@ impl Controls {
                     || c.metadata.inbox_paused != new.metadata.inbox_paused
             })
         {
+            self.confirmed.remove(id);
             self.invalidate();
         }
     }
@@ -139,8 +142,6 @@ impl Spark {
             && !self.graph.choosing
             && self.graph_status().is_none()
             && !self.projects_busy()
-            && !self.action_pending
-            && !self.sending
     }
 
     pub(super) fn toggle_control(&mut self, epoch: u64, id: &str, cx: &mut Context<Self>) {
@@ -216,6 +217,11 @@ impl Spark {
 
         // Capture the actual turn at review, then verify it on confirmation.
         // The server only accepts a chat and project, so this cannot be atomic.
+        if action == Action::Confirm {
+            self.controls.confirmed = std::mem::take(&mut self.controls.turns);
+            self.controls.clear();
+        }
+        let generation = self.summary_generation.clone();
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
             let reads = targets.iter().map(|(id, path, label)| {
@@ -232,15 +238,16 @@ impl Spark {
                 v.controls.busy = false;
                 cx.notify();
                 v.check_controls();
-                if v.controls.epoch != epoch {
+                if action == Action::Interrupt && v.controls.epoch != epoch {
                     return;
                 }
+                let confirmed = std::mem::take(&mut v.controls.confirmed);
                 let mut turns = HashMap::new();
                 for (id, label, turn) in checked {
                     match turn {
                         Ok(turn)
                             if action == Action::Interrupt
-                                || v.controls.turns.get(&id) == Some(&turn) =>
+                                || confirmed.get(&id) == Some(&turn) =>
                         {
                             turns.insert(id, turn);
                         }
@@ -248,10 +255,15 @@ impl Spark {
                         Err(e) => v.controls.results.push(format!("{label} · {e}")),
                     }
                 }
-                if !v.controls_ready()
-                    || !v.controls.results.is_empty()
-                    || (action == Action::Confirm && turns != v.controls.turns)
-                {
+                let ready = if action == Action::Confirm {
+                    !v.disconnected && generation.is_some() && v.summary_generation == generation
+                        && turns == confirmed && targets.iter().all(|(id, path, _)| {
+                            !v.deleting_chat(id) && v.chats.get(id).is_some_and(|c| c.running && !c.needs_attention && &c.project_path == path)
+                        })
+                } else {
+                    v.controls_ready()
+                };
+                if !ready || !v.controls.results.is_empty() {
                     v.controls.clear();
                     v.controls.notice = Some(
                         "Nothing interrupted. Could not verify the same working turns. Review and select again.".into(),
@@ -378,5 +390,10 @@ mod tests {
         controls.observe("east", Some(&running), &idle);
         assert!(!controls.confirming());
         assert!(controls.selected.is_empty() && controls.notice.is_some());
+        controls.confirmed.insert("west".into(), "first".into());
+        controls.close();
+        assert!(controls.confirmed.contains_key("west"));
+        controls.observe("west", Some(&running), &idle);
+        assert!(controls.confirmed.is_empty());
     }
 }

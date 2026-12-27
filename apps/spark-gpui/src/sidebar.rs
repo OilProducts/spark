@@ -145,10 +145,6 @@ impl SidebarState {
 
 impl Spark {
     // Start on a root chat even when an agent just wrote the latest update.
-    pub(super) fn first_chat(&self) -> Option<String> {
-        self.first_chat_in(None)
-    }
-
     pub(super) fn first_chat_in(&self, preferred: Option<&str>) -> Option<String> {
         self.chats
             .iter()
@@ -227,9 +223,9 @@ impl Spark {
                 .ghost()
                 .w_full()
                 .aria_selected(selected)
+                .disabled(self.deleting_chat(&id))
                 .when(selected, |b| b.bg(rgb(ACTIVE_BG)))
                 .justify_start()
-                .disabled(self.sending)
                 .accessibility_label(format!("Open {} in {}", chat.title, chat.project_path))
                 .child(div().truncate().child(format!("{} · {label}", chat.title)))
                 .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
@@ -339,9 +335,7 @@ impl Spark {
                             .label("Board")
                             .accessibility_label("Project Board")
                             .aria_selected(self.panel_is(Panel::Board))
-                            .disabled(
-                                self.sending || self.action_pending || self.projects.is_empty(),
-                            )
+                            .disabled(self.projects.is_empty())
                             .on_click(cx.listener(|v, _, w, cx| v.open_board(w, cx))),
                     )
                     .child(
@@ -350,7 +344,6 @@ impl Spark {
                             .label(inbox.clone())
                             .accessibility_label(inbox)
                             .aria_selected(self.panel_is(Panel::Inbox))
-                            .disabled(self.sending || self.action_pending)
                             .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
                     ),
             )
@@ -418,8 +411,8 @@ impl Spark {
                     root,
                     false,
                     active_id == Some(root.id),
-                    self.sending,
-                    self.sending || self.action_pending,
+                    self.deleting_chat(root.id),
+                    self.chat_action_pending(root.id),
                     disclosure,
                     cx,
                 ));
@@ -607,7 +600,6 @@ impl Spark {
                     Button::new(SharedString::from(format!("proj-manage:{manage_path}")))
                         .ghost()
                         .xsmall()
-                        .disabled(self.sending || self.action_pending)
                         .accessibility_label(format!("Manage {accessible}"))
                         .label("…")
                         .on_click(cx.listener(move |this, _, w, cx| {
@@ -682,8 +674,8 @@ impl Spark {
                     agent,
                     true,
                     active_id == Some(agent.id),
-                    self.sending,
-                    self.sending || self.action_pending,
+                    self.deleting_chat(agent.id),
+                    self.chat_action_pending(agent.id),
                     None,
                     cx,
                 )

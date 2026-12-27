@@ -263,12 +263,13 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let saving = self.harness_saving();
         let Some(p) = self.harnesses.as_mut().filter(|p| {
             p.epoch == epoch
                 && !p.loading()
                 && p.review.is_none()
                 && !p.login
-                && !self.sending
+                && !saving
                 && self.harness_editor.is_none()
         }) else {
             return;
@@ -344,9 +345,9 @@ impl Spark {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Draft::Native(ed)) = &mut self.harness_editor
+        if !self.harness_saving()
+            && let Some(Draft::Native(ed)) = &mut self.harness_editor
             && !ed.discard
-            && !self.sending
             && let Some((setting, selected)) = ed.groups.get_mut(group)
             && index < choices(*setting).len()
             && self

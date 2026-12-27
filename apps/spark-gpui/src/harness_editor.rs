@@ -243,11 +243,12 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let saving = self.harness_saving();
         let Some(p) = self.harnesses.as_mut().filter(|p| {
             p.epoch == epoch
                 && !p.loading()
                 && p.review.is_none()
-                && !self.sending
+                && !saving
                 && self.harness_editor.is_none()
         }) else {
             return;
@@ -294,7 +295,7 @@ impl Spark {
         if self.disconnected {
             return Err("Reconnect before saving.");
         }
-        if self.sending || p.loading() {
+        if self.harness_saving() || p.loading() {
             return Err("Checking settings…");
         }
         p.agents.as_ref().ok_or("Recheck before saving.")
@@ -352,10 +353,11 @@ impl Spark {
         cx: &mut Context<Self>,
     ) {
         use Edit::*;
+        let saving = self.harness_saving();
         let Some(p) = self
             .harnesses
             .as_mut()
-            .filter(|p| p.epoch == epoch && !self.sending)
+            .filter(|p| p.epoch == epoch && !saving)
         else {
             return;
         };

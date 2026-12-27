@@ -29,7 +29,7 @@ impl Spark {
         let epoch = browser.epoch;
         let dir = browser.directory.as_ref();
         let current = dir.map(|d| d.current_path.as_str());
-        let busy = self.sending;
+        let busy = browser.submitting;
         let typed = self.path.read(cx).value();
         let notice = self.browse_notice(cx);
         let on_browse = |target: Option<String>| {
@@ -137,11 +137,7 @@ impl Spark {
             .p_3()
             .gap_2p5()
             .capture_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, w, cx| {
-                if !v.sending
-                    && !e.is_held
-                    && e.keystroke.key == "escape"
-                    && !e.keystroke.modifiers.modified()
-                {
+                if !e.is_held && e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
                     w.prevent_default();
                     cx.stop_propagation();
                     v.cancel_browse(epoch, w, cx);
@@ -165,9 +161,12 @@ impl Spark {
                         Button::new("browse-cancel")
                             .ghost()
                             .xsmall()
-                            .label("Cancel")
-                            .accessibility_label("Cancel adding a project")
-                            .disabled(busy)
+                            .label(if busy { "Close" } else { "Cancel" })
+                            .accessibility_label(if busy {
+                                "Close while adding a project"
+                            } else {
+                                "Cancel adding a project"
+                            })
                             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                                 if e.click_count() == 1 {
                                     v.cancel_browse(epoch, w, cx);

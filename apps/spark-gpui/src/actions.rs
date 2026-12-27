@@ -2,13 +2,14 @@
 use super::*;
 use std::collections::HashSet;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Target {
     Chat(String),
     // Project IDs are path-derived. A new registration can reuse both.
     Project(String, String),
 }
 
+#[derive(Clone)]
 pub(super) enum Action {
     Rename(String),
     Fork,
@@ -92,7 +93,7 @@ enum CommandError {
 }
 
 enum CommandEntry {
-    Slash { epoch: u64 },
+    Slash { epoch: u64, text: String },
     Manage,
 }
 
@@ -172,6 +173,70 @@ fn apply_renamed(live: &mut Chat, title: String, revision: i64) -> Result<(), &'
 }
 
 impl Spark {
+    pub(super) fn removing_project(&self, path: &str) -> bool {
+        self.pending_actions.iter().any(|(target, action)| {
+            matches!((target, action), (Target::Project(p, _), Action::Remove) if p == path)
+        })
+    }
+
+    fn chat_project(&self, id: &str) -> Option<&str> {
+        self.chats
+            .get(id)
+            .or_else(|| self.drafts.get(id)?.blank.as_deref())
+            .map(|c| c.project_path.as_str())
+    }
+
+    pub(super) fn deleting_chat(&self, id: &str) -> bool {
+        self.pending_actions
+            .iter()
+            .any(|(target, action)| match target {
+                Target::Chat(chat) => chat == id && matches!(action, Action::Delete),
+                Target::Project(path, _) => {
+                    matches!(action, Action::Remove) && self.chat_project(id) == Some(path)
+                }
+            })
+    }
+
+    pub(super) fn chat_action_pending(&self, id: &str) -> bool {
+        self.deleting_chat(id)
+            || self
+                .pending_actions
+                .keys()
+                .any(|t| matches!(t, Target::Chat(chat) if chat == id))
+    }
+
+    fn writing_chat(&self, id: &str) -> bool {
+        self.chat_write_pending(id)
+            || self.drafts.get(id).is_some_and(|d| {
+                d.attachments.pending()
+                    || d.instructions.as_ref().is_some_and(|e| e.busy)
+                    || d.answer_pending()
+            })
+    }
+
+    pub(super) fn target_busy(&self, target: &Target) -> bool {
+        match target {
+            Target::Chat(id) => self.chat_action_pending(id) || self.writing_chat(id),
+            Target::Project(path, _) => self
+                .pending_actions
+                .keys()
+                .any(|t| matches!(t, Target::Project(p, _) if p == path)),
+        }
+    }
+
+    pub(super) fn project_writing(&self, path: &str) -> bool {
+        self.board.posting_in(path)
+            || self.schedule.saving_in(path)
+            || self
+                .pending_actions
+                .keys()
+                .any(|t| matches!(t, Target::Chat(id) if self.chat_project(id) == Some(path)))
+            || self
+                .drafts
+                .keys()
+                .any(|id| self.chat_project(id) == Some(path) && self.writing_chat(id))
+    }
+
     fn chat_snapshot(&self, id: &str, generation: Option<String>) -> Option<ChatSnapshot> {
         let chat = self.chats.get(id)?;
         let generation = generation?;
@@ -188,37 +253,16 @@ impl Spark {
         })
     }
 
-    fn command_context_matches(&self, snap: &ChatSnapshot, entry: &CommandEntry) -> bool {
-        match entry {
-            CommandEntry::Slash { epoch } => {
-                self.active.as_ref() == Some(&snap.id)
-                    && self.slash.epoch == *epoch
-                    && self.history.generation.as_ref() == Some(&snap.generation)
-                    && !self.history_syncing
-                    && self.chat_visible()
-                    && !self.disconnected
-                    && self
-                        .chats
-                        .get(&snap.id)
-                        .is_some_and(|c| snap.matches_source(c))
-            }
-            CommandEntry::Manage => {
-                self.target.as_ref() == Some(&Target::Chat(snap.id.clone()))
-                    && !self.disconnected
-                    && self
-                        .summary_generation
-                        .as_ref()
-                        .or(self.history.generation.as_ref())
-                        == Some(&snap.generation)
-                    && self
-                        .chats
-                        .get(&snap.id)
-                        .is_some_and(|c| snap.matches_source(c))
-            }
-        }
+    fn command_source(&self, snap: &ChatSnapshot) -> Option<&Chat> {
+        let generation = self
+            .summary_generation
+            .as_ref()
+            .or(self.history.generation.as_ref())?;
+        self.chats
+            .get(&snap.id)
+            .filter(|c| *generation == snap.generation && snap.matches_source(c))
     }
 
-    // Unlike turn submission, management allows editing and visiting another chat.
     // Keep the command with its source draft until we have verified the result.
     pub(super) fn chat_command(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         let Some((id, _)) = self.selected() else {
@@ -227,6 +271,7 @@ impl Spark {
         let id = id.to_owned();
         let entry = CommandEntry::Slash {
             epoch: self.slash.epoch,
+            text: self.composer.read(cx).value().to_string(),
         };
         self.run_chat_command(&id, action, entry, w, cx);
     }
@@ -239,7 +284,9 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(action, Action::Rename(_) | Action::Fork) {
+        if !matches!(action, Action::Rename(_) | Action::Fork)
+            || self.target_busy(&Target::Chat(id.to_owned()))
+        {
             return;
         }
         let generation = match entry {
@@ -259,7 +306,11 @@ impl Spark {
         else {
             return;
         };
-        self.action_pending = true;
+        self.pending_actions
+            .insert(Target::Chat(id.to_owned()), action.clone());
+        if let Some(draft) = self.drafts.get_mut(id) {
+            draft.error = None;
+        }
         self.error = None;
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
@@ -267,14 +318,10 @@ impl Spark {
                 let fresh = api.read_chat(&snap.id, &snap.path).await;
                 if !fresh.is_some_and(|(g, c)| g == snap.generation && snap.unchanged(&c, fork))
                     || !this
-                        .update(cx, |v, cx| {
-                            v.command_context_matches(&snap, &entry)
-                                && v.chats
-                                    .get(&snap.id)
+                        .update(cx, |v, _| {
+                            !v.disconnected
+                                && v.command_source(&snap)
                                     .is_some_and(|c| snap.unchanged(c, fork))
-                                && !v.sending
-                                && (!matches!(entry, CommandEntry::Slash { .. })
-                                    || v.ready_to_send(cx))
                         })
                         .unwrap_or(false)
                 {
@@ -290,16 +337,7 @@ impl Spark {
                                 snap.matches_source(c) && c.metadata.revision >= snap.revision
                             })
                             .ok_or(CommandError::UncertainTitle)?;
-                        let current = api.read_chat(&snap.id, &snap.path).await;
-                        if !current.is_some_and(|(g, c)| {
-                            g == snap.generation
-                                && snap.matches_source(&c)
-                                && c.title == name
-                                && c.metadata.manual_title
-                                && c.metadata.revision >= saved.metadata.revision
-                        }) {
-                            return Err(CommandError::UncertainTitle);
-                        }
+                        // The acknowledgement carries the committed row and its revision.
                         Ok(ChatOutcome::Renamed {
                             title: saved.title,
                             revision: saved.metadata.revision,
@@ -336,13 +374,37 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.action_pending = false;
+        self.pending_actions.remove(&Target::Chat(snap.id.clone()));
         cx.notify();
         let slash = matches!(entry, CommandEntry::Slash { .. });
-        let current = if slash {
-            self.command_context_matches(snap, entry)
-        } else {
-            self.target.as_ref() == Some(&Target::Chat(snap.id.clone()))
+        if self.command_source(snap).is_none() {
+            let warning = match result {
+                Ok(ChatOutcome::Forked(_)) | Err(CommandError::UncertainFork) => {
+                    MANAGE_UNCERTAIN_FORK
+                }
+                Err(CommandError::NotSent) => NOT_SENT,
+                Err(CommandError::Rejected(message)) => message,
+                _ => UNCERTAIN_TITLE,
+            };
+            self.error = Some(format!("@{} · {warning}", snap.handle));
+            return;
+        }
+        let current = match entry {
+            CommandEntry::Slash { epoch, .. } => {
+                self.active.as_ref() == Some(&snap.id)
+                    && self.slash.epoch == *epoch
+                    && self.chat_visible()
+                    && self.history_ready()
+                    && !self.disconnected
+            }
+            CommandEntry::Manage => self.target.as_ref() == Some(&Target::Chat(snap.id.clone())),
+        };
+        let report = |v: &mut Self, message: &str| {
+            if current {
+                v.error = Some(message.to_owned());
+            } else {
+                v.drafts.entry(snap.id.clone()).or_default().error = Some(message.to_owned());
+            }
         };
         let clear_manage = |v: &mut Self| {
             if !slash && current {
@@ -356,7 +418,7 @@ impl Spark {
                 }
             } else {
                 clear_manage(v);
-                v.error = Some(manage_msg.into());
+                report(v, manage_msg);
             }
         };
         match result {
@@ -365,7 +427,7 @@ impl Spark {
                     && if slash {
                         self.can_send(cx)
                     } else {
-                        !self.sending && !self.disconnected
+                        !self.disconnected
                     } =>
             {
                 match self.open_created(&snap.path, Some(&snap.id), data, w, cx) {
@@ -383,26 +445,28 @@ impl Spark {
             Ok(ChatOutcome::Forked(_)) => warn_fork(self, FORK_CREATED, MANAGE_FORK_CREATED),
             Ok(ChatOutcome::Renamed { title, revision }) => {
                 clear_manage(self);
-                if slash && !current {
-                    return;
-                }
-                let applied = self
-                    .chats
-                    .get_mut(&snap.id)
-                    .filter(|c| snap.matches_source(c))
-                    .ok_or(UNCERTAIN_TITLE)
-                    .and_then(|live| apply_renamed(live, title, revision));
-                match applied {
-                    Ok(()) if slash => {
-                        self.composer.update(cx, |s, cx| {
-                            s.set_value("", w, cx);
-                            s.focus(w, cx)
-                        });
-                        self.track_draft_mode(cx);
+                let applied = apply_renamed(self.chats.get_mut(&snap.id).unwrap(), title, revision);
+                if let Err(err) = applied {
+                    report(self, err);
+                } else if let CommandEntry::Slash { text, .. } = entry {
+                    if self.active.as_ref() == Some(&snap.id) {
+                        if self.composer.read(cx).value().as_ref() == text {
+                            self.composer.update(cx, |s, cx| {
+                                s.set_value("", w, cx);
+                                if current {
+                                    s.focus(w, cx);
+                                }
+                            });
+                            self.track_draft_mode(cx);
+                        }
+                    } else if let Some(d) = self.drafts.get_mut(&snap.id)
+                        && d.text == *text
+                    {
+                        d.text.clear();
+                        if !d.attachments.has_files() {
+                            d.composed_in = None;
+                        }
                     }
-                    Ok(()) => {}
-                    Err(err) if current || !slash => self.error = Some(err.into()),
-                    Err(_) => {}
                 }
             }
             Err(CommandError::UncertainFork) => {
@@ -410,18 +474,18 @@ impl Spark {
             }
             Err(CommandError::UncertainTitle) => {
                 clear_manage(self);
-                if current || !slash {
-                    self.error = Some(UNCERTAIN_TITLE.into());
-                }
+                report(self, UNCERTAIN_TITLE);
             }
-            Err(CommandError::NotSent) if current => self.error = Some(NOT_SENT.into()),
-            Err(CommandError::Rejected(msg)) if current => self.error = Some(msg.into()),
-            Err(_) => {}
+            Err(CommandError::NotSent) => report(self, NOT_SENT),
+            Err(CommandError::Rejected(msg)) => report(self, msg),
         }
     }
 
     pub(super) fn manage(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.action_pending || self.disconnected || target.path(self).is_none() {
+        if self.pending_actions.contains_key(&target)
+            || self.disconnected
+            || target.path(self).is_none()
+        {
             return;
         }
         self.leave_overlays(cx);
@@ -472,8 +536,9 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending
-            || self.action_pending
+        if self.target_busy(target)
+            || (matches!(action, Action::Remove)
+                && target.path(self).is_some_and(|p| self.project_writing(p)))
             || self.disconnected
             || self.target.as_ref() != Some(target)
             || self.management.confirm != matches!(action, Action::Delete | Action::Remove)
@@ -492,49 +557,56 @@ impl Spark {
         };
         let target = target.clone();
         let api = self.api.clone();
-        self.action_pending = true;
+        let generation = self.summary_generation.clone();
+        let affected = self.affected_chats(&target, &action);
+        self.pending_actions.insert(target.clone(), action.clone());
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
-                // Check the server's current binding, then the still-open panel.
-                // These routes have no atomic registration/version precondition.
-                let summary = api::json(api.summaries(&path)).await?;
-                ensure!(summary["project_path"] == path, "The project path changed.");
-                let rows: Batch = serde_json::from_value(summary)?;
-                if matches!(target, Target::Project(..)) {
-                    let projects: Vec<Project> =
-                        serde_json::from_value(api::json(api.projects()).await?)?;
-                    ensure!(
-                        target.project(&projects).is_some(),
-                        "The project registration changed."
-                    );
-                }
+                // Pin only changes the registration. Destructive actions also check
+                // the exact chats confirmed at click time, even after navigating.
+                let registry = async {
+                    if matches!(target, Target::Project(..)) {
+                        let projects = api.list_projects().await?;
+                        ensure!(
+                            target.project(&projects).is_some(),
+                            "The project registration changed."
+                        );
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                let members = async {
+                    if let Some(expected) = &affected {
+                        let summary = api::json(api.summaries(&path)).await?;
+                        ensure!(summary["project_path"] == path, "The project path changed.");
+                        let rows: Batch = serde_json::from_value(summary)?;
+                        ensure!(
+                            generation.as_ref() == Some(&rows.generation)
+                                && expected.matches(&rows),
+                            "The affected chats changed. Check the target again."
+                        );
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                futures_util::try_join!(registry, members)?;
                 let current = this.update(cx, |v, _| {
-                    v.target.as_ref() == Some(&target)
-                        && !v.disconnected
-                        && v.matches_summary(&target, &action, &rows)
+                    !v.disconnected
+                        && v.summary_generation == generation
+                        && target.path(v) == Some(&path)
+                        && v.affected_chats(&target, &action) == affected
                 })?;
-                if !current {
-                    return Ok(None);
-                }
-                Ok::<_, anyhow::Error>(Some(api::json(request).await?))
+                ensure!(current, "The target changed. Check it again.");
+                api::json(request).await
             }
             .await;
             let _ = this.update_in(cx, |view, _window, cx| {
-                view.action_pending = false;
+                view.pending_actions.remove(&target);
                 let current = view.target.as_ref() == Some(&target);
                 if matches!(target, Target::Project(..)) {
                     view.load_projects(cx);
                 }
-                let applied = result.and_then(|reply| {
-                    let Some(data) = reply else {
-                        ensure!(
-                            !current,
-                            "The affected chats changed. Check the target again."
-                        );
-                        return Ok(());
-                    };
+                let applied = result.and_then(|data| {
                     match (&target, action) {
                         (Target::Chat(id), Action::Delete) => ensure!(
                             data["status"] == "deleted"
@@ -558,7 +630,11 @@ impl Spark {
                     Ok(())
                 });
                 if let Err(error) = applied {
-                    view.error = Some(format!("Change not confirmed. {error}"));
+                    let name = match &target {
+                        Target::Chat(id) => view.chats.get(id).map_or(id.as_str(), |c| &c.handle),
+                        Target::Project(path, _) => path,
+                    };
+                    view.error = Some(format!("{name} · Change not confirmed. {error}"));
                 }
                 cx.notify();
             });
@@ -566,34 +642,55 @@ impl Spark {
         .detach();
     }
 
-    fn matches_summary(&self, target: &Target, action: &Action, batch: &Batch) -> bool {
+    fn affected_chats(&self, target: &Target, action: &Action) -> Option<Affected> {
         match target {
-            Target::Chat(id) => self.chats.get(id).is_some_and(|c| {
-                batch.rows.iter().any(|r| {
-                    r.id == *id
-                        && !r.deleted
-                        && r.payload["title"] == c.title
-                        && r.payload["handle"] == c.handle
-                })
-            }),
-            Target::Project(path, _) => {
-                if !matches!(action, Action::Remove) {
-                    return true;
-                }
-                let local: HashSet<_> = self
-                    .chats
-                    .iter()
-                    .filter(|(_, c)| c.project_path == *path)
-                    .map(|(id, _)| id)
-                    .collect();
-                local
-                    == batch
-                        .rows
+            Target::Project(path, _) if matches!(action, Action::Remove) => {
+                Some(Affected::Project(
+                    self.chats
                         .iter()
-                        .filter(|r| !r.deleted)
-                        .map(|r| &r.id)
-                        .collect()
+                        .filter(|(_, c)| c.project_path == *path)
+                        .map(|(id, _)| id.clone())
+                        .collect(),
+                ))
             }
+            Target::Chat(id) => self.chats.get(id).map(|c| Affected::Chat {
+                id: id.clone(),
+                title: c.title.clone(),
+                handle: c.handle.clone(),
+                created: c.created_at.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Affected {
+    Project(HashSet<String>),
+    Chat {
+        id: String,
+        title: String,
+        handle: String,
+        created: String,
+    },
+}
+
+impl Affected {
+    fn matches(&self, batch: &Batch) -> bool {
+        let mut rows = batch.rows.iter().filter(|r| !r.deleted);
+        match self {
+            Self::Chat {
+                id,
+                title,
+                handle,
+                created,
+            } => rows.any(|r| {
+                r.id == *id
+                    && r.payload["title"] == *title
+                    && r.payload["handle"] == *handle
+                    && r.payload["created_at"] == *created
+            }),
+            Self::Project(ids) => *ids == rows.map(|r| r.id.clone()).collect(),
         }
     }
 }
@@ -643,9 +740,13 @@ mod tests {
                     assert!(!v.can_send(cx));
                     v.chats.get_mut("a").unwrap().running = false;
                     assert!(v.can_send(cx));
-                    v.action_pending = true;
+                    v.pending_actions
+                        .insert(Target::Chat("b".into()), Action::Fork);
+                    assert!(v.can_send(cx));
+                    v.pending_actions
+                        .insert(Target::Chat("a".into()), Action::Fork);
                     assert!(!v.can_send(cx));
-                    v.action_pending = false;
+                    v.pending_actions.clear();
                     v.drafts.get_mut("a").unwrap().fork_notice = Some(UNCERTAIN_FORK);
                     assert!(!v.can_send(cx));
                     v.composer.update(cx, |s, cx| s.set_value("", w, cx));
@@ -713,7 +814,7 @@ mod tests {
                 let target = Target::Chat("inactive".into());
                 v.manage(target.clone(), window, cx);
                 v.run_action(&target, Action::Delete, window, cx);
-                assert!(!v.action_pending);
+                assert!(v.pending_actions.is_empty());
                 v.management.confirm = true;
                 let fork = json!({"project_path":"Atlas","conversation_id":"fork","revision":4});
                 let mut wrong = fork.clone();
@@ -729,7 +830,7 @@ mod tests {
                 assert!(v.composer.read(cx).value().is_empty());
                 assert!(v.target.is_none());
                 v.run_action(&target, Action::Delete, window, cx);
-                assert!(!v.action_pending);
+                assert!(v.pending_actions.is_empty());
 
                 let deleted = |id: &str| {
                     json!({"type":"conversations.changes","payload":{
@@ -886,8 +987,10 @@ mod tests {
                 let snap_a = v.chat_snapshot("a", Some("gen-1".into())).unwrap();
                 let entry_slash = CommandEntry::Slash {
                     epoch: v.slash.epoch,
+                    text: v.composer.read(cx).value().to_string(),
                 };
-                v.action_pending = true;
+                v.pending_actions
+                    .insert(Target::Chat("a".into()), Action::Fork);
                 v.finish_chat_command(
                     &snap_a,
                     &entry_slash,
@@ -898,7 +1001,7 @@ mod tests {
                     w,
                     cx,
                 );
-                assert!(!v.action_pending);
+                assert!(v.pending_actions.is_empty());
                 assert_eq!(v.chats["a"].title, "Ridge");
                 assert!(v.chats["a"].metadata.manual_title);
                 assert!(v.composer.read(cx).value().is_empty());
@@ -954,6 +1057,29 @@ mod tests {
                 assert!(v.target.is_none());
                 assert_eq!(v.drafts["a"].text, "Keep active draft");
 
+                // Another chat's command can finish without taking the current composer.
+                v.drafts.get_mut("a").unwrap().text = "/rename Ridge".into();
+                v.pending_actions
+                    .insert(Target::Chat("a".into()), Action::Rename("New".into()));
+                assert!(!v.chat_action_pending("b"));
+                assert!(v.project_writing("/east") && !v.project_writing("/west"));
+                v.composer
+                    .update(cx, |s, cx| s.set_value("Still typing", w, cx));
+                v.finish_chat_command(
+                    &snap_a2,
+                    &entry_slash,
+                    Ok(ChatOutcome::Renamed {
+                        title: "New".into(),
+                        revision: 8,
+                    }),
+                    w,
+                    cx,
+                );
+                assert_eq!(v.chats["a"].title, "New");
+                assert!(v.drafts["a"].text.is_empty());
+                assert_eq!(v.composer.read(cx).value().as_ref(), "Still typing");
+                assert!(v.pending_actions.is_empty());
+
                 // 5. Manage fork preserves warnings even if Manage closed while in flight.
                 v.error = None;
                 v.finish_chat_command(
@@ -963,7 +1089,7 @@ mod tests {
                     w,
                     cx,
                 );
-                assert_eq!(v.error.as_deref(), Some(MANAGE_UNCERTAIN_FORK));
+                assert_eq!(v.drafts["b"].error.as_deref(), Some(MANAGE_UNCERTAIN_FORK));
                 v.error = None;
                 v.finish_chat_command(
                     &snap_b,
@@ -972,7 +1098,7 @@ mod tests {
                     w,
                     cx,
                 );
-                assert_eq!(v.error.as_deref(), Some(MANAGE_FORK_CREATED));
+                assert_eq!(v.drafts["b"].error.as_deref(), Some(MANAGE_FORK_CREATED));
 
                 // 6. Manage rejection keeps Manage open so user can review or retry.
                 v.error = None;

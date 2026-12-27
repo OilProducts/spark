@@ -49,7 +49,7 @@ impl Spark {
         epoch: u64,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let saving = self.sending;
+        let saving = self.harness_saving();
         let (discard, existing, title, scroll) = match draft {
             Draft::Acp(ed) => (
                 ed.discard,
@@ -231,7 +231,7 @@ impl Spark {
             .gap_2p5()
             // Capture unmodified Escape only so text fields keep normal keys.
             .capture_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, w, cx| {
-                if !v.sending
+                if !v.harness_saving()
                     && !e.is_held
                     && e.keystroke.key == "escape"
                     && !e.keystroke.modifiers.modified()
@@ -246,7 +246,7 @@ impl Spark {
             .into_any_element()
     }
     fn acp_fields(&self, ed: &Editor, epoch: u64, cx: &Context<Self>) -> AnyElement {
-        let saving = self.sending;
+        let saving = self.harness_saving();
         let run = |edit| cx.listener(move |v, _: &(), w, cx| v.edit_harness(epoch, edit, w, cx));
         let mut body = v_flex().w_full().min_w_0().gap_2p5();
         if ed.templates(cx) {

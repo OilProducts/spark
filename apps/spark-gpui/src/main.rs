@@ -131,7 +131,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
     });
 }
 
-#[derive(Default, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 struct Project {
     project_path: String,
     display_name: String,
@@ -190,6 +190,12 @@ struct Chat {
 #[derive(Default)]
 struct Draft {
     blank: Option<Box<Chat>>,
+    // A write belongs to its draft, even while another chat owns the composer.
+    send: Option<Task<()>>,
+    stop: Option<Task<()>>,
+    saving_model: Option<Task<()>>,
+    error: Option<String>,
+    stop_error: Option<String>,
     fork_notice: Option<&'static str>,
     composed_in: Option<mode::Mode>,
     instructions: Option<instructions::Editor>,
@@ -297,11 +303,15 @@ struct Spark {
     adding: Option<browse::Browser>,
     target: Option<actions::Target>,
     management: manage::Management,
-    action_pending: bool,
+    pending_actions: HashMap<actions::Target, actions::Action>,
+    registering: std::collections::HashSet<String>,
+    usage_cache: usage::Cache,
+    harness_write: harnesses::WriteState,
     summary_revision: u64,
     summary_generation: Option<String>,
     draft_number: usize,
     auth: Option<auth::SignIn>,
+    auth_writes: HashMap<auth::Provider, Task<()>>,
     picker: Option<ModelPicker>,
     mode_focus: gpui::FocusHandle,
     picker_focus: gpui::FocusHandle,
@@ -310,6 +320,9 @@ struct Spark {
     chat_model: Option<ModelSettingsView>,
     settings_task: Option<Task<()>>,
     discovery: Option<ModelDiscovery>,
+    catalog_failed: bool,
+    chat_settings_failed: bool,
+    workspace_settings_failed: bool,
     model_list: Option<Task<()>>,
     peers_dirty: bool,
     trigger_issues_dirty: bool,
@@ -333,7 +346,9 @@ struct Spark {
     chat_epoch: u64,
     live: Option<Task<()>>,
     older: Option<Task<()>>,
-    sending: bool,
+    saving_workspace_model: Option<Task<()>>,
+    model_epoch: u64,
+    chat_settings_task: Option<Task<()>>,
     error: Option<String>,
     disconnected: bool,
 }
@@ -373,8 +388,8 @@ impl Spark {
             cx.new(|cx| InputState::new(window, cx).placeholder("Absolute project folder path"));
         cx.subscribe(&path, |this, _, event, cx| {
             if matches!(event, InputEvent::Change)
-                && !this.sending
                 && let Some(browser) = &mut this.adding
+                && !browser.submitting
             {
                 browser.edited();
                 cx.notify();
@@ -435,11 +450,15 @@ impl Spark {
             adding: None,
             target: None,
             management: Default::default(),
-            action_pending: false,
+            pending_actions: Default::default(),
+            registering: Default::default(),
+            usage_cache: Default::default(),
+            harness_write: Default::default(),
             summary_revision: 0,
             summary_generation: None,
             draft_number: 0,
             auth: None,
+            auth_writes: Default::default(),
             picker: None,
             mode_focus: cx.focus_handle(),
             picker_focus: cx.focus_handle(),
@@ -448,6 +467,9 @@ impl Spark {
             chat_model: None,
             settings_task: None,
             discovery: None,
+            catalog_failed: false,
+            chat_settings_failed: false,
+            workspace_settings_failed: false,
             model_list: None,
             peers_dirty: false,
             trigger_issues_dirty: false,
@@ -475,7 +497,9 @@ impl Spark {
             chat_epoch: 0,
             live: None,
             older: None,
-            sending: false,
+            saving_workspace_model: None,
+            model_epoch: 0,
+            chat_settings_task: None,
             error: None,
             disconnected: false,
         };
@@ -492,9 +516,6 @@ impl Spark {
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending {
-            return;
-        }
         let switching = self.active.as_ref() != Some(&id);
         let keep_overlay = matches!(self.overlay, Some(Overlay::Board | Overlay::Inbox));
         if !keep_overlay && !self.chat_visible() {
@@ -520,12 +541,19 @@ impl Spark {
         if !switching {
             return;
         }
+        if self.model_scope() != self.chat_or_draft(&id).map(|c| c.project_path.clone()) {
+            self.discovery = None;
+            self.catalog_failed = false;
+        }
         self.stash_active_history();
         if let Some(previous) = self.active.replace(id.clone())
             && let Some(draft) = self.drafts.get_mut(&previous)
         {
             draft.text = self.composer.read(cx).value().to_string();
             if draft.blank.is_some()
+                && draft.send.is_none()
+                && draft.saving_model.is_none()
+                && draft.error.is_none()
                 && draft.text.is_empty()
                 && !draft.attachments.has_files()
                 && !draft.attachments.pending()
@@ -547,17 +575,22 @@ impl Spark {
 
     fn selected(&self) -> Option<(&str, &Chat)> {
         let id = self.active.as_deref()?;
-        Some((
-            id,
-            self.chats
-                .get(id)
-                .or_else(|| self.drafts.get(id)?.blank.as_deref())?,
-        ))
+        Some((id, self.chat_or_draft(id)?))
+    }
+
+    fn chat_or_draft(&self, id: &str) -> Option<&Chat> {
+        self.chats
+            .get(id)
+            .or_else(|| self.drafts.get(id)?.blank.as_deref())
     }
 
     fn draft_available(&self, chat: &Chat) -> bool {
         chat.registration.as_ref().is_none_or(|stamp| {
-            self.registry_ready()
+            !self.disconnected
+                && self.overview.summaries
+                && !self.awaiting_live_sync
+                && !self.removing_project(&chat.project_path)
+                && self.project_error.is_none()
                 && self
                     .projects
                     .iter()
@@ -569,7 +602,13 @@ impl Spark {
         self.drafts
             .get(id)
             .and_then(|d| d.blank.as_deref())
-            .is_some_and(|c| c.registration.as_deref() == Some(stamp) && self.draft_available(c))
+            .is_some_and(|c| {
+                c.registration.as_deref() == Some(stamp)
+                    && self
+                        .projects
+                        .iter()
+                        .any(|p| p.matches(&c.project_path, stamp))
+            })
     }
 
     fn visible_panel(&self) -> Panel {
@@ -673,7 +712,7 @@ impl Spark {
             return;
         }
         let handled = match self.visible_panel() {
-            Panel::Board if !self.board.posting => {
+            Panel::Board => {
                 if self.board.choosing && !self.board.project_path.is_empty() {
                     self.board.choosing = false;
                     cx.notify();
@@ -684,7 +723,7 @@ impl Spark {
                 }
                 true
             }
-            Panel::Inbox if self.inbox.sending.is_none() => {
+            Panel::Inbox => {
                 if self.inbox.replying.take().is_some() {
                     self.picker_focus.focus(window, cx);
                     cx.notify();
@@ -693,7 +732,7 @@ impl Spark {
                 }
                 true
             }
-            Panel::Manage if !self.action_pending => {
+            Panel::Manage => {
                 self.close_management(window, cx);
                 true
             }
@@ -701,7 +740,7 @@ impl Spark {
                 self.close_auth(window, cx);
                 true
             }
-            Panel::ModelPicker if !self.sending => {
+            Panel::ModelPicker => {
                 self.cancel_models(window, cx);
                 true
             }
@@ -725,7 +764,7 @@ impl Spark {
                 }
                 true
             }
-            Panel::Triggers if !self.sending && !self.action_pending => {
+            Panel::Triggers => {
                 if self.schedule.page != schedule::Page::Inspector {
                     self.schedule_action(self.schedule.epoch, schedule::Action::Back, window, cx);
                 } else if self.triggers.selected.is_some() {
@@ -770,6 +809,8 @@ impl Spark {
         self.clear_management();
         self.auth = None;
         self.picker = None;
+        self.invalidate_usage(None);
+        self.settings_task = None;
         self.workspace_model = None;
         self.utility_model = None;
         self.discovery = None;
@@ -834,7 +875,8 @@ impl Spark {
         self.sync_progress(cx);
         self.inbox.question = None;
         self.chat_model = None;
-        self.settings_task = None;
+        self.chat_settings_failed = false;
+        self.chat_settings_task = None;
         self.model_list = None;
         self.older = None;
     }
@@ -879,6 +921,7 @@ impl Spark {
                         view.history_syncing = false;
                         view.error = Some(error.to_string());
                         view.disconnected = true;
+                        view.invalidate_usage(None);
                         view.history.clear_transient();
                         view.sync_progress(cx);
                         view.controls.invalidate();
@@ -916,14 +959,12 @@ impl Spark {
     /// Refresh cursorless workspace and active-chat resources after a live
     /// stream has subscribed on the server, closing the switch/reconnect gap.
     fn refresh_after_subscribe(&mut self, cx: &mut Context<Self>) {
+        self.usage_changed(None, cx);
         self.load_projects(cx);
         self.load_preferences(cx);
         self.load_settings(cx);
         self.load_harnesses(false, cx);
         self.load_models(false, cx);
-        if self.showing_limits() {
-            self.refresh_usage(cx);
-        }
     }
 
     fn sync_visible_feeds(&mut self, cx: &mut Context<Self>) {
@@ -993,12 +1034,17 @@ impl Spark {
                     return Ok(());
                 }
                 self.load_models(false, cx);
-                // The effective harness default is validated against the cached ACP probe.
-                if payload["provider"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("acp:"))
-                {
-                    self.load_settings(cx);
+                // Only the selected ACP default depends on this probe.
+                if payload["provider"].as_str().is_some_and(|id| {
+                    id.starts_with("acp:")
+                        && self
+                            .chat_model
+                            .as_ref()
+                            .and_then(|m| m.effective.as_ref())
+                            .and_then(|m| m.provider.as_deref())
+                            == Some(id)
+                }) {
+                    self.load_chat_settings(cx);
                 }
                 self.check_harnesses(false, cx);
             }
@@ -1009,9 +1055,13 @@ impl Spark {
                 if payload["section"] == "triggers" {
                     self.schedule.reset_topic();
                     self.triggers.generation += 1;
+                    return Ok(());
                 }
-                self.load_settings(cx);
                 if payload["scope"] == "workspace" {
+                    self.load_workspace_settings(cx);
+                    if payload["section"] == "models" {
+                        self.model_epoch += 1;
+                    }
                     if payload["section"] == "agents"
                         && let Some(s) = &mut self.acp_sign_in
                     {
@@ -1019,26 +1069,43 @@ impl Spark {
                     }
                     self.load_harnesses(false, cx);
                 }
+                if payload["scope"] == "conversation" {
+                    if self.selected().is_some_and(|(_, chat)| {
+                        frame["project_path"].is_null()
+                            || frame["project_path"] == chat.project_path
+                    }) {
+                        self.load_chat_settings(cx);
+                    }
+                } else if matches!(
+                    payload["section"].as_str(),
+                    Some("agents" | "models" | "codex" | "claude_code")
+                ) {
+                    self.load_chat_settings(cx);
+                }
                 if matches!(
                     payload["section"].as_str(),
                     Some("agents" | "codex" | "claude_code")
                 ) {
+                    self.usage_changed(
+                        match payload["section"].as_str() {
+                            Some("codex") => Some("codex"),
+                            Some("claude_code") => Some("claude"),
+                            _ => None,
+                        },
+                        cx,
+                    );
                     self.load_models(false, cx);
-                    if self.showing_limits() {
-                        self.refresh_usage(cx);
-                    }
                 }
             }
             Some("resync_required") if frame["resource"]["kind"] == "settings" => {
+                self.usage_changed(None, cx);
+                self.model_epoch += 1;
                 self.load_preferences(cx);
                 self.schedule.reset_topic();
                 self.triggers.generation += 1;
                 self.load_settings(cx);
                 self.load_harnesses(false, cx);
                 self.load_models(false, cx);
-                if self.showing_limits() {
-                    self.refresh_usage(cx);
-                }
             }
             Some("conversations.snapshot" | "conversations.changes") => {
                 self.summary_revision =
@@ -1327,7 +1394,7 @@ impl Spark {
                     self.history_syncing = false;
                     self.sync_progress(cx);
                     if changed {
-                        self.load_settings(cx);
+                        self.load_chat_settings(cx);
                     }
                     cx.notify();
                 }
@@ -1435,7 +1502,10 @@ impl Spark {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        !self.sending && !self.action_pending && self.ready_to_send(cx)
+        self.active
+            .as_deref()
+            .is_some_and(|id| !self.chat_write_pending(id) && !self.chat_action_pending(id))
+            && self.ready_to_send(cx)
     }
 
     fn load_projects(&mut self, cx: &mut Context<Self>) {
@@ -1471,34 +1541,18 @@ impl Spark {
         }));
     }
 
-    fn submit(
-        &mut self,
-        request: reqwest::RequestBuilder,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        apply: impl FnOnce(&mut Self, Result<Value>) -> Result<()> + 'static,
-    ) {
-        if self.sending {
-            return;
-        }
-        self.error = None;
-        self.sending = true;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = api::json(request).await;
-            let _ = this.update_in(cx, |view, _, cx| {
-                view.sending = false;
-                if let Err(error) = apply(view, result) {
-                    view.error = Some(error.to_string());
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    fn send_pending(&self, id: &str) -> bool {
+        self.drafts.get(id).is_some_and(|d| d.send.is_some())
+    }
+
+    fn chat_write_pending(&self, id: &str) -> bool {
+        self.drafts
+            .get(id)
+            .is_some_and(|d| d.send.is_some() || d.stop.is_some() || d.saving_model.is_some())
     }
 
     fn can_create(&self) -> bool {
-        !self.sending && !self.action_pending && self.registry_ready()
+        self.registry_ready()
     }
 
     fn projects_busy(&self) -> bool {
@@ -1519,7 +1573,10 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_create() || !self.projects.iter().any(|p| p.matches(&path, registered)) {
+        if !self.can_create()
+            || self.removing_project(&path)
+            || !self.projects.iter().any(|p| p.matches(&path, registered))
+        {
             return;
         }
         let id = format!(
@@ -1593,11 +1650,11 @@ impl Spark {
     }
 
     fn can_interrupt(&self) -> bool {
-        let Some((_, chat)) = self.selected() else {
+        let Some((id, chat)) = self.selected() else {
             return false;
         };
         chat.running
-            && !self.sending
+            && self.drafts.get(id).is_none_or(|d| d.stop.is_none())
             && !self.disconnected
             && self.overview.summaries
             && !self.awaiting_live_sync
@@ -1606,21 +1663,32 @@ impl Spark {
             && self.history.live_revision == chat.revision
     }
 
-    fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
         if !self.can_interrupt() {
             return;
         }
-        let Some((id, chat)) = self.selected() else {
-            return;
-        };
+        let (id, chat) = self.selected().unwrap();
         let request = self.api.interrupt(id, &chat.project_path);
-        self.submit(request, window, cx, |_, ack| {
-            ensure!(
-                ack?["interrupted"] == true,
-                "No running turn was interrupted."
-            );
-            Ok(())
-        });
+        let id = id.to_owned();
+        let draft = self.drafts.entry(id.clone()).or_default();
+        draft.stop_error = None;
+        draft.stop = Some(cx.spawn(async move |this, cx| {
+            let result = api::json(request).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(draft) = v.drafts.get_mut(&id) {
+                    draft.stop = None;
+                    draft.stop_error = match result {
+                        Ok(ack) if ack["interrupted"] == true => None,
+                        Ok(ack) if ack["interrupted"] == false => {
+                            Some("No running turn was interrupted.".into())
+                        }
+                        _ => Some("Stop unconfirmed. Check this chat before trying again.".into()),
+                    };
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
     }
 }
 
@@ -1680,6 +1748,7 @@ impl Render for Spark {
         if self.show_chat_header()
             && let Some((id, chat)) = self.selected()
         {
+            let target = (id.to_owned(), chat.revision);
             panel = panel.child(
                 div()
                     .flex()
@@ -1708,14 +1777,22 @@ impl Render for Spark {
                     .when(chat.running, |row| {
                         row.child(div().text_sm().text_color(accent).child("Working…"))
                             .child(
-                                Button::new("interrupt")
+                                Button::new(("interrupt", self.chat_epoch))
                                     .small()
                                     .label("Stop")
                                     .accessibility_label("Interrupt this turn")
                                     .disabled(!self.can_interrupt())
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.interrupt(window, cx)
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |view, e: &gpui::ClickEvent, _, cx| {
+                                            if e.click_count() == 1
+                                                && view.selected().is_some_and(|(id, chat)| {
+                                                    id == target.0 && chat.revision == target.1
+                                                })
+                                            {
+                                                view.interrupt(cx)
+                                            }
+                                        },
+                                    )),
                             )
                     })
                     .when(self.auth.is_none(), |row| {
@@ -1743,35 +1820,47 @@ impl Render for Spark {
                     }),
             );
         }
-        if let Some(error) = self.error.as_ref().or(self
+        let chat_error = self
+            .active
+            .as_ref()
+            .filter(|_| self.chat_visible())
+            .and_then(|id| self.drafts.get(id))
+            .and_then(|draft| draft.error.as_ref().or(draft.stop_error.as_ref()));
+        if let Some(error) = chat_error.or(self.error.as_ref()).or(self
             .project_error
             .as_ref()
             .filter(|_| visible != Panel::Overview))
         {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_6()
-                    .py_2()
-                    .text_sm()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_color(rgb(0xffab99))
-                            .child(error.clone()),
-                    )
-                    .child(
-                        Button::new("reload")
-                            .small()
-                            .label("Reload")
-                            .disabled(self.sending)
-                            .on_click(cx.listener(|view, _, _, cx| view.connect(cx))),
-                    ),
-            );
+            panel =
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_6()
+                        .py_2()
+                        .text_sm()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(rgb(0xffab99))
+                                .child(error.clone()),
+                        )
+                        .child(Button::new("reload").small().label("Reload").on_click(
+                            cx.listener(|view, _, _, cx| {
+                                if view.chat_visible()
+                                    && let Some(d) =
+                                        view.active.as_ref().and_then(|id| view.drafts.get_mut(id))
+                                {
+                                    d.error = None;
+                                    d.stop_error = None;
+                                }
+                                view.connect(cx);
+                            }),
+                        )),
+                );
         }
         match visible {
             Panel::Browse => {
@@ -1823,7 +1912,9 @@ impl Render for Spark {
                 {
                     let epoch = self.slash.epoch;
                     let completing = self.completion(cx).is_some();
-                    let (action, hint) = if completing {
+                    let (action, hint) = if draft.send.is_some() {
+                        ("Sending…", "Waiting for confirmation")
+                    } else if completing {
                         ("Insert", "Enter to insert")
                     } else {
                         match slash::parse(&self.composer.read(cx).value()) {
@@ -1863,7 +1954,7 @@ impl Render for Spark {
                                         .aria_label("Message Spark")
                                         .appearance(false)
                                         .bordered(false)
-                                        .readonly(self.sending),
+                                        .readonly(draft.send.is_some() || self.deleting_chat(id)),
                                 ),
                         )
                         .child(
@@ -2433,17 +2524,7 @@ mod nav_tests {
                     source: "conversation".into(),
                     validation_errors: vec![],
                 };
-                v.apply_settings(
-                    Some("a".into()),
-                    old_epoch,
-                    model_settings::LoadedSettings {
-                        default: Ok(ws_model.clone()),
-                        current: Ok(Some(stale)),
-                        utility: Some(ws_model.clone()),
-                        agents: None,
-                    },
-                    cx,
-                );
+                v.apply_chat_settings("a", old_epoch, Ok(stale), cx);
                 assert!(v.chat_model.is_none());
 
                 // Deleting the newly selected chat while its stream was held replaces the
@@ -2535,31 +2616,11 @@ mod nav_tests {
                 v.live = None;
                 assert!(!v.acp_sign_in.as_ref().unwrap().is_stale());
                 let same_agents = make_panel("rev-1").agents;
-                let a_epoch = v.chat_epoch;
-                v.apply_settings(
-                    Some("a".into()),
-                    a_epoch,
-                    model_settings::LoadedSettings {
-                        default: Ok(ws_model.clone()),
-                        current: Ok(None),
-                        utility: Some(ws_model.clone()),
-                        agents: same_agents,
-                    },
-                    cx,
-                );
+
+                v.apply_workspace_settings(Ok(ws_model.clone()), Some(ws_model.clone()), same_agents, cx);
                 assert!(!v.acp_sign_in.as_ref().unwrap().is_stale());
                 let changed_agents = make_panel("rev-2").agents;
-                v.apply_settings(
-                    Some("a".into()),
-                    a_epoch,
-                    model_settings::LoadedSettings {
-                        default: Ok(ws_model.clone()),
-                        current: Ok(None),
-                        utility: Some(ws_model),
-                        agents: changed_agents,
-                    },
-                    cx,
-                );
+                v.apply_workspace_settings(Ok(ws_model.clone()), Some(ws_model.clone()), changed_agents, cx);
                 assert!(v.acp_sign_in.as_ref().unwrap().is_stale());
                 v.acp_sign_in = None;
 
@@ -2740,8 +2801,8 @@ mod nav_tests {
                 assert!(v.question_panel(w, cx).is_none());
                 assert!(!v.can_send(cx));
                 assert!(!v.can_interrupt());
-                v.interrupt(w, cx);
-                assert!(!v.sending);
+                v.interrupt(cx);
+                assert!(v.drafts["a"].stop.is_none());
 
                 // Rapid switch A -> B -> A while streams are held preserves both cached chats.
                 v.select("b".into(), w, cx);
@@ -2835,9 +2896,9 @@ mod nav_tests {
                 assert_eq!(v.history.live_revision, 22);
                 assert!(v.settings_task.is_some() && v.model_list.is_some());
                 assert!(v.can_interrupt());
-                v.action_pending = true;
+                v.drafts.get_mut("a").unwrap().send = Some(Task::ready(()));
                 assert!(v.can_interrupt());
-                v.action_pending = false;
+                v.drafts.get_mut("a").unwrap().send = None;
                 v.disconnected = true;
                 assert!(!v.can_interrupt());
                 v.disconnected = false;

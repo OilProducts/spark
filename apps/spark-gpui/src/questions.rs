@@ -16,13 +16,19 @@ use crate::ui::{MUTED, WARNING, action};
 const ERROR: u32 = 0xffab99;
 const MASK_NOTE: &str = "Masked on screen. The agent gets your answer. Spark can store it in plain text. Avoid passwords and keys.";
 
+#[derive(PartialEq, Eq)]
+enum Submission {
+    Sending,
+    Acknowledged,
+}
+
 #[derive(Default)]
 pub(super) struct Questions {
     segment_id: Value,
     request: Value,
     fields: Vec<Entity<InputState>>,
     selected: HashMap<usize, usize>,
-    submitted: bool,
+    submission: Option<Submission>,
     form_ready: bool,
     form_inputs: HashMap<String, Entity<InputState>>,
     form_values: Map<String, Value>,
@@ -31,6 +37,14 @@ pub(super) struct Questions {
 }
 
 impl Draft {
+    pub(super) fn answer_pending(&self) -> bool {
+        // Acknowledged controls stay locked until the live row catches up,
+        // but managing a background chat need not wait for it to be opened.
+        std::iter::once(&self.questions)
+            .chain(self.other_questions.values())
+            .any(|q| q.submission == Some(Submission::Sending))
+    }
+
     // The Inbox omits segment IDs. Resolve one exact pending match in this
     // conversation, then keep the actual segment ID for drafts and submission.
     pub(super) fn sync_questions(
@@ -228,8 +242,8 @@ impl QuestionTarget {
         (view.history_ready()
             && !view.disconnected
             && view.chat_visible()
-            && !view.sending
-            && !pending.submitted
+            && !view.deleting_chat(id)
+            && pending.submission.is_none()
             && id == self.chat_id
             && pending.segment_id == self.segment_id
             && pending.request["request_id"] == self.request_id
@@ -248,6 +262,9 @@ impl Spark {
             return None;
         }
         let chat_id = self.active.clone()?;
+        if self.deleting_chat(&chat_id) {
+            return None;
+        }
         let pending = &mut self.drafts.get_mut(&chat_id)?.questions;
         if !pending.is_pending() {
             return None;
@@ -300,7 +317,7 @@ impl Spark {
                 .detach();
                 pending.fields.push(field);
             }
-            let disabled = self.sending || pending.submitted;
+            let disabled = pending.submission.is_some();
             let mut answered = 0;
             let mut body = v_flex().min_w_0().gap_3().pr_2();
             for (i, q) in pending.supported_legacy()?.iter().enumerate() {
@@ -388,7 +405,7 @@ impl Spark {
             }
             let ready = answered == count;
             let status = pending.error.clone().unwrap_or_else(|| {
-                if self.sending || pending.submitted {
+                if disabled {
                     "Waiting for chat update…".into()
                 } else if ready {
                     "Ready to submit".into()
@@ -497,7 +514,7 @@ impl Spark {
         }
         let form = &pending.request["form"];
         let schema = &form["schema"];
-        let disabled = self.sending || pending.submitted;
+        let disabled = pending.submission.is_some();
         let actions_disabled = disabled || self.disconnected;
         let asker = non_empty_str(form, "harness_label")
             .or_else(|| non_empty_str(form, "harness"))
@@ -673,25 +690,59 @@ fn submit_reply(
     let pending = &mut view.drafts.get_mut(&target.chat_id).unwrap().questions;
     pending.error = None;
     let cleared = pending.clear_masked(window, cx);
+    pending.submission = Some(Submission::Sending);
+    cx.notify();
     let target = target.clone();
-    view.submit(request, window, cx, move |view, result| {
+    cx.spawn(async move |this, cx| {
+        let result = api::json(request).await;
+        let _ = this.update(cx, |view, cx| {
+            let Some(draft) = view.drafts.get_mut(&target.chat_id) else {
+                return;
+            };
+            draft.finish_answer(
+                &target,
+                cleared,
+                result.is_ok_and(|ack| target.acknowledged(&ack)),
+            );
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+impl Draft {
+    fn finish_answer(&mut self, target: &QuestionTarget, cleared: bool, confirmed: bool) {
         // A live answer or expiry can win the race with the HTTP receipt.
-        if target.pending(view).is_some() {
-            let p = &mut view.drafts.get_mut(&target.chat_id).unwrap().questions;
-            p.submitted = result.is_ok_and(|ack| target.acknowledged(&ack));
-            if !p.submitted {
-                p.error = Some(
-                    if cleared {
-                        "Reply unconfirmed. Masked answers cleared. Check chat before retrying."
-                    } else {
-                        "Reply unconfirmed. Check this chat before trying again."
-                    }
-                    .into(),
-                );
-            }
+        let pending = if self.questions.segment_id == target.segment_id {
+            &mut self.questions
+        } else if let Some(other) = target
+            .segment_id
+            .as_str()
+            .and_then(|id| self.other_questions.get_mut(id))
+        {
+            other
+        } else {
+            return;
+        };
+        if pending.submission != Some(Submission::Sending)
+            || pending.request["request_id"] != target.request_id
+        {
+            return;
         }
-        Ok(())
-    });
+        if confirmed {
+            pending.submission = Some(Submission::Acknowledged);
+        } else {
+            pending.submission = None;
+            pending.error = Some(
+                if cleared {
+                    "Reply unconfirmed. Masked answers cleared. Check chat before retrying."
+                } else {
+                    "Reply unconfirmed. Check this chat before trying again."
+                }
+                .into(),
+            );
+        }
+    }
 }
 
 fn init_form_draft(
@@ -1191,19 +1242,39 @@ mod tests {
             .questions
             .form_values
             .insert("choice".into(), json!("Blue"));
+        let sent = QuestionTarget {
+            chat_id: "chat".into(),
+            segment_id: json!("second"),
+            request_id: "b".into(),
+        };
+        draft.questions.submission = Some(Submission::Sending);
         target.id = "a".into();
         assert!(draft.sync_questions(&[&a, &b], Some(&target)));
+        assert!(draft.answer_pending());
+        draft.finish_answer(&sent, false, false);
+        assert!(!draft.answer_pending());
+        assert!(draft.questions.error.is_none());
         assert_eq!(draft.questions.answer_path().unwrap()[1], "first");
         assert!(draft.questions.form_values.is_empty());
         target.id = "b".into();
         assert!(draft.sync_questions(&[&a, &b], Some(&target)));
         assert_eq!(draft.questions.form_values["choice"], "Blue");
+        assert!(draft.questions.error.is_some() && draft.questions.submission.is_none());
+
+        draft.questions.error = None;
+        draft.questions.submission = Some(Submission::Sending);
+        draft.finish_answer(&sent, false, true);
+        assert!(!draft.answer_pending());
+        assert!(draft.questions.submission == Some(Submission::Acknowledged));
 
         let mut replacement = b.clone();
         replacement["id"] = json!("third");
         assert!(!draft.sync_questions(&[&a, &b, &replacement], Some(&target)));
         assert!(!draft.sync_questions(&[&a], Some(&target)));
         assert!(draft.sync_questions(&[&a, &replacement], Some(&target)));
+        draft.questions.submission = Some(Submission::Sending);
+        draft.finish_answer(&sent, true, false);
+        assert!(draft.questions.error.is_none() && draft.answer_pending());
         assert_eq!(draft.questions.answer_path().unwrap()[1], "third");
         assert!(draft.questions.form_values.is_empty());
     }

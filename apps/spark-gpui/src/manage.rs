@@ -19,7 +19,7 @@ impl Spark {
         let Some(target) = self.target.clone() else {
             return div().into_any_element();
         };
-        let busy = self.action_pending || self.sending || self.disconnected;
+        let busy = self.target_busy(&target) || self.disconnected;
         let content = match &target {
             Target::Chat(id) => self.render_chat_panel(&target, id, busy, cx),
             Target::Project(..) => self.render_project_panel(&target, busy, cx),
@@ -75,13 +75,7 @@ impl Spark {
             identity.push_str(" · Working…");
         }
 
-        let mut col = card_header(
-            "Manage chat",
-            &chat.title,
-            identity,
-            self.action_pending,
-            cx,
-        );
+        let mut col = card_header("Manage chat", &chat.title, identity, cx);
         if self.management.confirm {
             let warning = "Permanently delete this chat, its messages, uploaded attachments and unsent draft from Spark? Project files on disk will be kept.";
             let description = format!(
@@ -111,7 +105,7 @@ impl Spark {
                             Button::new("manage-save-rename")
                                 .primary()
                                 .small()
-                                .label(if self.action_pending {
+                                .label(if self.pending_actions.contains_key(target) {
                                     "Saving…"
                                 } else {
                                     "Save title"
@@ -135,7 +129,7 @@ impl Spark {
                                 .ghost()
                                 .small()
                                 .label("Cancel")
-                                .disabled(self.action_pending)
+                                .disabled(busy)
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.management.rename = None;
                                     cx.notify();
@@ -178,11 +172,13 @@ impl Spark {
                     .child(
                         Button::new("manage-fork-chat")
                             .small()
-                            .label(if self.action_pending {
-                                "Forking…"
-                            } else {
-                                "Fork"
-                            })
+                            .label(
+                                if matches!(self.pending_actions.get(target), Some(Action::Fork)) {
+                                    "Forking…"
+                                } else {
+                                    "Fork"
+                                },
+                            )
                             .disabled(busy || chat.running || chat.needs_attention)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.run_action(&fork_target, Action::Fork, window, cx);
@@ -231,7 +227,7 @@ impl Spark {
             details.push_str(" · Folder missing");
         }
 
-        let mut col = card_header("Manage project", label, details, self.action_pending, cx);
+        let mut col = card_header("Manage project", label, details, cx);
         if self.management.confirm {
             let chat_text = match chats {
                 0 => "no local chats".to_owned(),
@@ -245,7 +241,7 @@ impl Spark {
             col = col.child(note(WARNING, warning)).child(confirm_controls(
                 target.clone(),
                 description,
-                busy,
+                busy || self.project_writing(path),
                 cx,
             ));
         } else {
@@ -295,7 +291,6 @@ fn card_header(
     heading: &'static str,
     title: &str,
     subtitle: String,
-    pending: bool,
     cx: &Context<Spark>,
 ) -> gpui::Div {
     v_flex()
@@ -317,7 +312,6 @@ fn card_header(
                         .ghost()
                         .xsmall()
                         .label("Close")
-                        .disabled(pending)
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.close_management(window, cx);
                         })),
@@ -338,7 +332,7 @@ fn card_header(
 }
 
 fn empty_card(heading: &'static str, message: &'static str, cx: &Context<Spark>) -> AnyElement {
-    card_header(heading, message, String::new(), false, cx).into_any_element()
+    card_header(heading, message, String::new(), cx).into_any_element()
 }
 
 fn confirm_controls(

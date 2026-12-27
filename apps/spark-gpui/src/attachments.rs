@@ -396,7 +396,11 @@ impl Spark {
             return;
         };
         let (id, project) = (id.to_owned(), chat.project_path.clone());
-        if !self.chat_visible() || !self.draft_available(chat) || self.action_pending {
+        if !self.chat_visible()
+            || !self.draft_available(chat)
+            || self.chat_action_pending(&id)
+            || self.send_pending(&id)
+        {
             return;
         }
         let registration = chat.registration.clone();
@@ -407,7 +411,7 @@ impl Spark {
             return;
         };
         let files = &mut draft.attachments;
-        if self.sending || files.pending() || draft.questions.is_pending() {
+        if files.pending() || draft.questions.is_pending() {
             return;
         }
 
@@ -532,7 +536,10 @@ impl Spark {
         }
         // Read once. ClipboardItem::text() would turn file entries into path text.
         cx.stop_propagation();
-        if !self.sending
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|id| !self.send_pending(id) && !self.deleting_chat(id))
             && self.composer.read(cx).is_editable()
             && let Some(item) = cx.read_from_clipboard()
         {

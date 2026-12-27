@@ -96,7 +96,6 @@ impl Spark {
         let page = self.schedule.page;
         let editing = page != Page::Inspector;
         let epoch = self.schedule.epoch;
-        let nav_disabled = self.sending || self.action_pending || self.schedule.busy;
         let has_selected = self.triggers.selected.is_some();
         let back = match (&self.triggers.selected, self.triggers.current()) {
             (_, Some(t)) => format!(
@@ -120,7 +119,6 @@ impl Spark {
                     .ghost()
                     .xsmall()
                     .label("← Back")
-                    .disabled(nav_disabled)
                     .on_click(on_action(epoch, Action::Back, cx)),
             );
         } else if has_selected {
@@ -130,7 +128,6 @@ impl Spark {
                     .xsmall()
                     .label("← All triggers")
                     .accessibility_label(back)
-                    .disabled(nav_disabled)
                     .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
             );
         }
@@ -145,7 +142,7 @@ impl Spark {
                 Button::new("schedule-open")
                     .xsmall()
                     .label(if has_selected { "Edit" } else { "New schedule" })
-                    .disabled(nav_disabled || status.is_some())
+                    .disabled(status.is_some())
                     .on_click(on_action(
                         epoch,
                         if has_selected {
@@ -163,18 +160,18 @@ impl Spark {
                     .xsmall()
                     .label("New Board reply trigger")
                     .accessibility_label("New Board reply trigger")
-                    .disabled(nav_disabled || status.is_some())
+                    .disabled(status.is_some())
                     .on_click(on_action(epoch, Action::NewBoard, cx)),
             );
         }
-        let notice = if self.schedule.busy {
+        let notice = if self.schedule.busy() {
             Some("Checking and saving…")
         } else {
             self.schedule.notice
         };
         let blocker = self
             .schedule_block()
-            .filter(|msg| !self.schedule.busy && status.is_none() && Some(*msg) != notice);
+            .filter(|msg| !self.schedule.busy() && status.is_none() && Some(*msg) != notice);
         let mut summary = refresh_a11y(status, &self.triggers.invalid, &self.projects);
         for msg in notice.into_iter().chain(blocker) {
             summary.push_str(" · ");
@@ -185,7 +182,6 @@ impl Spark {
             .xsmall()
             .label("Refresh")
             .accessibility_label(summary)
-            .disabled(nav_disabled)
             .on_click(cx.listener(|v, _, w, cx| {
                 v.picker_focus.focus(w, cx);
                 if v.schedule.notice == Some(schedule::CHECK_FAILED) {
@@ -210,8 +206,8 @@ impl Spark {
             self.trigger_editor_panel(cx)
         } else {
             match &self.triggers.selected {
-                Some(key) => self.render_trigger_detail(key, status, nav_disabled, cx),
-                None => self.render_trigger_list(status, nav_disabled, cx),
+                Some(key) => self.render_trigger_detail(key, status, cx),
+                None => self.render_trigger_list(status, cx),
             }
         };
         v_flex()
@@ -245,12 +241,7 @@ impl Spark {
             .into_any_element()
     }
 
-    fn render_trigger_list(
-        &self,
-        status: Option<&'static str>,
-        nav_disabled: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn render_trigger_list(&self, status: Option<&'static str>, cx: &Context<Self>) -> AnyElement {
         let mut col = v_flex().w_full().gap_3();
 
         if !self.triggers.invalid.is_empty() {
@@ -294,7 +285,6 @@ impl Spark {
                     group.child(
                         card_btn(format!("trigger-row:{}:{}", key.0, key.1), false)
                             .p_2p5()
-                            .disabled(nav_disabled)
                             .accessibility_label(row_a11y(t, &self.projects))
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 v.open_triggers(Some(key.clone()), w, cx)
@@ -311,7 +301,6 @@ impl Spark {
         &self,
         selected_key: &(String, String),
         status: Option<&'static str>,
-        nav_disabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(t) = self.triggers.current() else {
@@ -343,7 +332,7 @@ impl Spark {
             kind.to_owned()
         };
         let project = project_display(&t.key.0, &self.projects);
-        let open_disabled = nav_disabled || status.is_some();
+        let open_disabled = status.is_some();
 
         let target_card = if let Some(chat_id) = self.trigger_chat(t) {
             // Keep the destination inside the focus bounds when tabbing back from history.

@@ -1,4 +1,6 @@
 //! The local project remains the API target even when another machine hosts its board.
+use std::collections::HashSet;
+
 use super::*;
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Hash)]
@@ -144,6 +146,13 @@ impl Editor {
     }
 }
 
+struct CachedThread {
+    path: String,
+    registered: String,
+    access: Access,
+    thread: Thread,
+}
+
 pub(super) struct Board {
     pub project_path: String,
     registered: String,
@@ -154,11 +163,11 @@ pub(super) struct Board {
     pub query: String,
     pub search: Entity<InputState>,
     pub page: Page,
-    pub thread: Option<Thread>,
+    thread: Option<CachedThread>,
     pub loading: bool,
     pub error: Option<String>,
-    pub posting: bool,
-    pub notice: Option<String>,
+    posting: HashSet<Target>,
+    notices: HashMap<Target, (bool, String)>,
     pub epoch: u64,
     read: Option<Task<()>>,
     drafts: HashMap<Target, Editor>,
@@ -190,8 +199,8 @@ impl Board {
             thread: None,
             loading: false,
             error: None,
-            posting: false,
-            notice: None,
+            posting: HashSet::new(),
+            notices: HashMap::new(),
             epoch: 0,
             read: None,
             drafts: HashMap::new(),
@@ -215,14 +224,52 @@ impl Board {
             self.read = None;
             self.loading = false;
             self.epoch += 1;
+            self.topics.clear();
+            self.more = false;
+            self.thread = None;
             self.error = Some(REMOVED.into());
         }
+    }
+
+    pub(super) fn visible_thread(&self, topic_id: u64) -> Option<&Thread> {
+        let cached = self.thread.as_ref()?;
+        (cached.path == self.project_path
+            && cached.registered == self.registered
+            && self.access.as_ref() == Some(&cached.access)
+            && cached.thread.topic.id == topic_id)
+            .then_some(&cached.thread)
+    }
+
+    fn view_target(&self) -> Option<Target> {
+        let access = self.access.as_ref()?;
+        Some(Target {
+            path: self.project_path.clone(),
+            registered: self.registered.clone(),
+            key: access.board_key.clone(),
+            host: access.binding.clone(),
+            page: self.page,
+        })
+    }
+
+    pub(super) fn posting_in(&self, path: &str) -> bool {
+        self.posting.iter().any(|t| t.path == path)
+    }
+
+    pub(super) fn target_posting(&self) -> bool {
+        self.target().is_some_and(|t| self.posting.contains(&t))
+    }
+
+    pub(super) fn notice(&self) -> Option<(bool, &str)> {
+        let target = self.view_target()?;
+        self.notices
+            .get(&target)
+            .map(|(err, msg)| (*err, msg.as_str()))
     }
 
     pub fn can_post(&self) -> bool {
         !self.choosing
             && !self.loading
-            && !self.posting
+            && !self.target_posting()
             && self.error.is_none()
             && self.access.as_ref().is_some_and(|a| a.can_post)
     }
@@ -231,7 +278,7 @@ impl Board {
         let access = self.access.as_ref()?;
         match self.page {
             Page::List => return None,
-            Page::Topic(id) if self.thread.as_ref()?.topic.id != id => return None,
+            Page::Topic(id) if self.visible_thread(id).is_none() => return None,
             _ => {}
         }
         Some(Target {
@@ -246,26 +293,37 @@ impl Board {
     fn cursor(&self) -> Option<u64> {
         match self.page {
             Page::List if self.more => Some(self.topics.last()?.last_id),
-            Page::Topic(_) if self.thread.as_ref()?.has_more => {
-                Some(self.thread.as_ref()?.replies.first()?.id)
+            Page::Topic(id) if self.visible_thread(id)?.has_more => {
+                Some(self.visible_thread(id)?.replies.first()?.id)
             }
             _ => None,
         }
     }
 
     fn bind(&mut self, access: Access) -> Result<()> {
-        if let Some(old) = &self.access {
-            ensure!(
-                old.board_key == access.board_key && old.binding == access.binding,
-                CHANGED
-            );
+        if let Some(old) = &self.access
+            && (old.board_key != access.board_key || old.binding != access.binding)
+        {
+            self.topics.clear();
+            self.more = false;
+            self.thread = None;
+            anyhow::bail!(CHANGED);
+        }
+        if self.thread.as_ref().is_some_and(|c| c.access != access) {
+            self.thread = None;
         }
         self.access = Some(access);
         Ok(())
     }
 
     fn apply_page(&mut self, data: Value, before: Option<u64>) -> Result<()> {
-        ensure!(self.access.as_ref() == Some(&Access::read(&data)?), CHANGED);
+        let access = Access::read(&data)?;
+        if self.access.as_ref() != Some(&access) {
+            self.topics.clear();
+            self.more = false;
+            self.thread = None;
+            anyhow::bail!(CHANGED);
+        }
         match self.page {
             Page::List => {
                 #[derive(Deserialize)]
@@ -303,10 +361,22 @@ impl Board {
                         }),
                     "Invalid board thread."
                 );
-                if let Some(current) = self.thread.as_mut().filter(|_| before.is_some()) {
-                    thread.replies.append(&mut current.replies);
+                if before.is_some()
+                    && let Some(current) = self.thread.as_mut().filter(|c| {
+                        c.path == self.project_path
+                            && c.registered == self.registered
+                            && c.access == access
+                            && c.thread.topic.id == id
+                    })
+                {
+                    thread.replies.append(&mut current.thread.replies);
                 }
-                self.thread = Some(thread);
+                self.thread = Some(CachedThread {
+                    path: self.project_path.clone(),
+                    registered: self.registered.clone(),
+                    access,
+                    thread,
+                });
             }
             Page::New => {}
         }
@@ -316,10 +386,11 @@ impl Board {
 
 impl Spark {
     pub(super) fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.action_pending || self.panel_is(Panel::Board) {
+        if self.panel_is(Panel::Board) {
             return;
         }
-        let path = if self.overview.resume_board && self.board.registered_in(&self.projects) {
+        let resume = self.overview.resume_board && self.board.registered_in(&self.projects);
+        let path = if resume {
             None
         } else {
             let Some(path) = self
@@ -341,7 +412,18 @@ impl Spark {
         self.overview.resume_board = false;
         self.overlay = Some(Overlay::Board);
         if let Some(path) = path {
-            self.select_board_project(path, window, cx);
+            let same_clean = self.board.project_path == path
+                && self.board.registered_in(&self.projects)
+                && self.board.error.is_none()
+                && self.board.access.is_some();
+            if same_clean {
+                self.board.choosing = false;
+                self.board.page = Page::List;
+                self.picker_focus.focus(window, cx);
+                self.refresh_board(cx);
+            } else {
+                self.select_board_project(path, window, cx);
+            }
         } else {
             self.picker_focus.focus(window, cx);
             self.refresh_board(cx);
@@ -349,9 +431,6 @@ impl Spark {
     }
 
     pub(super) fn close_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.board.posting {
-            return;
-        }
         self.board.hide();
         if self.overlay == Some(Overlay::Board) {
             self.overlay = None;
@@ -365,7 +444,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.panel_is(Panel::Board) || self.board.posting {
+        if !self.panel_is(Panel::Board) {
             return;
         }
         let Some(project) = self.projects.iter().find(|p| p.project_path == path) else {
@@ -382,7 +461,6 @@ impl Spark {
         b.thread = None;
         b.query.clear();
         b.search.update(cx, |s, cx| s.set_value("", window, cx));
-        b.notice = None;
         self.picker_focus.focus(window, cx);
         self.refresh_board(cx);
     }
@@ -394,7 +472,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.panel_is(Panel::Board) || self.board.posting || epoch != self.board.epoch {
+        if !self.panel_is(Panel::Board) || epoch != self.board.epoch {
             return;
         }
         let b = &mut self.board;
@@ -403,12 +481,17 @@ impl Spark {
             Page::New if !b.can_post() => return,
             _ => {}
         }
+        if let Some(target) = b.view_target()
+            && b.notices.get(&target).is_some_and(|(err, _)| !*err)
+        {
+            b.notices.remove(&target);
+        }
         b.choosing = false;
-        b.notice = None;
-        b.thread = None;
         b.page = page;
         self.picker_focus.focus(window, cx);
         if page == Page::New {
+            b.read = None;
+            b.loading = false;
             b.epoch += 1;
             if let Some(input) = self.board_editor(window, cx).and_then(|e| e.subject) {
                 input.update(cx, |s, cx| s.focus(window, cx));
@@ -420,11 +503,7 @@ impl Spark {
     }
 
     pub(super) fn search_board(&mut self, cx: &mut Context<Self>) {
-        if !self.panel_is(Panel::Board)
-            || self.board.page != Page::List
-            || self.board.posting
-            || self.board.choosing
-        {
+        if !self.panel_is(Panel::Board) || self.board.page != Page::List || self.board.choosing {
             return;
         }
         let b = &mut self.board;
@@ -453,7 +532,7 @@ impl Spark {
     }
 
     fn read_board(&mut self, before: Option<u64>, cx: &mut Context<Self>) {
-        if !self.panel_is(Panel::Board) || self.board.posting {
+        if !self.panel_is(Panel::Board) {
             return;
         }
         let b = &mut self.board;
@@ -463,6 +542,7 @@ impl Spark {
             return;
         }
         b.epoch += 1;
+        let read_epoch = b.epoch;
         b.error = None;
         b.loading = true;
         let binding = self.api.board_binding(&b.project_path);
@@ -474,15 +554,32 @@ impl Spark {
         b.read = Some(cx.spawn(async move |this, cx| {
             let result: Result<()> = async {
                 let access = Access::read(&api::json(binding).await?)?;
-                this.update(cx, |v, _| v.board.bind(access))??;
+                let ok = this.update(cx, |v, _| {
+                    if !v.panel_is(Panel::Board) || v.board.epoch != read_epoch {
+                        return Ok(false);
+                    }
+                    v.board.bind(access)?;
+                    Ok::<_, anyhow::Error>(true)
+                })??;
+                if !ok {
+                    return Ok(());
+                }
                 if let Some(page) = page {
                     let data = api::json(page).await?;
-                    this.update(cx, |v, _| v.board.apply_page(data, before))??;
+                    this.update(cx, |v, _| {
+                        if v.panel_is(Panel::Board) && v.board.epoch == read_epoch {
+                            v.board.apply_page(data, before)?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    })??;
                 }
                 Ok(())
             }
             .await;
             let _ = this.update(cx, |v, cx| {
+                if !v.panel_is(Panel::Board) || v.board.epoch != read_epoch {
+                    return;
+                }
                 v.board.loading = false;
                 v.board.error = result.err().map(|e| format!("Board unavailable. {e}"));
                 cx.notify();
@@ -512,9 +609,9 @@ impl Spark {
     pub(super) fn post_board(&mut self, epoch: u64, cx: &mut Context<Self>) {
         if !self.panel_is(Panel::Board)
             || epoch != self.board.epoch
-            || self.sending
             || self.disconnected
             || !self.board.can_post()
+            || self.removing_project(&self.board.project_path)
         {
             return;
         }
@@ -528,37 +625,42 @@ impl Spark {
         let body = match editor.body(&target, cx) {
             Ok(body) => body,
             Err(e) => {
-                b.notice = Some(e.to_string());
+                b.notices.insert(target, (true, e.to_string()));
                 cx.notify();
                 return;
             }
         };
         let api = self.api.clone();
-        b.notice = None;
-        b.posting = true;
-        self.sending = true;
+        b.notices.remove(&target);
+        b.posting.insert(target.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let topic = target.page.topic();
             let mut dispatched = false;
             let result: Result<_> = async {
                 // The server checks board_key on write, but has no registration precondition.
-                let access = Access::read(&api::json(api.board_binding(&target.path)).await?)?;
-                let projects: Vec<Project> =
-                    serde_json::from_value(api::json(api.projects()).await?)?;
+                let (binding, projects) = futures_util::try_join!(
+                    api::json(api.board_binding(&target.path)),
+                    api.list_projects()
+                )?;
+                let access = Access::read(&binding)?;
                 this.update(cx, |v, _| {
-                    let b = &v.board;
+                    let registered = |list: &[Project]| {
+                        list.iter().any(|p| {
+                            p.project_path == target.path && p.created_at == target.registered
+                        })
+                    };
                     ensure!(
-                        b.registered_in(&projects) && b.registered_in(&v.projects),
+                        registered(&projects)
+                            && registered(&v.projects)
+                            && !v.removing_project(&target.path),
                         REMOVED
                     );
                     ensure!(
-                        v.panel_is(Panel::Board)
-                            && !v.disconnected
-                            && b.epoch == epoch
-                            && b.error.is_none()
+                        !v.disconnected
                             && access.can_post
-                            && b.access.as_ref() == Some(&access),
+                            && access.board_key == target.key
+                            && access.binding == target.host,
                         CHANGED
                     );
                     Ok::<_, anyhow::Error>(())
@@ -569,20 +671,49 @@ impl Spark {
             }
             .await;
             let _ = this.update(cx, |v, cx| {
-                v.sending = false;
+                let on_board = v.panel_is(Panel::Board);
                 let b = &mut v.board;
-                b.posting = false;
+                b.posting.remove(&target);
                 match result {
                     Ok((id, notice)) => {
                         b.drafts.remove(&target);
-                        b.notice = Some(notice.into());
-                        if b.epoch == epoch {
+                        let dest = Target {
+                            page: Page::Topic(id),
+                            ..target.clone()
+                        };
+                        b.notices.insert(dest.clone(), (false, notice.into()));
+                        let viewing_same_board = on_board
+                            && !b.choosing
+                            && b.project_path == target.path
+                            && b.registered == target.registered
+                            && b.access.as_ref().is_some_and(|a| {
+                                a.board_key == target.key && a.binding == target.host
+                            });
+                        if viewing_same_board && b.page == target.page {
                             b.page = Page::Topic(id);
+                            v.refresh_board(cx);
+                        } else if viewing_same_board && b.page == Page::Topic(id) {
+                            v.refresh_board(cx);
+                        } else if viewing_same_board && b.page == Page::List {
+                            if target.page == Page::New {
+                                b.notices.insert(
+                                    Target {
+                                        page: Page::List,
+                                        ..target.clone()
+                                    },
+                                    (false, notice.into()),
+                                );
+                            }
                             v.refresh_board(cx);
                         }
                     }
-                    Err(e) if !dispatched => b.error = Some(format!("Not posted. {e}")),
-                    Err(e) => b.notice = Some(format!("Post not confirmed. {e}")),
+                    Err(e) if !dispatched => {
+                        b.notices.insert(target, (true, format!("Not posted. {e}")));
+                    }
+                    Err(e) => {
+                        b.notices
+                            .insert(target, (true, format!("Post not confirmed. {e}")));
+                    }
                 }
                 cx.notify();
             });
@@ -675,8 +806,7 @@ mod tests {
             b.apply_page(data, b.cursor()).unwrap();
             assert_eq!(b.cursor(), None);
             assert_eq!(
-                b.thread
-                    .as_ref()
+                b.visible_thread(1)
                     .unwrap()
                     .replies
                     .iter()
@@ -718,14 +848,14 @@ mod tests {
             );
             v.board.access.as_mut().unwrap().can_post = false;
             v.post_board(v.board.epoch, cx);
-            assert!(!v.sending);
+            assert!(v.board.posting.is_empty());
             assert_eq!(v.board_editor(w, cx).unwrap().message, editor.message);
             v.board.access.as_mut().unwrap().can_post = true;
             let epoch = v.board.epoch;
             v.projects[0].created_at = "replacement".into();
             v.board.check_project(&v.projects);
             v.post_board(epoch, cx);
-            assert!(!v.sending && !v.board.can_post());
+            assert!(v.board.posting.is_empty() && !v.board.can_post());
             v.select_board_project(target.path, w, cx);
             assert_eq!(v.board.drafts.len(), 1);
             v.board.read = None;
@@ -745,7 +875,64 @@ mod tests {
                     .is_empty()
             );
             v.post_board(epoch, cx);
-            assert!(!v.sending);
+            assert!(v.board.posting.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn board_reuses_matching_thread_and_scopes_posts_without_blocking_navigation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        setup(cx, |v, w, cx| {
+            let topic = json!({"id":1,"subject":"First","author":"user","created_at":"t","updated_at":"t","reply_count":1,"last_id":9});
+            let list = json!({"board_key":"east","binding":null,"can_post":true,"topics":[topic],"has_more":false});
+            v.board.apply_page(list.clone(), None).unwrap();
+            v.board_page(Page::Topic(1), v.board.epoch, w, cx);
+            v.board.read = None;
+            v.board.loading = false;
+            let thread = json!({
+                "board_key":"east","binding":null,"can_post":true,
+                "topic":topic,"message":"Hello","replies":[{"id":9,"author":"user","created_at":"t","message":"latest"}],"has_more":false
+            });
+            v.board.apply_page(thread, None).unwrap();
+            assert!(v.board.visible_thread(1).is_some());
+
+            // Navigating to List and back keeps the matching thread while refreshing, with posting disabled.
+            v.board_page(Page::List, v.board.epoch, w, cx);
+            v.board.read = None;
+            v.board.loading = false;
+            v.board_page(Page::Topic(1), v.board.epoch, w, cx);
+            assert!(v.board.loading && !v.board.can_post());
+            assert_eq!(v.board.visible_thread(1).unwrap().message, "Hello");
+
+            // Changing permissions or board key immediately invalidates cached thread provenance.
+            v.board.access.as_mut().unwrap().can_post = false;
+            assert!(v.board.visible_thread(1).is_none());
+            v.board.access.as_mut().unwrap().can_post = true;
+            assert!(v.board.visible_thread(1).is_some());
+
+            // Closing and reopening the same registered project keeps topics and matching thread while refreshing.
+            v.board.read = None;
+            v.board.loading = false;
+            v.close_board(w, cx);
+            v.open_board(w, cx);
+            assert!(v.board.loading && !v.board.can_post() && v.board.page == Page::List);
+            assert_eq!(v.board.topics.len(), 1);
+            assert!(v.board.visible_thread(1).is_some());
+
+            // A post in flight for Topic(1) only blocks Topic(1), never navigation or Close.
+            v.board.read = None;
+            v.board.loading = false;
+            v.board_page(Page::Topic(1), v.board.epoch, w, cx);
+            v.board.read = None;
+            v.board.loading = false;
+            let target = v.board.target().unwrap();
+            v.board.posting.insert(target.clone());
+            assert!(v.board.target_posting() && !v.board.can_post());
+            v.board_page(Page::List, v.board.epoch, w, cx);
+            assert_eq!(v.board.page, Page::List);
+            v.close_board(w, cx);
+            assert!(!v.panel_is(Panel::Board));
         });
     }
 

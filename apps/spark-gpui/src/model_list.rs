@@ -135,7 +135,7 @@ impl Spark {
                                 caption,
                                 format!("{target}{state}"),
                                 selected && !inherited,
-                                busy || loading,
+                                busy,
                                 cx.listener(move |v, _, _, cx| {
                                     v.choose_listed(scope, &select.0, &select.1, None, cx)
                                 }),
@@ -145,7 +145,7 @@ impl Spark {
                                 pin,
                                 format!("{pin} {target}"),
                                 pinned,
-                                busy || loading,
+                                busy,
                                 cx.listener(move |v, _, _, cx| {
                                     v.choose_listed(scope, &key.0, &key.1, Some(!pinned), cx)
                                 }),

@@ -94,7 +94,6 @@ impl Spark {
             .accessibility_label(label)
             .disabled(
                 !self.chat_visible()
-                    || self.sending
                     || self.disconnected
                     || !self.history_ready()
                     || !self.overview.summaries,
@@ -228,6 +227,8 @@ impl Spark {
             || self.history.generation.as_ref() != Some(&ed.generation)
         {
             Some("Reconnect to check saved instructions.")
+        } else if self.chat_action_pending(id) {
+            Some("Wait for the pending chat action before saving.")
         } else if !ed.busy && ed.original != saved {
             Some("Changed elsewhere. Draft kept. Revert to load the saved instructions.")
         } else if bytes > LIMIT {
@@ -277,7 +278,7 @@ impl Spark {
         if action == Action::Save {
             ed.busy = true;
             ed.notice = None;
-            self.save_instructions(id, epoch, cx);
+            self.save_instructions(id, cx);
         } else {
             let value = if action == Action::Revert {
                 ed.original = ed.saved(&self.chats[&id]).1.into();
@@ -294,7 +295,7 @@ impl Spark {
         cx.notify();
     }
 
-    fn save_instructions(&mut self, id: String, epoch: u64, cx: &mut Context<Self>) {
+    fn save_instructions(&mut self, id: String, cx: &mut Context<Self>) {
         let (_, ed) = self.instructions_editor().unwrap();
         let input = ed.input.clone();
         let text = input.read(cx).value().trim().to_owned();
@@ -304,17 +305,19 @@ impl Spark {
             let before = api.read_chat(&id, &path).await;
             let proceed = this
                 .update(cx, |v, cx| {
-                    v.panel_is(Panel::Instructions)
-                        && v.instructions_epoch == epoch
-                        && !v.disconnected
-                        && v.instructions_editor().is_some_and(|(current, ed)| {
-                            current == id
-                                && ed.input == input
-                                && input.read(cx).value().trim() == text
-                                && before.as_ref().is_some_and(|(generation, c)| {
-                                    ed.matches(c, generation)
-                                        && c.pinned() == ed.original
-                                        && c.metadata.revision >= ed.saved(&v.chats[&id]).0
+                    let Some(ed) = v.drafts.get(&id).and_then(|d| d.instructions.as_ref()) else {
+                        return false;
+                    };
+                    !v.disconnected
+                        && ed.input == input
+                        && input.read(cx).value().trim() == text
+                        && before.as_ref().is_some_and(|(generation, c)| {
+                            ed.matches(c, generation)
+                                && c.pinned() == ed.original
+                                && v.chats.get(&id).is_some_and(|live| {
+                                    ed.matches(live, generation)
+                                        && ed.saved(live).1 == ed.original
+                                        && c.metadata.revision >= ed.saved(live).0
                                 })
                         })
                 })
@@ -338,7 +341,7 @@ impl Spark {
                     return;
                 };
                 ed.busy = false;
-                let live = &v.chats[&id];
+                let Some(live) = v.chats.get(&id) else { return };
                 let mut confirmed = false;
                 if let Some((generation, c)) = after
                     && ed.matches(&c, &generation)

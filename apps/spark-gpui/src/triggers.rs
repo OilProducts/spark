@@ -219,7 +219,8 @@ impl Triggers {
     }
 
     pub fn apply(&mut self, data: Result<Value>) {
-        self.generation += 1;
+        // A snapshot also arrives when switching chats. Individual saves
+        // compare their registration, destination and actual trigger definition.
         self.read = None;
         match data.and_then(inventory) {
             Ok(items) => {
@@ -271,7 +272,6 @@ impl Spark {
         }
         // Private bindings can change without bumping the definition revision.
         // Replace both tasks on each update, including while a refresh is pending.
-        self.triggers.generation += 1;
         let request = self.api.triggers();
         self.triggers.read = Some(cx.spawn(async move |this, cx| {
             let data = api::json(request).await;
@@ -311,10 +311,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending
-            || self.action_pending
-            || !(self.overview_visible() || self.panel_is(Panel::Triggers))
-        {
+        if !(self.overview_visible() || self.panel_is(Panel::Triggers)) {
             return;
         }
         self.leave_overlays(cx);
@@ -352,8 +349,6 @@ impl Spark {
     ) {
         if self.panel_is(Panel::Triggers)
             && self.triggers_status().is_none()
-            && !self.action_pending
-            && !self.sending
             && let Some(t) = self.triggers.current()
             && t.key == key
             && self.trigger_chat(t) == Some(id.as_str())
@@ -464,7 +459,7 @@ mod tests {
                 v.triggers.issue_error = false;
                 v.open_trigger_chat(key, "c".into(), window, cx);
                 assert_eq!(v.active.as_deref(), Some("c"));
-                assert!(!v.panel_is(Panel::Triggers) && !v.sending);
+                assert!(!v.panel_is(Panel::Triggers) && !v.send_pending("chat"));
                 v.live = None;
             });
         });

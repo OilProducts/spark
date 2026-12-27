@@ -23,7 +23,6 @@ fn card(id: String) -> Button {
 
 impl Spark {
     pub(super) fn overview_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let nav_disabled = self.sending || self.action_pending;
         let write_disabled = !self.can_create();
         let status = self.overview_status();
         let all_attention = self.inbox.items.as_deref().unwrap_or_default();
@@ -87,7 +86,6 @@ impl Spark {
                             .ghost()
                             .xsmall()
                             .label("Triggers")
-                            .disabled(nav_disabled)
                             .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
                     )
                     .child(self.graph_button(false, cx))
@@ -96,7 +94,6 @@ impl Spark {
                             .ghost()
                             .xsmall()
                             .label("Refresh")
-                            .disabled(nav_disabled)
                             .on_click(cx.listener(|v, _, _, cx| v.refresh_overview(cx))),
                     ),
             )
@@ -108,7 +105,6 @@ impl Spark {
                         Button::new("overview-harnesses")
                             .xsmall()
                             .label("Models & accounts")
-                            .disabled(nav_disabled)
                             .on_click(cx.listener(|v, e: &gpui::ClickEvent, w, cx| {
                                 if e.click_count() == 1 {
                                     v.open_harnesses(w, cx);
@@ -202,29 +198,16 @@ impl Spark {
                 &issues,
                 snoozed_count,
                 status.is_some(),
-                nav_disabled || self.inbox.sending.is_some(),
                 cx,
             ));
             if !groups.is_empty() {
                 body = body.child(self.collaborations(&groups, cx));
             }
             if !recent.is_empty() {
-                body = body.child(self.render_chat_section(
-                    "Recent chats",
-                    &recent,
-                    false,
-                    nav_disabled,
-                    cx,
-                ));
+                body = body.child(self.render_chat_section("Recent chats", &recent, false, cx));
             }
             if !running.is_empty() {
-                body = body.child(self.render_chat_section(
-                    "Running now",
-                    &running,
-                    true,
-                    nav_disabled,
-                    cx,
-                ));
+                body = body.child(self.render_chat_section("Running now", &running, true, cx));
             }
         }
 
@@ -251,7 +234,7 @@ impl Spark {
         issues: &[(&triggers::Trigger, &str)],
         snoozed_count: usize,
         has_status: bool,
-        nav_disabled: bool,
+
         cx: &Context<Self>,
     ) -> AnyElement {
         let invalid = self.triggers.invalid.len();
@@ -303,7 +286,6 @@ impl Spark {
             let open_item = (*item).clone();
             col = col.child(
                 card(format!("overview-need:{}", item.key(ix)))
-                    .disabled(nav_disabled)
                     .accessibility_label(a11y)
                     .on_click(cx.listener(move |v, _, w, cx| v.overview_item(&open_item, w, cx)))
                     .child(
@@ -330,7 +312,6 @@ impl Spark {
                 format!("Invalid or unreadable trigger definitions ({invalid}) · Inspect →");
             col = col.child(
                 card("overview-invalid".into())
-                    .disabled(nav_disabled)
                     .accessibility_label(label.clone())
                     .child(note(WARNING, label))
                     .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
@@ -346,7 +327,6 @@ impl Spark {
             let meta = format!("{project} · {}", key.1);
             col = col.child(
                 card(format!("overview-trigger:{}:{}", key.0, key.1))
-                    .disabled(nav_disabled)
                     .accessibility_label(format!("{label} · {} · {meta}", issue.title))
                     .on_click(
                         cx.listener(move |v, _, w, cx| v.open_triggers(Some(key.clone()), w, cx)),
@@ -399,8 +379,7 @@ impl Spark {
         let mut col = v_flex()
             .gap_2()
             .child(note(ACCENT, format!("Collaborations ({})", groups.len())));
-        let disabled =
-            self.sending || self.action_pending || self.disconnected || !self.overview.summaries;
+        let disabled = self.disconnected || !self.overview.summaries;
         for g in groups.iter().take(if self.graph.all_groups {
             groups.len()
         } else {
@@ -538,7 +517,7 @@ impl Spark {
         title: &'static str,
         chats: &[(&str, &Chat)],
         is_running: bool,
-        nav_disabled: bool,
+
         cx: &Context<Self>,
     ) -> AnyElement {
         let mut col = v_flex().gap_2().child(
@@ -580,7 +559,6 @@ impl Spark {
                     "overview-{}:{id}",
                     if is_running { "run" } else { "recent" }
                 ))
-                .disabled(nav_disabled)
                 .accessibility_label(format!("{action} {} · {meta}", chat.title))
                 .on_click(cx.listener(move |v, _, w, cx| {
                     v.overview_chat(chat_id.clone(), path.clone(), w, cx);

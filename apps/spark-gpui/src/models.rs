@@ -614,7 +614,7 @@ impl Spark {
         pin: Option<bool>,
         cx: &mut Context<Self>,
     ) {
-        if self.sending || self.disconnected || self.settings_busy() || self.model_list.is_some() {
+        if self.model_saving() || self.disconnected || self.catalog_failed {
             return;
         }
         let (Some(picker), Some(disc)) = (&mut self.picker, &self.discovery) else {
@@ -634,8 +634,8 @@ impl Spark {
     }
 
     fn choose_option(&mut self, key: &OptionKey, value: Option<&str>, cx: &mut Context<Self>) {
-        if !self.sending
-            && self.model_list.is_none()
+        if !self.model_saving()
+            && !self.catalog_failed
             && let Some(picker) = &mut self.picker
         {
             picker.set_option(key, value, self.discovery.as_ref());
@@ -651,12 +651,18 @@ impl Spark {
     pub(super) fn model_panel(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
         let discovery = self.discovery.as_ref();
         let loading = self.model_list.is_some();
-        let busy = self.sending || self.disconnected || self.settings_busy();
+        let busy = self.model_saving() || self.disconnected;
+        let checking = self.model_busy(picker.scope) || loading;
         let utility = picker.scope == PickerScope::Utility;
-        let stale =
-            utility && !self.sending && self.utility_model.as_ref() != Some(&picker.original);
-        let can_save = !busy && !loading && !stale && picker.can_save(discovery);
-        let can_reset = !busy && picker.can_reset();
+        let stale = utility
+            && !self.model_saving()
+            && self.utility_model.as_ref() != Some(&picker.original);
+        let can_save = !busy
+            && !checking
+            && !stale
+            && (!self.catalog_failed || picker.draft.is_none())
+            && picker.can_save(discovery);
+        let can_reset = !busy && !self.model_busy(picker.scope) && picker.can_reset();
         let (scope_title, reset_label) = match picker.scope {
             PickerScope::Chat => ("This chat’s model", Some("Use workspace default")),
             PickerScope::Workspace => ("Workspace chat default", Some("Clear default")),
@@ -780,7 +786,7 @@ impl Spark {
                                         if esc_input.read(cx).is_composing() {
                                             return;
                                         }
-                                        if event.keystroke.key == "escape" && !view.sending {
+                                        if event.keystroke.key == "escape" {
                                             w.prevent_default();
                                             cx.stop_propagation();
                                             view.cancel_models(w, cx);
@@ -828,7 +834,13 @@ impl Spark {
                         .child(note_line(WARNING, notice)),
                 );
             }
-            body = body.child(self.listed_models(picker, trimmed_query, loading, busy, cx));
+            body = body.child(self.listed_models(
+                picker,
+                trimmed_query,
+                loading,
+                busy || self.catalog_failed,
+                cx,
+            ));
         }
 
         // Reasoning effort controls (only offered efforts, never invented; hidden for Utility Off or unsupported ACP).
@@ -915,7 +927,7 @@ impl Spark {
                 picker,
                 controls,
                 modes,
-                busy || loading || stale,
+                busy || self.catalog_failed || stale,
                 cx,
             ));
         }
@@ -939,19 +951,29 @@ impl Spark {
             .gap_2()
             .child(action(
                 "model-cancel".into(),
-                "Cancel",
-                if utility {
+                if self.model_saving() {
+                    "Close"
+                } else {
+                    "Cancel"
+                },
+                if self.model_saving() {
+                    "Close model picker while saving"
+                } else if utility {
                     "Cancel utility model changes"
                 } else {
                     "Cancel model changes"
                 },
                 false,
-                self.sending,
+                false,
                 cx.listener(|view, _, w, cx| view.cancel_models(w, cx)),
             ))
             .child(action(
                 "model-save".into(),
-                if self.sending { "Saving…" } else { "Save" },
+                if self.model_saving() {
+                    "Saving…"
+                } else {
+                    "Save"
+                },
                 save_label,
                 can_save,
                 !can_save,
@@ -1426,6 +1448,8 @@ mod tests {
                 assert!(v.favorites.recent.is_empty());
                 assert!(v.picker.as_ref().unwrap().draft.is_none());
 
+                // A refresh cannot eat an explicit selection from the current list.
+                v.model_list = Some(Task::ready(()));
                 v.choose_listed(scope, "codex", "gpt-5", None, cx);
                 assert_eq!(
                     stored_model(v.picker.as_ref().unwrap().effective()),

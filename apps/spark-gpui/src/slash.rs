@@ -185,12 +185,12 @@ impl Spark {
 
     pub(super) fn slash_enabled(&self, cx: &App) -> bool {
         let input = self.composer.read(cx);
-        !self.sending
-            && !self.action_pending
-            && self.chat_visible()
+        self.chat_visible()
             && self.history_ready()
             && self.selected().is_some_and(|(id, c)| {
-                (c.local() || c.registration.is_some())
+                !self.chat_write_pending(id)
+                    && !self.chat_action_pending(id)
+                    && (c.local() || c.registration.is_some())
                     && self
                         .drafts
                         .get(id)

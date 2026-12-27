@@ -59,6 +59,7 @@ pub(super) struct Browser {
     pub directory: Option<Directory>,
     read: Option<Task<()>>,
     notice: Option<&'static str>,
+    pub submitting: bool,
     pub registered: Option<(gpui::AnyWindowHandle, Project)>,
 }
 
@@ -81,7 +82,7 @@ impl Spark {
     }
 
     pub(super) fn cancel_browse(&mut self, epoch: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.sending && self.adding.as_ref().is_some_and(|b| b.epoch == epoch) {
+        if self.adding.as_ref().is_some_and(|b| b.epoch == epoch) {
             self.adding = None;
             self.return_from_panel(w, cx);
         }
@@ -89,7 +90,7 @@ impl Spark {
 
     pub(super) fn browse_notice(&self, cx: &App) -> Option<&'static str> {
         let b = self.adding.as_ref()?;
-        if self.sending {
+        if b.submitting {
             return Some("Checking registration…");
         }
         if b.read.is_some() {
@@ -111,6 +112,9 @@ impl Spark {
         {
             return Some("Browse an absolute folder path first.");
         }
+        if self.registering.contains(path.as_str()) {
+            return Some("Checking registration…");
+        }
         if !self.can_create() {
             return Some("Project list unavailable.");
         }
@@ -127,7 +131,11 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending || self.adding.as_ref().is_none_or(|b| b.epoch != epoch) {
+        if self
+            .adding
+            .as_ref()
+            .is_none_or(|b| b.submitting || b.epoch != epoch)
+        {
             return;
         }
         let path = path.unwrap_or_else(|| self.path.read(cx).value().to_string());
@@ -175,27 +183,21 @@ impl Spark {
         }
         let path = self.path.read(cx).value().to_string();
         let api = self.api.clone();
-        self.sending = true;
+        self.registering.insert(path.clone());
+        self.adding.as_mut().unwrap().submitting = true;
         self.picker_focus.focus(w, cx);
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
             // Register updates last_opened_at even for a duplicate. Recheck both
             // the registry and the target (a path may have become a symlink).
-            let fresh = api
-                .list_projects()
-                .await
-                .is_ok_and(|list| !list.iter().any(|p| p.project_path == path))
-                && browse(&api, Some(&path))
-                    .await
-                    .is_ok_and(|d| d.current_path == path);
-            let ready = fresh
+            let (registry, directory) =
+                futures_util::join!(api.list_projects(), browse(&api, Some(&path)));
+            let ready = registry.is_ok_and(|list| !list.iter().any(|p| p.project_path == path))
+                && directory.is_ok_and(|d| d.current_path == path)
                 && this
-                    .update(cx, |v, cx| {
-                        v.sending
-                            && v.registry_ready()
-                            && !v.action_pending
-                            && v.adding.as_ref().is_some_and(|b| b.epoch == epoch)
-                            && v.path.read(cx).value().as_str() == path
+                    .update(cx, |v, _| {
+                        !v.disconnected
+                            && !v.removing_project(&path)
                             && !v.projects.iter().any(|p| p.project_path == path)
                     })
                     .unwrap_or(false);
@@ -209,19 +211,27 @@ impl Spark {
                 None
             };
             let _ = this.update_in(cx, |v, w, cx| {
-                v.sending = project.is_some() && v.adding.is_some();
-                if let Some(b) = &mut v.adding {
-                    if let Some(project) = project {
-                        // Only the newest project list, including any superseding
-                        // live refresh, can confirm this registration.
-                        b.registered = Some((w.window_handle(), project));
-                    } else {
-                        b.notice = Some(if ready {
-                            "Add not confirmed. Check projects before retrying."
-                        } else {
-                            "Could not verify folder. Browse again."
-                        });
+                v.registering.remove(&path);
+                // Only the browser that initiated this registration may open a draft.
+                let browser = v.adding.as_mut().filter(|b| {
+                    b.submitting
+                        && b.directory
+                            .as_ref()
+                            .is_some_and(|dir| dir.current_path == path)
+                });
+                let error = if ready {
+                    "Add not confirmed. Check projects before retrying."
+                } else {
+                    "Could not verify folder. Browse again."
+                };
+                match (browser, project) {
+                    (Some(b), Some(project)) => b.registered = Some((w.window_handle(), project)),
+                    (Some(b), None) => {
+                        b.submitting = false;
+                        b.notice = Some(error);
                     }
+                    (None, None) => v.error = Some(format!("{path} · {error}")),
+                    (None, Some(_)) => {}
                 }
                 v.load_projects(cx);
                 cx.notify();
@@ -236,9 +246,9 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sending = false;
         self.new_chat(p.project_path, &p.created_at, w, cx);
         if let Some(b) = &mut self.adding {
+            b.submitting = false;
             b.notice = Some("Registration changed or unavailable. Check projects.");
         }
         cx.notify();
@@ -285,15 +295,18 @@ mod tests {
                 });
                 v.path.update(cx, |s, cx| s.set_value("/west/Atlas", w, cx));
                 v.register(0, w, cx);
-                assert!(!v.sending);
+                assert!(v.registering.is_empty());
                 v.path.update(cx, |s, cx| s.set_value(path, w, cx));
                 assert!(v.browse_notice(cx).is_none());
+                v.registering.insert(path.to_owned());
+                assert!(v.browse_notice(cx).is_some());
+                v.registering.clear();
                 v.adding.as_mut().unwrap().edited();
                 v.register(1, w, cx);
-                assert!(!v.sending);
+                assert!(v.registering.is_empty());
                 v.adding.as_mut().unwrap().notice = None;
                 v.register(0, w, cx);
-                assert!(!v.sending);
+                assert!(v.registering.is_empty());
                 let record = |stamp: &str| Project {
                     project_path: path.into(),
                     created_at: stamp.into(),
@@ -302,7 +315,7 @@ mod tests {
                 };
                 v.projects.push(record("current"));
                 v.register(1, w, cx);
-                assert!(!v.sending);
+                assert!(v.registering.is_empty());
                 v.finish_registration(record("removed"), w, cx);
                 assert!(v.active.is_none() && v.adding.is_some());
                 v.finish_registration(record("current"), w, cx);

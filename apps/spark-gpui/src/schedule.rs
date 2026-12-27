@@ -113,7 +113,6 @@ pub(super) struct Schedule {
     checked: Option<Result<(String, u64), &'static str>>,
     pub page: Page,
     pub epoch: u64,
-    pub busy: bool,
     pub notice: Option<&'static str>,
     pub editor: Option<Editor>,
     drafts: HashMap<Key, Editor>,
@@ -140,6 +139,7 @@ pub(super) struct Editor {
     registered: String,
     original: Option<Definition>,
     uncertain: bool,
+    saving: bool,
 }
 
 impl Editor {
@@ -188,6 +188,7 @@ impl Editor {
             registered: key.1,
             id: key.2,
             uncertain: false,
+            saving: false,
             name: input(&original_name),
             original_name,
             kind,
@@ -327,6 +328,25 @@ impl Editor {
 }
 
 impl Schedule {
+    pub fn busy(&self) -> bool {
+        self.editor.as_ref().is_some_and(|ed| ed.saving)
+    }
+
+    pub fn saving_in(&self, path: &str) -> bool {
+        self.editor
+            .iter()
+            .chain(self.drafts.values())
+            .any(|ed| ed.path == path && ed.saving)
+    }
+
+    fn submitted(&mut self, key: &Key) -> Option<&mut Editor> {
+        self.editor
+            .as_mut()
+            .filter(|ed| ed.key() == *key)
+            .or_else(|| self.drafts.get_mut(key))
+            .filter(|ed| ed.saving)
+    }
+
     pub fn reset_topic(&mut self) {
         self.checking = None;
         self.checked = None;
@@ -335,7 +355,7 @@ impl Schedule {
     pub fn leave(&mut self, cx: &App) {
         self.reset_topic();
         if let Some(ed) = self.editor.take()
-            && (self.busy || ed.values(cx).ok().as_ref() != ed.original.as_ref() || ed.id.is_none())
+            && (ed.saving || ed.values(cx).ok().as_ref() != ed.original.as_ref() || ed.id.is_none())
         {
             self.drafts.insert(ed.key(), ed);
         }
@@ -458,6 +478,11 @@ impl Spark {
 
     pub(super) fn schedule_block(&self) -> Option<&'static str> {
         let ed = self.schedule.editor.as_ref()?;
+        if self.removing_project(&ed.path)
+            || ed.chat.as_deref().is_some_and(|id| self.deleting_chat(id))
+        {
+            return Some("The project or chat is being removed.");
+        }
         if ed.uncertain {
             return Some(UNCERTAIN);
         }
@@ -496,9 +521,7 @@ impl Spark {
         use Action::*;
         if !self.panel_is(Panel::Triggers)
             || self.schedule.epoch != epoch
-            || self.schedule.busy
-            || self.action_pending
-            || self.sending
+            || self.schedule.busy() && !matches!(action, Back)
         {
             return;
         }
@@ -640,10 +663,9 @@ impl Spark {
             (req.json(&body), Some(d))
         };
 
-        let epoch = self.schedule.epoch;
         let generation = self.triggers.generation;
         let api = self.api.clone();
-        self.schedule.busy = true;
+        self.schedule.editor.as_mut().unwrap().saving = true;
         cx.spawn(async move |this, cx| {
             let checked = preflight(
                 &api,
@@ -656,22 +678,31 @@ impl Spark {
             .await;
             let proceed = this
                 .update(cx, |v, cx| {
-                    let current = v.schedule.epoch == epoch
-                        && v.panel_is(Panel::Triggers)
-                        && v.adding.is_none()
-                        && v.schedule_block().is_none()
+                    // The editor can move to the draft list while its checks are running.
+                    // Navigation and replacement reads do not invalidate the confirmed input.
+                    let valid = !v.disconnected
                         && v.triggers.generation == generation
-                        && v.schedule.editor.as_ref().is_some_and(|ed| {
-                            (delete || ed.values(cx).ok() == desired)
-                                && target
-                                    .as_ref()
-                                    .is_none_or(|id| v.schedule_target(ed) == Some(id.as_str()))
+                        && !v.removing_project(&key.0)
+                        && v.projects.iter().any(|p| p.matches(&key.0, &key.1))
+                        && target.as_ref().is_none_or(|id| {
+                            !v.deleting_chat(id)
+                                && v.chats.get(id).is_some_and(|c| local(c, &key.0))
+                        })
+                        && key.2.as_ref().is_none_or(|id| {
+                            v.triggers.items.iter().any(|t| {
+                                t.key.0 == key.0 && t.key.1 == *id && t.schedule == original
+                            })
                         });
-                    if !current || checked.is_err() {
-                        v.schedule.busy = false;
-                        if v.schedule.epoch == epoch {
+                    let Some(ed) = v.schedule.submitted(&key) else {
+                        return false;
+                    };
+                    if !valid || checked.is_err() || (!delete && ed.values(cx).ok() != desired) {
+                        ed.saving = false;
+                        if v.schedule.editor.as_ref().is_some_and(|ed| ed.key() == key) {
                             v.schedule.page = Page::Form;
                             v.schedule.notice = Some(CHECK_FAILED);
+                        } else {
+                            v.error = Some(format!("{} · {CHECK_FAILED}", key.0));
                         }
                         v.refresh_triggers(cx);
                         return false;
@@ -701,8 +732,9 @@ impl Spark {
             };
             let _ = this.update(cx, |v, cx| {
                 let s = &mut v.schedule;
-                s.busy = false;
-                let current = s.epoch == epoch;
+                let Some(ed) = s.submitted(&key) else { return };
+                ed.saving = false;
+                let current = s.editor.as_ref().is_some_and(|ed| ed.key() == key);
                 match result {
                     Ok((id, msg)) => {
                         s.drafts.remove(&key);
@@ -710,28 +742,38 @@ impl Spark {
                             s.editor = None;
                             s.leave(cx);
                             v.triggers.selected = id.map(|id| (key.0, id));
+                            s.notice = Some(msg);
                         }
-                        s.notice = Some(msg);
                     }
                     Err(failure) => {
                         if current {
                             s.page = Page::Form;
                         }
-                        s.notice = Some(if matches!(failure, WriteFailure::Rejected) {
+                        let reason = if matches!(failure, WriteFailure::Rejected) {
                             if key.3 {
                                 "Request rejected. Check the Board topic and chat."
                             } else {
                                 "Request rejected. Check the time, zone and chat."
                             }
                         } else if key.2.is_none() {
-                            if let Some(ed) = s.editor.as_mut().or_else(|| s.drafts.get_mut(&key)) {
+                            if let Some(ed) = s
+                                .editor
+                                .as_mut()
+                                .filter(|_| current)
+                                .or_else(|| s.drafts.get_mut(&key))
+                            {
                                 ed.uncertain = true;
                             }
                             UNCERTAIN
                         } else {
                             "Change not confirmed. Review before retrying."
-                        });
-                        s.epoch += 1;
+                        };
+                        if current {
+                            s.notice = Some(reason);
+                            s.epoch += 1;
+                        } else {
+                            v.error = Some(format!("{} · {reason}", key.0));
+                        }
                     }
                 }
                 v.refresh_triggers(cx);
@@ -768,21 +810,25 @@ async fn preflight(
             .map_err(anyhow::Error::msg)?;
         ensure!(&current == key);
     }
-    let projects: Vec<Project> = serde_json::from_value(api::json(api.projects()).await?)?;
+    let chat = async {
+        if let Some(chat) = target {
+            let data = api::json(api.summaries(path)).await?;
+            ensure!(data["project_path"] == *path);
+            let rows: Batch = serde_json::from_value(data)?;
+            ensure!(rows.rows.into_iter().any(|r| !r.deleted
+                && r.kind == "conversation"
+                && r.id == chat
+                && serde_json::from_value::<Chat>(r.payload).is_ok_and(|c| local(&c, path))));
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let (projects, ()) = futures_util::try_join!(api.list_projects(), chat)?;
     ensure!(
         projects
             .iter()
             .any(|p| &p.project_path == path && &p.created_at == registered && p.folder_exists)
     );
-    if let Some(chat) = target {
-        let data = api::json(api.summaries(path)).await?;
-        ensure!(data["project_path"] == *path);
-        let rows: Batch = serde_json::from_value(data)?;
-        ensure!(rows.rows.into_iter().any(|r| !r.deleted
-            && r.kind == "conversation"
-            && r.id == chat
-            && serde_json::from_value::<Chat>(r.payload).is_ok_and(|c| local(&c, path))));
-    }
+    // Check private bindings and host immediately before dispatch.
     if let Some(id) = id {
         let t = one(api::json(api.schedule(Method::GET, path, id)).await?)?;
         ensure!(&t.key.0 == path && &t.key.1 == id && t.schedule.as_ref() == old);
@@ -935,12 +981,17 @@ mod tests {
                 v.schedule.checked = Some(Ok(("local:/East".into(), 1)));
                 assert!(!v.topic_ready(ed, cx));
                 v.schedule_action(v.schedule.epoch, Action::Save, w, cx);
-                assert!(!v.schedule.busy);
+                assert!(!v.schedule.busy());
+                let sent = v.schedule.editor.as_ref().unwrap().key();
+                v.schedule.editor.as_mut().unwrap().saving = true;
                 for action in [Action::Back, Action::New, Action::Project("/East".into())] {
                     v.schedule_action(v.schedule.epoch, action, w, cx);
                 }
                 let ed = v.schedule.editor.as_ref().unwrap();
                 assert!(!ed.board && ed.name.read(cx).value().is_empty());
+                assert!(!v.schedule.busy() && v.schedule.saving_in("/East"));
+                v.schedule.submitted(&sent).unwrap().saving = false;
+                assert!(!v.schedule.saving_in("/East"));
                 for action in [
                     Action::Back,
                     Action::NewBoard,
@@ -1051,7 +1102,7 @@ mod tests {
                     v.triggers.apply(Ok(json!([changed, west])));
                     assert_eq!(v.schedule_block(), Some(CHANGED));
                     v.schedule_action(v.schedule.epoch, Action::Confirm, w, cx);
-                    assert!(!v.schedule.busy);
+                    assert!(!v.schedule.busy());
                 }
                 let mut activated = row();
                 activated["enabled"] = json!(true);

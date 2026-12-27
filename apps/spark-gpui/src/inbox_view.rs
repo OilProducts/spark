@@ -13,7 +13,6 @@ const ERROR: u32 = 0xffab99;
 
 impl Spark {
     pub(super) fn inbox_panel(&self, cx: &Context<Self>) -> AnyElement {
-        let any_sending = self.inbox.sending.is_some();
         let loading = self.inbox.read.is_some();
         let has_failure = self.inbox.failure.is_some();
         let (mut active, snoozed): (Vec<&AttentionItem>, Vec<&AttentionItem>) = self
@@ -60,7 +59,7 @@ impl Spark {
                                     .ghost()
                                     .xsmall()
                                     .label(if loading { "Refreshing…" } else { "Refresh" })
-                                    .disabled(loading || any_sending || self.disconnected)
+                                    .disabled(loading || self.disconnected)
                                     .on_click(cx.listener(|v, _, _, cx| v.refresh_inbox(cx))),
                             )
                             .child(
@@ -68,7 +67,6 @@ impl Spark {
                                     .ghost()
                                     .xsmall()
                                     .label("Close")
-                                    .disabled(any_sending)
                                     .on_click(cx.listener(|v, _, w, cx| v.close_inbox(w, cx))),
                             ),
                     ),
@@ -142,8 +140,7 @@ impl Spark {
         cx: &Context<Self>,
     ) -> AnyElement {
         let is_request = item.kind == "user_request";
-        let any_sending = self.inbox.sending.is_some();
-        let this_sending = is_request && self.inbox.sending.as_deref() == Some(item.id.as_str());
+        let this_sending = is_request && self.inbox.sending.contains(&item.id);
         let is_replying = is_request && self.inbox.replying.as_deref() == Some(item.id.as_str());
         let key = item.key(ix);
         let title = item.display_title();
@@ -158,9 +155,9 @@ impl Spark {
                 Button::new(SharedString::from(format!("inbox-reply:{key}")))
                     .small()
                     .primary()
-                    .disabled(any_sending)
+                    .disabled(this_sending)
                     .accessibility_label(format!("Reply to {a11y}"))
-                    .label("Reply")
+                    .label(if this_sending { "Sending…" } else { "Reply" })
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.begin_reply(&reply_item, window, cx);
                     })),
@@ -173,7 +170,6 @@ impl Spark {
                     .small()
                     .when(is_request || is_snoozed, |b| b.ghost())
                     .when(!is_request && !is_snoozed, |b| b.primary())
-                    .disabled(any_sending)
                     .accessibility_label(format!("Open chat for {a11y}"))
                     .label("Open chat")
                     .on_click(
@@ -190,7 +186,6 @@ impl Spark {
                 )))
                 .ghost()
                 .small()
-                .disabled(any_sending)
                 .accessibility_label(format!(
                     "{} {a11y}",
                     if is_snoozed { "Restore" } else { "Snooze" }
@@ -253,7 +248,7 @@ impl Spark {
                         .child(
                             Textarea::new(draft)
                                 .aria_label(format!("Reply to {a11y}"))
-                                .readonly(any_sending),
+                                .readonly(this_sending),
                         )
                         .child(
                             h_flex()
@@ -271,7 +266,6 @@ impl Spark {
                                             )))
                                             .ghost()
                                             .small()
-                                            .disabled(any_sending)
                                             .accessibility_label(format!("Cancel reply to {a11y}"))
                                             .label("Cancel")
                                             .on_click(cx.listener(|v, _, w, cx| {

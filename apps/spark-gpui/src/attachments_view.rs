@@ -13,8 +13,11 @@ fn remove_a11y(pos: usize, total: usize, file: &Attachment) -> String {
 
 impl Spark {
     fn draft_locked(&self, draft: &Draft) -> bool {
-        self.sending
-            || self.action_pending
+        draft.send.is_some()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|id| self.chat_action_pending(id))
             || draft
                 .blank
                 .as_ref()

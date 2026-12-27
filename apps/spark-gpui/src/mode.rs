@@ -27,6 +27,19 @@ pub(super) struct Controls {
     pub hint: Option<String>,
 }
 
+impl Draft {
+    // A reload may temporarily clear the summary, even after the server
+    // accepted a turn. Keep its ID and files until delivery is confirmed.
+    fn finish_turn(&mut self, turn: (Value, String, Option<Mode>), confirmed: bool) {
+        if confirmed {
+            self.retry = None;
+            self.attachments = Default::default();
+        } else {
+            self.retry = Some(turn);
+        }
+    }
+}
+
 impl Chat {
     fn mode(&self) -> Option<(Mode, i64)> {
         let rev = self.metadata.settings_revision?;
@@ -119,8 +132,7 @@ impl Spark {
             && !self.disconnected
             && self.history_ready()
             && self.overview.summaries
-            && !self.settings_busy()
-            && self.model_list.is_none()
+            && !self.awaiting_live_sync
             && self
                 .chat_model
                 .as_ref()
@@ -198,7 +210,8 @@ impl Spark {
                     if chat.running || chat.needs_attention {
                         return Err("Wait for an idle chat before forking.");
                     }
-                    if self.settings_busy() || draft.instructions.as_ref().is_some_and(|ed| ed.busy)
+                    if draft.saving_model.is_some()
+                        || draft.instructions.as_ref().is_some_and(|ed| ed.busy)
                     {
                         return Err("Wait for chat settings to finish saving.");
                     }
@@ -233,8 +246,8 @@ impl Spark {
         let changed = d.composed_in.is_some_and(|m| m != current);
         let ready = self.mode_ready(revision);
         let allowed = ready
-            && !self.sending
-            && !self.action_pending
+            && !self.chat_write_pending(id)
+            && !self.chat_action_pending(id)
             && !c.running
             && !d.questions.is_pending()
             && !d.attachments.pending();
@@ -242,7 +255,7 @@ impl Spark {
         let text = self.composer.read(cx).value();
         let hint = match self.intent(&text, d, c) {
             Err(error) => Some(error.into()),
-            Ok(Intent::Fork | Intent::Rename(_)) if self.action_pending => {
+            Ok(Intent::Fork | Intent::Rename(_)) if self.chat_action_pending(id) => {
                 Some("Waiting for a chat change…".into())
             }
             Ok(Intent::Fork) => Some("Open a separate chat without files.".into()),
@@ -350,6 +363,21 @@ impl Spark {
         }
     }
 
+    fn consume_sent_text(&mut self, id: &str, text: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active.as_deref() == Some(id) {
+            if self.composer.read(cx).value().as_ref() == text {
+                self.composer.update(cx, |s, cx| s.set_value("", w, cx));
+                self.track_draft_mode(cx);
+            }
+        } else if let Some(draft) = self.drafts.get_mut(id)
+            && draft.text == text
+        {
+            draft.text.clear();
+            draft.composed_in = None;
+            draft.fork_notice = None;
+        }
+    }
+
     fn dispatch(
         &mut self,
         intent: Intent<'_>,
@@ -387,7 +415,9 @@ impl Spark {
                 (mode, turn, None)
             }
         };
-        let epoch = self.slash.epoch;
+        let text = self.composer.read(cx).value();
+        let live_epoch = self.live_epoch;
+        let model_epoch = self.model_epoch;
         let id = id.to_owned();
         let original = c.mode().unwrap();
         let path = c.project_path.clone();
@@ -413,10 +443,10 @@ impl Spark {
         } else {
             return;
         };
-        self.sending = true;
-        self.error = None;
+        let draft = self.drafts.get_mut(&id).unwrap();
+        draft.error = None;
         cx.notify();
-        cx.spawn_in(w, async move |this, cx| {
+        let task = cx.spawn_in(w, async move |this, cx| {
             let identity = |c: &Chat| {
                 c.project_path == path
                     && if registration.is_some() {
@@ -426,64 +456,67 @@ impl Spark {
                     }
             };
             let same = |v: &Spark| {
-                v.active.as_ref() == Some(&id)
-                    && v.history.generation.as_ref() == Some(&generation)
-                    && v.selected().is_some_and(|(_, c)| identity(c))
+                v.summary_generation.as_ref().is_none_or(|g| *g == generation)
+                    && v.chat_or_draft(&id).is_some_and(identity)
             };
             let read = || async {
                 let data = api::json(api.latest(&id, &path)).await.ok()?;
                 scoped_chat(serde_json::from_value(data).ok()?, &id, &generation)
             };
-            // A fresh ID has scoped settings but no saved conversation to read.
-            let fresh = if let Some(stamp) = &registration {
-                let settings = ModelSettingsView::read(api.settings(Some((&id, &path))), false)
-                    .await
-                    .ok();
-                if api.check_project(&path, stamp).await.is_ok() {
-                    settings
+            let check = || async {
+                if let Some(stamp) = &registration {
+                    // A fresh ID has scoped settings but no saved conversation.
+                    let (settings, project) = futures_util::join!(
+                        ModelSettingsView::read(api.settings(Some((&id, &path))), false),
+                        api.check_project(&path, stamp)
+                    );
+                    project.ok()?;
+                    settings.ok()
                 } else {
-                    None
+                    read().await.filter(|(row, _)| {
+                        identity(row) && row.mode() == Some(original) && (!needs_idle || !row.running)
+                    }).map(|(_, settings)| settings)
                 }
-            } else {
-                read()
-                    .await
-                    .filter(|(row, _)| {
-                        identity(row)
-                            && row.mode() == Some(original)
-                            && (!needs_idle || !row.running)
-                    })
-                    .map(|(_, s)| s)
             };
-            let proceed = this
-                .update(cx, |v, cx| {
-                    let Some(settings) = fresh else {
-                        return false;
-                    };
-                    if !same(v) || !v.mode_ready(original.1) {
-                        return false;
+            let mut fresh = check().await;
+            // A subscription handoff can miss a model change while this read
+            // is in flight. Revalidate against the original chat across that gap.
+            if fresh.as_ref() == Some(&expected)
+                && this.update(cx, |v, _| v.live_epoch != live_epoch).unwrap_or(false)
+            {
+                fresh = check().await;
+            }
+            let proceed = this.update(cx, |v, _| {
+                let live_model = v.chat_model.as_ref().filter(|_| v.active.as_ref() == Some(&id));
+                if !same(v) || v.disconnected || v.summary_generation.is_none()
+                    || !fresh.as_ref().is_some_and(|m| expected.matches_current(m, live_model))
+                    || (expected.stored.is_none() && v.model_epoch != model_epoch)
+                {
+                    return false;
+                }
+                let live = v.chat_or_draft(&id).unwrap();
+                if live.registration != registration || live.mode() != Some(original)
+                    || (needs_idle && live.running) || v.drafts[&id].questions.is_pending()
+                    || registration.as_ref().is_some_and(|stamp| !v.projects.iter().any(|p| p.matches(&path, stamp)))
+                {
+                    return false;
+                }
+                // Only a catalog for the source project can supersede the
+                // capability or command that was checked on click.
+                if let Some(disc) = v.discovery.as_ref().filter(|_| v.model_scope().as_ref() == Some(&path)) {
+                    if let Some(group) = &model {
+                        return matches!(parse(&text), Ok(Intent::Setting(name, arg)) if disc.command(&expected, name, arg).as_ref() == Ok(group));
                     }
-                    let (_, live) = v.selected().unwrap();
-                    live.registration == registration
-                        && live.mode() == Some(original)
-                        && expected.matches_current(&settings, v.chat_model.as_ref())
-                        && (!needs_idle || !live.running)
-                        && if let Some(group) = &model {
-                            let text = v.composer.read(cx).value();
-                            let Ok(Intent::Setting(name, arg)) = parse(&text) else {
-                                return false;
-                            };
-                            epoch == v.slash.epoch
-                                && v.ready_to_send(cx)
-                                && v.model_change(name, arg).as_ref() == Ok(group)
-                        } else if consume {
-                            v.ready_to_send(cx)
-                        } else {
-                            !v.drafts[&id].questions.is_pending()
-                                && (mode == Some(Mode::Chat)
-                                    || v.model_ready() && v.plan_supported())
-                        }
-                })
-                .unwrap_or(false);
+                    if turn.is_some() || mode == Some(Mode::Plan) {
+                        return expected.effective.as_ref().is_some_and(|choice| {
+                            (disc.supports(choice) || disc.supports_custom(choice))
+                            && (mode.unwrap_or(original.0) != Mode::Plan ||
+                                choice.provider.as_deref().is_some_and(|p| disc.providers.get(p).is_some_and(|s| supports_plan(p, s))))
+                        });
+                    }
+                }
+                true
+            }).unwrap_or(false);
             let result = if !proceed {
                 Err("Nothing sent. Reload and check this chat and its settings.")
             } else if let Some(group) = &model {
@@ -560,27 +593,29 @@ impl Spark {
                 })
             };
             let _ = this.update_in(cx, |v, w, cx| {
-                v.sending = false;
                 cx.notify();
-                if !same(v) {
-                    if v.selected().is_none()
-                        && v.page == BasePage::Chat
-                        && let Some(next) = v.first_chat()
-                    {
-                        v.select(next, w, cx);
-                    }
+                let same_source = same(v);
+                let Some(draft) = v.drafts.get_mut(&id) else { return };
+                draft.send = None;
+                let sent = turn.is_some();
+                if proceed && let Some(turn) = turn {
+                    draft.finish_turn(turn, same_source && result.is_ok());
+                }
+                if !same_source {
+                    draft.error = Some("Chat changed. Check the result before retrying.".into());
                     return;
                 }
+                let active = v.active.as_ref() == Some(&id);
                 let result = result.and_then(|row| {
                     let (_, revision) = row.as_ref().and_then(Chat::mode).unwrap_or(original);
                     let superseded = v
-                        .selected()
-                        .and_then(|(_, chat)| chat.mode())
+                        .chat_or_draft(&id)
+                        .and_then(Chat::mode)
                         .is_none_or(|(_, r)| r > revision)
-                        || v.chat_model
+                        || active && v.chat_model
                             .as_ref()
                             .is_some_and(|m| m.revision.parse::<i64>().is_ok_and(|r| r > revision));
-                    if model.is_some() && (epoch != v.slash.epoch || v.disconnected || superseded) {
+                    if model.is_some() && (v.disconnected || superseded) {
                         return Err("Model changed again. Review the current selection.");
                     }
                     Ok(row)
@@ -601,36 +636,24 @@ impl Spark {
                         let Some(chat) = v.chats.get(&id).or(draft.blank.as_deref()) else {
                             return;
                         };
-                        if turn.is_some() {
-                            draft.retry = None;
-                            draft.attachments = Default::default();
-                        } else if mode.is_some() && chat.metadata.chat_mode != mode {
-                            v.error = Some("Mode changed again. Check the current mode.".into());
+                        if !sent && mode.is_some() && chat.metadata.chat_mode != mode {
+                            draft.error = Some("Mode changed again. Check the current mode.".into());
                         }
                         if consume {
-                            v.composer.update(cx, |s, cx| s.set_value("", w, cx));
+                            v.consume_sent_text(&id, &text, w, cx);
                         } else {
                             draft.composed_in = mode;
                         }
-                        v.track_draft_mode(cx);
-                        if v.chat_visible() {
-                            v.composer.update(cx, |s, cx| s.focus(w, cx));
-                        }
                     }
-                    Err(msg) => {
-                        if proceed && turn.is_some() {
-                            draft.retry = turn;
-                        }
-                        v.error = Some(msg.into());
-                    }
+                    Err(msg) => draft.error = Some(msg.into()),
                 }
-                if registration.is_some() || model.is_some() || mode.is_some() || v.error.is_some()
+                if active && (registration.is_some() || model.is_some() || mode.is_some() || v.drafts[&id].error.is_some())
                 {
-                    v.load_settings(cx);
+                    v.load_chat_settings(cx);
                 }
             });
-        })
-        .detach();
+        });
+        draft.send = Some(task);
     }
 }
 
@@ -704,6 +727,9 @@ mod tests {
                 assert!(c.handle.is_empty() && v.chats.is_empty() && v.history.loaded());
                 assert!(v.intent("/fork", &v.drafts[&id], c).is_err());
                 assert!(v.blank_current(&id, "one"));
+                v.project_list = Some(Task::ready(()));
+                assert!(v.draft_available(v.selected().unwrap().1));
+                v.project_list = None;
                 v.composer.update(cx, |s, cx| s.set_value("Stay here", w, cx));
                 v.new_chat("/east".into(), "one", w, cx);
                 v.live = None;
@@ -749,6 +775,96 @@ mod tests {
                 assert_eq!(v.active.as_ref(), Some(&fresh));
                 assert_eq!(v.composer.read(cx).value(), "Keep this caption");
                 assert!(!v.draft_available(v.selected().unwrap().1));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn send_and_stop_belong_to_the_source_even_during_refresh(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.summary_generation = Some("db".into());
+                v.overview.summaries = true;
+                for id in ["a", "b"] {
+                    v.chats.insert(
+                        id.into(),
+                        Chat {
+                            scope: "workspace".into(),
+                            project_path: "/east".into(),
+                            handle: id.into(),
+                            running: id == "a",
+                            metadata: ChatMetadata {
+                                revision: 1,
+                                settings_revision: Some(1),
+                                chat_mode: Some(Mode::Chat),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    );
+                    v.select(id.into(), w, cx);
+                    v.live = None;
+                    v.awaiting_live_sync = false;
+                    v.history.generation = Some("db".into());
+                    v.chat_model = Some(ModelSettingsView {
+                        revision: "1".into(),
+                        source: "workspace".into(),
+                        validation_errors: vec![],
+                        stored: None,
+                        effective: Some(ModelSettings {
+                            provider: Some("codex".into()),
+                            model: Some("Birch".into()),
+                            ..Default::default()
+                        }),
+                    });
+                    if id == "a" {
+                        v.discovery = Some(ModelDiscovery {
+                            providers: [("codex".into(), json!({"status":"available"}))].into(),
+                            models: vec![],
+                        });
+                    }
+                    v.composer
+                        .update(cx, |s, cx| s.set_value(id.to_string(), w, cx));
+                    v.track_draft_mode(cx);
+                    v.load_settings(cx);
+                    v.load_models(false, cx);
+                    assert!(v.can_send(cx));
+                    v.send(w, cx);
+                    assert!(v.send_pending(id) && !v.can_send(cx));
+                    if id == "a" {
+                        assert!(v.can_interrupt());
+                        v.interrupt(cx);
+                        assert!(!v.can_interrupt());
+                    }
+                }
+                // No requests have run yet. Completing A must never consume B.
+                assert!(v.send_pending("a") && v.send_pending("b"));
+                assert_eq!(v.drafts["a"].text, "a");
+                let dispatched = v.drafts["a"].turn("/east", "a", None);
+                v.connect(cx);
+                assert!(v.summary_generation.is_none());
+                let a = v.drafts.get_mut("a").unwrap();
+                a.finish_turn(dispatched.clone(), false);
+                assert_eq!(a.turn("/east", "a", None), dispatched);
+                assert_ne!(a.turn("/east", "new", None).1, dispatched.1);
+                a.finish_turn(dispatched.clone(), true);
+                assert_ne!(a.turn("/east", "a", None).1, dispatched.1);
+                v.consume_sent_text("a", "a", w, cx);
+                assert!(v.drafts["a"].text.is_empty());
+                assert_eq!(v.composer.read(cx).value(), "b");
+                v.consume_sent_text("b", "old", w, cx);
+                assert_eq!(v.composer.read(cx).value(), "b");
+                v.chats.get_mut("a").unwrap().project_path = "/west".into();
+                v.select("a".into(), w, cx);
+                assert!(v.discovery.is_none());
+                v.drafts.clear();
+                v.live = None;
+                v.settings_task = None;
+                v.chat_settings_task = None;
+                v.model_list = None;
             });
         });
     }

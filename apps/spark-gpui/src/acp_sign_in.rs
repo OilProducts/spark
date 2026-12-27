@@ -171,10 +171,11 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let saving = self.harness_saving();
         let Some(p) = self.harnesses.as_mut().filter(|p| {
             p.epoch == epoch
                 && !p.loading()
-                && !self.sending
+                && !saving
                 && p.review.is_none()
                 && self.harness_editor.is_none()
                 && self.acp_sign_in.is_none()
@@ -351,6 +352,7 @@ impl Spark {
                 _ => UNKNOWN,
             };
             let _ = this.update(cx, |v, cx| {
+                v.usage_changed(Some("antigravity"), cx);
                 let s = v.acp_sign_in.as_mut().unwrap();
                 let msg = if s.stale {
                     "Settings changed. Recheck the current registration."

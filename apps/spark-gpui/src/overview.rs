@@ -49,14 +49,10 @@ impl Spark {
                 "Overview"
             })
             .aria_selected(visible)
-            .disabled(self.sending || self.action_pending)
             .on_click(cx.listener(|v, _, w, cx| v.open_overview(w, cx)))
     }
 
     pub(super) fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.action_pending {
-            return;
-        }
         if self.panel_is(Panel::Board) {
             self.overview.resume_board = true;
         }
@@ -118,9 +114,6 @@ impl Spark {
         cx: &mut Context<Self>,
     ) {
         if !self.overview_visible()
-            || self.sending
-            || self.action_pending
-            || self.inbox.sending.is_some()
             || !self.inbox.contains(item)
             || self.inbox.snoozed.contains(item)
         {

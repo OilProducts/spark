@@ -53,7 +53,7 @@ fn active_color(status: &str) -> u32 {
 
 impl Spark {
     pub(super) fn native_fields(&self, ed: &Editor, epoch: u64, cx: &Context<Self>) -> AnyElement {
-        let saving = self.sending;
+        let saving = self.harness_saving();
         let mut list = v_flex()
             .id("native-fields")
             .size_full()

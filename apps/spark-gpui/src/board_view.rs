@@ -24,15 +24,17 @@ impl Spark {
         let epoch = self.board.epoch;
         let page = self.board.page;
         let loading = self.board.loading;
-        let posting = self.board.posting;
         let can_post = self.board.can_post();
         let has_project = !self.board.project_path.is_empty();
+        let removing = has_project && self.removing_project(&self.board.project_path);
         let show_chooser = self.board.choosing || !has_project;
         let project_text = project_display(&self.board.project_path, &self.projects);
         let host_text = host_summary(
             self.board.access.as_ref(),
             self.board.error.is_some() || self.disconnected,
+            loading,
         );
+        let notice = self.board.notice().map(|(err, msg)| (err, msg.to_owned()));
 
         let header = v_flex()
             .id("board-header")
@@ -64,7 +66,6 @@ impl Spark {
                                         .xsmall()
                                         .label("← All topics")
                                         .accessibility_label("Back to all board topics")
-                                        .disabled(posting)
                                         .on_click(cx.listener(move |v, _, w, cx| {
                                             v.board_page(Page::List, epoch, w, cx);
                                         })),
@@ -88,7 +89,7 @@ impl Spark {
                                             .accessibility_label(format!(
                                                 "New board topic in {project_text}"
                                             ))
-                                            .disabled(!can_post || self.disconnected)
+                                            .disabled(!can_post || self.disconnected || removing)
                                             .on_click(cx.listener(move |v, _, w, cx| {
                                                 v.board_page(Page::New, epoch, w, cx);
                                             })),
@@ -100,9 +101,7 @@ impl Spark {
                                     .ghost()
                                     .xsmall()
                                     .label(if loading { "Refreshing…" } else { "Refresh" })
-                                    .disabled(
-                                        loading || posting || self.disconnected || !has_project,
-                                    )
+                                    .disabled(loading || self.disconnected || !has_project)
                                     .on_click(cx.listener(|v, _, _, cx| v.refresh_board(cx))),
                             )
                             .child(
@@ -110,7 +109,6 @@ impl Spark {
                                     .ghost()
                                     .xsmall()
                                     .label("Close")
-                                    .disabled(posting)
                                     .on_click(cx.listener(|v, _, w, cx| v.close_board(w, cx))),
                             ),
                     ),
@@ -128,7 +126,6 @@ impl Spark {
                             .ghost()
                             .h_auto()
                             .py_1()
-                            .disabled(posting)
                             .accessibility_label(format!("Change board project: {project_text}"))
                             .child(
                                 div()
@@ -162,13 +159,13 @@ impl Spark {
             .when_some(self.board.error.as_ref(), |c, err| {
                 c.child(note(ERROR, err.clone()))
             })
-            .when_some(self.board.notice.as_ref(), |c, n| {
-                c.child(note(WARNING, n.clone()))
+            .when_some(notice, |c, (is_err, n)| {
+                c.child(note(if is_err { ERROR } else { WARNING }, n))
             });
 
         let pinned_reply = if !show_chooser
             && let Page::Topic(id) = page
-            && let Some(thread) = self.board.thread.as_ref().filter(|t| t.topic.id == id)
+            && let Some(thread) = self.board.visible_thread(id)
             && let Some(ed) = editor.as_ref()
         {
             Some(
@@ -201,7 +198,7 @@ impl Spark {
             }
         };
         let body = if show_chooser {
-            self.render_project_chooser(posting, cx)
+            self.render_project_chooser(false, cx)
         } else {
             match page {
                 Page::List => self.render_topic_list(epoch, &project_text, cx),
@@ -297,7 +294,7 @@ impl Spark {
     }
 
     fn render_topic_list(&self, epoch: u64, project_text: &str, cx: &Context<Self>) -> AnyElement {
-        let (posting, loading) = (self.board.posting, self.board.loading);
+        let loading = self.board.loading;
         let search_val = self.board.search.read(cx).value();
         let search_too_long = search_val.trim().chars().count() > MAX_SHORT_CHARS;
         let mut col = v_flex().gap_2();
@@ -313,15 +310,14 @@ impl Spark {
                         .child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&self.board.search)
-                                    .aria_label(format!("Search board in {project_text}"))
-                                    .readonly(posting),
+                                    .aria_label(format!("Search board in {project_text}")),
                             ),
                         )
                         .child(
                             Button::new("board-search")
                                 .small()
                                 .label("Search")
-                                .disabled(posting || self.disconnected || search_too_long)
+                                .disabled(self.disconnected || search_too_long)
                                 .on_click(cx.listener(|v, _, _, cx| v.search_board(cx))),
                         )
                         .when(show_clear, |row| {
@@ -330,7 +326,7 @@ impl Spark {
                                     .ghost()
                                     .small()
                                     .label("Clear")
-                                    .disabled(posting || self.disconnected)
+                                    .disabled(self.disconnected)
                                     .on_click(cx.listener(|v, _, w, cx| {
                                         v.board.search.update(cx, |s, cx| s.set_value("", w, cx));
                                         v.search_board(cx);
@@ -360,7 +356,7 @@ impl Spark {
             ));
         } else {
             for topic in &self.board.topics {
-                col = col.child(render_topic_row(topic, epoch, posting, cx));
+                col = col.child(render_topic_row(topic, epoch, cx));
             }
             if self.board.more {
                 col = col.child(
@@ -372,7 +368,7 @@ impl Spark {
                             } else {
                                 "Older topics"
                             })
-                            .disabled(loading || posting || self.disconnected)
+                            .disabled(loading || self.disconnected)
                             .on_click(cx.listener(|v, _, _, cx| v.older_board(cx))),
                     ),
                 );
@@ -411,14 +407,9 @@ impl Spark {
     }
 
     fn render_topic_thread(&self, topic_id: u64, cx: &Context<Self>) -> AnyElement {
-        let (loading, posting) = (self.board.loading, self.board.posting);
+        let loading = self.board.loading;
         let mut col = v_flex().gap_2p5();
-        let Some(thread) = self
-            .board
-            .thread
-            .as_ref()
-            .filter(|t| t.topic.id == topic_id)
-        else {
+        let Some(thread) = self.board.visible_thread(topic_id) else {
             return col
                 .child(note(
                     MUTED,
@@ -482,7 +473,7 @@ impl Spark {
                         } else {
                             "Earlier replies"
                         })
-                        .disabled(loading || posting || self.disconnected)
+                        .disabled(loading || self.disconnected)
                         .on_click(cx.listener(|v, _, _, cx| v.older_board(cx))),
                 ),
             );
@@ -527,7 +518,7 @@ impl Spark {
         host_text: Option<&str>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let posting = self.board.posting;
+        let posting = self.board.target_posting();
         let read_only = self.board.access.as_ref().is_some_and(|a| !a.can_post);
         let input_readonly = posting || read_only;
         let subject_text = editor
@@ -542,8 +533,12 @@ impl Spark {
         let body_too_large = message_text.trim().len() > MAX_BODY_BYTES;
         let blank =
             message_text.trim().is_empty() || (reply_to.is_none() && subject_trimmed.is_empty());
-        let disabled =
-            !self.board.can_post() || self.disconnected || blank || subject_bad || body_too_large;
+        let disabled = !self.board.can_post()
+            || self.disconnected
+            || self.removing_project(&self.board.project_path)
+            || blank
+            || subject_bad
+            || body_too_large;
         let dest = format!("{project_text} · {}", host_text.unwrap_or_default());
         let target_desc = match reply_to {
             Some(t) => format!("reply to #{} “{}” in {}", t.id, t.subject, dest),
@@ -631,7 +626,7 @@ impl Spark {
     }
 }
 
-fn render_topic_row(topic: &Topic, epoch: u64, disabled: bool, cx: &Context<Spark>) -> AnyElement {
+fn render_topic_row(topic: &Topic, epoch: u64, cx: &Context<Spark>) -> AnyElement {
     let id = topic.id;
     let replies = if topic.reply_count == 1 {
         "1 reply".to_owned()
@@ -649,7 +644,6 @@ fn render_topic_row(topic: &Topic, epoch: u64, disabled: bool, cx: &Context<Spar
         .h_auto()
         .px_3()
         .py_2()
-        .disabled(disabled)
         .accessibility_label(format!("Open topic #{id} {}: {meta}", topic.subject))
         .on_click(cx.listener(move |v, _, w, cx| v.board_page(Page::Topic(id), epoch, w, cx)))
         .child(
@@ -682,7 +676,7 @@ pub(super) fn project_display(path: &str, projects: &[Project]) -> String {
     }
 }
 
-fn host_summary(access: Option<&Access>, stale: bool) -> Option<String> {
+fn host_summary(access: Option<&Access>, stale: bool, refreshing: bool) -> Option<String> {
     let access = access?;
     let host = match &access.binding {
         Some(host) => format!("Hosted by {} · {}", host.environment_id, host.project_path),
@@ -690,6 +684,9 @@ fn host_summary(access: Option<&Access>, stale: bool) -> Option<String> {
     };
     if stale {
         return Some(format!("{host} (last known) · Posting paused"));
+    }
+    if refreshing {
+        return Some(format!("{host} · Refreshing… · Posting paused"));
     }
     let perm = if access.can_post {
         "Can post"
@@ -755,11 +752,15 @@ mod tests {
             can_post: true,
         };
         assert_eq!(
-            host_summary(Some(&local), false).unwrap(),
+            host_summary(Some(&local), false, false).unwrap(),
             "This machine · Can post"
         );
         assert_eq!(
-            host_summary(Some(&local), true).unwrap(),
+            host_summary(Some(&local), false, true).unwrap(),
+            "This machine · Refreshing… · Posting paused"
+        );
+        assert_eq!(
+            host_summary(Some(&local), true, false).unwrap(),
             "This machine (last known) · Posting paused"
         );
         assert_eq!(display_author("user"), "User");

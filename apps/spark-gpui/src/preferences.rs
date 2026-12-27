@@ -188,7 +188,7 @@ impl Spark {
         let revision = view.revision.clone();
         let api = self.api.clone();
         prefs.epoch += 1;
-        let epoch = prefs.epoch;
+        let ordered_projects = moving.then(|| self.projects.clone());
         prefs.saving = true;
         prefs.notice = Some(if moving {
             "Saving project order…"
@@ -198,14 +198,17 @@ impl Spark {
         self.sync_thinking(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let current = !moving || {
-                let projects = api.list_projects().await;
-                this.update(cx, |v, _| {
-                    v.preferences.epoch == epoch
-                        && v.can_create()
-                        && projects.is_ok_and(|p| p == v.projects)
-                })
-                .unwrap_or(false)
+            // A refresh or chat switch can change the drag epoch after drop.
+            // Only a change in the actual list invalidates a submitted move.
+            let current = if let Some(expected) = ordered_projects {
+                api.list_projects()
+                    .await
+                    .is_ok_and(|projects| projects == expected)
+                    && this
+                        .read_with(cx, |v, _| !v.disconnected && v.projects == expected)
+                        .unwrap_or(false)
+            } else {
+                true
             };
             let receipt = if !current {
                 Err("Order not saved. Check projects.")
