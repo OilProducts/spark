@@ -1278,7 +1278,13 @@ impl Spark {
                         }
                         return Ok(());
                     }
-                    if !self.history.delta(&payload) {
+                    let Some(segment) = self.history.delta(&payload) else {
+                        return Ok(());
+                    };
+                    if self
+                        .transcript
+                        .update(cx, |t, cx| t.update_stream(segment, cx))
+                    {
                         return Ok(());
                     }
                 } else {

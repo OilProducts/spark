@@ -192,6 +192,55 @@ impl Transcript {
         cx.notify();
     }
 
+    // Transient frames only change one segment's text. Let the full projection
+    // handle structural changes, including a thinking summary appearing or vanishing.
+    pub(super) fn update_stream(&mut self, segment: &Value, cx: &mut Context<Self>) -> bool {
+        if !segment["request_user_input"].is_null() {
+            return false;
+        }
+        let id = s(segment, "id");
+        let key = match s(segment, "kind") {
+            "assistant_message" | "plan" => format!("msg:{id}"),
+            "reasoning" => format!("think:{id}"),
+            "tool_call" => format!("tool:{id}"),
+            _ => return false,
+        };
+        let Some(row) = self.all_rows.iter_mut().rev().find(|r| r.key == key) else {
+            return false;
+        };
+        let text = s(segment, "content");
+        let mut redraw = true;
+        match &mut row.kind {
+            RowKind::Assistant { content, .. } => text.clone_into(content),
+            RowKind::Thinking { details, .. } => {
+                if details.trim().is_empty() != text.trim().is_empty() {
+                    return false;
+                }
+                text.clone_into(details);
+                if !self.show_thinking || text.trim().is_empty() {
+                    return true;
+                }
+            }
+            RowKind::Tool { id, output, .. } => {
+                *output = opt_s(&segment["tool_call"], "output");
+                redraw = self.expanded_tools.contains(id);
+            }
+            _ => return false,
+        }
+        let Some(ix) = self.rows.iter().rposition(|r| r.key == key) else {
+            return false;
+        };
+        self.rows[ix].kind.clone_from(&row.kind);
+        if redraw {
+            self.rows[ix].sync_text(&mut self.texts, cx);
+            // An existing Markdown body remeasures itself when parsing finishes.
+            if !matches!(row.kind, RowKind::Assistant { .. }) || !self.texts.contains_key(&key) {
+                self.remeasure_row(ix, cx);
+            }
+        }
+        true
+    }
+
     fn sync_rows(&mut self, reset: bool, cx: &mut Context<Self>) {
         let next = filter_visible_rows(
             &self.all_rows,
@@ -208,15 +257,7 @@ impl Transcript {
                 continue;
             }
             changed.push(ix);
-            // Only update text the scroller has requested. Unseen rows still have
-            // their latest content in `next` and need no parser or observer yet.
-            if let Some(cached) = self.texts.get(&row.key) {
-                if let Some(markdown) = row.markdown_source() {
-                    cached.state.update(cx, |s, cx| s.set_text(&markdown, cx));
-                } else {
-                    self.texts.remove(&row.key);
-                }
-            }
+            row.sync_text(&mut self.texts, cx);
         }
         self.texts.retain(|key, _| live.contains(key));
 
@@ -1094,6 +1135,17 @@ enum RowKind {
 }
 
 impl Row {
+    fn sync_text(&self, texts: &mut HashMap<String, CachedText>, cx: &mut Context<Transcript>) {
+        // Unseen rows keep their latest content without starting a parser.
+        if let Some(cached) = texts.get(&self.key) {
+            if let Some(markdown) = self.markdown_source() {
+                cached.state.update(cx, |s, cx| s.set_text(&markdown, cx));
+            } else {
+                texts.remove(&self.key);
+            }
+        }
+    }
+
     fn markdown_source(&self) -> Option<String> {
         match &self.kind {
             RowKind::User { content, .. } if !content.is_empty() => {
@@ -1309,6 +1361,8 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                     }
                     "tool_call" => {
                         if let Some(tc) = seg.get("tool_call") {
+                            // Provider call IDs can repeat across turns. Stream updates use segment IDs.
+                            let key = format!("tool:{sid}");
                             let tc_id = opt_s(tc, "id").unwrap_or(sid);
                             let detail = opt_s(tc, "command")
                                 .or_else(|| {
@@ -1322,7 +1376,7 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                                 .or_else(|| opt_s(tc, "progress"))
                                 .unwrap_or_default();
                             rows.push(row(
-                                format!("tool:{tc_id}"),
+                                key,
                                 true,
                                 RowKind::Tool {
                                     id: tc_id,
@@ -1800,6 +1854,65 @@ mod tests {
             slot.expect("mounted"),
             VisualTestContext::from_window(window.into(), cx),
         )
+    }
+
+    #[gpui::test]
+    fn streamed_rows_match_full_projection_through_visibility_changes(cx: &mut TestAppContext) {
+        let (transcript, mut cx) = mount(cx);
+        let turn = json!({"id":"a","role":"assistant","status":"streaming"});
+        let mut thinking = json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":"First"});
+        let mut tool = json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{"id":"call","output":"old"}});
+        let mut answer = json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"streaming","content":"Start"});
+        transcript.update(&mut cx, |t, cx| {
+            t.set(&[&turn], &[&thinking, &tool, &answer], true, cx)
+        });
+        cx.run_until_parked();
+        let id = transcript.read_with(&cx, |t, _| t.texts["msg:m"].state.entity_id());
+        let check = |t: &Transcript, segments: &[&Value]| {
+            let (rows, has_thinking) = build_all_rows(&[&turn], segments);
+            assert_eq!(t.has_thinking, has_thinking);
+            assert!(t.all_rows == rows);
+            assert!(t.rows == filter_visible_rows(&rows, t.show_thinking, false));
+        };
+        transcript.update(&mut cx, |t, cx| {
+            thinking["content"] = json!("**Heading**\nUpdated summary");
+            tool["tool_call"]["output"] = json!("  first line  ");
+            answer["content"] = json!("Start **here**");
+            for segment in [&thinking, &tool, &answer] {
+                assert!(t.update_stream(segment, cx));
+            }
+            assert!(!t.texts.contains_key("think:r"));
+            check(t, &[&thinking, &tool, &answer]);
+            t.set_show_thinking(true, false, cx);
+            t.expanded_tools.insert("call".into());
+            tool["tool_call"]["output"] = json!("first line\nsecond line");
+            assert!(t.update_stream(&tool, cx));
+            check(t, &[&thinking, &tool, &answer]);
+        });
+        cx.run_until_parked();
+        transcript.update(&mut cx, |t, cx| {
+            let state = &t.texts["msg:m"].state;
+            assert_eq!(id, state.entity_id());
+            assert!(state.read(cx).rendered_text().as_str().contains("here"));
+            assert!(
+                t.texts["think:r"]
+                    .state
+                    .read(cx)
+                    .rendered_text()
+                    .as_str()
+                    .contains("Updated summary")
+            );
+            let mut question = answer.clone();
+            question["request_user_input"] = json!({"status":"answered"});
+            question["content"] = json!("Private");
+            assert!(!t.update_stream(&question, cx));
+            check(t, &[&thinking, &tool, &answer]);
+
+            thinking["content"] = json!(" ");
+            assert!(!t.update_stream(&thinking, cx));
+            t.set(&[&turn], &[&thinking, &tool, &answer], false, cx);
+            check(t, &[&thinking, &tool, &answer]);
+        });
     }
 
     #[gpui::test]
