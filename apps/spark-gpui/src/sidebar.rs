@@ -203,10 +203,10 @@ impl Spark {
             .collect();
         // All draft titles are "Draft N". Compare digit counts first so 2 precedes 10.
         drafts.sort_by_key(|(_, chat)| (chat.title.len(), &chat.title));
-        let ordered = order_projects_with(&self.projects, &self.order.keys);
+        let ordered = order_projects_with(&self.projects, &self.preferences.keys);
         // Tab reveals new focus. Moving a focused header doesn't change focus.
-        if !self.order.busy()
-            && let Some((focus, path)) = self.order.moved.take()
+        if !self.preferences.busy()
+            && let Some((focus, path)) = self.preferences.moved.take()
             && focus.is_focused(window)
             && let Some(index) = ordered.iter().position(|p| p.project_path == path)
         {
@@ -317,7 +317,7 @@ impl Spark {
             .when(self.reads.session_only, |col| {
                 col.child(tag("Read status lasts this session", rgb(WARNING)).px_3())
             })
-            .when_some(self.order.notice, |col, notice| {
+            .when_some(self.preferences.notice, |col, notice| {
                 col.child(
                     div()
                         .px_3()
@@ -461,7 +461,7 @@ impl Spark {
         let path = project.project_path.clone();
         let new_path = path.clone();
         let registered = project.created_at.clone();
-        let epoch = self.order.epoch;
+        let epoch = self.preferences.epoch;
         let reorderable = !project.is_default && self.can_reorder();
         let favorite = project.is_favorite;
         let accessible = if project.is_default {

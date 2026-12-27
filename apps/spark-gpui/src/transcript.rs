@@ -31,6 +31,8 @@ struct CachedText {
     _sub: Subscription,
 }
 
+pub(super) struct ToggleThinking(pub bool);
+
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
     scroller: Entity<MessageScrollerState>,
@@ -40,12 +42,16 @@ pub struct Transcript {
     has_thinking: bool,
     rows: Vec<Row>,
     show_thinking: bool,
+    thinking_busy: bool,
+    thinking_focus: gpui::FocusHandle,
+    live_thinking: Option<(u64, Option<u64>)>,
     texts: HashMap<String, CachedText>,
     expanded_tools: HashSet<String>,
     collapsed_thinking: HashSet<String>,
 }
 
 impl EventEmitter<FileEvent> for Transcript {}
+impl EventEmitter<ToggleThinking> for Transcript {}
 
 impl Transcript {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -63,6 +69,9 @@ impl Transcript {
             has_thinking: false,
             rows: Vec::new(),
             show_thinking: false,
+            thinking_busy: true,
+            thinking_focus: cx.focus_handle(),
+            live_thinking: None,
             texts: HashMap::new(),
             expanded_tools: HashSet::new(),
             collapsed_thinking: HashSet::new(),
@@ -127,9 +136,38 @@ impl Transcript {
         }
     }
 
+    pub(super) fn set_show_thinking(&mut self, show: bool, busy: bool, cx: &mut Context<Self>) {
+        let changed = self.show_thinking != show;
+        self.show_thinking = show;
+        self.thinking_busy = busy;
+        if changed {
+            self.sync_rows(false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_live_thinking(
+        &mut self,
+        live: Option<(u64, Option<u64>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.live_thinking == live {
+            return;
+        }
+        let toggled = self.live_thinking.is_some() != live.is_some();
+        self.live_thinking = live;
+        if toggled {
+            self.sync_rows(false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     fn toggle_show_thinking(&mut self, cx: &mut Context<Self>) {
-        self.show_thinking = !self.show_thinking;
-        self.sync_rows(false, cx);
+        if !self.thinking_busy {
+            cx.emit(ToggleThinking(!self.show_thinking));
+        }
     }
 
     fn toggle_set(set: &mut HashSet<String>, id: &str) {
@@ -148,7 +186,11 @@ impl Transcript {
     }
 
     fn sync_rows(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let next = filter_visible_rows(&self.all_rows, self.show_thinking);
+        let next = filter_visible_rows(
+            &self.all_rows,
+            self.show_thinking,
+            self.live_thinking.is_some(),
+        );
         let previous = std::mem::take(&mut self.rows);
         let old: HashMap<_, _> = previous.iter().map(|row| (&row.key, row)).collect();
         let mut live = HashSet::new();
@@ -377,7 +419,7 @@ impl Transcript {
                                 .child(err.to_string()),
                         );
                     }
-                } else {
+                } else if self.live_thinking.is_none() {
                     col = col.child(
                         div()
                             .text_sm()
@@ -404,32 +446,68 @@ impl Transcript {
                 .into_any_element(),
 
             RowKind::Thinking { id, details, .. } => {
+                let (title, body) = summary_parts(details);
                 let expanded = !self.collapsed_thinking.contains(id);
-                let tid = id.clone();
-                let mut col = v_flex().w_full().min_w_0().gap_1().child(
-                    h_flex()
-                        .id(SharedString::from(format!("think-{id}")))
-                        .items_center()
-                        .gap_1()
-                        .cursor_pointer()
-                        .text_xs()
-                        .italic()
-                        .text_color(theme.muted_foreground)
-                        .hover(|s| s.text_color(theme.foreground))
-                        .child(if expanded {
-                            "▾ Thinking"
-                        } else {
-                            "▸ Thinking"
+                let mut col = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .key_context("ThinkingSummary");
+                if body.is_empty() {
+                    col = col.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_normal()
+                            .child(title.to_string()),
+                    );
+                } else {
+                    let action = if expanded { "Collapse" } else { "Expand" };
+                    let toggle = |tid: String| {
+                        cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                            if e.click_count() == 1 {
+                                Self::toggle_set(&mut this.collapsed_thinking, &tid);
+                                this.remeasure_row(ix, cx);
+                            }
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            Self::toggle_set(&mut this.collapsed_thinking, &tid);
-                            this.remeasure_row(ix, cx);
-                        })),
-                );
-                if expanded
-                    && !details.is_empty()
-                    && let Some(cached) = self.texts.get(&row.key)
-                {
+                    };
+                    let accessible_toggle = toggle(id.clone());
+                    col = col.child(
+                        h_flex().w_full().min_w_0().child(
+                            gpui_base::Button::new(format!("think-{id}"))
+                                .text_xs()
+                                .px_1()
+                                .h_5()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .focus_visible(|s| s.border_color(theme.primary))
+                                .hover(|s| s.bg(theme.muted))
+                                .min_w_0()
+                                .max_w_full()
+                                .child(
+                                    div().min_w_0().truncate().child(format!(
+                                        "{} {title}",
+                                        if expanded { "▾" } else { "▸" }
+                                    )),
+                                )
+                                .accessibility_label(if title == "Thinking" {
+                                    format!("{action} thinking summary")
+                                } else {
+                                    format!("{action} {title}")
+                                })
+                                .aria_expanded(expanded)
+                                .on_click(toggle(id.clone()))
+                                .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                                    accessible_toggle(&gpui::ClickEvent::default(), w, cx)
+                                }),
+                        ),
+                    );
+                }
+                if expanded && let Some(cached) = self.texts.get(&row.key) {
                     col = col.child(
                         div()
                             .w_full()
@@ -650,7 +728,7 @@ impl Transcript {
 }
 
 impl Render for Transcript {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let scroller = MessageScroller::new(
             "spark-transcript-scroller",
@@ -672,6 +750,15 @@ impl Render for Transcript {
 
         let mut root = v_flex().flex_1().min_h_0().w_full().min_w_0();
         if self.has_thinking {
+            // Another window can hide the row containing keyboard focus.
+            if !self.show_thinking
+                && window
+                    .context_stack()
+                    .iter()
+                    .any(|k| k.contains("ThinkingSummary"))
+            {
+                self.thinking_focus.focus(window, cx);
+            }
             let label = if self.show_thinking {
                 "Hide thinking"
             } else {
@@ -679,22 +766,51 @@ impl Render for Transcript {
             };
             root = root.child(
                 h_flex()
+                    .flex_shrink_0()
                     .w_full()
                     .max_w(px(840.))
                     .mx_auto()
                     .px_4()
                     .py_1()
                     .justify_end()
+                    .key_context("ThinkingToggle")
                     .child(
-                        Button::new("transcript-toggle-thinking")
+                        Button::new(label)
+                            .track_focus(&self.thinking_focus)
                             .ghost()
                             .xsmall()
                             .label(label)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_show_thinking(cx))),
+                            .accessibility_label(label)
+                            .disabled(self.thinking_busy)
+                            .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
+                                if e.click_count() == 1 {
+                                    this.toggle_show_thinking(cx);
+                                }
+                            })),
                     ),
             );
         }
-        root.child(scroller)
+        root = root.child(scroller);
+        if let Some((elapsed, tokens)) = self.live_thinking {
+            root = root.child(
+                div()
+                    .id("transcript-live-thinking")
+                    .role(gpui::Role::Status)
+                    .aria_label("Thinking")
+                    .flex_shrink_0()
+                    .w_full()
+                    .max_w(px(840.))
+                    .mx_auto()
+                    .px_4()
+                    .py_1()
+                    .text_xs()
+                    .italic()
+                    .whitespace_normal()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(live_thinking_text(elapsed, tokens)),
+            );
+        }
+        root
     }
 }
 
@@ -965,7 +1081,10 @@ impl Row {
                     content.clone()
                 })
             }
-            RowKind::Thinking { details, .. } if !details.is_empty() => Some(details.clone()),
+            RowKind::Thinking { details, .. } => {
+                let (_, body) = summary_parts(details);
+                (!body.is_empty()).then(|| body.to_owned())
+            }
             RowKind::Peer { content, .. } if !content.is_empty() => Some(content.clone()),
             _ => None,
         }
@@ -1140,7 +1259,7 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                         ));
                     }
                     "reasoning" => {
-                        has_thinking = true;
+                        has_thinking |= !seg_content.trim().is_empty();
                         rows.push(row(
                             format!("think:{sid}"),
                             true,
@@ -1244,7 +1363,7 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
 
         if rows.len() == start {
             if status != "complete" && status != "failed" {
-                has_thinking = true;
+                has_thinking |= !content.trim().is_empty();
                 rows.push(row(
                     format!("think:{id}:placeholder"),
                     true,
@@ -1288,7 +1407,7 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
     (rows, has_thinking)
 }
 
-fn filter_visible_rows(all: &[Row], show_thinking: bool) -> Vec<Row> {
+fn filter_visible_rows(all: &[Row], show_thinking: bool, live_thinking: bool) -> Vec<Row> {
     let mut out = Vec::with_capacity(all.len());
     let mut in_assistant = false;
     for r in all {
@@ -1302,11 +1421,14 @@ fn filter_visible_rows(all: &[Row], show_thinking: bool) -> Vec<Row> {
                 id,
                 details,
                 status,
-            } if !show_thinking => {
-                if (status == "complete" || status == "failed") && !details.trim().is_empty() {
+            } => {
+                if show_thinking && !details.trim().is_empty() {
+                    r.clone()
+                } else if status == "complete" || status == "failed" || live_thinking {
                     continue;
+                } else {
+                    row(format!("think-live:{id}"), true, RowKind::ThinkingIndicator)
                 }
-                row(format!("think-live:{id}"), true, RowKind::ThinkingIndicator)
             }
             _ => r.clone(),
         };
@@ -1317,6 +1439,47 @@ fn filter_visible_rows(all: &[Row], show_thinking: bool) -> Vec<Row> {
         out.push(next);
     }
     out
+}
+
+// The shipping transcript uses a leading bold line as the disclosure label.
+fn summary_parts(text: &str) -> (&str, &str) {
+    if let Some((title, body)) = text
+        .trim()
+        .strip_prefix("**")
+        .and_then(|s| s.split_once("**"))
+        && !title.trim().is_empty()
+        && !title.contains(['\r', '\n'])
+        && (body.is_empty() || body.starts_with(char::is_whitespace))
+    {
+        return (title.trim(), body.trim());
+    }
+    ("Thinking", text)
+}
+
+fn format_elapsed(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    }
+}
+
+fn format_tokens(tokens: u64) -> String {
+    let mut digits = tokens.to_string();
+    let mut i = digits.len();
+    while i > 3 {
+        i -= 3;
+        digits.insert(i, ',');
+    }
+    digits
+}
+
+fn live_thinking_text(elapsed_secs: u64, estimated_tokens: Option<u64>) -> String {
+    let elapsed = format_elapsed(elapsed_secs);
+    match estimated_tokens {
+        Some(tokens) => format!("Thinking · {elapsed} · ~{} tokens", format_tokens(tokens)),
+        None => format!("Thinking · {elapsed}"),
+    }
 }
 
 /// Only allows `http://` and `https://` URLs with a non-empty host and no
@@ -1551,7 +1714,7 @@ mod tests {
             );
         });
 
-        transcript.update(&mut cx, |t, cx| t.toggle_show_thinking(cx));
+        transcript.update(&mut cx, |t, cx| t.set_show_thinking(true, false, cx));
         cx.run_until_parked();
         transcript.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 4));
         transcript.update(&mut cx, |t, cx| {
@@ -1725,6 +1888,44 @@ mod tests {
         transcript.read_with(&cx, |t, _| {
             assert_eq!(t.epoch, 2);
             assert!(t.sent.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn thinking_visibility_is_separate_from_progress(cx: &mut TestAppContext) {
+        assert_eq!(live_thinking_text(12, None), "Thinking · 12s");
+        assert_eq!(
+            live_thinking_text(65, Some(1200)),
+            "Thinking · 1m 5s · ~1,200 tokens"
+        );
+        assert_eq!(
+            summary_parts("**Checking routes**\nDetails"),
+            ("Checking routes", "Details")
+        );
+        assert_eq!(summary_parts("**Map**"), ("Map", ""));
+        assert_eq!(summary_parts("Map"), ("Thinking", "Map"));
+
+        let (transcript, mut cx) = mount(cx);
+        transcript.update(&mut cx, |t, cx| {
+            assert!(!t.show_thinking && t.thinking_busy);
+            let turn = json!({"id":"a","role":"assistant","status":"streaming"});
+            let mut seg = json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":""});
+            t.set(&[&turn], &[&seg], true, cx);
+            assert!(!t.has_thinking && matches!(t.rows[0].kind, RowKind::ThinkingIndicator));
+            t.set_live_thinking(Some((3,None)), cx);
+            assert!(t.rows.is_empty());
+            seg["content"]=json!("Checking routes.");
+            t.set(&[&turn], &[&seg], false, cx);
+            assert!(t.has_thinking && t.rows.is_empty());
+            t.set_show_thinking(true, false, cx);
+            let text = t.texts["think:r"].state.entity_id();
+            t.set_live_thinking(Some((4,Some(500))),cx);
+            assert_eq!(text, t.texts["think:r"].state.entity_id());
+            t.set_live_thinking(None,cx);
+            seg["content"]=json!(" ");
+            seg["status"]=json!("complete");
+            t.set(&[&turn], &[&seg],false,cx);
+            assert!(!t.has_thinking && t.rows.is_empty());
         });
     }
 }

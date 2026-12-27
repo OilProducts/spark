@@ -110,7 +110,10 @@ impl Spark {
     }
 
     pub(super) fn refresh_overview(&mut self, cx: &mut Context<Self>) {
-        self.load_order(cx);
+        if !self.preferences.busy() {
+            self.preferences.notice = None;
+        }
+        self.load_preferences(cx);
         if !self.disconnected && self.overview.summaries {
             self.refresh_triggers(cx);
         }

@@ -1,4 +1,4 @@
-//! Only the sidebar uses this preview client's project order.
+//! Preview-only preferences. Both controls replace the same revisioned section.
 use super::{Api, Spark, api, sidebar};
 use gpui::{Context, Task};
 use serde::Deserialize;
@@ -46,27 +46,27 @@ impl Preferences {
             && !view.revision.is_empty()
             && view.stored.validate().is_ok()
             && json!(view.stored) == p["stored"]
+            && p["effective"]["show_thinking"] == view.stored.show_thinking.unwrap_or(true)
             && p["effective"].get("chat_project_order") == Some(&p["stored"]["chat_project_order"]))
         .then_some(view)
     }
 }
 
 #[derive(Default)]
-pub(super) struct Order {
+pub(super) struct State {
     client: Option<String>,
     view: Option<Preferences>,
     reading: Option<Task<()>>,
     saving: bool,
     pub moved: Option<(gpui::FocusHandle, String)>,
     receipt: Option<Result<Preferences, &'static str>>,
+    show: bool,
     pub keys: Vec<String>,
     pub epoch: u64,
     pub notice: Option<&'static str>,
 }
 
-const UNCONFIRMED: &str = "Order not confirmed. Check the list.";
-
-impl Order {
+impl State {
     pub fn busy(&self) -> bool {
         self.saving || self.reading.is_some()
     }
@@ -81,45 +81,78 @@ impl Order {
 
 impl Spark {
     pub(super) fn can_reorder(&self) -> bool {
-        self.can_create() && self.order.view.is_some() && !self.order.busy()
+        self.can_create() && self.preferences.view.is_some() && !self.preferences.busy()
     }
 
-    pub(super) fn load_order(&mut self, cx: &mut Context<Self>) {
-        self.order.epoch += 1;
-        // The server also announces our own write. Always read back after PATCH.
-        if self.order.saving {
+    fn sync_thinking(&self, cx: &mut Context<Self>) {
+        let prefs = &self.preferences;
+        self.transcript.update(cx, |t, cx| {
+            t.set_show_thinking(prefs.show, prefs.busy(), cx)
+        });
+    }
+
+    pub(super) fn toggle_thinking(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.preferences.busy() || show == self.preferences.show || !self.chat_visible() {
             return;
         }
-        let Some(client) = self.order.client.clone() else {
-            self.order.notice = Some("No preview identity. Project order unavailable.");
+        if let Some(view) = &self.preferences.view {
+            let mut desired = view.stored.clone();
+            desired.show_thinking = Some(show);
+            self.save_preferences(desired, cx);
+        } else {
+            // Without a trusted revision this is only a local display choice.
+            self.preferences.show = show;
+            self.sync_thinking(cx);
+        }
+    }
+
+    pub(super) fn load_preferences(&mut self, cx: &mut Context<Self>) {
+        self.preferences.epoch += 1;
+        // The server also announces our own write. Always read back after PATCH.
+        if self.preferences.saving {
+            return;
+        }
+        let Some(client) = self.preferences.client.clone() else {
+            self.preferences.notice =
+                Some("No preview identity. Thinking changes last this session. Order unavailable.");
+            self.sync_thinking(cx);
             return;
         };
         let request = self.api.settings(None).query(&[("client_id", &client)]);
-        self.order.reading = Some(cx.spawn(async move |this, cx| {
+        self.preferences.reading = Some(cx.spawn(async move |this, cx| {
             let result = api::json(request)
                 .await
                 .ok()
                 .and_then(|data| Preferences::read(data, &client));
             this.update(cx, |v, cx| {
-                let order = &mut v.order;
-                order.reading = None;
-                order.view = result;
-                if let Some(view) = &mut order.view {
-                    order.notice = match order.receipt.take() {
+                let prefs = &mut v.preferences;
+                prefs.reading = None;
+                let unchanged = prefs.view == result;
+                prefs.view = result;
+                prefs.notice = if let Some(view) = &prefs.view {
+                    prefs.keys = view.stored.chat_project_order.clone().unwrap_or_default();
+                    prefs.show = view.stored.show_thinking.unwrap_or(true);
+                    match prefs.receipt.take() {
                         Some(Ok(saved)) if saved != *view => {
-                            Some("Order changed again. Check the list.")
+                            Some("Preferences changed again. Check current settings.")
                         }
                         Some(Err(message)) => Some(message),
+                        // Other preview clients also broadcast settings changes.
+                        // An unrelated reload must not erase a save warning.
+                        None if unchanged => prefs.notice,
                         _ => None,
-                    };
-                    order.keys = view.stored.chat_project_order.take().unwrap_or_default();
+                    }
+                } else if prefs.receipt.is_some() {
+                    Some("Save unconfirmed. Thinking changes are local. Refresh Overview.")
                 } else {
-                    order.notice = Some("Order unavailable. Refresh Overview.");
-                }
+                    Some("Preferences unavailable. Thinking changes are local. Refresh Overview.")
+                };
+                v.sync_thinking(cx);
                 cx.notify();
             })
             .ok();
         }));
+        self.sync_thinking(cx);
     }
 
     pub(super) fn reorder_projects(
@@ -130,37 +163,55 @@ impl Spark {
         focus: Option<gpui::FocusHandle>,
         cx: &mut Context<Self>,
     ) {
-        if epoch != self.order.epoch || !self.can_reorder() {
+        if epoch != self.preferences.epoch || !self.can_reorder() {
             return;
         }
-        let ordered = sidebar::order_projects_with(&self.projects, &self.order.keys);
+        let ordered = sidebar::order_projects_with(&self.projects, &self.preferences.keys);
         let Some(keys) = sidebar::move_project(&ordered, from, to) else {
             return;
         };
-        let (Some(client), Some(view)) = (self.order.client.clone(), &self.order.view) else {
+        let Some(view) = &self.preferences.view else {
             return;
         };
         let mut desired = view.stored.clone();
         desired.chat_project_order = Some(keys);
+        self.preferences.moved = focus.map(|f| (f, ordered[from].project_path.clone()));
+        self.save_preferences(desired, cx);
+    }
+
+    fn save_preferences(&mut self, desired: ClientPreferences, cx: &mut Context<Self>) {
+        let prefs = &mut self.preferences;
+        let (Some(client), Some(view)) = (prefs.client.clone(), &prefs.view) else {
+            return;
+        };
+        let moving = desired.chat_project_order != view.stored.chat_project_order;
         let revision = view.revision.clone();
         let api = self.api.clone();
-        self.order.epoch += 1;
-        let epoch = self.order.epoch;
-        self.order.moved = focus.map(|f| (f, ordered[from].project_path.clone()));
-        self.order.saving = true;
-        self.order.notice = Some("Saving project order…");
+        prefs.epoch += 1;
+        let epoch = prefs.epoch;
+        prefs.saving = true;
+        prefs.notice = Some(if moving {
+            "Saving project order…"
+        } else {
+            "Saving thinking preference…"
+        });
+        self.sync_thinking(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let projects = api.list_projects().await;
-            let current = this
-                .update(cx, |v, _| {
-                    v.order.epoch == epoch
+            let current = !moving || {
+                let projects = api.list_projects().await;
+                this.update(cx, |v, _| {
+                    v.preferences.epoch == epoch
                         && v.can_create()
                         && projects.is_ok_and(|p| p == v.projects)
-                        && identity(&v.api).as_ref() == Some(&client)
                 })
-                .unwrap_or(false);
-            let receipt = if current {
+                .unwrap_or(false)
+            };
+            let receipt = if !current {
+                Err("Order not saved. Check projects.")
+            } else if identity(&api).as_ref() != Some(&client) {
+                Err("Preview identity changed. Reopen Spark.")
+            } else {
                 let patch = json!({
                     "section": "client_preferences",
                     "expected_revision": revision,
@@ -171,17 +222,19 @@ impl Spark {
                     .ok()
                     .and_then(|data| Preferences::read(data, &client))
                     .filter(|saved| saved.revision != revision && saved.stored == desired)
-                    .ok_or(UNCONFIRMED)
-            } else {
-                Err("Order not saved. Check projects.")
+                    .ok_or(if moving {
+                        "Order not confirmed. Check the list."
+                    } else {
+                        "Thinking preference not confirmed. Check the toggle."
+                    })
             };
             this.update(cx, |v, cx| {
-                v.order.saving = false;
+                v.preferences.saving = false;
                 if !current {
                     v.load_projects(cx);
                 }
-                v.order.receipt = Some(receipt);
-                v.load_order(cx);
+                v.preferences.receipt = Some(receipt);
+                v.load_preferences(cx);
                 cx.notify();
             })
             .ok();
@@ -197,13 +250,12 @@ mod tests {
     #[test]
     fn preference_replacement_requires_a_complete_matching_snapshot() {
         let stored = ClientPreferences {
-            show_thinking: Some(false),
             editor_sidebar_width: Some(385),
             ..Default::default()
         };
         let mut data = json!({"preferences":{
             "scope":"client", "client_id":"gpui-example", "revision":"r1",
-            "stored":stored, "effective":{"chat_project_order":null}
+            "stored":stored, "effective":{"chat_project_order":null,"show_thinking":true}
         }});
         let read = |v: &Value| Preferences::read(v.clone(), "gpui-example");
         assert_eq!(read(&data).unwrap().stored, stored);
@@ -211,13 +263,28 @@ mod tests {
         for (field, bad) in [
             ("scope", json!("workspace")),
             ("revision", json!("")),
-            ("effective", json!({"chat_project_order":["old"]})),
+            (
+                "effective",
+                json!({"chat_project_order":["old"],"show_thinking":true}),
+            ),
+            (
+                "effective",
+                json!({"chat_project_order":null,"show_thinking":false}),
+            ),
             ("stored", json!({"show_thinking":false})),
         ] {
             let mut invalid = data.clone();
             invalid["preferences"][field] = bad;
             assert!(read(&invalid).is_none());
         }
+        let key = r#"["/Lake","timestamp"]"#;
+        for field in ["stored", "effective"] {
+            data["preferences"][field]["chat_project_order"] = json!([key]);
+            data["preferences"][field]["show_thinking"] = json!(false);
+        }
+        let saved = read(&data).unwrap().stored;
+        assert_eq!(saved.show_thinking, Some(false));
+        assert_eq!(saved.chat_project_order.unwrap(), [key]);
         data["preferences"]["stored"]["future"] = json!(true);
         assert!(read(&data).is_none());
     }

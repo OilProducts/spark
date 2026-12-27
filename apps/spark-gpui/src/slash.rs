@@ -223,7 +223,12 @@ impl Picker {
 
     pub(super) fn block(&mut self, key: &'static str, modified_only: bool, cx: &mut App) {
         let guard = cx.intercept_keystrokes(move |e, w, cx| {
-            if e.keystroke.key == key && (!modified_only || e.keystroke.modifiers.modified()) {
+            // Space activates buttons but is ordinary text in an editor.
+            // The key-up may have gone to another window.
+            if e.keystroke.key == key
+                && (!modified_only || e.keystroke.modifiers.modified())
+                && !(key == "space" && e.context_stack.iter().any(|k| k.contains("Input")))
+            {
                 w.prevent_default();
                 cx.stop_propagation();
             }
@@ -607,5 +612,8 @@ mod tests {
         });
         cx.simulate_event(down(paste));
         assert_eq!(text(&cx), "/notenote");
+        view.update(&mut cx, |s, cx| s.slash.hold("space", cx));
+        cx.simulate_keystrokes("space");
+        assert_eq!(text(&cx), "/notenote ");
     }
 }

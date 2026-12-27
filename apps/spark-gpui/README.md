@@ -47,6 +47,14 @@ Linux needs a working desktop file chooser portal for **Attach**. Provider restr
 
 The preview saves the database generation, chat IDs and last seen summary revisions in `SPARK_HOME/gpui-read.json` or this origin’s `localStorage` key `spark.gpui.read.v1`. These markers stay separate from the shipping client. Unavailable or malformed storage shows a session-only notice. As in the shipping client, old IDs can remain after deletion. Windows merge newer markers on save, with no live synchronization or locking between simultaneous writers.
 
+### Thinking summaries and progress
+
+Use **Hide thinking** or **Show thinking** above a transcript with provider summaries. This choice applies across chats and reloads for this preview identity. Summaries stay hidden until the initial preferences load and show by default when the preference is unset. Expanding or collapsing one summary affects only the open transcript.
+
+If the preview identity or preferences are unavailable, the sidebar explains that changes are local. A successful refresh restores the saved choice. After a conflict or unconfirmed save, use **Overview → Refresh** to check it. Spark never retries the write automatically.
+
+When Spark reports live thinking progress, the elapsed time and any reported token estimate appear even with summaries hidden. This indicator belongs to the current turn. GPUI only displays summaries and progress supplied by Spark and never saves the live timer or estimate.
+
 ### Pinned chat instructions
 
 Open **Instructions** in a local workspace chat. Check the handle and project path, then enter guidance for future turns. Enter adds a line. **Save** or Ctrl/Cmd+Enter pins the text, up to 32 KiB of UTF-8 after trimming. **Clear** stages removal until **Clear & save**. **Revert** replaces your draft with the latest known saved text. **Done**, Escape and switching chats keep unsaved edits in memory for that chat.
@@ -128,7 +136,7 @@ Use **…** on a sidebar row without switching chats. Check the handle and proje
 
 Drag a project name onto another header in the same group or Tab to the name and press **Alt+Up** or **Alt+Down**. Press **Escape** to cancel a drag. Home stays first. Newly registered folders lead their group, including folders added again at the same path. Project pickers keep their usual order.
 
-Only a move saves the sidebar order. The server stores it for this GPUI preview identity (`SPARK_HOME/gpui-client-id` on desktop or `spark.gpui.client_id` in browser local storage). Without a stable identity you can still use projects. If saving is unconfirmed, use **Overview → Refresh** to check the list before moving again. Another window can change the list. Spark checks registrations before saving and uses the settings revision to protect other preferences.
+Only a move changes the saved sidebar order. The server stores it for this GPUI preview identity (`SPARK_HOME/gpui-client-id` on desktop or `spark.gpui.client_id` in browser local storage). Without a stable identity you can still use projects. If saving is unconfirmed, use **Overview → Refresh** to check the list before moving again. Another window can change the list. Spark checks registrations before saving and uses the settings revision to protect other preferences.
 
 **Delete…** and **Remove project…** show what will be lost. Check the target, then confirm or press Escape to close. Removing a project deletes its registration, local chats, board discussions and triggers. Files on disk and learned memory stay. After deleting the selected chat, Spark prefers another chat in its project.
 

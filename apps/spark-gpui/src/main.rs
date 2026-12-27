@@ -27,7 +27,7 @@ mod models;
 mod native;
 mod overview;
 mod overview_view;
-mod project_order;
+mod preferences;
 mod questions;
 mod read_state;
 mod schedule;
@@ -58,7 +58,7 @@ use models::ModelPicker;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spark_common::settings::ModelSettings;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use transcript::Transcript;
 
 #[cfg(not(target_family = "wasm"))]
@@ -214,7 +214,7 @@ impl Draft {
 
 struct Spark {
     reads: read_state::ReadState,
-    order: project_order::Order,
+    preferences: preferences::State,
     sidebar: sidebar::SidebarState,
     inbox: attention::Inbox,
     graph: graph::Graph,
@@ -256,6 +256,7 @@ struct Spark {
     transcript: Entity<Transcript>,
     sent_task: Option<Task<()>>,
     history: History,
+    thinking_clock: Option<Task<()>>,
     live: Option<Task<()>>,
     older: Option<Task<()>>,
     sending: bool,
@@ -325,13 +326,18 @@ impl Spark {
             view.file_action(event, cx)
         })
         .detach();
+        cx.subscribe(
+            &transcript,
+            |view, _, event: &transcript::ToggleThinking, cx| view.toggle_thinking(event.0, cx),
+        )
+        .detach();
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
         cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
         let mut this = Self {
             reads: Default::default(),
-            order: project_order::Order::new(&api),
+            preferences: preferences::State::new(&api),
             sidebar: Default::default(),
             projects: Vec::new(),
             project_list: None,
@@ -380,6 +386,7 @@ impl Spark {
             transcript,
             sent_task: None,
             history: History::default(),
+            thinking_clock: None,
             live: None,
             older: None,
             sending: false,
@@ -490,6 +497,7 @@ impl Spark {
         self.disconnected = false;
         self.clear_sent(cx);
         self.history = History::default();
+        self.sync_progress(cx);
         self.overview.summaries = false;
         self.triggers.reset_reads();
         self.schedule.reset_topic();
@@ -528,6 +536,8 @@ impl Spark {
                     if view.active == scope {
                         view.error = Some(error.to_string());
                         view.disconnected = true;
+                        view.history.thinking = Default::default();
+                        view.sync_progress(cx);
                         view.controls.invalidate();
                         view.clear_management();
                         cx.notify();
@@ -581,7 +591,9 @@ impl Spark {
                 self.refresh_triggers(cx);
             }
             Some("harness.checked") => self.load_models(false, cx),
-            Some("settings.changed") if payload["section"] == "preferences" => self.load_order(cx),
+            Some("settings.changed") if payload["section"] == "preferences" => {
+                self.load_preferences(cx)
+            }
             Some("settings.changed") => {
                 if payload["section"] == "triggers" {
                     self.schedule.reset_topic();
@@ -599,7 +611,7 @@ impl Spark {
                 }
             }
             Some("resync_required") if frame["resource"]["kind"] == "settings" => {
-                self.load_order(cx);
+                self.load_preferences(cx);
                 self.schedule.reset_topic();
                 self.triggers.generation += 1;
                 self.load_settings(cx);
@@ -627,7 +639,7 @@ impl Spark {
                     self.overview.summaries = true;
                     self.chats.clear();
                     self.load_projects(cx);
-                    self.load_order(cx);
+                    self.load_preferences(cx);
                 } else if batch.rows.is_empty() {
                     return Ok(());
                 }
@@ -727,6 +739,17 @@ impl Spark {
                 }
                 let reset = frame["type"] == "conversation.window";
                 if frame["type"] == "conversation.stream_delta" {
+                    if payload["delta_kind"] == "thinking" {
+                        if frame["resource"]["kind"] == "conversation"
+                            && self
+                                .selected()
+                                .is_some_and(|(_, chat)| frame["project_path"] == chat.project_path)
+                        {
+                            self.history.report_thinking(id, &payload);
+                            self.sync_progress(cx);
+                        }
+                        return Ok(());
+                    }
                     if !self.history.delta(&payload) {
                         return Ok(());
                     }
@@ -755,6 +778,8 @@ impl Spark {
                             .any(|r| r.kind == "conversation" && r.deleted)
                     {
                         self.history.live_revision = 0;
+                        self.history.thinking = Default::default();
+                        self.sync_progress(cx);
                         return Ok(());
                     }
                     if !reset {
@@ -789,7 +814,11 @@ impl Spark {
                         self.history.live_revision =
                             self.history.live_revision.max(row.revision.parse()?);
                     }
+                    if reset {
+                        self.history.thinking = Default::default();
+                    }
                     self.history.merge(id, batch, reset)?;
+                    self.sync_progress(cx);
                     if changed {
                         self.load_settings(cx);
                     }
@@ -800,6 +829,48 @@ impl Spark {
             _ => {}
         }
         Ok(())
+    }
+
+    fn sync_progress(&mut self, cx: &mut Context<Self>) {
+        let thinking = &self.history.thinking;
+        if thinking.elapsed.is_none() && self.thinking_clock.is_none() {
+            return;
+        }
+        let live = thinking.elapsed.map(|d| (d.as_secs(), thinking.tokens));
+        self.transcript
+            .update(cx, |t, cx| t.set_live_thinking(live, cx));
+        let Some(offset) = thinking.elapsed else {
+            self.thinking_clock = None;
+            return;
+        };
+        if self.thinking_clock.is_some() {
+            return;
+        }
+        // Anchor to the reported elapsed time. A throttled background tab can skip ticks.
+        let started = cx.background_executor().now();
+        self.thinking_clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let elapsed = offset + started.elapsed();
+                cx.background_executor()
+                    .timer(Duration::from_millis(
+                        1000 - u64::from(elapsed.subsec_millis()),
+                    ))
+                    .await;
+                if this
+                    .update(cx, |v, cx| {
+                        let elapsed = offset + started.elapsed();
+                        let progress = &mut v.history.thinking;
+                        progress.elapsed = Some(elapsed);
+                        v.transcript.update(cx, |t, cx| {
+                            t.set_live_thinking(Some((elapsed.as_secs(), progress.tokens)), cx)
+                        });
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
     }
 
     fn show(&mut self, reset: bool, cx: &mut Context<Self>) {
@@ -867,7 +938,7 @@ impl Spark {
     }
 
     fn load_projects(&mut self, cx: &mut Context<Self>) {
-        self.order.epoch += 1;
+        self.preferences.epoch += 1;
         let api = self.api.clone();
         self.project_list = Some(cx.spawn(async move |this, cx| {
             let result = api.list_projects().await;
@@ -1340,6 +1411,21 @@ impl Render for Spark {
         div()
             .size_full()
             .flex()
+            // A live preference change can move focus or reverse the button
+            // under a held key. Only the original press may arm a click.
+            .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
+                let key = match e.keystroke.key.as_str() {
+                    "enter" => "enter",
+                    "space" => "space",
+                    _ => return,
+                };
+                if w.context_stack()
+                    .iter()
+                    .any(|k| k.contains("ThinkingSummary") || k.contains("ThinkingToggle"))
+                {
+                    view.slash.hold(key, cx);
+                }
+            }))
             .capture_key_up(
                 cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
                     view.slash.release(&e.keystroke.key)

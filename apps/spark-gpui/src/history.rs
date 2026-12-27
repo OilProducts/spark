@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 #[derive(Deserialize)]
 pub struct Batch {
@@ -44,7 +44,16 @@ struct Stream {
 }
 
 #[derive(Default)]
+pub struct Thinking {
+    turn: String,
+    sequence: u64,
+    pub elapsed: Option<Duration>,
+    pub tokens: Option<u64>,
+}
+
+#[derive(Default)]
 pub struct History {
+    pub thinking: Thinking,
     pub generation: Option<String>,
     pub live_revision: u64,
     pub before: Option<String>,
@@ -141,7 +150,45 @@ impl History {
                 },
             );
         }
+        if !self.thinking.turn.is_empty() && !self.current_turn(&self.thinking.turn) {
+            self.thinking = Thinking::default();
+        }
         Ok(())
+    }
+
+    fn current_turn(&self, id: &str) -> bool {
+        self.latest_assistant().is_some_and(|t| {
+            t["id"] == id && matches!(t["status"].as_str(), Some("pending" | "streaming"))
+        })
+    }
+
+    pub fn report_thinking(&mut self, id: &str, event: &Value) {
+        let (Some(turn), Some(sequence), Some(active)) = (
+            event["turn_id"].as_str(),
+            event["stream_sequence"].as_u64(),
+            event["active"].as_bool(),
+        ) else {
+            return;
+        };
+        if event["conversation_id"] != id
+            || !self.current_turn(turn)
+            || sequence <= self.thinking.sequence
+        {
+            return;
+        }
+        // Keep the stop sequence so an older frame can't restart the timer.
+        let progress = &mut self.thinking;
+        progress.turn = turn.to_owned();
+        progress.sequence = sequence;
+        if active {
+            progress.elapsed.get_or_insert_with(|| {
+                Duration::from_millis(event["elapsed_ms"].as_u64().unwrap_or_default())
+            });
+            progress.tokens = event["estimated_tokens"].as_u64().or(progress.tokens);
+        } else {
+            progress.elapsed = None;
+            progress.tokens = None;
+        }
     }
 
     // Deltas can precede the first committed row. Never let a duplicate, gap or
@@ -279,6 +326,42 @@ mod tests {
             )
             .unwrap();
         history
+    }
+
+    #[test]
+    fn thinking_is_scoped_to_one_live_turn_and_survives_only_newer_reports() {
+        let mut h = open();
+        let mut assistant = turn("a", 12);
+        assistant["payload"]["role"] = json!("assistant");
+        h.merge("chat", batch(json!([assistant])), false).unwrap();
+        let mut report = json!({"conversation_id":"chat","turn_id":"a","active":true,
+            "stream_sequence":3,"elapsed_ms":61400});
+        h.report_thinking("other", &report);
+        assert!(h.thinking.elapsed.is_none());
+        h.report_thinking("chat", &report);
+        assert_eq!(h.thinking.tokens, None);
+        report["elapsed_ms"] = Value::Null;
+        report["estimated_tokens"] = json!(120);
+        report["stream_sequence"] = json!(4);
+        h.report_thinking("chat", &report);
+        assert_eq!(h.thinking.elapsed, Some(Duration::from_millis(61400)));
+        assert_eq!(h.thinking.tokens, Some(120));
+        let mut stop =
+            json!({"conversation_id":"chat","turn_id":"other","active":false,"stream_sequence":5});
+        h.report_thinking("chat", &stop);
+        assert!(h.thinking.elapsed.is_some());
+        stop["turn_id"] = json!("a");
+        h.report_thinking("chat", &stop);
+        h.report_thinking("chat", &report);
+        assert!(h.thinking.elapsed.is_none() && h.thinking.tokens.is_none());
+        report["stream_sequence"] = json!(6);
+        h.report_thinking("chat", &report);
+        assert_eq!(h.thinking.elapsed, Some(Duration::ZERO));
+        assistant["payload"]["status"] = json!("failed");
+        assistant["revision"] = json!("10");
+        h.merge("chat", batch(json!([assistant])), false).unwrap();
+        h.report_thinking("chat", &report);
+        assert!(h.thinking.elapsed.is_none());
     }
 
     #[test]
