@@ -642,22 +642,6 @@ impl Spark {
             .min_w_0()
             .p_3()
             .gap_2p5()
-            .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
-                if event.keystroke.key == "escape" {
-                    if v.controls.confirming() {
-                        v.control_action(v.controls.epoch, crate::controls::Action::Cancel, w, cx);
-                    } else if v.controls.open {
-                        v.controls.close();
-                        v.picker_focus.focus(w, cx);
-                        cx.notify();
-                    } else if v.graph.choosing {
-                        v.graph.choosing = false;
-                        cx.notify();
-                    } else {
-                        v.close_graph(w, cx);
-                    }
-                }
-            }))
             .child(header)
             .child(
                 div()

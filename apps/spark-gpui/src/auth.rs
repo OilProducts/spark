@@ -188,7 +188,7 @@ impl Spark {
         {
             return;
         }
-        self.adding = None;
+        self.leave_panels(cx);
         self.auth = Some(SignIn::new(provider));
         self.picker_focus.focus(window, cx);
         self.auth_action(Action::Status, cx);
@@ -196,11 +196,7 @@ impl Spark {
 
     pub(super) fn close_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.auth = None;
-        if !self.overview.open && self.selected().is_some() {
-            self.composer
-                .update(cx, |input, cx| input.focus(window, cx));
-        }
-        cx.notify();
+        self.return_from_panel(window, cx);
     }
 
     pub(super) fn auth_action(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -414,10 +410,10 @@ mod tests {
                 assert!(!view.can_send(cx));
                 assert!(view.mode_controls(cx).unwrap().can_chat);
                 view.drafts.get_mut("chat").unwrap().composed_in = Some(mode::Mode::Chat);
-                view.instructions_open = true;
+                view.overlay = Some(Overlay::Instructions);
                 view.send(window, cx);
                 assert!(!view.sending);
-                view.leave_chat_tools();
+                view.leave_panels(cx);
                 assert!(view.can_send(cx));
                 view.refresh_usage(cx);
                 view.send(window, cx);
@@ -428,7 +424,7 @@ mod tests {
                 view.send(window, cx);
                 assert!(!view.sending);
                 view.open_agent("chat".into(), "/wrong".into(), window, cx);
-                assert!(view.graph.open);
+                assert!(view.panel_is(Panel::Graph));
                 view.close_graph(window, cx);
                 assert!(view.can_send(cx));
                 view.open_auth(Provider::Claude, window, cx);

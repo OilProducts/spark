@@ -31,20 +31,6 @@ impl Overview {
 }
 
 impl Spark {
-    pub(super) fn overview_visible(&self) -> bool {
-        self.harnesses.is_none()
-            && self.adding.is_none()
-            && self.usage.is_none()
-            && self.overview.open
-            && !self.triggers.open
-            && !self.graph.open
-            && !self.inbox.open
-            && !self.board.open
-            && self.target.is_none()
-            && self.auth.is_none()
-            && self.picker.is_none()
-    }
-
     pub(super) fn overview_button(&mut self, cx: &mut Context<Self>) -> Button {
         let visible = self.overview_visible();
         let unread = self
@@ -72,21 +58,11 @@ impl Spark {
         if self.sending || self.action_pending {
             return;
         }
-        self.leave_chat_tools();
-        if self.board.open {
+        if self.panel_is(Panel::Board) {
             self.overview.resume_board = true;
-            self.board.hide();
         }
-        self.schedule.leave(cx);
-        self.triggers.open = false;
-        self.graph.open = false;
-        self.inbox.open = false;
-        self.inbox.replying = None;
-        self.clear_management();
-        self.close_models(cx);
-        self.auth = None;
+        self.leave_panels(cx);
         self.overview.open = true;
-        self.overview.choosing = false;
         self.picker_focus.focus(window, cx);
         cx.notify();
     }

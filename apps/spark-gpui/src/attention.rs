@@ -71,7 +71,6 @@ impl AttentionItem {
 
 #[derive(Default)]
 pub(super) struct Inbox {
-    pub open: bool,
     pub focus_reply: bool,
     pub items: Option<Vec<AttentionItem>>,
     pub failure: Option<String>,
@@ -135,8 +134,7 @@ impl Inbox {
     }
 
     pub fn can_answer(&self, item: &AttentionItem) -> bool {
-        self.open
-            && self.sending.is_none()
+        self.sending.is_none()
             && self.read.is_none()
             && self.failure.is_none()
             && item.kind == "user_request"
@@ -191,26 +189,22 @@ impl Spark {
         if self.sending || self.action_pending {
             return;
         }
-        self.clear_management();
-        self.auth = None;
-        self.close_models(cx);
-        self.board.hide();
-        self.leave_chat_tools();
-        self.graph.open = false;
-        self.inbox.open = true;
+        if !self.panel_is(Panel::Inbox) {
+            self.leave_panels(cx);
+            self.overlay = Some(Overlay::Inbox);
+        }
         self.inbox.focus_reply = false;
         self.picker_focus.focus(window, cx);
         self.refresh_inbox(cx);
     }
 
     pub(super) fn close_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.inbox.open = false;
+        if self.overlay == Some(Overlay::Inbox) {
+            self.overlay = None;
+        }
         self.inbox.replying = None;
         self.inbox.notice = None;
-        if !self.overview.open && self.selected().is_some() {
-            self.composer.update(cx, |s, cx| s.focus(window, cx));
-        }
-        cx.notify();
+        self.return_from_panel(window, cx);
     }
 
     pub(super) fn open_inbox_source(
@@ -219,7 +213,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !(self.inbox.open || self.overview_visible())
+        if !(self.panel_is(Panel::Inbox) || self.overview_visible())
             || !self.inbox.contains(item)
             || self.sending
         {
@@ -230,7 +224,7 @@ impl Spark {
                 .get(*id)
                 .is_some_and(|chat| chat.project_path == item.project_path)
         }) else {
-            if !self.inbox.open {
+            if !self.panel_is(Panel::Inbox) {
                 self.open_inbox(window, cx);
             }
             self.inbox.notice = Some("Source chat unavailable. Refresh the Inbox.".into());
@@ -285,7 +279,7 @@ impl Spark {
     }
 
     pub(super) fn answer_inbox_request(&mut self, item: &AttentionItem, cx: &mut Context<Self>) {
-        if self.disconnected || !self.inbox.can_answer(item) {
+        if self.disconnected || !self.panel_is(Panel::Inbox) || !self.inbox.can_answer(item) {
             return;
         }
         let Some(draft) = self.inbox.drafts.get(&item.id) else {
@@ -344,10 +338,7 @@ mod tests {
         let question = json!({"kind":"chat_question","id":"request-1","conversation_id":"child",
             "title":null,"project_path":"/atlas","updated_at":"t"});
         let payload = json!({"items":[request,question]});
-        let mut inbox = Inbox {
-            open: true,
-            ..Inbox::default()
-        };
+        let mut inbox = Inbox::default();
         inbox.apply(items(payload.clone()));
         let target = inbox.items.as_ref().unwrap()[0].clone();
         inbox.drafts.insert(target.id.clone(), draft.clone());

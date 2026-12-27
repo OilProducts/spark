@@ -231,11 +231,6 @@ impl Spark {
             .border_color(rgb(0x424653))
             .max_h(px(300.))
             .overflow_y_scroll()
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    view.close_auth(window, cx);
-                }
-            }))
             .child(body)
             .into_any_element()
     }

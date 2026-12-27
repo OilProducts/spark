@@ -235,14 +235,8 @@ impl Spark {
         if self.sending || self.action_pending || self.disconnected || target.path(self).is_none() {
             return;
         }
-        self.board.hide();
-        self.leave_chat_tools();
-        self.graph.open = false;
-        self.inbox.open = false;
-        self.auth = None;
-        self.picker = None;
+        self.leave_panels(cx);
         self.target = Some(target);
-        self.management = Default::default();
         self.picker_focus.focus(window, cx);
         cx.notify();
     }
@@ -254,11 +248,7 @@ impl Spark {
 
     pub(super) fn close_management(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_management();
-        if !self.overview.open && self.selected().is_some() {
-            self.composer
-                .update(cx, |input, cx| input.focus(window, cx));
-        }
-        cx.notify();
+        self.return_from_panel(window, cx);
     }
 
     pub(super) fn check_management(&mut self, batch: &Batch) {

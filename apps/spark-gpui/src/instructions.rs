@@ -157,7 +157,7 @@ impl Spark {
                     notice: None,
                 }
             });
-        self.instructions_open = true;
+        self.overlay = Some(Overlay::Instructions);
         self.instructions_epoch += 1;
         ed.input.update(cx, |s, cx| s.focus(w, cx));
         cx.notify();
@@ -180,8 +180,8 @@ impl Spark {
         let active = self.active.as_deref() == Some(id);
         if !ed.matches(chat, generation) {
             draft.instructions = None;
-            if active {
-                self.instructions_open = false;
+            if active && self.overlay == Some(Overlay::Instructions) {
+                self.overlay = None;
                 self.instructions_epoch += 1;
             }
             return;
@@ -248,13 +248,13 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.instructions_open || self.instructions_epoch != epoch {
+        if !self.panel_is(Panel::Instructions) || self.instructions_epoch != epoch {
             return;
         }
         if action == Action::Done {
-            self.leave_chat_tools();
-            self.composer.update(cx, |s, cx| s.focus(w, cx));
-            cx.notify();
+            self.overlay = None;
+            self.instructions_epoch += 1;
+            self.return_from_panel(w, cx);
             return;
         }
         let Some((id, ed)) = self.instructions_editor() else {
@@ -301,7 +301,7 @@ impl Spark {
             let before = api.read_chat(&id, &path).await;
             let proceed = this
                 .update(cx, |v, cx| {
-                    v.instructions_open
+                    v.panel_is(Panel::Instructions)
                         && v.instructions_epoch == epoch
                         && !v.disconnected
                         && v.instructions_editor().is_some_and(|(current, ed)| {
@@ -456,7 +456,7 @@ mod tests {
                 v.instructions_action(v.instructions_epoch, Action::Revert, w, cx);
                 assert_eq!(input.read(cx).value(), "Live");
                 v.sync_instructions("a", &chat("West", "Other"), "one", w, cx);
-                assert!(!v.instructions_open && v.instructions_editor().is_none());
+                assert!(!v.panel_is(Panel::Instructions) && v.instructions_editor().is_none());
             });
         });
     }

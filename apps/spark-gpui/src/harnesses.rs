@@ -325,6 +325,7 @@ impl Spark {
         if !self.overview_visible() || self.sending || self.action_pending {
             return;
         }
+        self.leave_panels(cx);
         self.harnesses = Some(Panel {
             login: self.acp_sign_in.is_some(),
             ..Default::default()

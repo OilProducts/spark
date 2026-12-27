@@ -255,17 +255,6 @@ impl Spark {
             .min_w_0()
             .p_3()
             .gap_2p5()
-            .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
-                if event.keystroke.key == "escape" {
-                    if v.schedule.page != Page::Inspector {
-                        v.schedule_action(v.schedule.epoch, Action::Back, w, cx);
-                    } else if v.triggers.selected.is_some() {
-                        v.open_triggers(None, w, cx);
-                    } else {
-                        v.close_triggers(w, cx);
-                    }
-                }
-            }))
             .child(header)
             .when_some(notice, |c, msg| c.child(note(WARNING, msg)))
             .when_some(blocker, |c, msg| c.child(note(WARNING, msg)))

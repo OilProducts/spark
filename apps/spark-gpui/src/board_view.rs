@@ -233,19 +233,6 @@ impl Spark {
             .min_h_0()
             .p_5()
             .gap_2p5()
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" || view.board.posting {
-                    return;
-                }
-                if view.board.choosing && !view.board.project_path.is_empty() {
-                    view.board.choosing = false;
-                    cx.notify();
-                } else if view.board.page != Page::List {
-                    view.board_page(Page::List, view.board.epoch, window, cx);
-                } else {
-                    view.close_board(window, cx);
-                }
-            }))
             .child(header)
             .child(
                 v_flex()
@@ -275,7 +262,7 @@ impl Spark {
             if !project.folder_exists {
                 heading.push_str(" · Missing folder");
             }
-            let board = self.board.open;
+            let board = self.panel_is(Panel::Board);
             let selected = board && self.board.project_path == project.project_path;
             let path = project.project_path.clone();
             let registered = project.created_at.clone();

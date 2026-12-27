@@ -114,7 +114,7 @@ impl Spark {
         if !self.controls.open {
             return;
         }
-        if !self.graph.open {
+        if !self.panel_is(Panel::Graph) {
             self.controls.close();
             return;
         }
@@ -133,7 +133,7 @@ impl Spark {
     }
 
     pub(super) fn controls_ready(&self) -> bool {
-        self.graph.open
+        self.panel_is(Panel::Graph)
             && self.controls.open
             && !self.controls.busy
             && !self.graph.choosing

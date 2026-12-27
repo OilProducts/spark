@@ -254,12 +254,6 @@ impl Spark {
             .items_center()
             .p_4()
             .gap_3()
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && view.overview.choosing {
-                    view.overview.choosing = false;
-                    cx.notify();
-                }
-            }))
             .child(header)
             .child(body.overflow_y_scrollbar().id(if self.overview.choosing {
                 "overview-choices"

@@ -85,7 +85,6 @@ fn requests(mut data: Value) -> Result<Vec<Request>> {
 
 #[derive(Default)]
 pub(super) struct Graph {
-    pub open: bool,
     pub choosing: bool,
     pub requests_only: bool,
     pub list: bool,
@@ -465,11 +464,8 @@ impl Spark {
         {
             return;
         }
-        self.adding = None;
-        self.close_models(cx);
-        self.overview.choosing = false;
-        self.controls.close();
-        self.graph.open = true;
+        self.leave_panels(cx);
+        self.overlay = Some(Overlay::Graph);
         self.graph.choosing = false;
         self.graph.requests_only = false;
         self.graph.focus = focus;
@@ -492,13 +488,10 @@ impl Spark {
 
     pub(super) fn close_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.controls.close();
-        self.graph.open = false;
-        if !self.overview.open && self.selected().is_some() {
-            self.composer.update(cx, |s, cx| s.focus(window, cx));
-        } else {
-            self.picker_focus.focus(window, cx);
+        if self.overlay == Some(Overlay::Graph) {
+            self.overlay = None;
         }
-        cx.notify();
+        self.return_from_panel(window, cx);
     }
 
     fn graph_target(&self, id: &str, path: &str) -> bool {
@@ -512,7 +505,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.graph.open && self.graph_target(&id, &path) {
+        if self.panel_is(Panel::Graph) && self.graph_target(&id, &path) {
             self.graph.focus = Some((id, path));
             self.graph.choosing = false;
             self.picker_focus.focus(window, cx);
@@ -527,7 +520,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.graph.open
+        if self.panel_is(Panel::Graph)
             && !self.disconnected
             && self.overview.summaries
             && self.graph_target(&id, &path)
@@ -735,7 +728,7 @@ mod tests {
                 assert!(d.focus.is_none() && d.members.is_empty());
                 assert!(v.graph_status().unwrap().contains("unavailable"));
                 v.open_agent("east".into(), "/east".into(), window, cx);
-                assert!(v.active.is_none() && v.graph.open);
+                assert!(v.active.is_none() && v.panel_is(Panel::Graph));
             });
         });
     }

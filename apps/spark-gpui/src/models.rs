@@ -646,11 +646,9 @@ impl Spark {
         }
     }
 
-    fn cancel_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_models(cx);
-        if self.chat_visible() && self.selected().is_some() {
-            self.composer.update(cx, |s, cx| s.focus(window, cx));
-        }
+        self.return_from_panel(window, cx);
     }
 
     pub(super) fn model_panel(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
@@ -995,13 +993,11 @@ impl Spark {
             .bg(rgb(0x26282f))
             .border_1()
             .border_color(rgb(0x424653))
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, w, cx| {
+            .on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, _, cx| {
                 // GPUI Web maps the browser's default Enter line break back
                 // to an extra press and release, including on key repeat.
                 if event.keystroke.key == "enter" {
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && !view.sending {
-                    view.cancel_models(w, cx);
                 }
             }))
             .child(body)

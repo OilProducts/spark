@@ -23,7 +23,7 @@ use gpui_component::{
 use crate::actions::Target;
 use crate::read_state::Status;
 
-use super::{Chat, Project, Spark};
+use super::{Chat, Panel, Project, Spark};
 
 const RECENT_ROOTS: usize = 5;
 const RECENT_AGENTS: usize = 4;
@@ -235,10 +235,10 @@ impl Spark {
                 .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                     if e.click_count() == 1 && v.drafts.get(&id).is_some_and(|d| d.blank.is_some())
                     {
-                        if v.board.open {
+                        if v.panel_is(Panel::Board) {
                             v.close_board(w, cx);
                         }
-                        if v.inbox.open {
+                        if v.panel_is(Panel::Inbox) {
                             v.close_inbox(w, cx);
                         }
                         v.select(id.clone(), w, cx);
@@ -338,7 +338,7 @@ impl Spark {
                         Button::new("board")
                             .label("Board")
                             .accessibility_label("Project Board")
-                            .aria_selected(self.board.open)
+                            .aria_selected(self.panel_is(Panel::Board))
                             .disabled(
                                 self.sending || self.action_pending || self.projects.is_empty(),
                             )
@@ -349,7 +349,7 @@ impl Spark {
                             .flex_1()
                             .label(inbox.clone())
                             .accessibility_label(inbox)
-                            .aria_selected(self.inbox.open)
+                            .aria_selected(self.panel_is(Panel::Inbox))
                             .disabled(self.sending || self.action_pending)
                             .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
                     ),
@@ -889,10 +889,10 @@ fn render_chat_row(
         .px_2p5()
         .when(selected, |b| b.bg(rgb(ACTIVE_BG)))
         .on_click(cx.listener(move |view, _, w, cx| {
-            if view.board.open {
+            if view.panel_is(Panel::Board) {
                 view.close_board(w, cx);
             }
-            if view.inbox.open {
+            if view.panel_is(Panel::Inbox) {
                 view.close_inbox(w, cx);
             }
             view.select(id.clone(), w, cx);

@@ -67,7 +67,7 @@ impl Definition {
     }
 }
 
-#[derive(Default, Copy, Clone, PartialEq, Eq)]
+#[derive(Default, Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     #[default]
     Inspector,
@@ -494,7 +494,7 @@ impl Spark {
         cx: &mut Context<Self>,
     ) {
         use Action::*;
-        if !self.triggers.open
+        if !self.panel_is(Panel::Triggers)
             || self.schedule.epoch != epoch
             || self.schedule.busy
             || self.action_pending
@@ -657,7 +657,7 @@ impl Spark {
             let proceed = this
                 .update(cx, |v, cx| {
                     let current = v.schedule.epoch == epoch
-                        && v.triggers.open
+                        && v.panel_is(Panel::Triggers)
                         && v.adding.is_none()
                         && v.schedule_block().is_none()
                         && v.triggers.generation == generation

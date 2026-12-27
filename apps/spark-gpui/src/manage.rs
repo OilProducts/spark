@@ -42,11 +42,6 @@ impl Spark {
             .min_h_0()
             .overflow_y_scroll()
             .p_6()
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !view.action_pending {
-                    view.close_management(window, cx);
-                }
-            }))
             .child(
                 div()
                     .max_w(px(520.))

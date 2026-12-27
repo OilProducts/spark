@@ -135,17 +135,6 @@ impl Spark {
             .min_h_0()
             .p_6()
             .gap_3()
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" || view.inbox.sending.is_some() {
-                    return;
-                }
-                if view.inbox.replying.take().is_some() {
-                    view.picker_focus.focus(window, cx);
-                    cx.notify();
-                } else {
-                    view.close_inbox(window, cx);
-                }
-            }))
             .child(header)
             .child(list.overflow_y_scrollbar().id(if self.inbox.focus_reply {
                 "inbox-target"

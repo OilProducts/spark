@@ -57,7 +57,7 @@ pub(super) struct Thread {
     pub has_more: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Page {
     List,
     New,
@@ -145,7 +145,6 @@ impl Editor {
 }
 
 pub(super) struct Board {
-    pub open: bool,
     pub project_path: String,
     registered: String,
     pub choosing: bool,
@@ -179,7 +178,6 @@ impl Board {
         })
         .detach();
         Self {
-            open: false,
             project_path: String::new(),
             registered: String::new(),
             choosing: false,
@@ -201,7 +199,6 @@ impl Board {
     }
 
     pub fn hide(&mut self) {
-        self.open = false;
         self.read = None;
         self.loading = false;
         self.epoch += 1;
@@ -214,7 +211,7 @@ impl Board {
     }
 
     pub fn check_project(&mut self, projects: &[Project]) {
-        if self.open && !self.registered_in(projects) {
+        if !self.registered_in(projects) {
             self.read = None;
             self.loading = false;
             self.epoch += 1;
@@ -223,8 +220,7 @@ impl Board {
     }
 
     pub fn can_post(&self) -> bool {
-        self.open
-            && !self.choosing
+        !self.choosing
             && !self.loading
             && !self.posting
             && self.error.is_none()
@@ -320,38 +316,33 @@ impl Board {
 
 impl Spark {
     pub(super) fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.action_pending || self.board.open {
+        if self.sending || self.action_pending || self.panel_is(Panel::Board) {
             return;
         }
-        self.clear_management();
-        self.leave_chat_tools();
-        self.graph.open = false;
-        self.inbox.open = false;
-        self.auth = None;
-        self.close_models(cx);
-        if std::mem::take(&mut self.overview.resume_board)
-            && self.board.registered_in(&self.projects)
-        {
-            self.board.open = true;
+        let resume = self.overview.resume_board && self.board.registered_in(&self.projects);
+        let path = (!resume).then(|| {
+            self.selected()
+                .map(|(_, c)| &c.project_path)
+                .filter(|path| self.projects.iter().any(|p| &p.project_path == *path))
+                .or_else(|| {
+                    sidebar::order_projects(&self.projects)
+                        .first()
+                        .map(|p| &p.project_path)
+                })
+                .cloned()
+        });
+        if !resume && matches!(path, Some(None)) {
+            return;
+        }
+        self.leave_panels(cx);
+        self.overview.resume_board = false;
+        self.overlay = Some(Overlay::Board);
+        if resume {
             self.picker_focus.focus(window, cx);
             self.refresh_board(cx);
             return;
         }
-        let Some(path) = self
-            .selected()
-            .map(|(_, c)| &c.project_path)
-            .filter(|path| self.projects.iter().any(|p| &p.project_path == *path))
-            .or_else(|| {
-                sidebar::order_projects(&self.projects)
-                    .first()
-                    .map(|p| &p.project_path)
-            })
-            .cloned()
-        else {
-            return;
-        };
-        self.board.open = true;
-        self.select_board_project(path, window, cx);
+        self.select_board_project(path.flatten().unwrap(), window, cx);
     }
 
     pub(super) fn close_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -359,10 +350,10 @@ impl Spark {
             return;
         }
         self.board.hide();
-        if !self.overview.open && self.selected().is_some() {
-            self.composer.update(cx, |s, cx| s.focus(window, cx));
+        if self.overlay == Some(Overlay::Board) {
+            self.overlay = None;
         }
-        cx.notify();
+        self.return_from_panel(window, cx);
     }
 
     pub(super) fn select_board_project(
@@ -371,13 +362,13 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let b = &mut self.board;
-        if !b.open || b.posting {
+        if !self.panel_is(Panel::Board) || self.board.posting {
             return;
         }
         let Some(project) = self.projects.iter().find(|p| p.project_path == path) else {
             return;
         };
+        let b = &mut self.board;
         b.project_path = path;
         b.registered = project.created_at.clone();
         b.choosing = false;
@@ -400,10 +391,10 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let b = &mut self.board;
-        if !b.open || b.posting || epoch != b.epoch {
+        if !self.panel_is(Panel::Board) || self.board.posting || epoch != self.board.epoch {
             return;
         }
+        let b = &mut self.board;
         match page {
             Page::Topic(id) if !b.topics.iter().any(|t| t.id == id) => return,
             Page::New if !b.can_post() => return,
@@ -426,10 +417,14 @@ impl Spark {
     }
 
     pub(super) fn search_board(&mut self, cx: &mut Context<Self>) {
-        let b = &mut self.board;
-        if !b.open || b.page != Page::List || b.posting || b.choosing {
+        if !self.panel_is(Panel::Board)
+            || self.board.page != Page::List
+            || self.board.posting
+            || self.board.choosing
+        {
             return;
         }
+        let b = &mut self.board;
         let query = b.search.read(cx).value().trim().to_owned();
         if query.chars().count() > 160 || query.contains('\0') {
             b.error = Some("Use up to 160 characters for search.".into());
@@ -455,10 +450,10 @@ impl Spark {
     }
 
     fn read_board(&mut self, before: Option<u64>, cx: &mut Context<Self>) {
-        let b = &mut self.board;
-        if !b.open || b.posting {
+        if !self.panel_is(Panel::Board) || self.board.posting {
             return;
         }
+        let b = &mut self.board;
         if !b.registered_in(&self.projects) {
             b.check_project(&self.projects);
             cx.notify();
@@ -512,10 +507,15 @@ impl Spark {
     }
 
     pub(super) fn post_board(&mut self, epoch: u64, cx: &mut Context<Self>) {
-        let b = &mut self.board;
-        if epoch != b.epoch || self.sending || self.disconnected || !b.can_post() {
+        if !self.panel_is(Panel::Board)
+            || epoch != self.board.epoch
+            || self.sending
+            || self.disconnected
+            || !self.board.can_post()
+        {
             return;
         }
+        let b = &mut self.board;
         let Some(target) = b.target() else {
             return;
         };
@@ -550,7 +550,7 @@ impl Spark {
                         REMOVED
                     );
                     ensure!(
-                        b.open
+                        v.panel_is(Panel::Board)
                             && !v.disconnected
                             && b.epoch == epoch
                             && b.error.is_none()

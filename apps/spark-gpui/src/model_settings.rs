@@ -418,9 +418,10 @@ impl Spark {
         cx: &mut Context<Self>,
     ) {
         if !self.models_locked(scope)
-            && let Some(settings) = self.model_view(scope)
+            && let Some(settings) = self.model_view(scope).cloned()
         {
-            let mut picker = ModelPicker::new(scope, settings);
+            self.leave_panels(cx);
+            let mut picker = ModelPicker::new(scope, &settings);
             let search = cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Search models or enter a custom ID")
             });

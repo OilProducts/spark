@@ -75,13 +75,7 @@ impl Spark {
         if !self.can_create() || self.adding.is_some() {
             return;
         }
-        self.leave_chat_tools();
-        self.close_models(cx);
-        self.graph.open = false;
-        self.board.hide();
-        self.inbox.open = false;
-        self.clear_management();
-        self.auth = None;
+        self.leave_panels(cx);
         self.adding = Some(Browser::default());
         self.load_folder(None, w, cx);
     }

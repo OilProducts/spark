@@ -4,7 +4,6 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 #[derive(Default)]
 pub(super) struct Triggers {
-    pub open: bool,
     pub generation: u64,
     pub selected: Option<(String, String)>,
     pub items: Vec<Trigger>,
@@ -310,12 +309,14 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending || self.action_pending || !(self.overview_visible() || self.triggers.open) {
+        if self.sending
+            || self.action_pending
+            || !(self.overview_visible() || self.panel_is(Panel::Triggers))
+        {
             return;
         }
-        self.schedule.leave(cx);
-        self.overview.choosing = false;
-        self.triggers.open = true;
+        self.leave_panels(cx);
+        self.overlay = Some(Overlay::Triggers);
         self.triggers.selected = key;
         self.picker_focus.focus(window, cx);
         cx.notify();
@@ -323,9 +324,10 @@ impl Spark {
 
     pub(super) fn close_triggers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.schedule.leave(cx);
-        self.triggers.open = false;
-        self.picker_focus.focus(window, cx);
-        cx.notify();
+        if self.overlay == Some(Overlay::Triggers) {
+            self.overlay = None;
+        }
+        self.return_from_panel(window, cx);
     }
 
     pub(super) fn trigger_chat(&self, t: &Trigger) -> Option<&str> {
@@ -345,7 +347,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.triggers.open
+        if self.panel_is(Panel::Triggers)
             && self.triggers_status().is_none()
             && !self.action_pending
             && !self.sending
@@ -455,11 +457,11 @@ mod tests {
                 v.open_trigger_chat(key.clone(), "a".into(), window, cx);
                 v.triggers.issue_error = true;
                 v.open_trigger_chat(key.clone(), "c".into(), window, cx);
-                assert!(v.triggers.open && v.active.is_none());
+                assert!(v.panel_is(Panel::Triggers) && v.active.is_none());
                 v.triggers.issue_error = false;
                 v.open_trigger_chat(key, "c".into(), window, cx);
                 assert_eq!(v.active.as_deref(), Some("c"));
-                assert!(!v.triggers.open && !v.sending);
+                assert!(!v.panel_is(Panel::Triggers) && !v.sending);
                 v.live = None;
             });
         });

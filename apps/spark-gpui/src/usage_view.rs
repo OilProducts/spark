@@ -261,16 +261,6 @@ impl Spark {
             .min_w_0()
             .p_3()
             .gap_2p5()
-            .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
-                if !event.is_held
-                    && event.keystroke.key == "escape"
-                    && !event.keystroke.modifiers.modified()
-                {
-                    w.prevent_default();
-                    cx.stop_propagation();
-                    v.close_usage(w, cx);
-                }
-            }))
             .child(header)
             .child(
                 div()

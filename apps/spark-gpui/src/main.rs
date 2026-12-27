@@ -222,6 +222,47 @@ impl Draft {
     }
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Panel {
+    Browse,
+    Board,
+    Inbox,
+    Manage,
+    Auth,
+    ModelPicker,
+    Graph,
+    Triggers,
+    Instructions,
+    Usage,
+    Harnesses,
+    Overview,
+    Chat,
+}
+
+impl Panel {
+    fn is_chat(self) -> bool {
+        self == Self::Chat
+    }
+
+    /// Auth and ModelPicker keep the chat header visible when opened from a chat.
+    fn keeps_chat_header(self) -> bool {
+        matches!(self, Self::Chat | Self::Auth | Self::ModelPicker)
+    }
+
+    fn restores_picker_focus(self) -> bool {
+        self != Self::Chat
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Overlay {
+    Board,
+    Inbox,
+    Graph,
+    Triggers,
+    Instructions,
+}
+
 struct Spark {
     reads: read_state::ReadState,
     favorites: favorites::Favorites,
@@ -234,7 +275,7 @@ struct Spark {
     harnesses: Option<harnesses::Panel>,
     harness_editor: Option<harness_editor::Draft>,
     usage: Option<usage::Usage>,
-    instructions_open: bool,
+    overlay: Option<Overlay>,
     instructions_epoch: u64,
     overview: overview::Overview,
     triggers: triggers::Triggers,
@@ -329,11 +370,7 @@ impl Spark {
                 view.mode_focus.focus(window, cx);
                 // GPUI suppresses refresh inside the focus-lost draw pass.
                 window.defer(cx, |window, _| window.refresh());
-            } else if (view.usage.is_some()
-                || view.harnesses.is_some()
-                || view.picker.is_some()
-                || view.instructions_open
-                || view.adding.is_some())
+            } else if view.visible_panel().restores_picker_focus()
                 && target.as_ref() == Some(&view.picker_focus)
             {
                 view.picker_focus.focus(window, cx);
@@ -371,7 +408,7 @@ impl Spark {
             harnesses: None,
             harness_editor: None,
             usage: None,
-            instructions_open: false,
+            overlay: None,
             instructions_epoch: 0,
             overview: overview::Overview {
                 open: true,
@@ -433,29 +470,17 @@ impl Spark {
         if self.sending {
             return;
         }
-        if self.overview.open
-            || self.graph.open
-            || self.usage.is_some()
-            || self.instructions_open
-            || self.adding.is_some()
-        {
-            self.leave_chat_tools();
-            self.graph.open = false;
-            self.schedule.leave(cx);
-            self.triggers.open = false;
+        let keep_overlay = matches!(self.overlay, Some(Overlay::Board | Overlay::Inbox));
+        if !keep_overlay && !self.chat_visible() {
+            self.leave_panels(cx);
             self.overview.open = false;
             self.overview.resume_board = false;
-            self.auth = None;
-            self.close_models(cx);
             if self.active.as_ref() == Some(&id) {
-                self.composer.update(cx, |s, cx| s.focus(window, cx));
-                cx.notify();
+                self.return_from_panel(window, cx);
+                return;
             }
         }
         if self.active.as_ref() == Some(&id) {
-            if self.target.is_some() {
-                self.close_management(window, cx);
-            }
             return;
         }
         if let Some(previous) = self.active.replace(id.clone())
@@ -473,7 +498,7 @@ impl Spark {
         let text = std::mem::take(&mut self.drafts.entry(id).or_default().text);
         self.composer.update(cx, |input, cx| {
             input.set_value(text, window, cx);
-            if !self.inbox.open && !self.board.open {
+            if self.chat_visible() {
                 input.focus(window, cx);
             }
         });
@@ -509,7 +534,55 @@ impl Spark {
             .is_some_and(|c| c.registration.as_deref() == Some(stamp) && self.draft_available(c))
     }
 
-    fn leave_chat_tools(&mut self) {
+    fn visible_panel(&self) -> Panel {
+        if self.adding.is_some() {
+            Panel::Browse
+        } else if self.overlay == Some(Overlay::Board) {
+            Panel::Board
+        } else if self.overlay == Some(Overlay::Inbox) {
+            Panel::Inbox
+        } else if self.target.is_some() {
+            Panel::Manage
+        } else if self.auth.is_some() {
+            Panel::Auth
+        } else if self.picker.is_some() {
+            Panel::ModelPicker
+        } else if self.overlay == Some(Overlay::Graph) {
+            Panel::Graph
+        } else if self.overlay == Some(Overlay::Triggers) {
+            Panel::Triggers
+        } else if self.overlay == Some(Overlay::Instructions) {
+            Panel::Instructions
+        } else if self.usage.is_some() {
+            Panel::Usage
+        } else if self.harnesses.is_some() {
+            Panel::Harnesses
+        } else if self.overview.open {
+            Panel::Overview
+        } else {
+            Panel::Chat
+        }
+    }
+
+    fn panel_is(&self, panel: Panel) -> bool {
+        self.visible_panel() == panel
+    }
+
+    fn chat_visible(&self) -> bool {
+        self.visible_panel().is_chat()
+    }
+
+    fn overview_visible(&self) -> bool {
+        self.panel_is(Panel::Overview)
+    }
+
+    fn show_chat_header(&self) -> bool {
+        self.visible_panel().keeps_chat_header() && !self.overview.open && self.selected().is_some()
+    }
+
+    /// Exit any open overlay or tool panel while preserving per-chat drafts,
+    /// schedule drafts, board state, and an active ACP sign-in attempt.
+    fn leave_panels(&mut self, cx: &mut Context<Self>) {
         self.adding = None;
         self.harnesses = None;
         if self
@@ -520,8 +593,120 @@ impl Spark {
             self.acp_sign_in = None;
         }
         self.usage = None;
-        self.instructions_open = false;
-        self.instructions_epoch += 1;
+        self.clear_management();
+        self.auth = None;
+        self.close_models(cx);
+        self.overview.choosing = false;
+        match self.overlay.take() {
+            Some(Overlay::Board) => self.board.hide(),
+            Some(Overlay::Inbox) => {
+                self.inbox.replying = None;
+                self.inbox.notice = None;
+            }
+            Some(Overlay::Graph) => self.controls.close(),
+            Some(Overlay::Triggers) => self.schedule.leave(cx),
+            Some(Overlay::Instructions) => self.instructions_epoch += 1,
+            None => {}
+        }
+    }
+
+    fn return_from_panel(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_visible() && self.selected().is_some() {
+            self.composer.update(cx, |s, cx| s.focus(w, cx));
+        } else {
+            self.picker_focus.focus(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn handle_panel_escape(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.is_held || event.keystroke.key != "escape" || event.keystroke.modifiers.modified()
+        {
+            return;
+        }
+        let handled = match self.visible_panel() {
+            Panel::Board if !self.board.posting => {
+                if self.board.choosing && !self.board.project_path.is_empty() {
+                    self.board.choosing = false;
+                    cx.notify();
+                } else if self.board.page != board::Page::List {
+                    self.board_page(board::Page::List, self.board.epoch, window, cx);
+                } else {
+                    self.close_board(window, cx);
+                }
+                true
+            }
+            Panel::Inbox if self.inbox.sending.is_none() => {
+                if self.inbox.replying.take().is_some() {
+                    self.picker_focus.focus(window, cx);
+                    cx.notify();
+                } else {
+                    self.close_inbox(window, cx);
+                }
+                true
+            }
+            Panel::Manage if !self.action_pending => {
+                self.close_management(window, cx);
+                true
+            }
+            Panel::Auth => {
+                self.close_auth(window, cx);
+                true
+            }
+            Panel::ModelPicker if !self.sending => {
+                self.cancel_models(window, cx);
+                true
+            }
+            Panel::Graph => {
+                if self.controls.confirming() {
+                    self.control_action(
+                        self.controls.epoch,
+                        crate::controls::Action::Cancel,
+                        window,
+                        cx,
+                    );
+                } else if self.controls.open {
+                    self.controls.close();
+                    self.picker_focus.focus(window, cx);
+                    cx.notify();
+                } else if self.graph.choosing {
+                    self.graph.choosing = false;
+                    cx.notify();
+                } else {
+                    self.close_graph(window, cx);
+                }
+                true
+            }
+            Panel::Triggers if !self.sending && !self.action_pending => {
+                if self.schedule.page != schedule::Page::Inspector {
+                    self.schedule_action(self.schedule.epoch, schedule::Action::Back, window, cx);
+                } else if self.triggers.selected.is_some() {
+                    self.open_triggers(None, window, cx);
+                } else {
+                    self.close_triggers(window, cx);
+                }
+                true
+            }
+            Panel::Usage => {
+                self.close_usage(window, cx);
+                true
+            }
+            Panel::Overview if self.overview.choosing => {
+                self.overview.choosing = false;
+                cx.notify();
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
@@ -772,11 +957,15 @@ impl Spark {
                     && self.selected().is_none()
                     && (self.chats.is_empty()
                         || self.overview.open
-                        || self.graph.open
-                        || self.usage.is_some()
-                        || self.instructions_open)
+                        || matches!(
+                            self.visible_panel(),
+                            Panel::Graph | Panel::Usage | Panel::Instructions
+                        ))
                 {
-                    self.instructions_open = false;
+                    if self.overlay == Some(Overlay::Instructions) {
+                        self.overlay = None;
+                        self.instructions_epoch += 1;
+                    }
                     self.active = None;
                     self.overview.open = true;
                     self.connect(cx);
@@ -990,20 +1179,6 @@ impl Spark {
         !self.sending && !self.action_pending && self.ready_to_send(cx)
     }
 
-    fn chat_visible(&self) -> bool {
-        self.usage.is_none()
-            && !self.instructions_open
-            && !self.overview.open
-            && !self.triggers.open
-            && !self.graph.open
-            && self.adding.is_none()
-            && !self.inbox.open
-            && !self.board.open
-            && self.target.is_none()
-            && self.auth.is_none()
-            && self.picker.is_none()
-    }
-
     fn load_projects(&mut self, cx: &mut Context<Self>) {
         self.preferences.epoch += 1;
         let api = self.api.clone();
@@ -1015,7 +1190,9 @@ impl Spark {
                 match result {
                     Ok(projects) => {
                         view.projects = projects;
-                        view.board.check_project(&view.projects);
+                        if view.panel_is(Panel::Board) {
+                            view.board.check_project(&view.projects);
+                        }
                         if view.target.as_ref().is_some_and(|t| t.path(view).is_none()) {
                             view.clear_management();
                         }
@@ -1099,8 +1276,7 @@ impl Spark {
             },
             ..Default::default()
         }));
-        self.board.hide();
-        self.inbox.open = false;
+        self.leave_panels(cx);
         self.select(id, window, cx);
     }
 
@@ -1173,7 +1349,8 @@ impl Render for Spark {
         let muted = rgb(0xa0a4b2);
         let border = rgb(0x33353d);
         let accent = rgb(0xa6c4ff);
-        if !self.chat_visible() || self.disconnected {
+        let visible = self.visible_panel();
+        if !visible.is_chat() || self.disconnected {
             self.clear_sent(cx);
         }
         if self.slash.open && !self.slash_enabled(cx) {
@@ -1197,15 +1374,14 @@ impl Render for Spark {
         }
         let sidebar = self.sidebar(window, cx).into_any_element();
 
-        let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
-        if self.adding.is_none()
-            && self.usage.is_none()
-            && !self.instructions_open
-            && !self.overview.open
-            && !self.graph.open
-            && !self.inbox.open
-            && !self.board.open
-            && self.target.is_none()
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .on_key_down(cx.listener(Self::handle_panel_escape));
+        if self.show_chat_header()
             && let Some((id, chat)) = self.selected()
         {
             panel = panel.child(
@@ -1270,7 +1446,7 @@ impl Render for Spark {
         if let Some(error) = self.error.as_ref().or(self
             .project_error
             .as_ref()
-            .filter(|_| !self.overview_visible()))
+            .filter(|_| visible != Panel::Overview))
         {
             panel = panel.child(
                 div()
@@ -1297,192 +1473,188 @@ impl Render for Spark {
                     ),
             );
         }
-        // Visiting another panel cancels a pending check or delete confirmation.
-        if self.schedule.page != schedule::Page::Inspector
-            && (self.board.open
-                || self.inbox.open
-                || self.target.is_some()
-                || self.auth.is_some()
-                || self.picker.is_some()
-                || self.graph.open)
-        {
-            self.schedule.leave(cx);
-        }
-        if let Some(browser) = &self.adding {
-            panel = panel.child(self.browse_panel(browser, cx));
-        } else if self.board.open {
-            panel = panel.child(self.board_panel(window, cx));
-        } else if self.inbox.open {
-            panel = panel.child(self.inbox_panel(cx));
-        } else if self.target.is_some() {
-            panel = panel.child(self.management_panel(cx));
-        } else if self.auth.is_some() {
-            panel = panel.child(div().mt_4().child(self.connect_panel(window, cx)));
-        } else if let Some(picker) = &self.picker {
-            panel = panel.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        div()
-                            .id("choose-settings")
-                            .size_full()
-                            .py_4()
-                            .overflow_y_scroll()
-                            .track_scroll(&picker.scroll)
-                            .child(self.model_panel(picker, cx)),
-                    )
-                    .vertical_scrollbar(&picker.scroll),
-            );
-        } else if self.graph.open {
-            self.initial_focus();
-            self.check_controls();
-            panel = panel.child(self.graph_panel(cx));
-        } else if self.triggers.open {
-            panel = panel.child(self.triggers_panel(cx));
-        } else if self.instructions_open {
-            panel = panel.child(self.instructions_panel(cx));
-        } else if self.usage.is_some() {
-            panel = panel.child(self.usage_panel(cx));
-        } else if self.harnesses.is_some() {
-            panel = panel.child(self.harnesses_panel(cx));
-        } else if self.overview.open {
-            panel = panel.child(self.overview_panel(cx));
-        } else if let Some(questions) = self.question_panel(window, cx) {
-            panel = panel.child(self.transcript.clone()).child(questions);
-        } else if let Some((id, _)) = self.selected()
-            && let Some(draft) = self.drafts.get(id)
-            // Keep focus (and the Enter key-up) through /new's initial live window.
-            && (draft.blank.is_some() || self.history.loaded())
-        {
-            let epoch = self.slash.epoch;
-            let completing = self.completion(cx).is_some();
-            let (action, hint) = if completing {
-                ("Insert", "Enter to insert")
-            } else {
-                match slash::parse(&self.composer.read(cx).value()) {
-                    Ok(slash::Intent::New) => ("New chat", "Enter to start a draft"),
-                    Ok(slash::Intent::Fork) => ("Fork", "Enter to open a copy"),
-                    Ok(slash::Intent::Rename(_)) => ("Rename", "Enter to set this title"),
-                    Ok(slash::Intent::Local(_)) => ("Open", "Enter to open"),
-                    Ok(slash::Intent::Setting(..)) => ("Save", "Enter to save for this chat"),
-                    _ => ("Send", "Enter to send · Shift+Enter for newline"),
+        match visible {
+            Panel::Browse => {
+                if let Some(browser) = &self.adding {
+                    panel = panel.child(self.browse_panel(browser, cx));
                 }
-            };
-            let composer = div()
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .mx_6()
-                .mb_5()
-                .p_3()
-                .rounded_xl()
-                .bg(rgb(0x26282f))
-                .border_1()
-                .border_color(rgb(0x424653))
-                .child(self.mode_row(cx))
-                .child(self.file_rows(draft, short, cx))
-                .child(
-                    div()
-                        .key_context(if self.slash.open {
-                            "Composer Suggestions"
-                        } else {
-                            "Composer"
-                        })
-                        .capture_key_down(cx.listener(Self::composer_key))
-                        .child(
-                            Textarea::new(&self.composer)
-                                .aria_label("Message Spark")
-                                .appearance(false)
-                                .bordered(false)
-                                .readonly(self.sending),
-                        ),
-                )
-                .child(
-                    div()
+            }
+            Panel::Board => panel = panel.child(self.board_panel(window, cx)),
+            Panel::Inbox => panel = panel.child(self.inbox_panel(cx)),
+            Panel::Manage => panel = panel.child(self.management_panel(cx)),
+            Panel::Auth => panel = panel.child(div().mt_4().child(self.connect_panel(window, cx))),
+            Panel::ModelPicker => {
+                if let Some(picker) = &self.picker {
+                    panel = panel.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(
+                                div()
+                                    .id("choose-settings")
+                                    .size_full()
+                                    .py_4()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&picker.scroll)
+                                    .child(self.model_panel(picker, cx)),
+                            )
+                            .vertical_scrollbar(&picker.scroll),
+                    );
+                }
+            }
+            Panel::Graph => {
+                self.initial_focus();
+                self.check_controls();
+                panel = panel.child(self.graph_panel(cx));
+            }
+            Panel::Triggers => panel = panel.child(self.triggers_panel(cx)),
+            Panel::Instructions => panel = panel.child(self.instructions_panel(cx)),
+            Panel::Usage => panel = panel.child(self.usage_panel(cx)),
+            Panel::Harnesses => panel = panel.child(self.harnesses_panel(cx)),
+            Panel::Overview => panel = panel.child(self.overview_panel(cx)),
+            Panel::Chat => {
+                if let Some(questions) = self.question_panel(window, cx) {
+                    panel = panel.child(self.transcript.clone()).child(questions);
+                } else if let Some((id, _)) = self.selected()
+                    && let Some(draft) = self.drafts.get(id)
+                    // Keep focus (and the Enter key-up) through /new's initial live window.
+                    && (draft.blank.is_some() || self.history.loaded())
+                {
+                    let epoch = self.slash.epoch;
+                    let completing = self.completion(cx).is_some();
+                    let (action, hint) = if completing {
+                        ("Insert", "Enter to insert")
+                    } else {
+                        match slash::parse(&self.composer.read(cx).value()) {
+                            Ok(slash::Intent::New) => ("New chat", "Enter to start a draft"),
+                            Ok(slash::Intent::Fork) => ("Fork", "Enter to open a copy"),
+                            Ok(slash::Intent::Rename(_)) => ("Rename", "Enter to set this title"),
+                            Ok(slash::Intent::Local(_)) => ("Open", "Enter to open"),
+                            Ok(slash::Intent::Setting(..)) => {
+                                ("Save", "Enter to save for this chat")
+                            }
+                            _ => ("Send", "Enter to send · Shift+Enter for newline"),
+                        }
+                    };
+                    let composer = div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .mt_2()
-                        .gap_1()
-                        .child(self.attach_button(draft, cx))
-                        .child(self.slash_button(cx))
-                        .child(self.model_button(PickerScope::Chat, cx))
+                        .flex_col()
+                        .flex_shrink_0()
+                        .mx_6()
+                        .mb_5()
+                        .p_3()
+                        .rounded_xl()
+                        .bg(rgb(0x26282f))
+                        .border_1()
+                        .border_color(rgb(0x424653))
+                        .child(self.mode_row(cx))
+                        .child(self.file_rows(draft, short, cx))
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(muted)
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_center()
-                                .child(hint),
+                                .key_context(if self.slash.open {
+                                    "Composer Suggestions"
+                                } else {
+                                    "Composer"
+                                })
+                                .capture_key_down(cx.listener(Self::composer_key))
+                                .child(
+                                    Textarea::new(&self.composer)
+                                        .aria_label("Message Spark")
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .readonly(self.sending),
+                                ),
                         )
                         .child(
-                            Button::new("send")
-                                .primary()
-                                .label(action)
-                                .disabled(!completing && !self.can_send(cx))
-                                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
-                                    if e.click_count() == 1 && epoch == this.slash.epoch {
-                                        this.send(w, cx)
-                                    }
-                                })),
-                        ),
-                );
-            if let Some(blank) = &draft.blank {
-                let name = format!("{} · {}", blank.title, blank.project_path);
-                panel = panel.child(
-                    div()
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .mt_2()
+                                .gap_1()
+                                .child(self.attach_button(draft, cx))
+                                .child(self.slash_button(cx))
+                                .child(self.model_button(PickerScope::Chat, cx))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_center()
+                                        .child(hint),
+                                )
+                                .child(
+                                    Button::new("send")
+                                        .primary()
+                                        .label(action)
+                                        .disabled(!completing && !self.can_send(cx))
+                                        .on_click(cx.listener(
+                                            move |this, e: &gpui::ClickEvent, w, cx| {
+                                                if e.click_count() == 1 && epoch == this.slash.epoch
+                                                {
+                                                    this.send(w, cx)
+                                                }
+                                            },
+                                        )),
+                                ),
+                        );
+                    if let Some(blank) = &draft.blank {
+                        let name = format!("{} · {}", blank.title, blank.project_path);
+                        panel = panel.child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .id("blank-chat")
+                                .overflow_y_scroll()
+                                .px_6()
+                                .py_2()
+                                .child(graph_view::note(0xa6c4ff, name))
+                                .child(graph_view::note(
+                                    0xa0a4b2,
+                                    if blank.registration.as_deref() == Some("") {
+                                        "Draft uploads removed. Copy your text into a new draft."
+                                    } else {
+                                        "Saved on your first message or chat settings change."
+                                    },
+                                )),
+                        );
+                    } else {
+                        panel = panel.child(self.transcript.clone());
+                    }
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .when(self.slash.open, |area| {
+                                area.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    this.slash.reset(false);
+                                    cx.notify();
+                                }))
+                                .child(self.slash_panel(cx))
+                            })
+                            .child(self.file_target(composer, draft, cx)),
+                    );
+                } else {
+                    let mut empty = div()
+                        .flex()
+                        .flex_col()
                         .flex_1()
-                        .min_h_0()
-                        .id("blank-chat")
-                        .overflow_y_scroll()
-                        .px_6()
-                        .py_2()
-                        .child(graph_view::note(0xa6c4ff, name))
-                        .child(graph_view::note(
-                            0xa0a4b2,
-                            if blank.registration.as_deref() == Some("") {
-                                "Draft uploads removed. Copy your text into a new draft."
-                            } else {
-                                "Saved on your first message or chat settings change."
-                            },
-                        )),
-                );
-            } else {
-                panel = panel.child(self.transcript.clone());
+                        .items_center()
+                        .justify_center()
+                        .gap_4()
+                        .text_color(muted);
+                    if self.disconnected {
+                        empty = empty.child("Disconnected");
+                    } else if self.active.is_some() {
+                        empty = empty.child("Loading conversation…");
+                    }
+                    panel = panel.child(empty);
+                }
             }
-            panel = panel.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .when(self.slash.open, |area| {
-                        area.on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.slash.reset(false);
-                            cx.notify();
-                        }))
-                        .child(self.slash_panel(cx))
-                    })
-                    .child(self.file_target(composer, draft, cx)),
-            );
-        } else {
-            let mut empty = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_4()
-                .text_color(muted);
-            if self.disconnected {
-                empty = empty.child("Disconnected");
-            } else if self.active.is_some() {
-                empty = empty.child("Loading conversation…");
-            }
-            panel = panel.child(empty);
         }
         div()
             .size_full()
@@ -1513,5 +1685,226 @@ impl Render for Spark {
             .bg(rgb(0x1d1e24))
             .child(sidebar)
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+    use crate::read_state::Status;
+    use gpui::Focusable;
+
+    fn chat_frame(kind: &str, rev: u64) -> Value {
+        json!({
+            "type": kind,
+            "resource": {"id": "a"},
+            "project_path": "/east",
+            "payload": {
+                "generation": "db",
+                "watermark": "300",
+                "rows": [{
+                    "kind": "conversation",
+                    "id": "a",
+                    "conversation_id": "a",
+                    "revision": rev.to_string(),
+                    "deleted": false,
+                    "payload": {
+                        "title": "Lake",
+                        "scope": "workspace",
+                        "project_path": "/east",
+                        "created_at": "now",
+                        "updated_at": "now",
+                        "handle": "blue-sky",
+                        "preview": "",
+                        "running": false,
+                        "needs_attention": false,
+                        "metadata": {"revision": 1, "settings_revision": 2}
+                    }
+                }]
+            }
+        })
+    }
+
+    #[gpui::test]
+    fn board_overview_board_schedule_interruption_and_picker_unread_lifecycle(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.overview.summaries = true;
+                v.projects.push(Project {
+                    project_path: "/east".into(),
+                    display_name: "East".into(),
+                    created_at: "reg-1".into(),
+                    is_default: true,
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                v.receive(chat_frame("conversations.snapshot", 10), w, cx)
+                    .unwrap();
+                v.project_list = None;
+                v.select("a".into(), w, cx);
+                v.live = None;
+                v.overview.summaries = true;
+                v.settings_task = None;
+                v.model_list = None;
+                v.receive(chat_frame("conversation.window", 10), w, cx)
+                    .unwrap();
+                v.mark_visible();
+                v.composer
+                    .update(cx, |s, cx| s.set_value("Keep this draft", w, cx));
+
+                // 1. Chat -> Board -> Overview -> Board preserves destination and focus.
+                v.open_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Board);
+                assert!(!v.show_chat_header());
+                v.board.page = board::Page::Topic(7);
+                v.open_overview(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert!(v.overview.resume_board);
+                assert!(v.picker_focus.is_focused(w));
+                v.open_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Board);
+                assert_eq!(v.board.project_path, "/east");
+                assert_eq!(v.board.page, board::Page::Topic(7));
+                assert!(!v.overview.resume_board);
+                v.close_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert!(v.picker_focus.is_focused(w));
+
+                // 2. Schedule confirmation interrupted by Add project, Board, or Inbox exits
+                // immediately outside render, disarms Confirm, and preserves the edited draft.
+                let trigger = json!([{
+                    "id": "daily",
+                    "project_path": "/east",
+                    "name": "Trail check",
+                    "revision": "1",
+                    "enabled": false,
+                    "protected": false,
+                    "action": {"mode": "conversation", "conversation_id": "a", "message": "hi"},
+                    "source_type": "schedule",
+                    "source": {"kind": "once", "run_at": "2046-06-01T09:15:00Z"},
+                    "state": {"recent_history": []}
+                }]);
+                v.triggers.apply(Ok(trigger));
+                let key = ("/east".to_owned(), "daily".to_owned());
+                v.open_triggers(Some(key.clone()), w, cx);
+                v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
+                v.schedule
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .name
+                    .update(cx, |s, cx| s.set_value("Edited check", w, cx));
+                v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
+                assert_eq!(v.schedule.page, schedule::Page::Confirm);
+
+                // Interrupt via Add project, then Escape (cancel_browse).
+                v.add_project(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Browse);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                assert!(v.schedule.editor.is_none());
+                let browse_epoch = v.adding.as_ref().unwrap().epoch;
+                v.cancel_browse(browse_epoch, w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                assert!(v.picker_focus.is_focused(w));
+
+                // Reopening Edit restores the preserved draft; interrupting via Board also disarms.
+                v.open_triggers(Some(key.clone()), w, cx);
+                v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
+                assert_eq!(
+                    v.schedule
+                        .editor
+                        .as_ref()
+                        .unwrap()
+                        .name
+                        .read(cx)
+                        .value()
+                        .as_ref(),
+                    "Edited check"
+                );
+                v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
+                assert_eq!(v.schedule.page, schedule::Page::Confirm);
+                v.open_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Board);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                v.close_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+
+                // Interrupting via Inbox also disarms Confirm and preserves the draft.
+                v.open_triggers(Some(key), w, cx);
+                v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
+                assert_eq!(
+                    v.schedule
+                        .editor
+                        .as_ref()
+                        .unwrap()
+                        .name
+                        .read(cx)
+                        .value()
+                        .as_ref(),
+                    "Edited check"
+                );
+                v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
+                assert_eq!(v.schedule.page, schedule::Page::Confirm);
+                v.open_inbox(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Inbox);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                v.close_inbox(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+
+                // 3. Incoming reply behind ModelPicker keeps chat header visible, stays unread
+                // until dismissed, preserves draft, and restores composer focus.
+                v.select("a".into(), w, cx);
+                assert_eq!(v.visible_panel(), Panel::Chat);
+                assert!(v.composer.focus_handle(cx).is_focused(w));
+                let settings = ModelSettingsView {
+                    revision: "1".into(),
+                    stored: None,
+                    effective: None,
+                    source: "conversation".into(),
+                    validation_errors: vec![],
+                };
+                v.chat_model = Some(settings);
+                v.open_models(PickerScope::Chat, w, cx);
+                assert_eq!(v.visible_panel(), Panel::ModelPicker);
+                assert!(v.show_chat_header());
+                assert!(!v.chat_visible());
+                v.receive(chat_frame("conversations.changes", 11), w, cx)
+                    .unwrap();
+                v.receive(chat_frame("conversation.changes", 11), w, cx)
+                    .unwrap();
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+                v.cancel_models(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Chat);
+                assert!(v.composer.focus_handle(cx).is_focused(w));
+                assert_eq!(v.composer.read(cx).value().as_ref(), "Keep this draft");
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Read);
+
+                // From Overview, ModelPicker hides the chat header and returns to Overview.
+                v.open_overview(w, cx);
+                v.settings_task = None;
+                v.workspace_model = Some(ModelSettingsView {
+                    revision: "1".into(),
+                    stored: None,
+                    effective: None,
+                    source: "workspace".into(),
+                    validation_errors: vec![],
+                });
+                v.open_models(PickerScope::Workspace, w, cx);
+                assert_eq!(v.visible_panel(), Panel::ModelPicker);
+                assert!(!v.show_chat_header());
+                v.cancel_models(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert!(v.picker_focus.is_focused(w));
+            });
+        });
     }
 }
