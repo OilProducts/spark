@@ -399,7 +399,7 @@ fn confirm_controls(
 
 fn valid_rename(input: &str, current: &str) -> bool {
     let trimmed = input.trim();
-    !trimmed.is_empty() && trimmed != current.trim()
+    slash::valid_title(input) && trimmed != current.trim()
 }
 
 #[cfg(test)]

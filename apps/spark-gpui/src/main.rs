@@ -120,6 +120,8 @@ struct Project {
 
 #[derive(Default, Deserialize)]
 struct ChatMetadata {
+    #[serde(default)]
+    manual_title: bool,
     chat_mode: Option<mode::Mode>,
     settings_revision: Option<i64>,
     instructions: Option<String>,
@@ -150,6 +152,7 @@ struct Chat {
 
 #[derive(Default)]
 struct Draft {
+    fork_notice: Option<&'static str>,
     composed_in: Option<mode::Mode>,
     instructions: Option<instructions::Editor>,
     attachments: attachments::Attachments,
@@ -703,7 +706,7 @@ impl Spark {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        !self.sending && self.ready_to_send(cx)
+        !self.sending && !self.action_pending && self.ready_to_send(cx)
     }
 
     fn chat_visible(&self) -> bool {
@@ -825,7 +828,15 @@ impl Spark {
         );
         // A POST may beat its summary. Never recreate a chat already removed
         // in a newer live update while the response was in flight.
-        if !self.chats.contains_key(id) {
+        if let Some(chat) = self.chats.get(id) {
+            ensure!(
+                chat.project_path == path
+                    && data["conversation_handle"]
+                        .as_str()
+                        .is_none_or(|h| h == chat.handle),
+                "Unexpected conversation"
+            );
+        } else {
             ensure!(
                 data["revision"]
                     .as_u64()
@@ -1103,6 +1114,8 @@ impl Render for Spark {
                 ("Insert", "Enter to insert")
             } else {
                 match slash::parse(&self.composer.read(cx).value()) {
+                    Ok(slash::Intent::Fork) => ("Fork", "Enter to open a copy"),
+                    Ok(slash::Intent::Rename(_)) => ("Rename", "Enter to set this title"),
                     Ok(slash::Intent::Local(_)) => ("Open", "Enter to open"),
                     Ok(slash::Intent::Setting(..)) => ("Save", "Enter to save for this chat"),
                     _ => ("Send", "Enter to send · Shift+Enter for newline"),

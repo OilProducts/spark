@@ -77,15 +77,16 @@ impl Spark {
         let Some(d) = self.drafts.get_mut(id) else {
             return;
         };
-        if !d.attachments.has_files()
-            && !d.attachments.pending()
-            && self
-                .composer
-                .read(cx)
-                .value()
-                .trim_matches(space)
-                .is_empty()
-        {
+        let empty = self
+            .composer
+            .read(cx)
+            .value()
+            .trim_matches(space)
+            .is_empty();
+        if empty {
+            d.fork_notice = None;
+        }
+        if empty && !d.attachments.has_files() && !d.attachments.pending() {
             d.composed_in = None;
         } else if d.composed_in.is_none() {
             d.composed_in = self.chats.get(id).and_then(|c| c.metadata.chat_mode);
@@ -147,6 +148,30 @@ impl Spark {
                     return Err("Wait for a completed reply before /compact.");
                 }
             }
+            Intent::Rename(_) | Intent::Fork => {
+                if self.disconnected || !self.overview.summaries {
+                    return Err("Reconnect to check this chat.");
+                }
+                if draft.attachments.pending() {
+                    return Err("Wait for file operations to finish.");
+                }
+                if intent == Intent::Fork {
+                    if let Some(notice) = draft.fork_notice {
+                        return Err(notice);
+                    }
+                    if draft.attachments.has_files() {
+                        return Err("Send or remove attached files before forking.");
+                    }
+                    if chat.running || chat.needs_attention {
+                        return Err("Wait for an idle chat before forking.");
+                    }
+                    if self.settings_task.is_some()
+                        || draft.instructions.as_ref().is_some_and(|ed| ed.busy)
+                    {
+                        return Err("Wait for chat settings to finish saving.");
+                    }
+                }
+            }
             Intent::Setting(..) => {
                 if chat.running {
                     return Err("Wait for the turn to finish before changing models.");
@@ -177,6 +202,7 @@ impl Spark {
         let ready = self.mode_ready(revision);
         let allowed = ready
             && !self.sending
+            && !self.action_pending
             && !c.running
             && !d.questions.is_pending()
             && !d.attachments.pending();
@@ -184,6 +210,11 @@ impl Spark {
         let text = self.composer.read(cx).value();
         let hint = match self.intent(&text, d, c) {
             Err(error) => Some(error.into()),
+            Ok(Intent::Fork | Intent::Rename(_)) if self.action_pending => {
+                Some("Waiting for a chat change…".into())
+            }
+            Ok(Intent::Fork) => Some("Open a separate chat without files.".into()),
+            Ok(Intent::Rename(_)) => Some("Sets a manual title for this chat.".into()),
             Ok(Intent::Local(_)) => None,
             Ok(Intent::Setting(name, arg)) => Some(match self.model_change(name, arg) {
                 Ok(group) => format!(
@@ -224,7 +255,6 @@ impl Spark {
         let text = self.composer.read(cx).value();
         if !self.chat_visible()
             || !self.history.loaded()
-            || self.action_pending
             || d.questions.is_pending()
             || self.composer.read(cx).is_composing()
         {
@@ -232,7 +262,7 @@ impl Spark {
         }
         let (mode, msg) = match self.intent(&text, d, c) {
             Ok(Intent::Send(mode, msg)) => (mode, msg),
-            Ok(Intent::Local(_)) => return true,
+            Ok(Intent::Local(_) | Intent::Fork | Intent::Rename(_)) => return true,
             Ok(Intent::Setting(name, arg)) => return self.model_change(name, arg).is_ok(),
             Err(_) => return false,
         };
@@ -296,6 +326,10 @@ impl Spark {
     ) {
         let (id, c) = self.selected().unwrap();
         let (mode, turn, model) = match intent {
+            Intent::Fork => return self.chat_command(actions::Action::Fork, w, cx),
+            Intent::Rename(title) => {
+                return self.chat_command(actions::Action::Rename(title.into()), w, cx);
+            }
             Intent::Local(name) => return self.run_shortcut(name, w, cx),
             Intent::Setting(name, arg) => {
                 let Ok(group) = self.model_change(name, arg) else {

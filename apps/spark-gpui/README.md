@@ -124,7 +124,10 @@ Type `/` at the start of a local workspace message or use the **/** button. Narr
 - `/status` shows this chat’s identity, activity, pinned instruction state, model, context and loaded usage. `/skills` lists the 13 bundled skills. Both read local data without running a skill or checking plan limits. Close or press Escape to return.
 - The [task commands](../../docs/chat-commands.md) `/swarm`, `/council`, `/solo`, `/research`, `/review`, `/verify`, `/hillclimb`, `/handoff` and `/recap` send the command as written. The server supplies the task instructions. Some tasks can recruit other chats and use their quotas.
 - Send `/compact` alone after a completed reply in an idle chat without files. It asks the model for a checkpoint. The transcript stays visible. Check the result in `/context`.
-- `/new`, `/fork` and `/rename` show guidance and keep the draft. Names are case-sensitive. Unknown names and paths such as `/review/notes.txt` are ordinary messages.
+- `/rename <title>` sets a manual title, even when it matches the automatic title. Use one line of up to 160 characters. Draft files stay attached. Spark checks the title before and after saving. Another client can still rename the chat between checks.
+- `/fork` opens an independent copy in the same project. Wait for an idle chat and send or remove draft files first. Completed messages, saved instructions, mode and model settings carry over. Omission notices replace sent attachments. Neither command starts a turn.
+- A fork has no retry key. If confirmation is lost, check the sidebar for the copy. Clear the command before deliberately requesting another. The server checks the source version and idle state during creation. The response identifies only the copy, so the client cannot prove its origin if two identical forks race.
+- `/new` points to **+ New** and keeps the draft. Names are case-sensitive. Unknown names and paths such as `/review/notes.txt` are ordinary messages.
 
 ### Chat and Plan
 

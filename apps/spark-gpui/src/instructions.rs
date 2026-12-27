@@ -64,14 +64,6 @@ impl Editor {
     }
 }
 
-async fn read(api: &Api, id: &str, path: &str) -> Option<(String, Chat)> {
-    let batch: Batch = serde_json::from_value(api::json(api.latest(id, path)).await.ok()?).ok()?;
-    Some((
-        batch.generation.clone(),
-        serde_json::from_value(batch.conversation(id)?).ok()?,
-    ))
-}
-
 impl Spark {
     pub(super) fn instructions_editor(&self) -> Option<(&str, &Editor)> {
         let (id, _) = self.selected()?;
@@ -306,7 +298,7 @@ impl Spark {
         let path = ed.path.clone();
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
-            let before = read(&api, &id, &path).await;
+            let before = api.read_chat(&id, &path).await;
             let proceed = this
                 .update(cx, |v, cx| {
                     v.instructions_open
@@ -331,7 +323,7 @@ impl Spark {
                 acknowledged = api::json(api.instructions(&id, &text))
                     .await
                     .is_ok_and(|v| v["ok"] == true);
-                after = read(&api, &id, &path).await;
+                after = api.read_chat(&id, &path).await;
             }
             let _ = this.update(cx, |v, cx| {
                 let Some(ed) = v

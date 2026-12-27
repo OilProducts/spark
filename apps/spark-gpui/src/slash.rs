@@ -39,7 +39,7 @@ const COMMANDS: &[Command] = &[
     command!("/plan", " [message]", "Ask for a plan before edits."),
     command!("/chat", " [message]", "Return to Chat mode."),
     command!("/new", "", "Use + New in the sidebar."),
-    command!("/fork", "", "Use … beside the chat, then Fork."),
+    command!("/fork", "", "Copy messages and settings, without files."),
     command!(
         "/handoff",
         " [instructions]",
@@ -47,7 +47,7 @@ const COMMANDS: &[Command] = &[
     ),
     command!("/recap", " [focus]", "Summarize progress and next steps."),
     command!("/compact", "", "Create a checkpoint for future turns."),
-    command!("/rename", " <title>", "Use … beside the chat, then Rename."),
+    command!("/rename", " <title>", "Change the title of this chat."),
     command!(
         "/model",
         " [name]",
@@ -75,12 +75,30 @@ const COMMANDS: &[Command] = &[
 pub(super) enum Intent<'a> {
     Local(&'static str),
     Setting(&'static str, &'a str),
+    Rename(&'a str),
+    Fork,
     Send(Option<Mode>, &'a str),
 }
 
 // Match the JS composer's trim and token boundaries, including the BOM.
 pub(super) fn space(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+// Match crates/spark-storage/src/conversation/operations.rs::set_conversation_title.
+fn validate_title(title: &str) -> Result<&str, &'static str> {
+    if title.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        return Err("A title must fit on one line.");
+    }
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 160 || title.contains(char::is_control) {
+        return Err("A title must contain 1 to 160 printable characters.");
+    }
+    Ok(title)
+}
+
+pub(super) fn valid_title(title: &str) -> bool {
+    validate_title(title).is_ok()
 }
 
 pub(super) fn parse(text: &str) -> Result<Intent<'_>, &'static str> {
@@ -99,7 +117,9 @@ pub(super) fn parse(text: &str) -> Result<Intent<'_>, &'static str> {
     }
     match cmd.name {
         "/model" | "/effort" if !arg.is_empty() => Ok(Setting(cmd.name, arg)),
-        "/new" | "/fork" | "/rename" => Err(cmd.description),
+        "/fork" => Ok(Fork),
+        "/rename" => validate_title(arg).map(Rename),
+        "/new" => Err(cmd.description),
         "/help" | "/instructions" | "/agents" | "/usage" | "/context" | "/model" | "/skills"
         | "/status" => Ok(Local(cmd.name)),
         "/plan" | "/chat" => {
@@ -367,9 +387,7 @@ mod tests {
                 assert!(parse(&format!("{} extra", cmd.name)).is_err());
             }
         }
-        for text in ["/new", "/fork", "/rename Trail"] {
-            assert!(parse(text).is_err());
-        }
+        assert_eq!(parse("/new"), Err("Use + New in the sidebar."));
         for text in [
             "/status",
             "/skills",
@@ -391,6 +409,64 @@ mod tests {
             parse("/effort\tDeep Think"),
             Ok(Setting("/effort", "Deep Think"))
         );
+    }
+
+    #[test]
+    fn rename_and_fork_parse_valid_inputs_and_enforce_storage_title_rules() {
+        assert_eq!(parse("/fork"), Ok(Fork));
+        assert_eq!(parse("  /fork  "), Ok(Fork));
+        assert_eq!(parse("/fork extra"), Err("/fork"));
+
+        assert_eq!(parse("/rename Trail Notes"), Ok(Rename("Trail Notes")));
+        assert_eq!(parse(" /rename   Trail Notes  "), Ok(Rename("Trail Notes")));
+        assert_eq!(parse("/rename\tTrail Notes"), Ok(Rename("Trail Notes")));
+        assert_eq!(parse("/rename"), Err("/rename <title>"));
+        assert_eq!(parse("/rename   "), Err("/rename <title>"));
+
+        for text in [
+            "/rename/notes",
+            "/Rename Trail",
+            "/renamed Trail",
+            "/fork/branch",
+            "/Fork",
+            "/forked",
+            "ordinary /fork",
+        ] {
+            assert_eq!(parse(text), Ok(Send(None, text)));
+        }
+        assert!(parse("/plan /fork").is_err());
+        assert!(parse("/chat /rename Trail").is_err());
+
+        let max = "é".repeat(160);
+        let over = "é".repeat(161);
+        assert_eq!(parse(&format!("/rename {max}")), Ok(Rename(max.as_str())));
+        assert!(valid_title(&max));
+        assert_eq!(
+            parse(&format!("/rename {over}")),
+            Err("A title must contain 1 to 160 printable characters.")
+        );
+        assert!(!valid_title(&over));
+
+        for sep in ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let multi = format!("Line one{sep}Line two");
+            assert_eq!(
+                parse(&format!("/rename {multi}")),
+                Err("A title must fit on one line.")
+            );
+            assert!(!valid_title(&multi));
+        }
+        assert!(!valid_title("Trail\n"));
+
+        for bad in ["Trail\tnotes", "Trail\u{0000}notes", "Trail\u{007f}notes"] {
+            assert_eq!(
+                parse(&format!("/rename {bad}")),
+                Err("A title must contain 1 to 160 printable characters.")
+            );
+            assert!(!valid_title(bad));
+        }
+        assert!(!valid_title(""));
+        assert!(!valid_title("   "));
+        assert!(valid_title("  Trail Notes  "));
     }
 
     #[gpui::test]

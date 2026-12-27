@@ -85,6 +85,15 @@ impl Api {
             .query(&[("project_path", project), ("limit", "1")])
     }
 
+    pub async fn read_chat(&self, id: &str, path: &str) -> Option<(String, crate::Chat)> {
+        let batch: crate::Batch =
+            serde_json::from_value(json(self.latest(id, path)).await.ok()?).ok()?;
+        Some((
+            batch.generation.clone(),
+            serde_json::from_value(batch.conversation(id)?).ok()?,
+        ))
+    }
+
     pub fn chat_mode(
         &self,
         id: &str,
