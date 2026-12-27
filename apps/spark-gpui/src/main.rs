@@ -27,6 +27,7 @@ mod models;
 mod native;
 mod overview;
 mod overview_view;
+mod project_order;
 mod questions;
 mod read_state;
 mod schedule;
@@ -118,7 +119,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
     });
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, PartialEq)]
 struct Project {
     project_path: String,
     display_name: String,
@@ -213,6 +214,7 @@ impl Draft {
 
 struct Spark {
     reads: read_state::ReadState,
+    order: project_order::Order,
     sidebar: sidebar::SidebarState,
     inbox: attention::Inbox,
     graph: graph::Graph,
@@ -329,6 +331,7 @@ impl Spark {
             .detach();
         let mut this = Self {
             reads: Default::default(),
+            order: project_order::Order::new(&api),
             sidebar: Default::default(),
             projects: Vec::new(),
             project_list: None,
@@ -578,6 +581,7 @@ impl Spark {
                 self.refresh_triggers(cx);
             }
             Some("harness.checked") => self.load_models(false, cx),
+            Some("settings.changed") if payload["section"] == "preferences" => self.load_order(cx),
             Some("settings.changed") => {
                 if payload["section"] == "triggers" {
                     self.schedule.reset_topic();
@@ -595,6 +599,7 @@ impl Spark {
                 }
             }
             Some("resync_required") if frame["resource"]["kind"] == "settings" => {
+                self.load_order(cx);
                 self.schedule.reset_topic();
                 self.triggers.generation += 1;
                 self.load_settings(cx);
@@ -622,6 +627,7 @@ impl Spark {
                     self.overview.summaries = true;
                     self.chats.clear();
                     self.load_projects(cx);
+                    self.load_order(cx);
                 } else if batch.rows.is_empty() {
                     return Ok(());
                 }
@@ -861,6 +867,7 @@ impl Spark {
     }
 
     fn load_projects(&mut self, cx: &mut Context<Self>) {
+        self.order.epoch += 1;
         let api = self.api.clone();
         self.project_list = Some(cx.spawn(async move |this, cx| {
             let result = api.list_projects().await;
@@ -1050,7 +1057,7 @@ impl Render for Spark {
         if window.is_visible() && (cfg!(target_family = "wasm") || window.is_window_active()) {
             self.mark_visible();
         }
-        let sidebar = self.sidebar(cx).into_any_element();
+        let sidebar = self.sidebar(window, cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         if self.adding.is_none()

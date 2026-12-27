@@ -124,7 +124,11 @@ The Inbox API omits question segment IDs. GPUI matches the chat, request ID, tim
 
 Use **…** on a sidebar row without switching chats. Check the handle and project path before making changes. **Rename** edits the title. **Fork** opens a separate chat with the history Spark copies, including notices about omitted files. Your original chat keeps its draft and attachments. Neither action sends a message.
 
-**Pin project** moves a registered project into the starred group below Home. **Unpin project** restores its normal order. A missing folder can still be removed from Spark. Home has no project actions.
+**Pin project** moves a registered project into the starred group below Home. **Unpin project** moves it back to the unstarred group. A missing folder can still be removed from Spark. Home has no project actions.
+
+Drag a project name onto another header in the same group or Tab to the name and press **Alt+Up** or **Alt+Down**. Press **Escape** to cancel a drag. Home stays first. Newly registered folders lead their group, including folders added again at the same path. Project pickers keep their usual order.
+
+Only a move saves the sidebar order. The server stores it for this GPUI preview identity (`SPARK_HOME/gpui-client-id` on desktop or `spark.gpui.client_id` in browser local storage). Without a stable identity you can still use projects. If saving is unconfirmed, use **Overview → Refresh** to check the list before moving again. Another window can change the list. Spark checks registrations before saving and uses the settings revision to protect other preferences.
 
 **Delete…** and **Remove project…** show what will be lost. Check the target, then confirm or press Escape to close. Removing a project deletes its registration, local chats, board discussions and triggers. Files on disk and learned memory stay. After deleting the selected chat, Spark prefers another chat in its project.
 
@@ -199,7 +203,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 ## Scope and checks
 
-Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals, drag ordering and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
+Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
 cd apps/spark-gpui

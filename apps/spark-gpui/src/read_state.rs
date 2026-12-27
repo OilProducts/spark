@@ -108,14 +108,20 @@ impl ReadState {
 #[cfg(not(target_family = "wasm"))]
 fn load(api: &Api) -> Result<Option<ReadState>> {
     Ok(spark_storage::read_json_optional(
-        api.read_path.as_ref().context("No profile")?,
+        api.home
+            .as_ref()
+            .context("No profile")?
+            .join("gpui-read.json"),
     )?)
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn store(api: &Api, state: &ReadState) -> Result<()> {
     Ok(spark_storage::write_atomic(
-        api.read_path.as_ref().context("No profile")?,
+        api.home
+            .as_ref()
+            .context("No profile")?
+            .join("gpui-read.json"),
         serde_json::to_vec(state)?,
     )?)
 }

@@ -16,6 +16,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement as _,
     v_flex,
 };
 
@@ -42,10 +43,50 @@ struct ProjectMore {
     search: Option<(Entity<InputState>, Subscription)>,
 }
 
+struct ProjectDrag {
+    epoch: u64,
+    index: usize,
+    favorite: bool,
+}
+
+struct DragLabel {
+    label: String,
+    _escape: Subscription,
+}
+
+impl gpui::Render for DragLabel {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(ACTIVE_BG))
+            .border_1()
+            .border_color(rgb(ACCENT))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(FG))
+            .child(self.label.clone())
+    }
+}
+
+fn reorder_key_delta(e: &KeyDownEvent) -> Option<isize> {
+    let mods = e.keystroke.modifiers;
+    if e.is_held || !mods.alt || mods.control || mods.platform || mods.shift {
+        return None;
+    }
+    match e.keystroke.key.as_str() {
+        "up" => Some(-1),
+        "down" => Some(1),
+        _ => None,
+    }
+}
+
 /// Local UI state owned by `Spark::sidebar` (no persistence or backend mutations).
 #[derive(Default)]
 pub(super) struct SidebarState {
     expanded: HashMap<String, bool>,
+    scroll: gpui::ScrollHandle,
     last_active: Option<String>,
     more: HashMap<String, ProjectMore>,
     /// Present when a root's agents are expanded; remembers the older idle agent
@@ -126,7 +167,25 @@ impl Spark {
             .map(|(id, _)| id.clone())
     }
 
-    pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar_label(&self, path: &str, label: &str) -> String {
+        if self
+            .projects
+            .iter()
+            .any(|p| p.project_path != path && project_label(p) == label)
+        {
+            let mut parts = path.rsplit(['/', '\\']);
+            let _ = parts.next();
+            format!("{}/{label}", parts.next().unwrap_or_default())
+        } else {
+            label.to_owned()
+        }
+    }
+
+    pub(super) fn sidebar(
+        &mut self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         self.sidebar
             .sync_active_project(self.active.as_deref(), &self.chats);
 
@@ -144,6 +203,15 @@ impl Spark {
             .collect();
         // All draft titles are "Draft N". Compare digit counts first so 2 precedes 10.
         drafts.sort_by_key(|(_, chat)| (chat.title.len(), &chat.title));
+        let ordered = order_projects_with(&self.projects, &self.order.keys);
+        // Tab reveals new focus. Moving a focused header doesn't change focus.
+        if !self.order.busy()
+            && let Some((focus, path)) = self.order.moved.take()
+            && focus.is_focused(window)
+            && let Some(index) = ordered.iter().position(|p| p.project_path == path)
+        {
+            self.sidebar.scroll.scroll_to_item(drafts.len() + index);
+        }
         let drafts = drafts.into_iter().map(|(id, chat)| {
             let selected = active_id == Some(id);
             let id = id.clone();
@@ -153,17 +221,7 @@ impl Spark {
                 .find(|p| p.project_path == chat.project_path)
                 .map(project_label)
                 .unwrap_or("Unavailable");
-            let label = if self
-                .projects
-                .iter()
-                .any(|p| p.project_path != chat.project_path && project_label(p) == label)
-            {
-                let mut parts = chat.project_path.rsplit(['/', '\\']);
-                let _ = parts.next();
-                format!("{}/{label}", parts.next().unwrap_or_default())
-            } else {
-                label.to_owned()
-            };
+            let label = self.sidebar_label(&chat.project_path, label);
             Button::new(SharedString::from(format!("draft-{id}")))
                 .small()
                 .ghost()
@@ -187,9 +245,10 @@ impl Spark {
                     }
                 }))
         });
-        let blocks: Vec<AnyElement> = order_projects(&self.projects)
+        let blocks: Vec<AnyElement> = ordered
             .into_iter()
-            .map(|project| self.render_project(project, active_id, active_project, cx))
+            .enumerate()
+            .map(|(ix, project)| self.render_project(project, ix, active_id, active_project, cx))
             .collect();
 
         v_flex()
@@ -225,31 +284,48 @@ impl Spark {
             .child(div().px_3().pb_2().child(overview))
             .child(
                 div()
-                    .id("conversations")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .pb_3()
-                    .when(blocks.is_empty(), |col| {
-                        col.child(
-                            tag(
-                                if self.project_error.is_some() || self.disconnected {
-                                    "Projects unavailable"
-                                } else {
-                                    "Loading projects…"
-                                },
-                                rgb(MUTED),
-                            )
-                            .px_3()
-                            .py_2(),
-                        )
-                    })
-                    .children(drafts)
-                    .children(blocks),
+                    .child(
+                        div()
+                            .id("conversations")
+                            .track_scroll(&self.sidebar.scroll)
+                            .overflow_y_scroll()
+                            .size_full()
+                            .px_2()
+                            .pb_3()
+                            .when(blocks.is_empty(), |col| {
+                                col.child(
+                                    tag(
+                                        if self.project_error.is_some() || self.disconnected {
+                                            "Projects unavailable"
+                                        } else {
+                                            "Loading projects…"
+                                        },
+                                        rgb(MUTED),
+                                    )
+                                    .px_3()
+                                    .py_2(),
+                                )
+                            })
+                            .children(drafts)
+                            .children(blocks),
+                    )
+                    .vertical_scrollbar(&self.sidebar.scroll),
             )
             .when(self.reads.session_only, |col| {
                 col.child(tag("Read status lasts this session", rgb(WARNING)).px_3())
+            })
+            .when_some(self.order.notice, |col, notice| {
+                col.child(
+                    div()
+                        .px_3()
+                        .text_xs()
+                        .whitespace_normal()
+                        .text_color(rgb(WARNING))
+                        .child(notice),
+                )
             })
             .child(div().px_3().py_1().child(self.usage_button(cx)))
             .child(
@@ -283,6 +359,7 @@ impl Spark {
     fn render_project(
         &self,
         project: &Project,
+        index: usize,
         active_id: Option<&str>,
         active_project: Option<&str>,
         cx: &Context<Self>,
@@ -305,7 +382,7 @@ impl Spark {
         let show_search = more_open && (view.searchable || !query.is_empty());
         let can_expand = view.remaining > 0 || (!more_open && view.searchable);
 
-        let header = self.render_project_header(project, label, expanded, &grouped, cx);
+        let header = self.render_project_header(project, index, label, expanded, &grouped, cx);
         if !expanded {
             return v_flex().gap_0p5().mb_1p5().child(header).into_any_element();
         }
@@ -375,6 +452,7 @@ impl Spark {
     fn render_project_header(
         &self,
         project: &Project,
+        index: usize,
         label: &str,
         expanded: bool,
         grouped: &ProjectChats<'_>,
@@ -383,11 +461,19 @@ impl Spark {
         let path = project.project_path.clone();
         let new_path = path.clone();
         let registered = project.created_at.clone();
+        let epoch = self.order.epoch;
+        let reorderable = !project.is_default && self.can_reorder();
+        let favorite = project.is_favorite;
         let accessible = if project.is_default {
             label.to_owned()
         } else {
             format!("{label} at {path}")
         };
+        let action = if expanded { "Collapse" } else { "Expand" };
+        let mut toggle_a11y = format!("{action} {accessible}");
+        if reorderable {
+            toggle_a11y.push_str(". Alt+Up or Alt+Down to reorder");
+        }
         let manage_path = path.clone();
         let manage_created = project.created_at.clone();
         let missing = !project.folder_exists;
@@ -401,46 +487,98 @@ impl Spark {
             None
         };
 
+        let title = self.sidebar_label(&path, label);
+        let toggle = Button::new(SharedString::from(format!("proj-toggle:{path}")))
+            .ghost()
+            .xsmall()
+            .flex_1()
+            .min_w_0()
+            .when(reorderable, |mut button| {
+                let label = title.clone();
+                button.interactivity().on_drag(
+                    ProjectDrag {
+                        epoch,
+                        index,
+                        favorite,
+                    },
+                    move |_, _, _, cx| {
+                        cx.new(|cx| DragLabel {
+                            label: label.clone(),
+                            // The header can be dragged while a different control has focus.
+                            _escape: cx.intercept_keystrokes(|e, w, cx| {
+                                if e.keystroke.key == "escape" && cx.stop_active_drag(w) {
+                                    w.prevent_default();
+                                    cx.stop_propagation();
+                                }
+                            }),
+                        })
+                    },
+                );
+                button
+                    .tooltip("Drag or use Alt+Up or Alt+Down to reorder")
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
+                        let Some(delta) = reorder_key_delta(e) else {
+                            return;
+                        };
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        this.slash
+                            .block(if delta < 0 { "up" } else { "down" }, true, cx);
+                        if let Some(to) = index.checked_add_signed(delta) {
+                            this.reorder_projects(epoch, index, to, w.focused(cx), cx);
+                        }
+                    }))
+            })
+            .h_7()
+            .px_1()
+            .accessibility_label(toggle_a11y)
+            .aria_expanded(expanded)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sidebar.toggle_project(&path, expanded);
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .w_full()
+                    .min_w_0()
+                    .child(tag(if expanded { "▾" } else { "▸" }, rgb(MUTED)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if missing { MUTED } else { FG }))
+                            .child(title),
+                    ),
+            );
+
         h_flex()
             .gap_1()
             .h_8()
             .px_1()
             .rounded_lg()
-            .child(
-                Button::new(SharedString::from(format!("proj-toggle:{path}")))
-                    .ghost()
-                    .xsmall()
-                    .flex_1()
-                    .min_w_0()
-                    .h_7()
-                    .px_1()
-                    .accessibility_label(format!(
-                        "{} {accessible}",
-                        if expanded { "Collapse" } else { "Expand" }
-                    ))
-                    .aria_expanded(expanded)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar.toggle_project(&path, expanded);
-                        cx.notify();
-                    }))
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .w_full()
-                            .min_w_0()
-                            .child(tag(if expanded { "▾" } else { "▸" }, rgb(MUTED)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if missing { MUTED } else { FG }))
-                                    .child(label.to_string()),
-                            ),
-                    ),
-            )
+            .when(reorderable, |row| {
+                // GPUI skips repainting rejected drops with can_drop. Always
+                // handle release and validate the move again before saving.
+                row.drag_over::<ProjectDrag>(move |s, drag, _, _| {
+                    if drag.epoch != epoch || drag.index == index || drag.favorite != favorite {
+                        return s;
+                    }
+                    let s = s.bg(rgb(ACTIVE_BG)).border_color(rgb(ACCENT));
+                    if drag.index < index {
+                        s.border_b_2()
+                    } else {
+                        s.border_t_2()
+                    }
+                })
+                .on_drop(cx.listener(move |this, drag: &ProjectDrag, _, cx| {
+                    this.reorder_projects(drag.epoch, drag.index, index, None, cx);
+                }))
+            })
+            .child(toggle)
             .when(project.is_favorite, |row| row.child(tag("★", rgb(WARNING))))
             .when(!expanded && any_needs_you, |row| {
                 row.child(tag("Needs you", rgb(WARNING)))
@@ -931,17 +1069,65 @@ enum DisclosureTone {
     Muted,
 }
 
+/// Exact registration key matching frontend `JSON.stringify([path, createdAt])`.
+fn project_key(project: &Project) -> String {
+    serde_json::to_string(&(&project.project_path, &project.created_at))
+        .expect("project key serialization")
+}
+
 /// Home first, pinned next, then newest registrations with deterministic path tie-break.
 pub(super) fn order_projects(projects: &[Project]) -> Vec<&Project> {
-    let mut ordered: Vec<&Project> = projects.iter().collect();
-    ordered.sort_by(|a, b| {
-        b.is_default
-            .cmp(&a.is_default)
-            .then_with(|| b.is_favorite.cmp(&a.is_favorite))
-            .then_with(|| b.created_at.cmp(&a.created_at))
-            .then_with(|| a.project_path.cmp(&b.project_path))
+    order_projects_with(projects, &[])
+}
+
+/// Home first, pinned next, custom sidebar order within each tier (new registrations lead),
+/// then newest registration and deterministic path tie-break.
+pub(super) fn order_projects_with<'a>(
+    projects: &'a [Project],
+    order: &[String],
+) -> Vec<&'a Project> {
+    let rank: HashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(ix, key)| (key.as_str(), ix))
+        .collect();
+    let mut ordered: Vec<_> = projects.iter().collect();
+    ordered.sort_by_cached_key(|&p| {
+        let position = if rank.is_empty() {
+            None
+        } else {
+            rank.get(project_key(p).as_str()).copied()
+        };
+        (
+            !p.is_default,
+            !p.is_favorite,
+            position,
+            std::cmp::Reverse(&p.created_at),
+            &p.project_path,
+        )
     });
     ordered
+}
+
+/// Moves a non-Home project within its pinned/unpinned tier and returns all registration keys.
+pub(super) fn move_project(
+    ordered: &[&Project],
+    from: usize,
+    to_index: usize,
+) -> Option<Vec<String>> {
+    let source = ordered.get(from)?;
+    let target = ordered.get(to_index)?;
+    if source.is_default
+        || target.is_default
+        || source.is_favorite != target.is_favorite
+        || from == to_index
+    {
+        return None;
+    }
+    let mut keys: Vec<String> = ordered.iter().map(|p| project_key(p)).collect();
+    let moved = keys.remove(from);
+    keys.insert(to_index, moved);
+    Some(keys)
 }
 
 pub(super) fn project_label(project: &Project) -> &str {
@@ -1697,5 +1883,65 @@ mod tests {
         let hidden = HashSet::from(["agent-req".to_string()]);
         let (vis_agents, _) = visible_agents_for_root(&grouped.agents["r6"], None, Some(&hidden));
         assert_eq!(vis_agents.len(), 1);
+    }
+
+    #[test]
+    fn sidebar_order_respects_tiers_and_registration_times() {
+        let mut list = [
+            project("/home", "Home", "1"),
+            project("/a", "A", "2"),
+            project("/b", "B", "3"),
+            project("/east/Atlas", "Atlas", "4"),
+            project("/west/Atlas", "Atlas", "5"),
+        ];
+        list[0].is_default = true;
+        list[1].is_favorite = true;
+        list[2].is_favorite = true;
+        let saved = list.each_ref().map(project_key);
+        assert_eq!(saved[3], r#"["/east/Atlas","4"]"#);
+        let paths = |items: Vec<&Project>| {
+            items
+                .iter()
+                .map(|p| p.project_path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(order_projects(&list)),
+            ["/home", "/b", "/a", "/west/Atlas", "/east/Atlas"]
+        );
+        let ordered = order_projects_with(&list, &saved);
+        assert_eq!(
+            paths(ordered.clone()),
+            ["/home", "/a", "/b", "/east/Atlas", "/west/Atlas"]
+        );
+        for (from, to) in [(0, 1), (1, 0), (2, 3), (3, 2), (3, 3), (3, 5)] {
+            assert!(move_project(&ordered, from, to).is_none());
+        }
+        let moved = move_project(&ordered, 4, 3).unwrap();
+        let mut expected = saved;
+        expected.swap(3, 4);
+        assert_eq!(moved, expected);
+        list[1].created_at = "6".into();
+        list[3].created_at = "7".into();
+        expected.swap(1, 2);
+        assert_eq!(
+            paths(order_projects_with(&list, &expected)),
+            ["/home", "/a", "/b", "/east/Atlas", "/west/Atlas"]
+        );
+    }
+
+    #[test]
+    fn reorder_shortcut_only_matches_plain_alt_up_or_down() {
+        let key = |spec: &'static str, is_held: bool| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(spec).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        };
+        assert_eq!(reorder_key_delta(&key("alt-up", false)), Some(-1));
+        assert_eq!(reorder_key_delta(&key("alt-down", false)), Some(1));
+        assert_eq!(reorder_key_delta(&key("alt-up", true)), None);
+        assert_eq!(reorder_key_delta(&key("up", false)), None);
+        assert_eq!(reorder_key_delta(&key("ctrl-alt-up", false)), None);
+        assert_eq!(reorder_key_delta(&key("shift-alt-down", false)), None);
     }
 }

@@ -221,7 +221,7 @@ impl Picker {
         self.block(key, false, cx)
     }
 
-    fn block(&mut self, key: &'static str, modified_only: bool, cx: &mut App) {
+    pub(super) fn block(&mut self, key: &'static str, modified_only: bool, cx: &mut App) {
         let guard = cx.intercept_keystrokes(move |e, w, cx| {
             if e.keystroke.key == key && (!modified_only || e.keystroke.modifiers.modified()) {
                 w.prevent_default();
