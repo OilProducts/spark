@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashSet;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Target {
     Chat(String),
     // Project IDs are path-derived. A new registration can reuse both.
@@ -41,7 +41,73 @@ impl Target {
 const UNCERTAIN_FORK: &str =
     "A copy may exist. Check the sidebar, then clear /fork before trying again.";
 const FORK_CREATED: &str = "Copy created. Check the sidebar and clear /fork before making another.";
+const MANAGE_UNCERTAIN_FORK: &str = "A copy may exist. Check the sidebar before trying again.";
+const MANAGE_FORK_CREATED: &str = "Copy created. Check the sidebar before making another.";
 const UNCERTAIN_TITLE: &str = "Title change not confirmed. Check the current chat title.";
+const NOT_SENT: &str = "Nothing sent. Check the chat and try again.";
+
+#[derive(Clone)]
+struct ChatSnapshot {
+    id: String,
+    path: String,
+    created: String,
+    handle: String,
+    title: String,
+    revision: i64,
+    manual: bool,
+    generation: String,
+    watermark: u64,
+}
+
+impl ChatSnapshot {
+    fn matches_source(&self, chat: &Chat) -> bool {
+        chat.local()
+            && chat.handle == self.handle
+            && chat.project_path == self.path
+            && chat.created_at == self.created
+    }
+
+    fn unchanged(&self, chat: &Chat, fork: bool) -> bool {
+        self.matches_source(chat)
+            && chat.title == self.title
+            && chat.metadata.manual_title == self.manual
+            && (!fork
+                || (!chat.running
+                    && !chat.needs_attention
+                    && chat.metadata.revision == self.revision))
+    }
+}
+
+enum ChatOutcome {
+    Renamed { title: String, revision: i64 },
+    Forked(Value),
+}
+
+#[derive(Debug, PartialEq)]
+enum CommandError {
+    NotSent,
+    Rejected(&'static str),
+    UncertainTitle,
+    UncertainFork,
+}
+
+enum CommandEntry {
+    Slash { epoch: u64 },
+    Manage,
+}
+
+fn classify_command_error(error: &anyhow::Error, fork: bool) -> CommandError {
+    match api::http_error(error).map(|e| e.status.as_u16()) {
+        Some(400 | 403 | 404 | 409 | 422) if fork => {
+            CommandError::Rejected("Fork rejected. Check the chat is idle before retrying.")
+        }
+        Some(400 | 403 | 404 | 409 | 422) => {
+            CommandError::Rejected("Rename rejected. Check the chat and title.")
+        }
+        _ if fork => CommandError::UncertainFork,
+        _ => CommandError::UncertainTitle,
+    }
+}
 
 fn renamed(mut ack: Value, generation: &str, id: &str, title: &str) -> Option<Chat> {
     let revision = ack["revision"].as_str()?.parse::<i64>().ok()?;
@@ -61,28 +127,134 @@ fn renamed(mut ack: Value, generation: &str, id: &str, title: &str) -> Option<Ch
         .then_some(chat)
 }
 
+fn verify_fork_ack<'a>(snap: &ChatSnapshot, data: &'a Value) -> Option<(&'a str, u64)> {
+    // No source ID or idempotency key is echoed by the fork endpoint.
+    // Verify a fresh same-project chat, including its creation revision.
+    let dest = data["conversation_id"]
+        .as_str()
+        .filter(|s| !s.is_empty() && *s != snap.id && !matches!(*s, "." | ".."))?;
+    let rev = data["revision"].as_u64().filter(|r| *r > snap.watermark)?;
+    if data["project_path"] != snap.path {
+        return None;
+    }
+    Some((dest, rev))
+}
+
+fn verify_fork_copy(
+    snap: &ChatSnapshot,
+    data: &Value,
+    rev: u64,
+    generation: &str,
+    copy: &Chat,
+) -> bool {
+    let expected_title: String = format!("Fork of {}", snap.title)
+        .chars()
+        .take(160)
+        .collect();
+    generation == snap.generation
+        && copy.local()
+        && copy.project_path == snap.path
+        && !copy.handle.is_empty()
+        && copy.handle != snap.handle
+        && data["conversation_handle"] == copy.handle
+        && copy.metadata.revision as u64 == rev
+        && copy.title == expected_title
+}
+
+fn apply_renamed(live: &mut Chat, title: String, revision: i64) -> Result<(), &'static str> {
+    if live.metadata.revision > revision && live.title != title {
+        Err(UNCERTAIN_TITLE)
+    } else {
+        live.title = title;
+        live.metadata.manual_title = true;
+        Ok(())
+    }
+}
+
 impl Spark {
+    fn chat_snapshot(&self, id: &str, generation: Option<String>) -> Option<ChatSnapshot> {
+        let chat = self.chats.get(id)?;
+        let generation = generation?;
+        Some(ChatSnapshot {
+            id: id.to_owned(),
+            path: chat.project_path.clone(),
+            created: chat.created_at.clone(),
+            handle: chat.handle.clone(),
+            title: chat.title.clone(),
+            revision: chat.metadata.revision,
+            manual: chat.metadata.manual_title,
+            generation,
+            watermark: self.summary_revision,
+        })
+    }
+
+    fn command_context_matches(&self, snap: &ChatSnapshot, entry: &CommandEntry) -> bool {
+        match entry {
+            CommandEntry::Slash { epoch } => {
+                self.active.as_ref() == Some(&snap.id)
+                    && self.slash.epoch == *epoch
+                    && self.history.generation.as_ref() == Some(&snap.generation)
+                    && self.chat_visible()
+                    && !self.disconnected
+                    && self
+                        .chats
+                        .get(&snap.id)
+                        .is_some_and(|c| snap.matches_source(c))
+            }
+            CommandEntry::Manage => {
+                self.target.as_ref() == Some(&Target::Chat(snap.id.clone()))
+                    && !self.disconnected
+                    && self
+                        .summary_generation
+                        .as_ref()
+                        .or(self.history.generation.as_ref())
+                        == Some(&snap.generation)
+                    && self
+                        .chats
+                        .get(&snap.id)
+                        .is_some_and(|c| snap.matches_source(c))
+            }
+        }
+    }
+
     // Unlike turn submission, management allows editing and visiting another chat.
     // Keep the command with its source draft until we have verified the result.
     pub(super) fn chat_command(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, chat)) = self.selected() else {
+        let Some((id, _)) = self.selected() else {
             return;
         };
         let id = id.to_owned();
-        let path = chat.project_path.clone();
-        let created = chat.created_at.clone();
-        let handle = chat.handle.clone();
-        let title = chat.title.clone();
-        let revision = chat.metadata.revision;
-        let manual = chat.metadata.manual_title;
-        let fork = matches!(action, Action::Fork);
-        let Some(generation) = self.history.generation.clone() else {
+        let entry = CommandEntry::Slash {
+            epoch: self.slash.epoch,
+        };
+        self.run_chat_command(&id, action, entry, w, cx);
+    }
+
+    fn run_chat_command(
+        &mut self,
+        id: &str,
+        action: Action,
+        entry: CommandEntry,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(action, Action::Rename(_) | Action::Fork) {
+            return;
+        }
+        let generation = match entry {
+            CommandEntry::Slash { .. } => self.history.generation.clone(),
+            CommandEntry::Manage => self
+                .summary_generation
+                .clone()
+                .or_else(|| self.history.generation.clone()),
+        };
+        let Some(snap) = self.chat_snapshot(id, generation) else {
             return;
         };
-        let epoch = self.slash.epoch;
-        let watermark = self.summary_revision;
+        let fork = matches!(action, Action::Fork);
         let api = self.api.clone();
-        let Some(request) = api.management_request(&Target::Chat(id.clone()), &path, &action)
+        let Some(request) =
+            api.management_request(&Target::Chat(snap.id.clone()), &snap.path, &action)
         else {
             return;
         };
@@ -90,145 +262,161 @@ impl Spark {
         self.error = None;
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
-            let source = |c: &Chat| {
-                c.local() && c.handle == handle && c.project_path == path && c.created_at == created
-            };
-            let unchanged = |c: &Chat| {
-                source(c)
-                    && c.title == title
-                    && c.metadata.manual_title == manual
-                    && (!fork
-                        || (!c.running && !c.needs_attention && c.metadata.revision == revision))
-            };
-            let here = |v: &Spark| {
-                v.active.as_ref() == Some(&id)
-                    && v.slash.epoch == epoch
-                    && v.history.generation.as_ref() == Some(&generation)
-                    && v.chat_visible()
-                    && !v.disconnected
-                    && v.chats.get(&id).is_some_and(source)
-            };
             let result = async {
-                let fresh = api.read_chat(&id, &path).await;
-                if !fresh.is_some_and(|(g, c)| g == generation && unchanged(&c))
+                let fresh = api.read_chat(&snap.id, &snap.path).await;
+                if !fresh.is_some_and(|(g, c)| g == snap.generation && snap.unchanged(&c, fork))
                     || !this
                         .update(cx, |v, cx| {
-                            here(v) && unchanged(&v.chats[&id]) && !v.sending && v.ready_to_send(cx)
+                            v.command_context_matches(&snap, &entry)
+                                && v.chats
+                                    .get(&snap.id)
+                                    .is_some_and(|c| snap.unchanged(c, fork))
+                                && !v.sending
+                                && (!matches!(entry, CommandEntry::Slash { .. })
+                                    || v.ready_to_send(cx))
                         })
                         .unwrap_or(false)
                 {
-                    return Err("Nothing sent. Check the chat and try again.");
+                    return Err(CommandError::NotSent);
                 }
-                let data = api::json(request).await.map_err(|e| {
-                    match e.to_string().split_whitespace().next() {
-                        Some("400" | "403" | "404" | "409" | "422") if fork => {
-                            "Fork rejected. Check the chat is idle before retrying."
+                let data = api::json(request)
+                    .await
+                    .map_err(|e| classify_command_error(&e, fork))?;
+                match action {
+                    Action::Rename(name) => {
+                        let saved = renamed(data, &snap.generation, &snap.id, &name)
+                            .filter(|c| {
+                                snap.matches_source(c) && c.metadata.revision >= snap.revision
+                            })
+                            .ok_or(CommandError::UncertainTitle)?;
+                        let current = api.read_chat(&snap.id, &snap.path).await;
+                        if !current.is_some_and(|(g, c)| {
+                            g == snap.generation
+                                && snap.matches_source(&c)
+                                && c.title == name
+                                && c.metadata.manual_title
+                                && c.metadata.revision >= saved.metadata.revision
+                        }) {
+                            return Err(CommandError::UncertainTitle);
                         }
-                        Some("400" | "403" | "404" | "409" | "422") => {
-                            "Rename rejected. Check the chat and title."
+                        Ok(ChatOutcome::Renamed {
+                            title: saved.title,
+                            revision: saved.metadata.revision,
+                        })
+                    }
+                    Action::Fork => {
+                        let (dest, rev) =
+                            verify_fork_ack(&snap, &data).ok_or(CommandError::UncertainFork)?;
+                        let (g, copy) = api
+                            .read_chat(dest, &snap.path)
+                            .await
+                            .ok_or(CommandError::UncertainFork)?;
+                        if !verify_fork_copy(&snap, &data, rev, &g, &copy) {
+                            return Err(CommandError::UncertainFork);
                         }
-                        _ if fork => UNCERTAIN_FORK,
-                        _ => UNCERTAIN_TITLE,
+                        Ok(ChatOutcome::Forked(data))
                     }
-                })?;
-                if let Action::Rename(name) = &action {
-                    let saved = renamed(data, &generation, &id, name)
-                        .filter(|c| source(c) && c.metadata.revision >= revision)
-                        .ok_or(UNCERTAIN_TITLE)?;
-                    let current = api.read_chat(&id, &path).await;
-                    if !current.is_some_and(|(g, c)| {
-                        g == generation
-                            && source(&c)
-                            && c.title == *name
-                            && c.metadata.manual_title
-                            && c.metadata.revision >= saved.metadata.revision
-                    }) {
-                        return Err(UNCERTAIN_TITLE);
-                    }
-                    return Ok((saved, None));
+                    _ => unreachable!(),
                 }
-                // No source ID or idempotency key is echoed by the fork endpoint.
-                // Verify a fresh same-project chat, including its creation revision.
-                let dest = data["conversation_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty() && *s != id && !matches!(*s, "." | ".."))
-                    .ok_or(UNCERTAIN_FORK)?;
-                let rev = data["revision"]
-                    .as_u64()
-                    .filter(|r| *r > watermark)
-                    .ok_or(UNCERTAIN_FORK)?;
-                if data["project_path"] != path {
-                    return Err(UNCERTAIN_FORK);
-                }
-                let (g, copy) = api.read_chat(dest, &path).await.ok_or(UNCERTAIN_FORK)?;
-                if g != generation
-                    || !copy.local()
-                    || copy.project_path != path
-                    || copy.handle.is_empty()
-                    || copy.handle == handle
-                    || data["conversation_handle"] != copy.handle
-                    || copy.metadata.revision as u64 != rev
-                    || copy.title
-                        != format!("Fork of {title}")
-                            .chars()
-                            .take(160)
-                            .collect::<String>()
-                {
-                    return Err(UNCERTAIN_FORK);
-                }
-                Ok((copy, Some(data)))
             }
             .await;
             let _ = this.update_in(cx, |v, w, cx| {
-                v.action_pending = false;
-                cx.notify();
-                let current = here(v);
-                let outcome = match result {
-                    Ok((_, Some(data))) if current && v.can_send(cx) => v
-                        .open_created(&path, Some(&id), data, w, cx)
-                        .map_err(|_| UNCERTAIN_FORK),
-                    Ok((_, Some(_))) => Err(FORK_CREATED),
-                    Ok((saved, None)) if current => {
-                        let live = v.chats.get_mut(&id).unwrap();
-                        if live.metadata.revision > saved.metadata.revision
-                            && live.title != saved.title
-                        {
-                            Err(UNCERTAIN_TITLE)
-                        } else {
-                            live.title = saved.title;
-                            live.metadata.manual_title = true;
-                            Ok(())
-                        }
-                    }
-                    Ok(_) => return,
-                    Err(error) => Err(error),
-                };
-                match outcome {
-                    Ok(()) if fork => {
+                v.finish_chat_command(&snap, &entry, result, w, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_chat_command(
+        &mut self,
+        snap: &ChatSnapshot,
+        entry: &CommandEntry,
+        result: Result<ChatOutcome, CommandError>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.action_pending = false;
+        cx.notify();
+        let slash = matches!(entry, CommandEntry::Slash { .. });
+        let current = if slash {
+            self.command_context_matches(snap, entry)
+        } else {
+            self.target.as_ref() == Some(&Target::Chat(snap.id.clone()))
+        };
+        let clear_manage = |v: &mut Self| {
+            if !slash && current {
+                v.clear_management();
+            }
+        };
+        let warn_fork = |v: &mut Self, slash_msg, manage_msg: &str| {
+            if slash {
+                if let Some(d) = v.drafts.get_mut(&snap.id) {
+                    d.fork_notice = Some(slash_msg);
+                }
+            } else {
+                clear_manage(v);
+                v.error = Some(manage_msg.into());
+            }
+        };
+        match result {
+            Ok(ChatOutcome::Forked(data))
+                if current
+                    && if slash {
+                        self.can_send(cx)
+                    } else {
+                        !self.sending && !self.disconnected
+                    } =>
+            {
+                match self.open_created(&snap.path, Some(&snap.id), data, w, cx) {
+                    Ok(()) if slash => {
                         // select() has stored the old composer in the source draft.
-                        if let Some(draft) = v.drafts.get_mut(&id) {
+                        if let Some(draft) = self.drafts.get_mut(&snap.id) {
                             draft.text.clear();
                             draft.composed_in = None;
                         }
                     }
-                    Ok(()) => {
-                        v.composer.update(cx, |s, cx| {
+                    Ok(()) => {}
+                    Err(_) => warn_fork(self, UNCERTAIN_FORK, MANAGE_UNCERTAIN_FORK),
+                }
+            }
+            Ok(ChatOutcome::Forked(_)) => warn_fork(self, FORK_CREATED, MANAGE_FORK_CREATED),
+            Ok(ChatOutcome::Renamed { title, revision }) => {
+                clear_manage(self);
+                if slash && !current {
+                    return;
+                }
+                let applied = self
+                    .chats
+                    .get_mut(&snap.id)
+                    .filter(|c| snap.matches_source(c))
+                    .ok_or(UNCERTAIN_TITLE)
+                    .and_then(|live| apply_renamed(live, title, revision));
+                match applied {
+                    Ok(()) if slash => {
+                        self.composer.update(cx, |s, cx| {
                             s.set_value("", w, cx);
                             s.focus(w, cx)
                         });
-                        v.track_draft_mode(cx);
+                        self.track_draft_mode(cx);
                     }
-                    Err(error @ (UNCERTAIN_FORK | FORK_CREATED)) => {
-                        if let Some(d) = v.drafts.get_mut(&id) {
-                            d.fork_notice = Some(error);
-                        }
-                    }
-                    Err(error) if current => v.error = Some(error.into()),
-                    _ => {}
+                    Ok(()) => {}
+                    Err(err) if current || !slash => self.error = Some(err.into()),
+                    Err(_) => {}
                 }
-            });
-        })
-        .detach();
+            }
+            Err(CommandError::UncertainFork) => {
+                warn_fork(self, UNCERTAIN_FORK, MANAGE_UNCERTAIN_FORK);
+            }
+            Err(CommandError::UncertainTitle) => {
+                clear_manage(self);
+                if current || !slash {
+                    self.error = Some(UNCERTAIN_TITLE.into());
+                }
+            }
+            Err(CommandError::NotSent) if current => self.error = Some(NOT_SENT.into()),
+            Err(CommandError::Rejected(msg)) if current => self.error = Some(msg.into()),
+            Err(_) => {}
+        }
     }
 
     pub(super) fn manage(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -291,6 +479,10 @@ impl Spark {
         {
             return;
         }
+        if let (Target::Chat(id), Action::Rename(_) | Action::Fork) = (target, &action) {
+            self.run_chat_command(id, action, CommandEntry::Manage, window, cx);
+            return;
+        }
         let Some(path) = target.path(self).map(str::to_owned) else {
             return;
         };
@@ -306,31 +498,29 @@ impl Spark {
             let result = async {
                 // Check the server's current binding, then the still-open panel.
                 // These routes have no atomic registration/version precondition.
-                if matches!(target, Target::Project(..)) || matches!(action, Action::Delete) {
-                    let summary = api::json(api.summaries(&path)).await?;
-                    ensure!(summary["project_path"] == path, "The project path changed.");
-                    let rows: Batch = serde_json::from_value(summary)?;
-                    if matches!(target, Target::Project(..)) {
-                        let projects: Vec<Project> =
-                            serde_json::from_value(api::json(api.projects()).await?)?;
-                        ensure!(
-                            target.project(&projects).is_some(),
-                            "The project registration changed."
-                        );
-                    }
-                    let current = this.update(cx, |v, _| {
-                        v.target.as_ref() == Some(&target)
-                            && !v.disconnected
-                            && v.matches_summary(&target, &action, &rows)
-                    })?;
-                    if !current {
-                        return Ok(None);
-                    }
+                let summary = api::json(api.summaries(&path)).await?;
+                ensure!(summary["project_path"] == path, "The project path changed.");
+                let rows: Batch = serde_json::from_value(summary)?;
+                if matches!(target, Target::Project(..)) {
+                    let projects: Vec<Project> =
+                        serde_json::from_value(api::json(api.projects()).await?)?;
+                    ensure!(
+                        target.project(&projects).is_some(),
+                        "The project registration changed."
+                    );
+                }
+                let current = this.update(cx, |v, _| {
+                    v.target.as_ref() == Some(&target)
+                        && !v.disconnected
+                        && v.matches_summary(&target, &action, &rows)
+                })?;
+                if !current {
+                    return Ok(None);
                 }
                 Ok::<_, anyhow::Error>(Some(api::json(request).await?))
             }
             .await;
-            let _ = this.update_in(cx, |view, window, cx| {
+            let _ = this.update_in(cx, |view, _window, cx| {
                 view.action_pending = false;
                 let current = view.target.as_ref() == Some(&target);
                 if matches!(target, Target::Project(..)) {
@@ -345,20 +535,11 @@ impl Spark {
                         return Ok(());
                     };
                     match (&target, action) {
-                        (Target::Chat(id), Action::Fork) if current => {
-                            view.open_created(&path, Some(id), data, window, cx)?;
-                        }
                         (Target::Chat(id), Action::Delete) => ensure!(
                             data["status"] == "deleted"
                                 && data["conversation_id"] == *id
                                 && data["project_path"] == path,
                             "Unexpected chat deletion response."
-                        ),
-                        (Target::Chat(id), Action::Rename(_)) => ensure!(
-                            data["changes"]["rows"].as_array().is_some_and(|rows| rows
-                                .iter()
-                                .any(|r| r["conversation_id"] == *id)),
-                            "Unexpected chat title response."
                         ),
                         (_, Action::Pin(pin)) => ensure!(
                             data["project_path"] == path && data["is_favorite"] == pin,
@@ -572,6 +753,243 @@ mod tests {
                 v.receive(deleted("elsewhere"), window, cx).unwrap();
                 assert!(v.active.is_none() && v.drafts.is_empty());
                 v.live = None;
+            });
+        });
+    }
+
+    #[test]
+    fn command_error_and_fork_verification_use_typed_status_and_identity() {
+        let http = |code| -> anyhow::Error {
+            api::HttpError {
+                status: reqwest::StatusCode::from_u16(code).unwrap(),
+                detail: "nope".into(),
+            }
+            .into()
+        };
+        assert_eq!(
+            classify_command_error(&http(409), true),
+            CommandError::Rejected("Fork rejected. Check the chat is idle before retrying.")
+        );
+        assert_eq!(
+            classify_command_error(&http(422), false),
+            CommandError::Rejected("Rename rejected. Check the chat and title.")
+        );
+        assert_eq!(
+            classify_command_error(&http(503), true),
+            CommandError::UncertainFork
+        );
+        assert_eq!(
+            classify_command_error(&anyhow::anyhow!("409 fake conflict text"), true),
+            CommandError::UncertainFork
+        );
+        assert_eq!(
+            classify_command_error(&anyhow::anyhow!("400 fake bad request"), false),
+            CommandError::UncertainTitle
+        );
+
+        let snap = ChatSnapshot {
+            id: "a".into(),
+            path: "/east".into(),
+            created: "t0".into(),
+            handle: "bay".into(),
+            title: "Trail".into(),
+            revision: 3,
+            manual: false,
+            generation: "gen-1".into(),
+            watermark: 10,
+        };
+        let ack = json!({
+            "conversation_id": "b",
+            "conversation_handle": "pine",
+            "project_path": "/east",
+            "revision": 11
+        });
+        assert_eq!(verify_fork_ack(&snap, &ack), Some(("b", 11)));
+        let mut stale = ack.clone();
+        stale["revision"] = json!(10);
+        assert!(verify_fork_ack(&snap, &stale).is_none());
+        let mut self_copy = ack.clone();
+        self_copy["conversation_id"] = json!("a");
+        assert!(verify_fork_ack(&snap, &self_copy).is_none());
+
+        let mut copy = Chat {
+            scope: "workspace".into(),
+            title: "Fork of Trail".into(),
+            handle: "pine".into(),
+            project_path: "/east".into(),
+            metadata: ChatMetadata {
+                revision: 11,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(verify_fork_copy(&snap, &ack, 11, "gen-1", &copy));
+        assert!(!verify_fork_copy(&snap, &ack, 11, "gen-2", &copy));
+        copy.title = "Other".into();
+        assert!(!verify_fork_copy(&snap, &ack, 11, "gen-1", &copy));
+    }
+
+    #[gpui::test]
+    fn shared_chat_command_completion_preserves_slash_and_manage_rules(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            spark.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.overview.summaries = true;
+                v.summary_generation = Some("gen-1".into());
+                v.summary_revision = 5;
+                v.history.generation = Some("gen-1".into());
+                v.chats.insert(
+                    "a".into(),
+                    Chat {
+                        scope: "workspace".into(),
+                        title: "Alpha".into(),
+                        handle: "alpha".into(),
+                        project_path: "/east".into(),
+                        created_at: "t0".into(),
+                        metadata: ChatMetadata {
+                            revision: 5,
+                            settings_revision: Some(0),
+                            chat_mode: Some(mode::Mode::Chat),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
+                v.chats.insert(
+                    "b".into(),
+                    Chat {
+                        scope: "workspace".into(),
+                        title: "Beta".into(),
+                        handle: "beta".into(),
+                        project_path: "/east".into(),
+                        created_at: "t1".into(),
+                        metadata: ChatMetadata {
+                            revision: 4,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
+                v.active = Some("a".into());
+                v.page = BasePage::Chat;
+                v.drafts.entry("a".into()).or_default();
+
+                // 1. Slash rename updates title and clears composer.
+                v.composer
+                    .update(cx, |s, cx| s.set_value("/rename Ridge", w, cx));
+                let snap_a = v.chat_snapshot("a", Some("gen-1".into())).unwrap();
+                let entry_slash = CommandEntry::Slash {
+                    epoch: v.slash.epoch,
+                };
+                v.action_pending = true;
+                v.finish_chat_command(
+                    &snap_a,
+                    &entry_slash,
+                    Ok(ChatOutcome::Renamed {
+                        title: "Ridge".into(),
+                        revision: 6,
+                    }),
+                    w,
+                    cx,
+                );
+                assert!(!v.action_pending);
+                assert_eq!(v.chats["a"].title, "Ridge");
+                assert!(v.chats["a"].metadata.manual_title);
+                assert!(v.composer.read(cx).value().is_empty());
+
+                // 2. Slash uncertain fork records draft.fork_notice (blocks resubmit).
+                v.composer.update(cx, |s, cx| s.set_value("/fork", w, cx));
+                v.finish_chat_command(
+                    &snap_a,
+                    &entry_slash,
+                    Err(CommandError::UncertainFork),
+                    w,
+                    cx,
+                );
+                assert_eq!(v.drafts["a"].fork_notice, Some(UNCERTAIN_FORK));
+
+                // 3. Manage rename works on inactive chat b without clearing active composer.
+                v.composer
+                    .update(cx, |s, cx| s.set_value("Keep active draft", w, cx));
+                v.manage(Target::Chat("b".into()), w, cx);
+                let snap_b = v.chat_snapshot("b", Some("gen-1".into())).unwrap();
+                v.finish_chat_command(
+                    &snap_b,
+                    &CommandEntry::Manage,
+                    Ok(ChatOutcome::Renamed {
+                        title: "Peak".into(),
+                        revision: 6,
+                    }),
+                    w,
+                    cx,
+                );
+                assert_eq!(v.chats["b"].title, "Peak");
+                assert!(v.target.is_none());
+                assert_eq!(v.composer.read(cx).value().as_ref(), "Keep active draft");
+
+                // 4. Manage fork opens created chat while preserving active source draft.
+                v.manage(Target::Chat("a".into()), w, cx);
+                let snap_a2 = v.chat_snapshot("a", Some("gen-1".into())).unwrap();
+                let fork_ack = json!({
+                    "conversation_id": "fork-1",
+                    "conversation_handle": "pine",
+                    "project_path": "/east",
+                    "revision": 7
+                });
+                v.finish_chat_command(
+                    &snap_a2,
+                    &CommandEntry::Manage,
+                    Ok(ChatOutcome::Forked(fork_ack.clone())),
+                    w,
+                    cx,
+                );
+                v.live = None;
+                assert_eq!(v.active.as_deref(), Some("fork-1"));
+                assert!(v.target.is_none());
+                assert_eq!(v.drafts["a"].text, "Keep active draft");
+
+                // 5. Manage fork preserves warnings even if Manage closed while in flight.
+                v.error = None;
+                v.finish_chat_command(
+                    &snap_b,
+                    &CommandEntry::Manage,
+                    Err(CommandError::UncertainFork),
+                    w,
+                    cx,
+                );
+                assert_eq!(v.error.as_deref(), Some(MANAGE_UNCERTAIN_FORK));
+                v.error = None;
+                v.finish_chat_command(
+                    &snap_b,
+                    &CommandEntry::Manage,
+                    Ok(ChatOutcome::Forked(fork_ack)),
+                    w,
+                    cx,
+                );
+                assert_eq!(v.error.as_deref(), Some(MANAGE_FORK_CREATED));
+
+                // 6. Manage rejection keeps Manage open so user can review or retry.
+                v.error = None;
+                v.manage(Target::Chat("b".into()), w, cx);
+                v.finish_chat_command(
+                    &snap_b,
+                    &CommandEntry::Manage,
+                    Err(CommandError::Rejected(
+                        "Rename rejected. Check the chat and title.",
+                    )),
+                    w,
+                    cx,
+                );
+                assert_eq!(v.target, Some(Target::Chat("b".into())));
+                assert_eq!(
+                    v.error.as_deref(),
+                    Some("Rename rejected. Check the chat and title.")
+                );
             });
         });
     }

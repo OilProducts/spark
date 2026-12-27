@@ -419,6 +419,24 @@ impl Api {
     }
 }
 
+#[derive(Debug)]
+pub struct HttpError {
+    pub status: reqwest::StatusCode,
+    pub detail: String,
+}
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.status, self.detail)
+    }
+}
+
+impl std::error::Error for HttpError {}
+
+pub fn http_error(error: &anyhow::Error) -> Option<&HttpError> {
+    error.downcast_ref::<HttpError>()
+}
+
 pub async fn json(request: RequestBuilder) -> Result<Value> {
     json_with_timeout(request, 30).await
 }
@@ -429,16 +447,19 @@ async fn json_with_timeout(request: RequestBuilder, seconds: u64) -> Result<Valu
         .send()
         .await?;
     let status = response.status();
-    let data: Value = response
+    if !status.is_success() {
+        let detail = response
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|data| data["detail"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "Request failed".into());
+        return Err(HttpError { status, detail }.into());
+    }
+    response
         .json()
         .await
-        .with_context(|| format!("{status} — invalid JSON response"))?;
-    ensure!(
-        status.is_success(),
-        "{status} {}",
-        data["detail"].as_str().unwrap_or("Request failed")
-    );
-    Ok(data)
+        .with_context(|| format!("{status} — invalid JSON response"))
 }
 
 pub async fn listen(

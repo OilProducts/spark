@@ -193,7 +193,7 @@ impl Spark {
                             } else {
                                 "Fork"
                             })
-                            .disabled(busy)
+                            .disabled(busy || chat.running || chat.needs_attention)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.run_action(&fork_target, Action::Fork, window, cx);
                             })),

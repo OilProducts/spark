@@ -508,7 +508,7 @@ impl Spark {
                                 "Could not confirm current model settings. Review this chat.",
                             )
                         }
-                        Err(e) => Err(model_failure(&e.to_string())),
+                        Err(e) => Err(model_failure(&e)),
                         _ => Err(MODEL_UNCONFIRMED),
                     }
                 }
@@ -516,7 +516,7 @@ impl Spark {
                 let client = turn.as_ref().map(|t| t.1.as_str());
                 let result = api::json(request)
                     .await
-                    .map_err(|e| failure(&e.to_string(), client.is_some()));
+                    .map_err(|e| failure(&e, client.is_some()));
                 result.and_then(|mut ack| {
                     let row = serde_json::from_value(ack["changes"].take())
                         .ok()
@@ -636,10 +636,10 @@ impl Spark {
 
 const MODEL_UNCONFIRMED: &str = "Model change not confirmed. Check this chat before retrying.";
 
-fn model_failure(error: &str) -> &'static str {
-    match error.split_whitespace().next() {
-        Some("409") => "Settings changed. Review the current selection before retrying.",
-        Some("400" | "403" | "404" | "422") => "Model change rejected. Check the chat and model.",
+fn model_failure(error: &anyhow::Error) -> &'static str {
+    match api::http_error(error).map(|e| e.status.as_u16()) {
+        Some(409) => "Settings changed. Review the current selection before retrying.",
+        Some(400 | 403 | 404 | 422) => "Model change rejected. Check the chat and model.",
         _ => MODEL_UNCONFIRMED,
     }
 }
@@ -647,16 +647,23 @@ fn model_failure(error: &str) -> &'static str {
 const UNCONFIRMED: &str = "Send unconfirmed. Retry the unchanged draft to reuse its turn ID.";
 const UNKNOWN_MODE: &str = "Mode change unconfirmed. Check the saved mode before retrying.";
 
-fn failure(error: &str, turn: bool) -> &'static str {
-    match error.split_whitespace().next() {
-        Some("409") => "Conflict. Review the chat and settings before retrying.",
-        Some("400") if error.contains("Use PNG, JPEG, GIF or WebP.") => {
+fn failure(error: &anyhow::Error, turn: bool) -> &'static str {
+    match api::http_error(error) {
+        Some(e) if e.status == reqwest::StatusCode::CONFLICT => {
+            "Conflict. Review the chat and settings before retrying."
+        }
+        Some(e)
+            if e.status == reqwest::StatusCode::BAD_REQUEST
+                && e.detail.contains("Use PNG, JPEG, GIF or WebP.") =>
+        {
             "Image rejected. Use PNG, JPEG, GIF or WebP."
         }
-        Some("400" | "403" | "404" | "413" | "422") if turn => {
+        Some(e) if matches!(e.status.as_u16(), 400 | 403 | 404 | 413 | 422) && turn => {
             "Send rejected. Check the chat, message and files."
         }
-        Some("400" | "403" | "404" | "422") => "Mode change rejected. Check the chat and provider.",
+        Some(e) if matches!(e.status.as_u16(), 400 | 403 | 404 | 422) => {
+            "Mode change rejected. Check the chat and provider."
+        }
         _ if turn => UNCONFIRMED,
         _ => UNKNOWN_MODE,
     }
@@ -835,5 +842,59 @@ mod tests {
         d.retry = Some(plain.clone());
         d.composed_in = Some(Plan);
         assert_ne!(plain.1, d.turn("/east", "Look", None).1);
+    }
+
+    #[test]
+    fn http_status_classification_uses_typed_errors_not_formatted_text() {
+        let http = |code, detail: &str| -> anyhow::Error {
+            api::HttpError {
+                status: reqwest::StatusCode::from_u16(code).unwrap(),
+                detail: detail.into(),
+            }
+            .into()
+        };
+        assert_eq!(
+            model_failure(&http(409, "stale")),
+            "Settings changed. Review the current selection before retrying."
+        );
+        assert_eq!(
+            model_failure(&http(422, "bad")),
+            "Model change rejected. Check the chat and model."
+        );
+        assert_eq!(model_failure(&http(503, "down")), MODEL_UNCONFIRMED);
+        assert_eq!(
+            model_failure(&anyhow::anyhow!("409 fake conflict text")),
+            MODEL_UNCONFIRMED
+        );
+
+        assert_eq!(
+            failure(&http(409, "stale"), true),
+            "Conflict. Review the chat and settings before retrying."
+        );
+        assert_eq!(
+            failure(
+                &http(400, "Unsupported format. Use PNG, JPEG, GIF or WebP."),
+                true
+            ),
+            "Image rejected. Use PNG, JPEG, GIF or WebP."
+        );
+        assert_eq!(
+            failure(&http(413, "Request failed"), true),
+            "Send rejected. Check the chat, message and files."
+        );
+        assert_eq!(failure(&http(413, "Request failed"), false), UNKNOWN_MODE);
+        assert_eq!(
+            failure(&http(400, "bad"), false),
+            "Mode change rejected. Check the chat and provider."
+        );
+        assert_eq!(failure(&http(500, "boom"), true), UNCONFIRMED);
+        assert_eq!(
+            failure(&anyhow::anyhow!("400 Use PNG, JPEG, GIF or WebP."), true),
+            UNCONFIRMED
+        );
+        assert_eq!(
+            failure(&anyhow::anyhow!("409 fake conflict text"), false),
+            UNKNOWN_MODE
+        );
     }
 }
