@@ -55,6 +55,18 @@ impl History {
         self.generation.is_some()
     }
 
+    pub fn has_file(&self, turn: &str, file: &crate::attachments::Attachment) -> bool {
+        let Some(turn) = self.turns.get(turn).map(|entry| &entry.payload) else {
+            return false;
+        };
+        turn["role"] == "user"
+            && turn["attachments"].as_array().is_some_and(|files| {
+                files.iter().any(|v| {
+                    crate::attachments::Attachment::deserialize(v).is_ok_and(|f| &f == file)
+                })
+            })
+    }
+
     pub fn merge(&mut self, id: &str, batch: Batch, page: bool) -> Result<()> {
         if let Some(generation) = &self.generation {
             ensure!(generation == &batch.generation, "Conversation was reset");
@@ -238,6 +250,26 @@ mod tests {
             )
             .unwrap();
         history
+    }
+
+    #[test]
+    fn sent_file_actions_require_the_exact_live_user_turn() {
+        let mut history = open();
+        let mut row = turn("older", 1);
+        let file = json!({"id":"a", "filename":"map", "size_bytes":3, "media_type":"text/plain"});
+        row["payload"]["role"] = json!("user");
+        row["payload"]["attachments"] = json!([file]);
+        history.merge("chat", batch(json!([row])), true).unwrap();
+        let mut file: crate::attachments::Attachment = serde_json::from_value(file).unwrap();
+        assert!(history.has_file("older", &file));
+        assert!(!history.has_file("t", &file));
+        file.id = "b".into();
+        assert!(!history.has_file("older", &file));
+        file.id = "a".into();
+        row["revision"] = json!("10");
+        row["deleted"] = json!(true);
+        history.merge("chat", batch(json!([row])), false).unwrap();
+        assert!(!history.has_file("older", &file));
     }
 
     #[test]

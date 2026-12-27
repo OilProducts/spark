@@ -312,12 +312,20 @@ impl Api {
             .body(bytes)
     }
 
-    pub fn delete_attachment(&self, id: &str, project: &str, attachment: &str) -> RequestBuilder {
+    pub fn attachment(
+        &self,
+        method: reqwest::Method,
+        id: &str,
+        project: &str,
+        attachment: &str,
+    ) -> RequestBuilder {
         let mut url = self.conversation(id);
         url.path_segments_mut()
             .unwrap()
             .extend(["attachments", attachment]);
-        self.client.delete(url).query(&[("project_path", project)])
+        self.client
+            .request(method, url)
+            .query(&[("project_path", project)])
     }
 
     pub fn post(&self, id: &str, segments: &[&str], body: Value) -> RequestBuilder {

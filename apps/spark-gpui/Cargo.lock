@@ -6664,6 +6664,7 @@ dependencies = [
  "gpui-base",
  "gpui-component",
  "gpui_platform",
+ "image",
  "js-sys",
  "reqwest",
  "serde",

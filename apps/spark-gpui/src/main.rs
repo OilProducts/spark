@@ -193,6 +193,7 @@ struct Spark {
     drafts: HashMap<String, Draft>,
     composer: Entity<TextareaState>,
     transcript: Entity<Transcript>,
+    sent_task: Option<Task<()>>,
     history: History,
     live: Option<Task<()>>,
     older: Option<Task<()>>,
@@ -225,6 +226,11 @@ impl Spark {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.register(window, cx);
             }
+        })
+        .detach();
+        let transcript = cx.new(Transcript::new);
+        cx.subscribe(&transcript, |view, _, event, cx| {
+            view.file_action(event, cx)
         })
         .detach();
         let mut this = Self {
@@ -266,7 +272,8 @@ impl Spark {
             chats: HashMap::new(),
             drafts: HashMap::new(),
             active: None,
-            transcript: cx.new(Transcript::new),
+            transcript,
+            sent_task: None,
             history: History::default(),
             live: None,
             older: None,
@@ -333,6 +340,7 @@ impl Spark {
     fn connect(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         self.disconnected = false;
+        self.clear_sent(cx);
         self.history = History::default();
         self.overview.summaries = false;
         self.triggers.reset_reads();
@@ -564,6 +572,16 @@ impl Spark {
     }
 
     fn show(&mut self, reset: bool, cx: &mut Context<Self>) {
+        if reset
+            || self
+                .transcript
+                .read(cx)
+                .sent
+                .as_ref()
+                .is_some_and(|s| !self.history.has_file(&s.turn, &s.file))
+        {
+            self.clear_sent(cx);
+        }
         let (turns, segments) = self.history.ordered();
         if let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id))
             && !draft.sync_questions(&segments, self.inbox.question.take().as_ref())
@@ -603,7 +621,7 @@ impl Spark {
         !self.sending && self.ready_to_send(cx)
     }
 
-    fn ready_to_send(&self, cx: &App) -> bool {
+    fn chat_visible(&self) -> bool {
         !self.overview.open
             && !self.triggers.open
             && !self.graph.open
@@ -613,6 +631,10 @@ impl Spark {
             && self.target.is_none()
             && self.auth.is_none()
             && self.picker.is_none()
+    }
+
+    fn ready_to_send(&self, cx: &App) -> bool {
+        self.chat_visible()
             && self.model_list.is_none()
             && self.settings_task.is_none()
             && self.model_ready()
@@ -873,6 +895,9 @@ impl Render for Spark {
         let muted = rgb(0xa0a4b2);
         let border = rgb(0x33353d);
         let accent = rgb(0xa6c4ff);
+        if !self.chat_visible() || self.disconnected {
+            self.clear_sent(cx);
+        }
         let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();

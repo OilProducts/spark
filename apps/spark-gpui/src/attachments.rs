@@ -1,19 +1,297 @@
-//! Draft uploads use the workspace API on both platforms. Only picking a file
-//! and reading its bytes needs platform-specific code.
+//! Draft uploads and on-demand access to files on saved messages.
 use super::*;
 use anyhow::Context as _;
+use image::{ImageDecoder, ImageFormat};
+use std::sync::Arc;
 
 // Mirror spark_workspace::attachments for early feedback. The server enforces these.
 const MAX_FILES: usize = 10;
 const MAX_FILE: usize = 20 * 1024 * 1024;
 const MAX_TOTAL: usize = 50 * 1024 * 1024;
 
-#[derive(Deserialize)]
-struct Attachment {
-    id: String,
-    filename: String,
-    media_type: String,
-    size_bytes: usize,
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub(super) struct Attachment {
+    pub id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub size_bytes: usize,
+}
+
+#[derive(Copy, Clone, PartialEq)]
+pub(super) enum FileAction {
+    Preview,
+    Hide,
+    Save,
+}
+
+pub(super) struct FileEvent {
+    pub epoch: u64,
+    pub turn: String,
+    pub file: Attachment,
+    pub action: FileAction,
+}
+
+#[derive(Clone)]
+pub(super) struct Sent {
+    pub turn: String,
+    pub file: Attachment,
+    pub image: Option<Arc<gpui::RenderImage>>,
+    pub notice: Option<&'static str>,
+    pub busy: bool,
+}
+
+impl Attachment {
+    pub fn valid(&self) -> bool {
+        self.size_bytes <= MAX_FILE
+            && !self.id.is_empty()
+            && self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && !self.media_type.trim().is_empty()
+            && !matches!(self.filename.trim(), "" | "." | "..")
+            && !self.filename.contains(['/', '\\'])
+            && !self.filename.contains(char::is_control)
+    }
+
+    fn format(&self) -> Option<ImageFormat> {
+        match self.media_type.as_str() {
+            "image/png" => Some(ImageFormat::Png),
+            "image/jpeg" => Some(ImageFormat::Jpeg),
+            "image/gif" => Some(ImageFormat::Gif),
+            "image/webp" => Some(ImageFormat::WebP),
+            _ => None,
+        }
+    }
+
+    pub fn previewable(&self) -> bool {
+        self.format().is_some()
+    }
+
+    async fn read(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
+        use futures_util::StreamExt;
+        use reqwest::header::CONTENT_TYPE;
+        ensure!(self.valid());
+        let (client, request) = request
+            .timeout(std::time::Duration::from_secs(30))
+            .build_split();
+        let request = request?;
+        let url = request.url().clone();
+        let response = client.execute(request).await?;
+        let mime = if self.previewable() {
+            self.media_type.as_str()
+        } else {
+            "application/octet-stream"
+        };
+        ensure!(response.status() == reqwest::StatusCode::OK && response.url() == &url);
+        ensure!(
+            response
+                .headers()
+                .get(CONTENT_TYPE)
+                .is_some_and(|v| v == mime)
+        );
+        let mut data = Vec::with_capacity(self.size_bytes);
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            ensure!(chunk.len() <= self.size_bytes - data.len());
+            data.extend_from_slice(&chunk);
+        }
+        ensure!(data.len() == self.size_bytes);
+        Ok(data)
+    }
+}
+
+fn decode(bytes: &[u8], format: ImageFormat) -> Result<gpui::RenderImage> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let decoder = reader.into_decoder()?;
+    let (w, h) = decoder.dimensions();
+    ensure!(w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 4 * 1024 * 1024);
+    // Only decode the first frame. GPUI expects a BGRA buffer.
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    if w > 720 || h > 360 {
+        image = image.thumbnail(720, 360);
+    }
+    let mut rgba = image.into_rgba8();
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Ok(gpui::RenderImage::new([image::Frame::new(rgba)]))
+}
+
+async fn preview(bytes: Vec<u8>, format: ImageFormat) -> Result<gpui::RenderImage> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        // A cancelled window task cannot stop an already running decoder.
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let permit = SLOT.acquire().await?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            decode(&bytes, format)
+        })
+        .await?
+    }
+    #[cfg(target_family = "wasm")]
+    decode(&bytes, format)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<&'static str, &'static str> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => "File exists. Choose a new name.",
+        _ => "Could not create the file. Choose another location.",
+    })?;
+    out.write_all(bytes)
+        .map_err(|_| "Save failed. The new file may be incomplete.")?;
+    Ok("Saved.")
+}
+
+#[cfg(target_family = "wasm")]
+fn download(name: &str, bytes: &[u8]) -> Result<&'static str, &'static str> {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen(inline_js = "
+        export function downloadOriginal(name, bytes) {
+            const url = URL.createObjectURL(new Blob([bytes], {type: 'application/octet-stream'}))
+            try {
+                const link = document.createElement('a')
+                link.download = name
+                link.href = url
+                link.click()
+            } finally {
+                setTimeout(() => URL.revokeObjectURL(url), 1000)
+            }
+        }
+    ")]
+    extern "C" {
+        #[wasm_bindgen(catch, js_name=downloadOriginal)]
+        fn download_original(name: &str, bytes: &[u8]) -> Result<(), JsValue>;
+    }
+    download_original(name, bytes).map_err(|_| "Could not start the download.")?;
+    Ok("Download requested.")
+}
+
+impl Spark {
+    fn file_current(&self, epoch: u64, chat: &str, project: &str, sent: &Sent, cx: &App) -> bool {
+        self.chat_visible()
+            && !self.disconnected
+            && self.transcript.read(cx).epoch == epoch
+            && self
+                .selected()
+                .is_some_and(|(id, c)| id == chat && c.project_path == project)
+            && self.history.has_file(&sent.turn, &sent.file)
+    }
+
+    pub(super) fn clear_sent(&mut self, cx: &mut Context<Self>) {
+        self.sent_task = None;
+        if self.transcript.read(cx).sent.is_some() {
+            self.transcript.update(cx, |t, cx| t.set_sent(None, cx));
+        }
+    }
+
+    pub(super) fn file_action(&mut self, event: &FileEvent, cx: &mut Context<Self>) {
+        let Some((id, chat)) = self.selected() else {
+            return;
+        };
+        let (id, path) = (id.to_owned(), chat.project_path.clone());
+        let FileEvent { epoch, action, .. } = *event;
+        let mut sent = Sent {
+            turn: event.turn.clone(),
+            file: event.file.clone(),
+            busy: true,
+            image: None,
+            notice: None,
+        };
+        if self.sent_task.is_some()
+            || !sent.file.valid()
+            || !self.file_current(epoch, &id, &path, &sent, cx)
+        {
+            return;
+        }
+        if action == FileAction::Hide {
+            self.clear_sent(cx);
+            return;
+        }
+        if action == FileAction::Save
+            && let Some(previous) = &self.transcript.read(cx).sent
+            && previous.turn == sent.turn
+            && previous.file == sent.file
+        {
+            sent.image.clone_from(&previous.image);
+        }
+        let request = self
+            .api
+            .attachment(reqwest::Method::GET, &id, &path, &sent.file.id);
+        sent.notice = Some(if action == FileAction::Preview {
+            "Loading preview…"
+        } else {
+            "Saving…"
+        });
+        self.transcript
+            .update(cx, |t, cx| t.set_sent(Some(sent.clone()), cx));
+        self.sent_task = Some(cx.spawn(async move |this, cx| {
+            let result: Result<_, &'static str> = async {
+                let read = sent.file.read(request);
+                let read_error = "Could not read this attachment. Try again.";
+                if action == FileAction::Preview {
+                    let format = sent.file.format().ok_or("Preview unavailable.")?;
+                    let bytes = read.await.map_err(|_| read_error)?;
+                    let image = preview(bytes, format).await.map_err(
+                        |_| "Preview failed. Damaged or oversized image. You can still save it.",
+                    )?;
+                    sent.image = Some(Arc::new(image));
+                    return Ok(None);
+                }
+                #[cfg(not(target_family = "wasm"))]
+                let destination = {
+                    let home = std::env::home_dir().unwrap_or_default();
+                    let dialog =
+                        cx.update(|cx| cx.prompt_for_new_path(&home, Some(&sent.file.filename)));
+                    let Some(path) = dialog
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .ok_or("Could not open the save dialog.")?
+                    else {
+                        return Ok(Some("Save cancelled."));
+                    };
+                    path
+                };
+                let bytes = read.await.map_err(|_| read_error)?;
+                // Check again immediately before handing the original to the OS or browser.
+                let current =
+                    this.read_with(cx, |v, cx| v.file_current(epoch, &id, &path, &sent, cx));
+                if !current.unwrap_or(false) {
+                    return Ok(None);
+                }
+                #[cfg(not(target_family = "wasm"))]
+                let notice = tokio::task::spawn_blocking(move || write_new(&destination, &bytes))
+                    .await
+                    .map_err(|_| "Save failed.")??;
+                #[cfg(target_family = "wasm")]
+                let notice = download(&sent.file.filename, &bytes)?;
+                Ok(Some(notice))
+            }
+            .await;
+            let _ = this.update(cx, |v, cx| {
+                v.sent_task = None;
+                sent.busy = false;
+                sent.notice = result.unwrap_or_else(Some);
+                let current = v.file_current(epoch, &id, &path, &sent, cx);
+                v.transcript
+                    .update(cx, |t, cx| t.set_sent(current.then_some(sent), cx));
+            });
+        }));
+    }
 }
 
 #[derive(Default)]
@@ -81,7 +359,9 @@ impl Spark {
                 return;
             };
             let file = files.files.remove(index);
-            let request = self.api.delete_attachment(&id, &project, &file.id);
+            let request = self
+                .api
+                .attachment(reqwest::Method::DELETE, &id, &project, &file.id);
             files.start(
                 id,
                 async move {
@@ -311,6 +591,79 @@ fn pick(_: &App) -> impl Future<Output = Selection> + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_files_use_metadata_instead_of_filename_extensions() {
+        let mut file = Attachment {
+            id: "att-a".into(),
+            filename: "Ridge.png".into(),
+            media_type: "text/html".into(),
+            size_bytes: 0,
+        };
+        for mime in [
+            "text/html",
+            "image/svg+xml",
+            "text/plain",
+            "application/octet-stream",
+        ] {
+            file.media_type = mime.into();
+            assert!(file.valid() && !file.previewable());
+        }
+        file.filename = "../Ridge.png".into();
+        assert!(!file.valid());
+        file.filename = "Ridge.png".into();
+        file.size_bytes = MAX_FILE + 1;
+        assert!(!file.valid());
+        file.size_bytes = MAX_FILE;
+        file.id = "..".into();
+        assert!(!file.valid());
+    }
+
+    #[test]
+    fn previews_are_bounded_stills_and_corrupt_files_fail() {
+        use image::DynamicImage;
+        use std::io::Cursor;
+        for format in [
+            ImageFormat::Png,
+            ImageFormat::Jpeg,
+            ImageFormat::Gif,
+            ImageFormat::WebP,
+        ] {
+            let mut bytes = Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(800, 16)
+                .write_to(&mut bytes, format)
+                .unwrap();
+            let preview = decode(bytes.get_ref(), format).unwrap();
+            assert_eq!(preview.frame_count(), 1);
+            assert_eq!(preview.size(0).width.0, 720);
+            assert!(decode(&bytes.get_ref()[..12], format).is_err());
+        }
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(4097, 1)
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        assert!(decode(bytes.get_ref(), ImageFormat::Png).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_never_replaces_a_file_or_follows_a_symlink() {
+        use std::{
+            fs,
+            os::unix::fs::{DirBuilderExt, symlink},
+        };
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let original = dir.join("original");
+        let link = dir.join("link");
+        write_new(&original, b"one").unwrap();
+        symlink(&original, &link).unwrap();
+        assert!(write_new(&original, b"two").is_err());
+        assert!(write_new(&link, b"two").is_err());
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&original).unwrap(), b"one");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn sending_requires_confirmed_files_and_retries_the_exact_set() {

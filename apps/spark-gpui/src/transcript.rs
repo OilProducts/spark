@@ -1,13 +1,15 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
+use crate::attachments::{Attachment, FileAction, FileEvent, Sent};
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ListAlignment, Overflow, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription,
-    Window, div, px, relative, rgb,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
+    ImageSource, InteractiveElement as _, IntoElement, ListAlignment, ObjectFit, Overflow,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, StyledImage as _, Subscription, Window, div, img, px, relative, rgb,
 };
 use gpui_component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     message_scroller::{MessageScroller, MessageScrollerState},
@@ -19,6 +21,11 @@ use gpui_component::{
 };
 use serde_json::Value;
 
+#[cfg(target_family = "wasm")]
+const SAVE_LABEL: &str = "Download";
+#[cfg(not(target_family = "wasm"))]
+const SAVE_LABEL: &str = "Save";
+
 struct CachedText {
     state: Entity<TextViewState>,
     _sub: Subscription,
@@ -27,6 +34,8 @@ struct CachedText {
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
     scroller: Entity<MessageScrollerState>,
+    pub(super) epoch: u64,
+    pub(super) sent: Option<Sent>,
     all_rows: Vec<Row>,
     has_thinking: bool,
     rows: Vec<Row>,
@@ -35,6 +44,8 @@ pub struct Transcript {
     expanded_tools: HashSet<String>,
     collapsed_thinking: HashSet<String>,
 }
+
+impl EventEmitter<FileEvent> for Transcript {}
 
 impl Transcript {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -46,6 +57,8 @@ impl Transcript {
         });
         Self {
             scroller,
+            epoch: 0,
+            sent: None,
             all_rows: Vec::new(),
             has_thinking: false,
             rows: Vec::new(),
@@ -70,11 +83,48 @@ impl Transcript {
         self.all_rows = all_rows;
         self.has_thinking = has_thinking;
         if reset {
+            self.epoch = self.epoch.wrapping_add(1);
+            if let Some(old_img) = self.sent.take().and_then(|s| s.image) {
+                cx.drop_image(old_img, None);
+            }
             self.texts.clear();
             self.expanded_tools.clear();
             self.collapsed_thinking.clear();
         }
         self.sync_rows(reset, cx);
+    }
+
+    pub(super) fn set_sent(&mut self, sent: Option<Sent>, cx: &mut Context<Self>) {
+        let old = self.sent.take();
+        let old_turn = old.as_ref().map(|s| s.turn.clone());
+        let new_turn = sent.as_ref().map(|s| s.turn.clone());
+        if let Some(old_img) = old.and_then(|s| s.image)
+            && sent
+                .as_ref()
+                .and_then(|s| s.image.as_ref())
+                .is_none_or(|new_img| !Arc::ptr_eq(&old_img, new_img))
+        {
+            cx.drop_image(old_img, None);
+        }
+        self.sent = sent;
+        if let Some(turn) = old_turn.as_deref() {
+            self.remeasure_user_turn(turn, cx);
+        }
+        if let Some(turn) = new_turn.as_deref()
+            && old_turn.as_deref() != Some(turn)
+        {
+            self.remeasure_user_turn(turn, cx);
+        }
+        cx.notify();
+    }
+
+    fn remeasure_user_turn(&mut self, turn_id: &str, cx: &mut Context<Self>) {
+        let key = format!("user:{turn_id}");
+        if let Some(ix) = self.rows.iter().position(|r| r.key == key) {
+            self.scroller.update(cx, |s, cx| {
+                s.remeasure_items(ix..ix + 1, cx);
+            });
+        }
     }
 
     fn toggle_show_thinking(&mut self, cx: &mut Context<Self>) {
@@ -245,19 +295,7 @@ impl Transcript {
                     bubble = bubble.child(self.text_view(&cached.state, false, false, cx));
                 }
                 if !attachments.is_empty() {
-                    bubble = bubble.child(h_flex().flex_wrap().gap_1().children(
-                        attachments.iter().map(|name| {
-                            div()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.background)
-                                .text_xs()
-                                .child(name.clone())
-                        }),
-                    ));
+                    bubble = bubble.child(self.render_user_attachments(id, attachments, cx));
                 }
                 if let Some(note) = delivery {
                     let color = if status == "failed" {
@@ -630,8 +668,7 @@ impl Render for Transcript {
                 <path d="M10 2v15M3 10l7 7 7-7" fill="none" stroke="currentColor" stroke-width="2"/>
             </svg>"#,
             ))
-        })
-        .with_bottom_fade(rgb(0x1d1e24));
+        });
 
         let mut root = v_flex().flex_1().min_h_0().w_full().min_w_0();
         if self.has_thinking {
@@ -661,9 +698,207 @@ impl Render for Transcript {
     }
 }
 
+impl Transcript {
+    fn render_user_attachments(
+        &self,
+        turn_id: &str,
+        attachments: &[UserAttachment],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let epoch = self.epoch;
+        let any_busy = self.sent.as_ref().is_some_and(|s| s.busy);
+        let multi = attachments.len() > 1;
+        let mut list = v_flex().w_full().min_w_0().gap_1();
+
+        for (att_ix, entry) in attachments.iter().enumerate() {
+            let label = attachment_label(entry, att_ix, multi);
+            let UserAttachment::Valid(att) = entry else {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(format!("{label} · Unavailable attachment")),
+                );
+                continue;
+            };
+
+            let active = self
+                .sent
+                .as_ref()
+                .filter(|s| s.turn == turn_id && s.file == *att);
+            let image = active.and_then(|s| s.image.as_ref());
+            let notice = active.and_then(|s| s.notice);
+            let meta = format!("{} B · {}", att.size_bytes, att.media_type);
+            let a11y_suffix = attachment_a11y_suffix(&label, att, notice);
+
+            let file_btn = |kind: &'static str, text: &'static str, action: FileAction| {
+                let turn = turn_id.to_owned();
+                let file = att.clone();
+                Button::new(SharedString::from(format!(
+                    "att-{kind}:{turn_id}:{}:{att_ix}",
+                    att.id
+                )))
+                .ghost()
+                .xsmall()
+                .label(if multi {
+                    format!("{text} #{}", att_ix + 1)
+                } else {
+                    text.to_owned()
+                })
+                .accessibility_label(format!("{text} {a11y_suffix}"))
+                .disabled(any_busy)
+                .on_click(cx.listener(
+                    move |_, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() == 1 {
+                            cx.emit(FileEvent {
+                                epoch,
+                                turn: turn.clone(),
+                                file: file.clone(),
+                                action,
+                            });
+                        }
+                    },
+                ))
+            };
+
+            let mut actions = h_flex().flex_wrap().gap_1();
+            if att.previewable() {
+                let (text, action) = if image.is_some() {
+                    ("Hide preview", FileAction::Hide)
+                } else {
+                    ("Preview", FileAction::Preview)
+                };
+                actions = actions.child(file_btn("preview", text, action));
+            }
+            actions = actions.child(file_btn("save", SAVE_LABEL, FileAction::Save));
+
+            let mut card = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .px_2()
+                .py_1p5()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(meta),
+                )
+                .child(actions);
+
+            if let Some(render_img) = image {
+                card = card.child(
+                    img(ImageSource::Render(render_img.clone()))
+                        .id(SharedString::from(format!(
+                            "att-img:{turn_id}:{}:{att_ix}",
+                            att.id
+                        )))
+                        .max_h(px(150.))
+                        .max_w_full()
+                        .object_fit(ObjectFit::Contain)
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border),
+                );
+            }
+            if let Some(msg) = notice {
+                card = card.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_xs()
+                        .whitespace_normal()
+                        .text_color(theme.muted_foreground)
+                        .child(msg),
+                );
+            }
+            list = list.child(card);
+        }
+        list.into_any_element()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Wire projection + safe Markdown helpers
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq, Eq)]
+enum UserAttachment {
+    Valid(Attachment),
+    Invalid { name: String },
+}
+
+fn parse_attachments(val: &Value) -> Vec<UserAttachment> {
+    val.get("attachments")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|a| {
+                    serde_json::from_value::<Attachment>(a.clone())
+                        .ok()
+                        .filter(Attachment::valid)
+                        .map(UserAttachment::Valid)
+                        .unwrap_or_else(|| UserAttachment::Invalid {
+                            name: opt_s(a, "filename").unwrap_or_else(|| "Attachment".into()),
+                        })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn attachment_label(entry: &UserAttachment, ix: usize, multi: bool) -> String {
+    let name = match entry {
+        UserAttachment::Valid(att) => att.filename.as_str(),
+        UserAttachment::Invalid { name } => name.as_str(),
+    };
+    if multi {
+        format!("#{} {name}", ix + 1)
+    } else {
+        name.to_owned()
+    }
+}
+
+fn attachment_a11y_suffix(label: &str, att: &Attachment, notice: Option<&str>) -> String {
+    let short_id: String = att.id.chars().take(8).collect();
+    match notice {
+        Some(msg) => format!(
+            "{label} ({short_id} · {} · {} B) · {msg}",
+            att.media_type, att.size_bytes
+        ),
+        None => format!(
+            "{label} ({short_id} · {} · {} B)",
+            att.media_type, att.size_bytes
+        ),
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct Row {
@@ -680,7 +915,7 @@ enum RowKind {
         content: String,
         status: String,
         error: Option<String>,
-        attachments: Vec<String>,
+        attachments: Vec<UserAttachment>,
     },
     Assistant {
         id: String,
@@ -830,11 +1065,7 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                 }
                 continue;
             }
-            let attachments = turn
-                .get("attachments")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(|a| opt_s(a, "filename")).collect())
-                .unwrap_or_default();
+            let attachments = parse_attachments(turn);
             rows.push(row(
                 format!("user:{id}"),
                 false,
@@ -1380,6 +1611,120 @@ mod tests {
                     && t.scroller.read(cx).is_following_tail()
                     && !t.texts.contains_key("msg:s-25")
             )
+        });
+    }
+
+    #[test]
+    fn parses_file_only_duplicate_and_malformed_attachments_safely() {
+        let turn = json!({
+            "id": "u-files",
+            "role": "user",
+            "kind": "message",
+            "content": "",
+            "status": "complete",
+            "attachments": [
+                { "id": "att-1111aaaa", "filename": "photo.png", "media_type": "image/png", "size_bytes": 2048 },
+                { "id": "att-2222bbbb", "filename": "photo.png", "media_type": "image/png", "size_bytes": 2048 },
+                { "id": "att-3333cccc", "filename": "notes.txt", "media_type": "text/plain", "size_bytes": 512 },
+                { "id": "", "filename": "broken.bin", "media_type": "application/octet-stream", "size_bytes": 10 }
+            ]
+        });
+        let (rows, _) = build_all_rows(&[&turn], &[]);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].markdown_source().is_none());
+        let RowKind::User { attachments, .. } = &rows[0].kind else {
+            panic!("expected user row");
+        };
+        assert_eq!(attachments.len(), 4);
+        assert!(
+            matches!(&attachments[0], UserAttachment::Valid(a) if a.id == "att-1111aaaa" && a.previewable())
+        );
+        assert!(
+            matches!(&attachments[1], UserAttachment::Valid(a) if a.id == "att-2222bbbb" && a.previewable())
+        );
+        assert!(
+            matches!(&attachments[2], UserAttachment::Valid(a) if a.id == "att-3333cccc" && !a.previewable())
+        );
+        assert!(
+            matches!(&attachments[3], UserAttachment::Invalid { name } if name == "broken.bin")
+        );
+
+        let labels: Vec<String> = attachments
+            .iter()
+            .enumerate()
+            .map(|(ix, e)| attachment_label(e, ix, true))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "#1 photo.png",
+                "#2 photo.png",
+                "#3 notes.txt",
+                "#4 broken.bin"
+            ]
+        );
+        assert_eq!(attachment_label(&attachments[2], 0, false), "notes.txt");
+
+        let UserAttachment::Valid(att) = &attachments[0] else {
+            unreachable!();
+        };
+        assert_eq!(
+            attachment_a11y_suffix("#1 photo.png", att, Some("Loading preview…")),
+            "#1 photo.png (att-1111 · image/png · 2048 B) · Loading preview…"
+        );
+    }
+
+    #[gpui::test]
+    fn sent_attachment_state_tracks_epoch_remeasures_and_clears_on_reset(cx: &mut TestAppContext) {
+        let (transcript, mut cx) = mount(cx);
+        let turns = vec![json!({
+            "id": "u1",
+            "role": "user",
+            "kind": "message",
+            "content": "",
+            "status": "complete",
+            "attachments": [
+                { "id": "att-1", "filename": "map.png", "media_type": "image/png", "size_bytes": 1024 }
+            ]
+        })];
+        set_owned(&transcript, &turns, &[], true, &mut cx);
+        cx.run_until_parked();
+
+        let att = Attachment {
+            id: "att-1".into(),
+            filename: "map.png".into(),
+            media_type: "image/png".into(),
+            size_bytes: 1024,
+        };
+        transcript.update(&mut cx, |t, cx| {
+            assert_eq!(t.epoch, 1);
+            t.set_sent(
+                Some(Sent {
+                    turn: "u1".into(),
+                    file: att.clone(),
+                    image: None,
+                    notice: Some("Loading preview…"),
+                    busy: true,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        // Streaming / non-reset updates preserve epoch and active attachment state.
+        set_owned(&transcript, &turns, &[], false, &mut cx);
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, _| {
+            assert_eq!(t.epoch, 1);
+            assert!(t.sent.as_ref().is_some_and(|s| s.turn == "u1" && s.busy));
+        });
+
+        // Conversation switch (reset = true) increments epoch and clears sent state.
+        set_owned(&transcript, &[], &[], true, &mut cx);
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, _| {
+            assert_eq!(t.epoch, 2);
+            assert!(t.sent.is_none());
         });
     }
 }

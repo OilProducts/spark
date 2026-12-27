@@ -27,7 +27,11 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
 5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. The live transcript shows the stored outcome. Keep credentials out of these forms.
 6. Switch chats or load older messages while replies stream. Message drafts and unsent nonsecret answers stay in memory per chat until exit. A changed or closed request discards its answers. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
 
-Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. Linux needs a working desktop file chooser portal. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. The transcript lists filenames. Use the shipping client for previews, downloads, drag and drop, and clipboard attachments.
+Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. Linux needs a working desktop file chooser portal. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. Use the shipping client for drag and drop and clipboard attachments.
+
+**Sent files** stay with the original message, including messages without text and those reached with **Load earlier**. Each card shows its name, byte count and type. Match the number on the action to the file when names repeat. **Preview** shows one still at a time for PNG, JPEG, GIF and WebP. Images over 4,096 pixels on either side or 4,194,304 pixels in total skip preview. A damaged or oversized image can still be saved.
+
+**Save** writes the original bytes to a new file. Choose a fresh name even if the desktop dialog offers Replace. **Download** hands the file to the browser, which controls the final location and reports completion. Other formats, including HTML and SVG, are download-only. Switching chats cancels pending reads. A save already handed to the operating system or browser can finish.
 
 ### Local Overview
 

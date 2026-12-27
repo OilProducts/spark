@@ -48,7 +48,9 @@ pub fn run() -> Result<()> {
     let env = ProcessEnvironment;
     let (home, attach) = target(&env)?;
     let runtime = tokio::runtime::Runtime::new()?;
-    let result = runtime.block_on(async {
+    // GPUI polls its own tasks inside one long-lived block_on poll. A shared Tokio
+    // budget would stall every UI read after enough switches or file chunks.
+    let result = runtime.block_on(tokio::task::unconstrained(async {
         if let Some(addr) = attach {
             crate::run(
                 gpui_platform::application(),
@@ -89,7 +91,7 @@ pub fn run() -> Result<()> {
             .await
             .context("Timed out draining Spark connections")???;
         Ok(())
-    });
+    }));
     runtime.shutdown_timeout(Duration::from_secs(3));
     result
 }
