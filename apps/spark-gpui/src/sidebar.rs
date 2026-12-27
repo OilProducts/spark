@@ -241,10 +241,16 @@ impl Spark {
                     }
                 }))
         });
+        let mut chats = chats_by_project(&self.chats, |id, chat| self.chat_status(id, chat));
         let blocks: Vec<AnyElement> = ordered
             .into_iter()
             .enumerate()
-            .map(|(ix, project)| self.render_project(project, ix, active_id, active_project, cx))
+            .map(|(ix, project)| {
+                let all = chats
+                    .remove(project.project_path.as_str())
+                    .unwrap_or_default();
+                self.render_project(project, ix, all, active_id, active_project, cx)
+            })
             .collect();
 
         v_flex()
@@ -353,6 +359,7 @@ impl Spark {
         &self,
         project: &Project,
         index: usize,
+        chats: Vec<ChatRef<'_>>,
         active_id: Option<&str>,
         active_project: Option<&str>,
         cx: &Context<Self>,
@@ -360,8 +367,12 @@ impl Spark {
         let path = &project.project_path;
         let label = project_label(project);
         let expanded = self.sidebar.is_expanded(project, active_project);
-        let grouped = group_project_chats_with(path, &self.chats, |id, c| self.chat_status(id, c));
+        let header = self.render_project_header(project, index, label, expanded, &chats, cx);
+        if !expanded {
+            return v_flex().gap_0p5().mb_1p5().child(header).into_any_element();
+        }
 
+        let grouped = group_chats(chats);
         let more_entry = self.sidebar.more.get(path);
         let more_open = more_entry.is_some();
         let limit = more_entry.map(|m| m.limit).unwrap_or(RECENT_ROOTS);
@@ -374,11 +385,6 @@ impl Spark {
         let view = visible_project_view(&grouped, active_id, limit, &query);
         let show_search = more_open && (view.searchable || !query.is_empty());
         let can_expand = view.remaining > 0 || (!more_open && view.searchable);
-
-        let header = self.render_project_header(project, index, label, expanded, &grouped, cx);
-        if !expanded {
-            return v_flex().gap_0p5().mb_1p5().child(header).into_any_element();
-        }
 
         let mut rows = v_flex().gap_0p5().pl_2();
         if show_search && let Some(input_state) = search_input {
@@ -448,7 +454,7 @@ impl Spark {
         index: usize,
         label: &str,
         expanded: bool,
-        grouped: &ProjectChats<'_>,
+        chats: &[ChatRef<'_>],
         cx: &Context<Self>,
     ) -> AnyElement {
         let path = project.project_path.clone();
@@ -470,12 +476,12 @@ impl Spark {
         let manage_path = path.clone();
         let manage_created = project.created_at.clone();
         let missing = !project.folder_exists;
-        let any_needs_you = grouped.all.iter().any(|c| c.status == Status::NeedsYou);
-        let any_working = grouped.all.iter().any(|c| c.chat.running);
+        let any_needs_you = chats.iter().any(|c| c.status == Status::NeedsYou);
+        let any_working = chats.iter().any(|c| c.chat.running);
         let count_tag = if missing {
             Some(("missing".to_string(), rgb(WARNING)))
-        } else if !project.is_default && !grouped.all.is_empty() {
-            Some((grouped.all.len().to_string(), rgb(MUTED)))
+        } else if !project.is_default && !chats.is_empty() {
+            Some((chats.len().to_string(), rgb(MUTED)))
         } else {
             None
         };
@@ -643,8 +649,18 @@ impl Spark {
             .text_color(color)
             .label(format!("{} {summary}", if expanded { "▾" } else { "▸" }))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let grouped =
-                    group_project_chats_with(&proj, &this.chats, |id, c| this.chat_status(id, c));
+                // Use the latest members and statuses when the disclosure is clicked.
+                let chats = this
+                    .chats
+                    .iter()
+                    .filter(|(_, chat)| chat.project_path == proj)
+                    .map(|(id, chat)| ChatRef {
+                        id,
+                        chat,
+                        status: this.chat_status(id, chat),
+                    })
+                    .collect();
+                let grouped = group_chats(chats);
                 let children = grouped
                     .agents
                     .get(root_id.as_str())
@@ -1174,29 +1190,35 @@ fn group_project_chats<'a>(
     project_path: &str,
     chats: &'a HashMap<String, Chat>,
 ) -> ProjectChats<'a> {
-    group_project_chats_with(project_path, chats, |_, chat| {
+    let mut by_project = chats_by_project(chats, |_, chat| {
         if chat.needs_attention {
             Status::NeedsYou
         } else {
             Status::Read
         }
-    })
+    });
+    group_chats(by_project.remove(project_path).unwrap_or_default())
 }
 
-fn group_project_chats_with<'a>(
-    project_path: &str,
+fn chats_by_project<'a>(
     chats: &'a HashMap<String, Chat>,
     status: impl Fn(&str, &Chat) -> Status,
-) -> ProjectChats<'a> {
-    let mut all: Vec<ChatRef<'a>> = chats
-        .iter()
-        .filter(|(_, chat)| chat.project_path == project_path)
-        .map(|(id, chat)| ChatRef {
-            id: id.as_str(),
-            chat,
-            status: status(id, chat),
-        })
-        .collect();
+) -> HashMap<&'a str, Vec<ChatRef<'a>>> {
+    let mut projects = HashMap::new();
+    for (id, chat) in chats {
+        projects
+            .entry(chat.project_path.as_str())
+            .or_insert_with(Vec::new)
+            .push(ChatRef {
+                id,
+                chat,
+                status: status(id, chat),
+            });
+    }
+    projects
+}
+
+fn group_chats<'a>(mut all: Vec<ChatRef<'a>>) -> ProjectChats<'a> {
     all.sort_by(|a, b| {
         activity_key(b.chat)
             .cmp(activity_key(a.chat))
@@ -1859,13 +1881,30 @@ mod tests {
         child.metadata.created_by_conversation_id = Some("r6".into());
         chats.insert(aid, child);
 
-        let grouped = group_project_chats_with(PROJ, &chats, |id, c| {
+        let (id, mut elsewhere) = chat("away", "2026-01-09T00:00:00Z");
+        elsewhere.project_path = "/other".into();
+        elsewhere.running = true;
+        chats.insert(id, elsewhere);
+
+        let mut projects = chats_by_project(&chats, |id, c| {
             if c.needs_attention || id == "r0" || id == "agent-req" {
                 Status::NeedsYou
             } else {
                 Status::Read
             }
         });
+        // Collapsed headers use the unsorted rows, including child agents.
+        let other = &projects["/other"];
+        assert_eq!(other.len(), 1);
+        assert!(other[0].chat.running);
+        let all = projects.remove(PROJ).unwrap();
+        assert_eq!(all.len(), 8);
+        assert!(!all.iter().any(|c| c.chat.running));
+        assert_eq!(
+            all.iter().filter(|c| c.status == Status::NeedsYou).count(),
+            2
+        );
+        let grouped = group_chats(all);
         let view = visible_project_view(&grouped, None, RECENT_ROOTS, "");
         assert!(view.hidden_needs_attention);
         assert_eq!(
