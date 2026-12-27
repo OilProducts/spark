@@ -4,6 +4,9 @@ use anyhow::Context as _;
 use image::{ImageDecoder, ImageFormat};
 use std::sync::Arc;
 
+#[path = "attachments_view.rs"]
+mod view;
+
 // Mirror spark_workspace::attachments for early feedback. The server enforces these.
 const MAX_FILES: usize = 10;
 const MAX_FILE: usize = 20 * 1024 * 1024;
@@ -299,12 +302,16 @@ pub(super) struct Attachments {
     files: Vec<Attachment>,
     // One operation per draft. Switching chats keeps it alive, deleting the draft cancels it.
     operation: Option<Task<()>>,
+    progress: Option<(usize, usize)>,
     error: Option<String>,
 }
 
 impl Attachments {
     pub fn has_files(&self) -> bool {
         !self.files.is_empty()
+    }
+    pub fn visible(&self) -> bool {
+        self.has_files() || self.pending() || self.error.is_some()
     }
     pub fn pending(&self) -> bool {
         self.operation.is_some()
@@ -313,19 +320,18 @@ impl Attachments {
     fn start(
         &mut self,
         id: String,
-        action: impl Future<Output = Result<Option<Attachment>>> + 'static,
+        action: impl AsyncFnOnce(gpui::WeakEntity<Spark>, &mut gpui::AsyncApp) -> Result<()> + 'static,
         cx: &mut Context<Spark>,
     ) {
         self.operation = Some(cx.spawn(async move |this, cx| {
-            let result = action.await;
+            let result = action(this.clone(), cx).await;
             let _ = this.update(cx, |view, cx| {
                 if let Some(draft) = view.drafts.get_mut(&id) {
                     let files = &mut draft.attachments;
                     files.operation = None;
-                    match result {
-                        Ok(Some(file)) => files.files.push(file),
-                        Ok(None) => {}
-                        Err(err) => files.error = Some(err.to_string()),
+                    files.progress = None;
+                    if let Err(err) = result {
+                        files.error = Some(err.to_string());
                     }
                     if view.active.as_ref() == Some(&id) {
                         view.track_draft_mode(cx);
@@ -351,289 +357,425 @@ impl Attachments {
 }
 
 impl Spark {
-    fn change_files(&mut self, remove: Option<&str>, cx: &mut Context<Self>) {
+    // After check_project, compare the original draft and the latest known
+    // registration. Switching chats can have a separate list refresh in flight.
+    fn upload_target(&self, id: &str, path: &str, stamp: Option<&str>, handle: &str) -> bool {
+        match stamp {
+            Some(stamp) => {
+                self.drafts
+                    .get(id)
+                    .and_then(|d| d.blank.as_deref())
+                    .is_some_and(|c| {
+                        c.project_path == path && c.registration.as_deref() == Some(stamp)
+                    })
+                    && self.projects.iter().any(|p| p.matches(path, stamp))
+            }
+            None => self
+                .chats
+                .get(id)
+                .is_some_and(|c| c.local() && c.handle == handle && c.project_path == path),
+        }
+    }
+
+    fn dismiss_file_error(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id)) {
+            draft.attachments.error = None;
+            cx.notify();
+        }
+    }
+
+    fn change_files(
+        &mut self,
+        remove: Option<&str>,
+        dropped: Option<Vec<Picked>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some((id, chat)) = self.selected() else {
             return;
         };
         let (id, project) = (id.to_owned(), chat.project_path.clone());
-        if !self.draft_available(chat) {
+        if !self.chat_visible() || !self.draft_available(chat) || self.action_pending {
             return;
         }
         let registration = chat.registration.clone();
         let mode = chat.metadata.chat_mode;
-        let this = cx.weak_entity();
-        let app = cx.to_async();
-        let check = async move |api: &Api, id: &str, project: &str| -> Result<()> {
-            if let Some(stamp) = registration {
-                api.check_project(project, &stamp).await?;
-                // A chooser may finish after navigation or a project replacement.
-                ensure!(
-                    this.read_with(&app, |v, _| v.blank_current(id, &stamp))?,
-                    "Draft project changed. Check the registration."
-                );
-            }
-            Ok(())
-        };
+        let api = self.api.clone();
+        let handle = chat.handle.clone();
         let Some(draft) = self.drafts.get_mut(&id) else {
             return;
         };
         let files = &mut draft.attachments;
-        if self.sending || files.operation.is_some() {
+        if self.sending || files.pending() || draft.questions.is_pending() {
             return;
         }
 
-        if let Some(key) = remove {
+        let deleted = if let Some(key) = remove {
             let Some(index) = files.files.iter().position(|a| a.id == key) else {
                 return;
             };
-            let file = files.files.remove(index);
-            let api = self.api.clone();
-            let request = self
-                .api
-                .attachment(reqwest::Method::DELETE, &id, &project, &file.id);
-            files.start(
-                id.clone(),
-                async move {
-                    check(&api, &id, &project).await?;
-                    api::json(request).await.map_err(|err| {
-                        anyhow::anyhow!(
-                            "Removed from draft. Server cleanup failed for {}. {err}",
-                            file.filename
-                        )
-                    })?;
-                    Ok(None)
-                },
-                cx,
-            );
-        } else if files.error.is_none() && files.files.len() < MAX_FILES {
-            let api = self.api.clone();
-            let total: usize = files.files.iter().map(|a| a.size_bytes).sum();
-            // Start the browser picker inside the click's user activation.
-            let selection = pick(cx);
+            Some(files.files.remove(index))
+        } else {
+            if files.error.is_some() || files.files.len() >= MAX_FILES {
+                return;
+            }
             draft.composed_in = draft.composed_in.or(mode);
-            files.start(
-                id.clone(),
-                async move {
-                    let Some((name, bytes)) = selection.await? else {
-                        return Ok(None);
-                    };
-                    let size = bytes.len();
-                    ensure!(size <= MAX_FILE, "Files must be 20 MiB or smaller.");
+            None
+        };
+        // Open the browser picker within the activating click.
+        let selection = (deleted.is_none() && dropped.is_none()).then(|| pick(cx));
+        let mut total: usize = files.files.iter().map(|a| a.size_bytes).sum();
+        let mut slots = MAX_FILES - files.files.len();
+        files.start(
+            id.clone(),
+            async move |view, cx| {
+                // A dialog or an earlier upload can outlive the selection. Check the
+                // original draft, including its registration, before every write.
+                let check = async |cx: &gpui::AsyncApp| -> Result<()> {
+                    if let Some(stamp) = &registration {
+                        api.check_project(&project, stamp)
+                            .await
+                            .context("Could not verify draft project.")?;
+                    }
                     ensure!(
-                        total + size <= MAX_TOTAL,
-                        "Files exceed the 50 MiB message limit."
+                        view.read_with(cx, |v, _| v.upload_target(
+                            &id,
+                            &project,
+                            registration.as_deref(),
+                            &handle
+                        ))?,
+                        "Chat changed. Check the draft."
                     );
-                    check(&api, &id, &project).await?;
-                    let data = api::json(api.upload(&id, &project, &name, bytes))
+                    Ok(())
+                };
+                if let Some(file) = deleted {
+                    check(cx).await?;
+                    api::json(api.attachment(reqwest::Method::DELETE, &id, &project, &file.id))
                         .await
-                        .map_err(|err| anyhow::anyhow!("Could not upload {name}. {err}"))?;
-                    let file: Attachment =
-                        serde_json::from_value(data).context("Invalid upload response")?;
-                    ensure!(
-                        !file.id.is_empty() && !file.filename.is_empty() && file.size_bytes == size,
-                        "Unconfirmed attachment upload."
-                    );
-                    Ok(Some(file))
-                },
-                cx,
-            );
-        }
+                        .context("Removed from draft. Server cleanup failed.")?;
+                    return Ok(());
+                }
+                let batch = match selection {
+                    Some(pick) => pick.await?,
+                    None => dropped.unwrap_or_default(),
+                };
+                let count = batch.len().min(MAX_FILES);
+                let mut failures = Vec::new();
+                // Read and upload one file at a time. Bound even a batch of rejected files.
+                for (ix, picked) in batch.into_iter().enumerate() {
+                    if slots == 0 || ix == MAX_FILES {
+                        failures.push("remaining files. Limit 10.".to_string());
+                        break;
+                    }
+                    view.update(cx, |v, cx| -> Result<()> {
+                        let draft = v.drafts.get_mut(&id).context("Draft closed.")?;
+                        draft.attachments.progress = Some((ix + 1, count));
+                        cx.notify();
+                        Ok(())
+                    })??;
+                    let (name, bytes) = match read_file(picked, MAX_TOTAL - total).await {
+                        Ok(data) => data,
+                        Err(err) => {
+                            failures.push(format!("selection #{} · {err}", ix + 1));
+                            continue;
+                        }
+                    };
+                    check(cx).await?;
+                    let size = bytes.len();
+                    let data = api::json(api.upload(&id, &project, &name, bytes)).await;
+                    let file = data
+                        .ok()
+                        .and_then(|value| serde_json::from_value::<Attachment>(value).ok());
+                    let Some(file) = file.filter(|f| f.valid() && f.size_bytes == size) else {
+                        failures.push(format!("selection #{} · Upload unconfirmed.", ix + 1));
+                        continue;
+                    };
+                    view.update(cx, |v, cx| {
+                        let files = &mut v
+                            .drafts
+                            .get_mut(&id)
+                            .context("Draft closed.")?
+                            .attachments
+                            .files;
+                        ensure!(
+                            !files.iter().any(|old| old.id == file.id),
+                            "Duplicate upload ID. Check attachments."
+                        );
+                        files.push(file);
+                        cx.notify();
+                        Ok(())
+                    })??;
+                    total += size;
+                    slots -= 1;
+                }
+                if let Some(first) = failures.first() {
+                    if failures.len() == 1 {
+                        anyhow::bail!("Skipped {first}");
+                    }
+                    anyhow::bail!("Skipped {first} (+{} more)", failures.len() - 1);
+                }
+                Ok(())
+            },
+            cx,
+        );
     }
 
-    pub(super) fn attach_button(&self, draft: &Draft, cx: &Context<Self>) -> Button {
-        let files = &draft.attachments;
-        Button::new("attach")
-            .small()
-            .ghost()
-            .label(if files.operation.is_some() {
-                "Working…"
-            } else if files.files.len() >= MAX_FILES {
-                "10 files max"
-            } else {
-                "Attach"
+    pub(super) fn file_target(
+        &self,
+        composer: gpui::Div,
+        draft: &Draft,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let epoch = self.slash.epoch;
+        composer.when(self.can_attach(draft), |area| {
+            // GPUI converts external drags to mouse moves after its modality check.
+            // Replay the first move after typing so GPUI can hit-test this drop.
+            area.on_drag_move::<gpui::ExternalPaths>(|drag, w, cx| {
+                if w.last_input_was_keyboard() {
+                    let event = drag.event.clone();
+                    w.defer(cx, move |w, cx| {
+                        w.dispatch_event(gpui::PlatformInput::MouseMove(event), cx);
+                    });
+                }
             })
-            .accessibility_label("Attach a file")
-            .disabled(
-                self.sending
-                    || draft
-                        .blank
-                        .as_ref()
-                        .is_some_and(|chat| !self.draft_available(chat))
-                    || files.operation.is_some()
-                    || files.error.is_some()
-                    || files.files.len() >= MAX_FILES,
-            )
-            .on_click(cx.listener(|view, _, _, cx| view.change_files(None, cx)))
-    }
-
-    pub(super) fn file_rows(&self, draft: &Draft, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let files = &draft.attachments;
-        let rows =
-            div()
-                .id("draft-files")
-                .max_h(px(if self.slash.open { 34. } else { 130. }))
-                .overflow_y_scroll()
-                .children(files.files.iter().map(|file| {
-                    let key = file.id.clone();
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .mb_1()
-                        .px_2()
-                        .rounded_md()
-                        .bg(rgb(0x32353e))
-                        .text_sm()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(file.filename.clone()),
-                        )
-                        .child(div().text_xs().text_color(rgb(0xbbc1cf)).child(format!(
-                            "Uploaded · {} · {} B",
-                            file.media_type, file.size_bytes
-                        )))
-                        .child(
-                            Button::new(format!("remove-{key}"))
-                                .ghost()
-                                .small()
-                                .label("Remove")
-                                .accessibility_label(format!("Remove {}", file.filename))
-                                .disabled(
-                                    self.sending
-                                        || files.operation.is_some()
-                                        || draft
-                                            .blank
-                                            .as_ref()
-                                            .is_some_and(|c| !self.draft_available(c)),
-                                )
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.change_files(Some(&key), cx)
-                                })),
-                        )
-                }));
-        div()
-            .child(rows)
-            .when_some(files.error.clone(), |rows, error| {
-                rows.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .mb_1()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .text_color(rgb(0xffab99))
-                                .child(error),
-                        )
-                        .child(
-                            Button::new("dismiss-file-error")
-                                .small()
-                                .label("Dismiss")
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    if let Some(draft) =
-                                        view.active.as_ref().and_then(|id| view.drafts.get_mut(id))
-                                    {
-                                        draft.attachments.error = None;
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                )
+            .drag_over::<gpui::ExternalPaths>(|s, _, _, _| {
+                s.border_color(rgb(0xa6c4ff)).bg(rgb(0x303e59))
             })
+            .on_drop(cx.listener(move |v, _paths: &gpui::ExternalPaths, _, cx| {
+                if epoch != v.slash.epoch {
+                    return;
+                }
+                #[cfg(not(target_family = "wasm"))]
+                let batch: Vec<_> = _paths.paths().iter().take(MAX_FILES + 1).cloned().collect();
+                #[cfg(target_family = "wasm")]
+                let batch: Vec<_> = web::dropped(MAX_FILES + 1).iter().collect();
+                if !batch.is_empty() {
+                    v.change_files(None, Some(batch), cx);
+                }
+            }))
+        })
     }
 }
 
-type Selection = Result<Option<(String, Vec<u8>)>>;
+fn check_size(size: u64, remaining: usize) -> Result<()> {
+    ensure!(size <= MAX_FILE as u64, "Over 20 MiB.");
+    ensure!(size <= remaining as u64, "Exceeds 50 MiB total.");
+    Ok(())
+}
 
 #[cfg(not(target_family = "wasm"))]
-fn pick(cx: &App) -> impl Future<Output = Selection> + use<> {
-    use std::io::Read;
+type Picked = std::path::PathBuf;
+
+#[cfg(not(target_family = "wasm"))]
+fn pick(cx: &App) -> impl Future<Output = Result<Vec<Picked>>> + use<> {
     let dialog = cx.prompt_for_paths(gpui::PathPromptOptions {
         files: true,
         directories: false,
-        multiple: false,
+        multiple: true,
         prompt: Some("Attach".into()),
     });
     async move {
-        let Some(path) = dialog.await??.and_then(|mut paths| paths.pop()) else {
-            return Ok(None);
-        };
-        tokio::task::spawn_blocking(move || {
-            let name = path
-                .file_name()
-                .context("Choose a file.")?
-                .to_string_lossy()
-                .into_owned();
-            let meta = path.metadata()?;
-            ensure!(meta.is_file(), "Choose a regular file.");
-            ensure!(
-                meta.len() <= MAX_FILE as u64,
-                "Files must be 20 MiB or smaller."
-            );
-            let mut data = Vec::new();
-            std::fs::File::open(path)?
-                .take(MAX_FILE as u64 + 1)
-                .read_to_end(&mut data)?;
-            Ok(Some((name, data)))
-        })
-        .await?
+        Ok(dialog
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .context("Could not open file picker.")?
+            .unwrap_or_default())
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+async fn read_file(path: Picked, remaining: usize) -> Result<(String, Vec<u8>)> {
+    use std::io::Read;
+    tokio::task::spawn_blocking(move || {
+        ensure!(path.is_absolute(), "Choose a local file.");
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("Choose a file.")?
+            .to_owned();
+        let meta = path.metadata().context("Cannot read file.")?;
+        ensure!(meta.is_file(), "Choose a regular file.");
+        check_size(meta.len(), remaining)?;
+        let mut data = Vec::new();
+        std::fs::File::open(path)
+            .context("Cannot open file.")?
+            .take(meta.len() + 1)
+            .read_to_end(&mut data)
+            .context("Cannot read file.")?;
+        ensure!(data.len() as u64 == meta.len(), "File changed.");
+        Ok((name, data))
+    })
+    .await?
+}
+
 #[cfg(target_family = "wasm")]
-fn pick(_: &App) -> impl Future<Output = Selection> + use<> {
-    use wasm_bindgen::{JsCast, prelude::wasm_bindgen};
+use web::{Picked, pick, read_file};
+
+#[cfg(target_family = "wasm")]
+pub(super) mod web {
+    use super::*;
+    use wasm_bindgen::{JsCast, prelude::*};
     use wasm_bindgen_futures::JsFuture;
+    pub(super) type Picked = JsValue;
 
     #[wasm_bindgen(inline_js = "
-        export function chooseFile() {
+        export function chooseFiles(limit) {
             return new Promise(resolve => {
                 const input = document.createElement('input')
                 input.type = 'file'
-                input.onchange = () => resolve(input.files[0])
-                input.oncancel = () => resolve(null)
+                input.multiple = true
+                input.onchange = () => resolve(Array.prototype.slice.call(input.files, 0, limit))
+                input.oncancel = () => resolve([])
                 input.click()
             })
         }
+        let transfer
+        export function dropped(limit) {
+            return transfer ? Array.prototype.slice.call(transfer.files, 0, limit) : []
+        }
+        export function listen(dispatch) {
+            const canvas = document.querySelector('canvas')
+            for (const type of ['dragover','dragleave','drop']) {
+                canvas.addEventListener(type, event => {
+                    if (!event.dataTransfer.types.includes('Files')) return
+                    event.preventDefault()
+                    transfer = type === 'drop' ? event.dataTransfer : null
+                    try { dispatch(type, event.offsetX, event.offsetY) }
+                    finally { transfer = null }
+                })
+            }
+        }
     ")]
     extern "C" {
-        #[wasm_bindgen(js_name = chooseFile)]
-        fn choose_file() -> js_sys::Promise;
+        #[wasm_bindgen(js_name=chooseFiles)]
+        fn choose_files(limit: usize) -> js_sys::Promise;
+        pub(super) fn dropped(limit: usize) -> js_sys::Array;
+        fn listen(dispatch: JsValue);
     }
-    let choice = choose_file();
-    async move {
-        let value = JsFuture::from(choice)
-            .await
-            .map_err(|_| anyhow::anyhow!("Could not open the file picker."))?;
-        if value.is_null() || value.is_undefined() {
-            return Ok(None);
+
+    // GPUI web suppresses navigation but does not forward file drags. Let GPUI
+    // hit-test the composer. Only the synchronous drop handler reads real Files.
+    pub(crate) fn watch(window: &Window, cx: &App) {
+        use gpui::{FileDropEvent::*, PlatformInput::FileDrop};
+        let mut window = window.to_async(cx);
+        let cb = Closure::new(move |kind: String, x: f32, y: f32| {
+            let position = gpui::point(px(x), px(y));
+            let _ = window.update(|w, cx| {
+                if kind == "dragleave" {
+                    w.dispatch_event(FileDrop(Exited), cx);
+                } else {
+                    w.dispatch_event(
+                        FileDrop(Entered {
+                            position,
+                            paths: Default::default(),
+                        }),
+                        cx,
+                    );
+                    if kind == "drop" {
+                        w.dispatch_event(FileDrop(Submit { position }), cx);
+                    }
+                }
+            });
+        });
+        listen(cb.into_js_value());
+    }
+    pub(super) fn pick(_: &App) -> impl Future<Output = Result<Vec<Picked>>> + use<> {
+        let choice = choose_files(MAX_FILES + 1);
+        async move {
+            let list = JsFuture::from(choice)
+                .await
+                .map_err(|_| anyhow::anyhow!("Could not open file picker."))?;
+            Ok(js_sys::Array::from(&list).iter().collect())
         }
+    }
+    pub(super) async fn read_file(value: Picked, remaining: usize) -> Result<(String, Vec<u8>)> {
         let file = value
             .dyn_into::<web_sys::File>()
-            .map_err(|_| anyhow::anyhow!("Choose a file."))?;
-        ensure!(
-            file.size() <= MAX_FILE as f64,
-            "Files must be 20 MiB or smaller."
-        );
+            .map_err(|_| anyhow::anyhow!("Choose a regular file."))?;
+        check_size(file.size() as u64, remaining)?;
         let buffer = JsFuture::from(file.array_buffer())
             .await
-            .map_err(|_| anyhow::anyhow!("Could not read {}.", file.name()))?;
-        Ok(Some((
-            file.name(),
-            js_sys::Uint8Array::new(&buffer).to_vec(),
-        )))
+            .map_err(|_| anyhow::anyhow!("Cannot read file."))?;
+        let data = js_sys::Uint8Array::new(&buffer);
+        ensure!(data.length() as f64 == file.size(), "File changed.");
+        Ok((file.name(), data.to_vec()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_and_message_limits_include_exactly_the_last_byte() {
+        assert!(check_size(MAX_FILE as u64, MAX_TOTAL).is_ok());
+        assert!(check_size(MAX_FILE as u64 + 1, MAX_TOTAL).is_err());
+        let left = MAX_TOTAL - 2 * MAX_FILE;
+        assert!(check_size(left as u64, left).is_ok());
+        assert!(check_size(left as u64 + 1, left).is_err());
+    }
+
+    #[gpui::test]
+    fn typing_keeps_the_composer_a_drop_target(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            spark.update(cx, |s, cx| {
+                s.live = None;
+                s.overview.open = false;
+                s.active = Some("chat".into());
+                s.chats.insert("chat".into(), Chat::default());
+                s.drafts.entry("chat".into()).or_default();
+                s.history.generation = Some("1".into());
+                s.composer.update(cx, |input, cx| input.focus(w, cx));
+            });
+            Root::new(spark, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("a");
+        cx.update(|w, _| assert!(w.last_input_was_keyboard()));
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position: gpui::point(px(20.), px(20.)),
+            paths: Default::default(),
+        });
+        cx.run_until_parked();
+        cx.update(|w, _| assert!(!w.last_input_was_keyboard()));
+        cx.simulate_event(gpui::FileDropEvent::Exited);
+    }
+
+    #[gpui::test]
+    fn background_upload_ignores_an_unrelated_refresh_but_not_replacement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |s, _| {
+                s.live = None;
+                s.projects.push(Project {
+                    project_path: "/east".into(),
+                    created_at: "one".into(),
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                s.drafts.entry("away".into()).or_default().blank = Some(Box::new(Chat {
+                    project_path: "/east".into(),
+                    registration: Some("one".into()),
+                    ..Default::default()
+                }));
+                s.active = Some("here".into());
+                s.project_list = Some(Task::ready(()));
+                assert!(!s.registry_ready());
+                assert!(s.upload_target("away", "/east", Some("one"), ""));
+                assert!(!s.upload_target("here", "/east", Some("one"), ""));
+                s.projects[0].created_at = "two".into();
+                assert!(!s.upload_target("away", "/east", Some("one"), ""));
+                s.drafts.clear();
+                assert!(!s.upload_target("away", "/east", Some("two"), ""));
+            });
+        });
+    }
 
     #[test]
     fn saved_files_use_metadata_instead_of_filename_extensions() {
@@ -721,7 +863,7 @@ mod tests {
                     let draft = v.drafts.entry(id.into()).or_default();
                     draft.text = text.into();
                     draft.composed_in = Some(mode::Mode::Chat);
-                    draft.attachments.start(id.into(), async { Ok(None) }, cx);
+                    draft.attachments.start(id.into(), async |_, _| Ok(()), cx);
                 }
             });
             view
@@ -761,6 +903,11 @@ mod tests {
                 size_bytes: 4,
             });
         }
+        // A failed selection must not silently send only the successful files.
+        draft.attachments.error = Some("Skipped selection #2".into());
+        assert!(!draft.attachments.can_send("Caption"));
+        assert!(!draft.attachments.can_send(""));
+        draft.attachments.error = None;
         assert!(draft.attachments.can_send(""));
         let first = draft.turn("/atlas", "", None);
         assert_eq!(first.0["attachment_ids"], json!(["waypoints", "notes"]));

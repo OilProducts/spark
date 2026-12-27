@@ -106,6 +106,8 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
                 ..Default::default()
             },
             move |window, cx| {
+                #[cfg(target_family = "wasm")]
+                attachments::web::watch(window, cx);
                 let view = cx.new(|cx| Spark::new(api, window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             },
@@ -244,6 +246,7 @@ struct Spark {
     drafts: HashMap<String, Draft>,
     slash: slash::Picker,
     composer: Entity<TextareaState>,
+    compact_caption: bool,
     transcript: Entity<Transcript>,
     sent_task: Option<Task<()>>,
     history: History,
@@ -356,6 +359,7 @@ impl Spark {
             api,
             slash: Default::default(),
             composer,
+            compact_caption: false,
             chats: HashMap::new(),
             drafts: HashMap::new(),
             active: None,
@@ -982,6 +986,19 @@ impl Render for Spark {
         if self.slash.open && !self.slash_enabled(cx) {
             self.slash.reset(false);
         }
+        let short = window.viewport_size().height < px(590.);
+        let compact = short
+            && self
+                .active
+                .as_ref()
+                .and_then(|id| self.drafts.get(id))
+                .is_some_and(|d| d.attachments.visible());
+        if self.compact_caption != compact {
+            self.compact_caption = compact;
+            self.composer.update(cx, |s, cx| {
+                s.set_auto_grow(2, if compact { 3 } else { 7 }, cx)
+            });
+        }
         let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
@@ -1160,7 +1177,7 @@ impl Render for Spark {
                 .border_1()
                 .border_color(rgb(0x424653))
                 .child(self.mode_row(cx))
-                .child(self.file_rows(draft, cx))
+                .child(self.file_rows(draft, short, cx))
                 .child(
                     div()
                         .key_context(if self.slash.open {
@@ -1244,7 +1261,7 @@ impl Render for Spark {
                         }))
                         .child(self.slash_panel(cx))
                     })
-                    .child(composer),
+                    .child(self.file_target(composer, draft, cx)),
             );
         } else {
             let mut empty = div()
