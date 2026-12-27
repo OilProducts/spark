@@ -1241,7 +1241,14 @@ impl Spark {
                                 Some(self.history.cursor_revision.map_or(w, |old| old.max(w)));
                         }
                         if std::mem::take(&mut self.history_syncing) {
-                            self.sync_questions_for_active();
+                            let segments = self.history.ordered_segments();
+                            sync_active_questions(
+                                self.active.as_deref(),
+                                &mut self.drafts,
+                                &mut self.inbox.question,
+                                &mut self.error,
+                                &segments,
+                            );
                             cx.notify();
                         }
                         return Ok(());
@@ -1373,18 +1380,6 @@ impl Spark {
         }));
     }
 
-    fn sync_questions_for_active(&mut self) {
-        let (_, segments) = self.history.ordered();
-        if let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id))
-            && !draft.sync_questions(&segments, self.inbox.question.take().as_ref())
-        {
-            self.error = Some(
-                "Could not match that Inbox question. Review the current chat before answering."
-                    .into(),
-            );
-        }
-    }
-
     fn show(&mut self, reset: bool, cx: &mut Context<Self>) {
         if reset
             || self
@@ -1397,13 +1392,13 @@ impl Spark {
             self.clear_sent(cx);
         }
         let (turns, segments) = self.history.ordered();
-        if !self.history_syncing
-            && let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id))
-            && !draft.sync_questions(&segments, self.inbox.question.take().as_ref())
-        {
-            self.error = Some(
-                "Could not match that Inbox question. Review the current chat before answering."
-                    .into(),
+        if !self.history_syncing {
+            sync_active_questions(
+                self.active.as_deref(),
+                &mut self.drafts,
+                &mut self.inbox.question,
+                &mut self.error,
+                &segments,
             );
         }
         self.transcript
@@ -1597,7 +1592,24 @@ impl Spark {
         Ok(())
     }
 
+    fn can_interrupt(&self) -> bool {
+        let Some((_, chat)) = self.selected() else {
+            return false;
+        };
+        chat.running
+            && !self.sending
+            && !self.disconnected
+            && self.overview.summaries
+            && !self.awaiting_live_sync
+            && self.history_ready()
+            && self.history.generation.as_deref() == self.summary_generation.as_deref()
+            && self.history.live_revision == chat.revision
+    }
+
     fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_interrupt() {
+            return;
+        }
         let Some((id, chat)) = self.selected() else {
             return;
         };
@@ -1609,6 +1621,22 @@ impl Spark {
             );
             Ok(())
         });
+    }
+}
+
+fn sync_active_questions(
+    active: Option<&str>,
+    drafts: &mut HashMap<String, Draft>,
+    inbox_question: &mut Option<attention::AttentionItem>,
+    error: &mut Option<String>,
+    segments: &[&Value],
+) {
+    if let Some(draft) = active.and_then(|id| drafts.get_mut(id))
+        && !draft.sync_questions(segments, inbox_question.take().as_ref())
+    {
+        *error = Some(
+            "Could not match that Inbox question. Review the current chat before answering.".into(),
+        );
     }
 }
 
@@ -1684,7 +1712,7 @@ impl Render for Spark {
                                     .small()
                                     .label("Stop")
                                     .accessibility_label("Interrupt this turn")
-                                    .disabled(self.sending)
+                                    .disabled(!self.can_interrupt())
                                     .on_click(cx.listener(|view, _, window, cx| {
                                         view.interrupt(window, cx)
                                     })),
@@ -2697,7 +2725,8 @@ mod nav_tests {
 
                 // 3. Return B -> A BEFORE any network response resolves:
                 // A's cached transcript (including older page) + draft display immediately,
-                // stale thinking is cleared, and actions/questions/read-marking wait for catch-up.
+                // stale thinking is cleared, and actions/questions/Stop/read-marking wait for catch-up.
+                v.chats.get_mut("a").unwrap().running = true;
                 v.select("a".into(), w, cx);
                 v.live = None;
                 assert!(v.history.loaded());
@@ -2710,6 +2739,9 @@ mod nav_tests {
                 assert!(v.history.thinking.elapsed.is_none());
                 assert!(v.question_panel(w, cx).is_none());
                 assert!(!v.can_send(cx));
+                assert!(!v.can_interrupt());
+                v.interrupt(w, cx);
+                assert!(!v.sending);
 
                 // Rapid switch A -> B -> A while streams are held preserves both cached chats.
                 v.select("b".into(), w, cx);
@@ -2726,7 +2758,9 @@ mod nav_tests {
                 v.chats.get_mut("a").unwrap().needs_attention = false;
                 v.chats.get_mut("a").unwrap().revision = 22;
                 v.mark_visible();
+                v.chats.get_mut("a").unwrap().running = false;
                 assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+                v.chats.get_mut("a").unwrap().running = true;
 
                 // 4. Catch-up arrives on A: empty conversation.changes advances watermark and
                 // reconciles without losing older pages; post-subscribe workspace sync still fires.
@@ -2747,9 +2781,9 @@ mod nav_tests {
                 assert!(v.history_ready());
                 assert_eq!(v.history.cursor_revision, Some(22));
                 assert_eq!(v.history.before.as_deref(), Some("older-a-2"));
-                // Still unread because live_revision is 18 while summary is 22.
+                // Still unread and Stop stays disabled while awaiting summary sync or rev mismatch.
+                assert!(!v.can_interrupt());
                 v.mark_visible();
-                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
                 v.receive(
                     json!({
                         "type": "conversations.changes",
@@ -2762,8 +2796,11 @@ mod nav_tests {
                 assert!(!v.awaiting_live_sync);
                 assert!(v.project_list.is_some());
                 assert!(v.settings_task.is_some());
+                assert!(!v.can_interrupt());
 
-                // 5. Real delta updates A (question answered + rev 22) and enables read marking.
+                // 5. Real delta updates A (question answered + rev 22): Stop is now enabled even
+                // while settings/model discovery are still running, disabled on disconnect, and
+                // read marking resumes once idle.
                 v.receive(
                     json!({
                         "type": "conversation.changes",
@@ -2796,6 +2833,17 @@ mod nav_tests {
                 .unwrap();
                 assert!(!v.drafts["a"].questions.is_pending());
                 assert_eq!(v.history.live_revision, 22);
+                assert!(v.settings_task.is_some() && v.model_list.is_some());
+                assert!(v.can_interrupt());
+                v.action_pending = true;
+                assert!(v.can_interrupt());
+                v.action_pending = false;
+                v.disconnected = true;
+                assert!(!v.can_interrupt());
+                v.disconnected = false;
+                v.chats.get_mut("a").unwrap().running = false;
+                assert!(!v.can_interrupt());
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
                 v.mark_visible();
                 assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Read);
 

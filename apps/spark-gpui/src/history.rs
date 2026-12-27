@@ -352,7 +352,7 @@ impl History {
             .map(|(_, r)| &r.payload)
     }
 
-    pub fn ordered(&self) -> (Vec<&Value>, Vec<&Value>) {
+    pub fn ordered_segments(&self) -> Vec<&Value> {
         let mut segments: Vec<_> = self
             .segments
             .iter()
@@ -363,10 +363,11 @@ impl History {
             })
             .collect();
         segments.sort_unstable_by_key(|(key, _)| *key);
-        (
-            self.ordered_turns(),
-            segments.into_iter().map(|(_, s)| s).collect(),
-        )
+        segments.into_iter().map(|(_, s)| s).collect()
+    }
+
+    pub fn ordered(&self) -> (Vec<&Value>, Vec<&Value>) {
+        (self.ordered_turns(), self.ordered_segments())
     }
 }
 
