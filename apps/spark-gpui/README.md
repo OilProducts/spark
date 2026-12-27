@@ -41,6 +41,12 @@ Linux needs a working desktop file chooser portal for **Attach**. Provider restr
 
 **Save** writes the original bytes to a new file. Choose a fresh name even if the desktop dialog offers Replace. **Download** hands the file to the browser, which controls the final location and reports completion. Other formats, including HTML and SVG, are download-only. Switching chats cancels pending reads. A save already handed to the operating system or browser can finish.
 
+### Sidebar read status
+
+**Needs you** takes priority over **Working…**, then **Unread**. A pending owner request counts for its chat, including an agent in a group. The first chat list starts read. New chats and later changes stay unread until the matching transcript is visible in the active native window or a visible browser tab. Opening another panel pauses marking. Returning to the chat resumes it.
+
+The preview saves the database generation, chat IDs and last seen summary revisions in `SPARK_HOME/gpui-read.json` or this origin’s `localStorage` key `spark.gpui.read.v1`. These markers stay separate from the shipping client. Unavailable or malformed storage shows a session-only notice. As in the shipping client, old IDs can remain after deletion. Windows merge newer markers on save, with no live synchronization or locking between simultaneous writers.
+
 ### Pinned chat instructions
 
 Open **Instructions** in a local workspace chat. Check the handle and project path, then enter guidance for future turns. Enter adds a line. **Save** or Ctrl/Cmd+Enter pins the text, up to 32 KiB of UTF-8 after trimming. **Clear** stages removal until **Clear & save**. **Revert** replaces your draft with the latest known saved text. **Done**, Escape and switching chats keep unsaved edits in memory for that chat.
@@ -193,7 +199,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 ## Scope and checks
 
-Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals, unread tracking, drag ordering and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
+Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals, drag ordering and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
 cd apps/spark-gpui

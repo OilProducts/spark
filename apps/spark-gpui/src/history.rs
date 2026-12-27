@@ -16,7 +16,7 @@ pub struct Row {
     pub id: String,
     pub conversation_id: String,
     pub kind: String,
-    revision: String,
+    pub revision: String,
     position: Option<String>,
     pub deleted: bool,
     pub payload: Value,
@@ -46,6 +46,7 @@ struct Stream {
 #[derive(Default)]
 pub struct History {
     pub generation: Option<String>,
+    pub live_revision: u64,
     pub before: Option<String>,
     turns: HashMap<String, Entry>,
     segments: HashMap<String, Entry>,

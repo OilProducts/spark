@@ -6673,6 +6673,7 @@ dependencies = [
  "spark-common",
  "spark-http",
  "spark-server",
+ "spark-storage",
  "time",
  "tokio",
  "uuid",

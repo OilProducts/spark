@@ -20,6 +20,7 @@ use gpui_component::{
 };
 
 use crate::actions::Target;
+use crate::read_state::Status;
 
 use super::{Chat, Project, Spark};
 
@@ -94,7 +95,7 @@ impl SidebarState {
         let older_end = agents.len().saturating_sub(RECENT_AGENTS);
         let hidden = agents[..older_end]
             .iter()
-            .filter(|a| !a.chat.running && !a.chat.needs_attention && active != Some(a.id))
+            .filter(|a| !a.chat.running && a.status != Status::NeedsYou && active != Some(a.id))
             .map(|a| a.id.to_string())
             .collect();
         self.expanded_agents.insert(root_id.to_string(), hidden);
@@ -247,6 +248,9 @@ impl Spark {
                     .children(drafts)
                     .children(blocks),
             )
+            .when(self.reads.session_only, |col| {
+                col.child(tag("Read status lasts this session", rgb(WARNING)).px_3())
+            })
             .child(div().px_3().py_1().child(self.usage_button(cx)))
             .child(
                 h_flex()
@@ -286,7 +290,7 @@ impl Spark {
         let path = &project.project_path;
         let label = project_label(project);
         let expanded = self.sidebar.is_expanded(project, active_project);
-        let grouped = group_project_chats(path, &self.chats);
+        let grouped = group_project_chats_with(path, &self.chats, |id, c| self.chat_status(id, c));
 
         let more_entry = self.sidebar.more.get(path);
         let more_open = more_entry.is_some();
@@ -387,7 +391,7 @@ impl Spark {
         let manage_path = path.clone();
         let manage_created = project.created_at.clone();
         let missing = !project.folder_exists;
-        let any_needs_you = grouped.all.iter().any(|c| c.chat.needs_attention);
+        let any_needs_you = grouped.all.iter().any(|c| c.status == Status::NeedsYou);
         let any_working = grouped.all.iter().any(|c| c.chat.running);
         let count_tag = if missing {
             Some(("missing".to_string(), rgb(WARNING)))
@@ -509,7 +513,8 @@ impl Spark {
             .text_color(color)
             .label(format!("{} {summary}", if expanded { "▾" } else { "▸" }))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let grouped = group_project_chats(&proj, &this.chats);
+                let grouped =
+                    group_project_chats_with(&proj, &this.chats, |id, c| this.chat_status(id, c));
                 let children = grouped
                     .agents
                     .get(root_id.as_str())
@@ -729,19 +734,15 @@ fn render_chat_row(
     let id = entry.id.to_string();
     let manage_id = id.clone();
     let chat = entry.chat;
-    let accessible = format!("{} @{}", chat.title, chat.handle);
+    let status = entry.status;
+    let identity = format!("{} @{}", chat.title, chat.handle);
+    let accessible = chat_accessible_label(chat, status);
     let has_disclosure = disclosure.is_some();
-    let dot = if chat.needs_attention {
-        Some(rgb(WARNING))
-    } else if chat.running {
-        Some(rgb(ACCENT))
-    } else {
-        None
-    };
-    let (meta, meta_color) = chat_meta_line(chat, selected, has_disclosure);
+    let dot = status.label().map(|(_, color)| color);
+    let (meta, meta_color) = chat_meta_line(chat, status, selected, has_disclosure);
 
     let btn = Button::new(SharedString::from(format!("chat:{id}")))
-        .accessibility_label(accessible.clone())
+        .accessibility_label(accessible)
         .aria_selected(selected)
         .ghost()
         .disabled(disabled)
@@ -782,6 +783,9 @@ fn render_chat_row(
                                 .pr(px(28.))
                                 .text_sm()
                                 .text_color(rgb(FG))
+                                .when(status == Status::Unread, |t| {
+                                    t.font_weight(FontWeight::SEMIBOLD)
+                                })
                                 .child(chat.title.clone()),
                         )
                         .child(
@@ -799,7 +803,7 @@ fn render_chat_row(
         .ghost()
         .xsmall()
         .disabled(manage_disabled)
-        .accessibility_label(format!("Manage {accessible}"))
+        .accessibility_label(format!("Manage {identity}"))
         .label("…")
         .on_click(cx.listener(move |view, _, w, cx| {
             view.manage(Target::Chat(manage_id.clone()), w, cx);
@@ -854,27 +858,44 @@ fn wrap_row_overlays(
         .into_any_element()
 }
 
-fn chat_meta_line(chat: &Chat, selected: bool, has_disclosure: bool) -> (String, Rgba) {
-    if chat.needs_attention {
-        let text = if has_disclosure {
-            "Needs you".to_string()
-        } else {
-            format!("{} · Needs you", chat.handle)
-        };
-        (text, rgb(WARNING))
-    } else if chat.running {
-        let text = if has_disclosure {
-            "Working…".to_string()
-        } else {
-            format!("{} · Working…", chat.handle)
-        };
-        (text, rgb(ACCENT))
-    } else {
-        (
+impl Status {
+    fn label(self) -> Option<(&'static str, Rgba)> {
+        Some(match self {
+            Status::NeedsYou => ("Needs you", rgb(WARNING)),
+            Status::Working => ("Working…", rgb(ACCENT)),
+            Status::Unread => ("Unread", rgb(FG)),
+            Status::Read => return None,
+        })
+    }
+}
+
+fn chat_accessible_label(chat: &Chat, status: Status) -> String {
+    let mut identity = format!("{} @{}", chat.title, chat.handle);
+    if let Some((label, _)) = status.label() {
+        identity.push_str(" · ");
+        identity.push_str(label);
+    }
+    identity
+}
+
+fn chat_meta_line(
+    chat: &Chat,
+    status: Status,
+    selected: bool,
+    has_disclosure: bool,
+) -> (String, Rgba) {
+    let Some((label, color)) = status.label() else {
+        return (
             chat.handle.clone(),
             rgb(if selected { ACCENT } else { MUTED }),
-        )
-    }
+        );
+    };
+    let text = if has_disclosure {
+        label.to_string()
+    } else {
+        format!("{} · {label}", chat.handle)
+    };
+    (text, color)
 }
 
 // ---------------------------------------------------------------------------
@@ -885,6 +906,7 @@ fn chat_meta_line(chat: &Chat, selected: bool, has_disclosure: bool) -> (String,
 struct ChatRef<'a> {
     id: &'a str,
     chat: &'a Chat,
+    status: Status,
 }
 
 struct ProjectChats<'a> {
@@ -969,9 +991,24 @@ pub(super) fn local_creator_id(chat: &Chat) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+#[cfg(test)]
 fn group_project_chats<'a>(
     project_path: &str,
     chats: &'a HashMap<String, Chat>,
+) -> ProjectChats<'a> {
+    group_project_chats_with(project_path, chats, |_, chat| {
+        if chat.needs_attention {
+            Status::NeedsYou
+        } else {
+            Status::Read
+        }
+    })
+}
+
+fn group_project_chats_with<'a>(
+    project_path: &str,
+    chats: &'a HashMap<String, Chat>,
+    status: impl Fn(&str, &Chat) -> Status,
 ) -> ProjectChats<'a> {
     let mut all: Vec<ChatRef<'a>> = chats
         .iter()
@@ -979,6 +1016,7 @@ fn group_project_chats<'a>(
         .map(|(id, chat)| ChatRef {
             id: id.as_str(),
             chat,
+            status: status(id, chat),
         })
         .collect();
     all.sort_by(|a, b| {
@@ -1076,8 +1114,8 @@ fn visible_project_view<'a>(
             continue;
         }
         let children = children_of(chat.id);
-        hidden_needs_attention |=
-            chat.chat.needs_attention || children.iter().any(|c| c.chat.needs_attention);
+        hidden_needs_attention |= chat.status == Status::NeedsYou
+            || children.iter().any(|c| c.status == Status::NeedsYou);
         hidden_working +=
             usize::from(chat.chat.running) + children.iter().filter(|c| c.chat.running).count();
     }
@@ -1103,7 +1141,7 @@ fn visible_agents_for_root<'a>(
         .filter(|a| {
             active == Some(a.id)
                 || hidden_older
-                    .is_some_and(|hidden| !hidden.contains(a.id) || a.chat.needs_attention)
+                    .is_some_and(|hidden| !hidden.contains(a.id) || a.status == Status::NeedsYou)
         })
         .collect();
     let earlier = agents.len().saturating_sub(visible.len());
@@ -1111,7 +1149,10 @@ fn visible_agents_for_root<'a>(
 }
 
 fn agent_disclosure_summary(agents: &[ChatRef<'_>]) -> (String, DisclosureTone) {
-    let waiting = agents.iter().filter(|a| a.chat.needs_attention).count();
+    let waiting = agents
+        .iter()
+        .filter(|a| a.status == Status::NeedsYou)
+        .count();
     let working = agents.iter().filter(|a| a.chat.running).count();
     if waiting > 0 {
         (
@@ -1165,6 +1206,7 @@ mod tests {
                 preview: String::new(),
                 running: false,
                 needs_attention: false,
+                revision: 1,
                 metadata: ChatMetadata::default(),
             },
         )
@@ -1442,7 +1484,8 @@ mod tests {
             fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let mut parent_chat = chat("parent", "2026-01-01T00:00:00Z").1;
                 parent_chat.running = true;
-                let (meta, color) = chat_meta_line(&parent_chat, true, self.show_disclosure);
+                let (meta, color) =
+                    chat_meta_line(&parent_chat, Status::Working, true, self.show_disclosure);
                 assert_eq!(
                     meta,
                     if self.show_disclosure {
@@ -1593,5 +1636,66 @@ mod tests {
             assert_eq!(h.disclosure_clicks, 1);
             assert_eq!(h.manage_clicks, 1);
         });
+    }
+
+    #[test]
+    fn chat_status_labels_meta_and_request_backed_needs_you_stay_distinct() {
+        let (_, row) = chat("alpha", "2026-01-01T00:00:00Z");
+
+        assert_eq!(
+            chat_accessible_label(&row, Status::NeedsYou),
+            "alpha @alpha-handle · Needs you"
+        );
+        assert_eq!(
+            chat_accessible_label(&row, Status::Working),
+            "alpha @alpha-handle · Working…"
+        );
+        assert_eq!(
+            chat_accessible_label(&row, Status::Unread),
+            "alpha @alpha-handle · Unread"
+        );
+        assert_eq!(
+            chat_accessible_label(&row, Status::Read),
+            "alpha @alpha-handle"
+        );
+
+        // Unread remains visibly distinct without color even on selected-but-unseen or disclosure rows.
+        assert_eq!(
+            chat_meta_line(&row, Status::Unread, true, false),
+            ("alpha-handle · Unread".into(), rgb(FG))
+        );
+        assert_eq!(
+            chat_meta_line(&row, Status::Unread, true, true),
+            ("Unread".into(), rgb(FG))
+        );
+        assert_eq!(
+            chat_meta_line(&row, Status::Read, true, false),
+            ("alpha-handle".into(), rgb(ACCENT))
+        );
+
+        // Matching owner requests flow into hidden Needs you, agent disclosure, and older-agent visibility.
+        let mut chats: HashMap<String, Chat> = (0..7)
+            .map(|i| chat(&format!("r{i}"), &format!("2026-01-0{}T00:00:00Z", i + 1)))
+            .collect();
+        let (aid, mut child) = chat("agent-req", "2026-01-08T00:00:00Z");
+        child.metadata.created_by_conversation_id = Some("r6".into());
+        chats.insert(aid, child);
+
+        let grouped = group_project_chats_with(PROJ, &chats, |id, c| {
+            if c.needs_attention || id == "r0" || id == "agent-req" {
+                Status::NeedsYou
+            } else {
+                Status::Read
+            }
+        });
+        let view = visible_project_view(&grouped, None, RECENT_ROOTS, "");
+        assert!(view.hidden_needs_attention);
+        assert_eq!(
+            agent_disclosure_summary(&grouped.agents["r6"]),
+            ("1 needs you".into(), DisclosureTone::Warning)
+        );
+        let hidden = HashSet::from(["agent-req".to_string()]);
+        let (vis_agents, _) = visible_agents_for_root(&grouped.agents["r6"], None, Some(&hidden));
+        assert_eq!(vis_agents.len(), 1);
     }
 }

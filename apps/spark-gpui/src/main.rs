@@ -28,6 +28,7 @@ mod native;
 mod overview;
 mod overview_view;
 mod questions;
+mod read_state;
 mod schedule;
 mod sidebar;
 mod slash;
@@ -154,6 +155,8 @@ struct ChatMetadata {
 
 #[derive(Default, Deserialize)]
 struct Chat {
+    #[serde(skip)]
+    revision: u64,
     // Only the local placeholder in Draft has a project registration.
     #[serde(skip)]
     registration: Option<String>,
@@ -209,6 +212,7 @@ impl Draft {
 }
 
 struct Spark {
+    reads: read_state::ReadState,
     sidebar: sidebar::SidebarState,
     inbox: attention::Inbox,
     graph: graph::Graph,
@@ -319,7 +323,12 @@ impl Spark {
             view.file_action(event, cx)
         })
         .detach();
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
+            .detach();
         let mut this = Self {
+            reads: Default::default(),
             sidebar: Default::default(),
             projects: Vec::new(),
             project_list: None,
@@ -617,6 +626,19 @@ impl Spark {
                     return Ok(());
                 }
                 for row in batch.rows {
+                    ensure!(
+                        row.conversation_id == row.id
+                            && (row.deleted || row.kind == "conversation"),
+                        "Unexpected summary"
+                    );
+                    let revision = row.revision.parse()?;
+                    if self
+                        .chats
+                        .get(&row.id)
+                        .is_some_and(|c| c.revision > revision)
+                    {
+                        continue;
+                    }
                     if row.deleted || row.payload["needs_attention"] == false {
                         self.inbox
                             .snoozed
@@ -637,6 +659,7 @@ impl Spark {
                         }
                     } else {
                         let mut chat: Chat = serde_json::from_value(row.payload)?;
+                        chat.revision = revision;
                         if let Some(old) = self.chats.get(&row.id) {
                             chat.keep_newer_mode(old);
                         }
@@ -654,6 +677,9 @@ impl Spark {
                         }
                         self.chats.insert(row.id, chat);
                     }
+                }
+                if frame["type"] == "conversations.snapshot" {
+                    self.reads.start(batch.generation, &self.chats, &self.api);
                 }
                 self.check_controls();
                 self.drafts
@@ -700,6 +726,10 @@ impl Spark {
                     }
                 } else {
                     let batch: Batch = serde_json::from_value(payload)?;
+                    // An update to another chat can advance the cursor without changing this one.
+                    if !reset && batch.rows.is_empty() {
+                        return Ok(());
+                    }
                     // The scoped live stream starts with an empty window for a new ID.
                     if reset
                         && batch.rows.is_empty()
@@ -718,6 +748,7 @@ impl Spark {
                             .iter()
                             .any(|r| r.kind == "conversation" && r.deleted)
                     {
+                        self.history.live_revision = 0;
                         return Ok(());
                     }
                     if !reset {
@@ -737,6 +768,21 @@ impl Spark {
                                 row.payload["settings"]["models"]["revision"] != model.revision
                             })
                     });
+                    // Older HTTP pages and stream deltas cannot confirm a new summary.
+                    if let Some(row) = batch.rows.iter().find(|r| r.kind == "conversation") {
+                        let Some((_, chat)) = self.selected() else {
+                            return Ok(());
+                        };
+                        ensure!(
+                            row.id == id
+                                && frame["project_path"] == chat.project_path
+                                && row.payload["project_path"] == chat.project_path
+                                && (chat.handle.is_empty() || row.payload["handle"] == chat.handle),
+                            "Unexpected chat window"
+                        );
+                        self.history.live_revision =
+                            self.history.live_revision.max(row.revision.parse()?);
+                    }
                     self.history.merge(id, batch, reset)?;
                     if changed {
                         self.load_settings(cx);
@@ -1000,6 +1046,9 @@ impl Render for Spark {
             self.composer.update(cx, |s, cx| {
                 s.set_auto_grow(2, if compact { 3 } else { 7 }, cx)
             });
+        }
+        if window.is_visible() && (cfg!(target_family = "wasm") || window.is_window_active()) {
+            self.mark_visible();
         }
         let sidebar = self.sidebar(cx).into_any_element();
 

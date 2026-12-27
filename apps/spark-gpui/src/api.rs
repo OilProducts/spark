@@ -11,6 +11,8 @@ use serde_json::Value;
 pub struct Api {
     client: Client,
     base: Url,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) read_path: Option<std::path::PathBuf>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -25,6 +27,7 @@ impl Api {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, bearer);
         Ok(Self {
+            read_path: Some(home.join("gpui-read.json")),
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -39,6 +42,7 @@ impl Api {
     #[cfg(test)]
     pub fn offline() -> Self {
         Self {
+            read_path: None,
             client: Client::new(),
             base: Url::parse("http://127.0.0.1:0/").unwrap(),
         }
