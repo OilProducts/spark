@@ -92,7 +92,8 @@ pub(super) fn action(
                     a11y_run(&(), w, cx);
                 })
         })
-        .child(label.into())
+        .max_w_full()
+        .child(div().min_w_0().whitespace_normal().child(label.into()))
         .into_any_element()
 }
 

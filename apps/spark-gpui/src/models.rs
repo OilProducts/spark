@@ -9,6 +9,9 @@ use spark_common::agent_settings::{HarnessIdentity, is_acp_harness_default_model
 use super::*;
 use crate::harnesses_view::action;
 
+#[path = "model_options.rs"]
+mod model_options;
+
 const MUTED: u32 = 0xa0a4b2;
 const WARNING: u32 = 0xf5b96b;
 const ERROR: u32 = 0xffab99;
@@ -34,6 +37,266 @@ pub(super) struct ModelPicker {
     pub(super) draft: Option<ModelSettings>,
     pub(super) search: Option<Entity<InputState>>,
     custom: bool,
+    more: Option<bool>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum OptionKey {
+    Summary,
+    Tier,
+    Session(String),
+}
+
+impl OptionKey {
+    fn value<'a>(&self, settings: &'a ModelSettings) -> Option<&'a str> {
+        match self {
+            Self::Summary => settings.reasoning_summary.as_deref(),
+            Self::Tier => settings
+                .service_tier
+                .as_deref()
+                .filter(|v| *v != "standard"),
+            Self::Session(key) => settings.session_config.get(key).map(String::as_str),
+        }
+    }
+}
+
+struct Control {
+    key: OptionKey,
+    label: String,
+    default_label: &'static str,
+    choices: Vec<(String, String)>,
+    selected: Option<String>,
+}
+
+fn option_id(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && !s.contains(char::is_control))
+}
+
+// Both thought level and other ACP selects can contain groups.
+fn select_values(option: &Value) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
+    option["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            let (values, group) = match entry["options"].as_array() {
+                Some(list) => (
+                    list.as_slice(),
+                    option_id(&entry["name"]).or_else(|| option_id(&entry["group"])),
+                ),
+                None => (std::slice::from_ref(entry), None),
+            };
+            values.iter().filter_map(move |v| {
+                let id = option_id(&v["value"])?;
+                Some((id, option_id(&v["name"]).unwrap_or(id), group))
+            })
+        })
+}
+
+impl ModelPicker {
+    fn controls(&self, discovery: Option<&ModelDiscovery>) -> (Vec<Control>, Vec<String>) {
+        let mut controls = Vec::new();
+        let mut modes = Vec::new();
+        let Some(current) = self.effective() else {
+            return (controls, modes);
+        };
+        let provider = canonical_provider(current.provider.as_deref().unwrap_or_default());
+        let provider = provider.as_str();
+        let acp = HarnessIdentity::is_acp(provider);
+        if self.scope == PickerScope::Utility && !is_native_provider(provider) {
+            return (controls, modes);
+        }
+        let model = discovery.and_then(|d| d.find(current));
+        // Keep a cleared choice mounted and focused even if no longer advertised.
+        let base = self.base().filter(|b| {
+            matches_settings(
+                Some(b),
+                provider,
+                stored_model(Some(current)).unwrap_or_default(),
+            )
+        });
+        for (key, label, default_label) in [
+            (OptionKey::Summary, "Summary", "Default"),
+            (OptionKey::Tier, "Service tier", "Standard"),
+        ] {
+            let offered = match (&key, provider, model) {
+                (OptionKey::Summary, "codex", Some(m)) => &m.supported_reasoning_summaries[..],
+                (OptionKey::Tier, "codex" | "claude-code", Some(m)) => {
+                    &m.supported_service_tiers[..]
+                }
+                _ => &[],
+            };
+            let mut choices = Vec::new();
+            for value in offered {
+                use spark_common::settings::validate_reasoning_controls;
+                let valid = if key == OptionKey::Summary {
+                    validate_reasoning_controls(Some(value), None).is_ok()
+                } else {
+                    validate_reasoning_controls(None, Some(value)).is_ok()
+                        && value != "standard"
+                        && (provider != "claude-code" || value == "fast")
+                };
+                if valid && !choices.iter().any(|(id, _)| id == value) {
+                    choices.push((value.clone(), format_effort(value, &HashMap::new())));
+                }
+            }
+            let selected = key.value(current).map(str::to_owned);
+            if !choices.is_empty()
+                || selected.is_some()
+                || base.and_then(|b| key.value(b)).is_some()
+            {
+                controls.push(Control {
+                    key,
+                    label: label.into(),
+                    default_label,
+                    choices,
+                    selected,
+                });
+            }
+        }
+        if !acp {
+            return (controls, modes);
+        }
+        let status = provider_status(discovery, provider);
+        let options = status
+            .and_then(|s| s["config_options"].as_array())
+            .map_or(&[][..], Vec::as_slice);
+        if options.is_empty()
+            && let Some(entries) = status.and_then(|s| s["modes"]["availableModes"].as_array())
+        {
+            modes.extend(
+                entries
+                    .iter()
+                    .filter_map(|m| option_id(&m["name"]).or_else(|| option_id(&m["id"])))
+                    .map(str::to_owned),
+            );
+        }
+        let mut mapped_model = false;
+        let mut mapped_effort = false;
+        for opt in options.iter().filter(|o| o["type"] == "select") {
+            // The first selector of each mapped category is already on the main picker.
+            match opt["category"].as_str() {
+                Some("model") if !mapped_model => {
+                    mapped_model = true;
+                    continue;
+                }
+                Some("thought_level") if !mapped_effort => {
+                    mapped_effort = true;
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(id) = option_id(&opt["id"]) else {
+                continue;
+            };
+            if options.iter().filter(|o| o["id"] == id).count() != 1 {
+                continue;
+            }
+            let label = match option_id(&opt["name"]) {
+                Some(name) if name != id => format!("{name} ({id})"),
+                _ => id.to_owned(),
+            };
+            let mut choices = Vec::new();
+            if model.is_some() {
+                for (value, name, group) in select_values(opt) {
+                    if choices.iter().any(|(v, _)| v == value) {
+                        continue;
+                    }
+                    let name = group.map_or_else(|| name.to_owned(), |g| format!("{g} · {name}"));
+                    let label = if name == value && name != "Harness default" {
+                        name
+                    } else {
+                        format!("{name} ({value})")
+                    };
+                    choices.push((value.to_owned(), label));
+                }
+            }
+            if !choices.is_empty() {
+                controls.push(Control {
+                    key: OptionKey::Session(id.into()),
+                    label,
+                    default_label: "Harness default",
+                    choices,
+                    selected: current.session_config.get(id).cloned(),
+                });
+            }
+        }
+        for id in current
+            .session_config
+            .keys()
+            .chain(base.into_iter().flat_map(|b| b.session_config.keys()))
+        {
+            let key = OptionKey::Session(id.clone());
+            if !controls.iter().any(|c| c.key == key) {
+                controls.push(Control {
+                    key,
+                    label: id.clone(),
+                    default_label: "Harness default",
+                    choices: vec![],
+                    selected: current.session_config.get(id).cloned(),
+                });
+            }
+        }
+        (controls, modes)
+    }
+
+    fn set_option(
+        &mut self,
+        key: &OptionKey,
+        value: Option<&str>,
+        discovery: Option<&ModelDiscovery>,
+    ) {
+        let Some(mut draft) = self.effective().cloned() else {
+            return;
+        };
+        let Some(control) = self
+            .controls(discovery)
+            .0
+            .into_iter()
+            .find(|c| &c.key == key)
+        else {
+            return;
+        };
+        if value.is_some_and(|v| !control.choices.iter().any(|(id, _)| id == v)) {
+            return;
+        }
+        if let Some(model) = discovery.and_then(|d| d.find(&draft)) {
+            draft.provider = Some(model.provider.clone());
+            draft.model = (!model.id.is_empty()).then(|| model.id.clone());
+        }
+        match key {
+            OptionKey::Summary => draft.reasoning_summary = value.map(str::to_owned),
+            OptionKey::Tier => draft.service_tier = value.map(str::to_owned),
+            OptionKey::Session(id) => {
+                if let Some(value) = value {
+                    draft.session_config.insert(id.clone(), value.into());
+                } else {
+                    draft.session_config.remove(id);
+                }
+            }
+        }
+        self.more = Some(true);
+        self.draft = Some(draft);
+    }
+
+    // Unrelated edits must retain opaque saved settings. A staged option
+    // withdrawn by a refresh, however, needs a fresh choice before Save.
+    fn options_current(&self, draft: &ModelSettings, discovery: &ModelDiscovery) -> bool {
+        self.controls(Some(discovery)).0.iter().all(|control| {
+            let Some(selected) = model_options::unavailable_value(control) else {
+                return true;
+            };
+            self.base().is_some_and(|base| {
+                matches_settings(
+                    Some(base),
+                    &canonical_provider(draft.provider.as_deref().unwrap_or_default()),
+                    stored_model(Some(draft)).unwrap_or_default(),
+                ) && control.key.value(base) == Some(selected)
+            })
+        })
+    }
 }
 
 impl ModelDiscovery {
@@ -140,6 +403,7 @@ impl ModelPicker {
             draft: view.stored.clone(),
             search: None,
             custom: false,
+            more: None,
         }
     }
 
@@ -281,13 +545,14 @@ impl ModelPicker {
     }
 
     fn allows_unlisted_custom(&self, draft: &ModelSettings, disc: &ModelDiscovery) -> bool {
-        let clearing_saved_effort = self.base().is_some_and(|orig| {
+        let clearing_saved_option = self.base().is_some_and(|orig| {
             orig.provider == draft.provider
                 && orig.model == draft.model
-                && orig.reasoning_effort.is_some()
-                && draft.reasoning_effort.is_none()
+                && (orig.reasoning_effort.is_some() && draft.reasoning_effort.is_none()
+                    || orig.reasoning_summary.is_some() && draft.reasoning_summary.is_none()
+                    || orig.service_tier.is_some() && draft.service_tier.is_none())
         });
-        (self.custom || clearing_saved_effort) && disc.supports_custom(draft)
+        (self.custom || clearing_saved_option) && disc.supports_custom(draft)
     }
 
     pub(super) fn can_save(&self, discovery: Option<&ModelDiscovery>) -> bool {
@@ -297,7 +562,9 @@ impl ModelPicker {
         let Some(draft) = &self.draft else {
             return self.scope == PickerScope::Utility;
         };
-        let Some(disc) = discovery.filter(|_| draft.validate().is_ok()) else {
+        let Some(disc) =
+            discovery.filter(|d| draft.validate().is_ok() && self.options_current(draft, d))
+        else {
             return false;
         };
         if self.scope != PickerScope::Utility {
@@ -332,6 +599,16 @@ fn note_line(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 impl Spark {
+    fn choose_option(&mut self, key: &OptionKey, value: Option<&str>, cx: &mut Context<Self>) {
+        if !self.sending
+            && self.model_list.is_none()
+            && let Some(picker) = &mut self.picker
+        {
+            picker.set_option(key, value, self.discovery.as_ref());
+            cx.notify();
+        }
+    }
+
     fn cancel_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_models(cx);
         if self.chat_visible() && self.selected().is_some() {
@@ -446,15 +723,6 @@ impl Spark {
         if let Some(warn) = selection_warning(picker, discovery, eff_meta) {
             body = body.child(note_line(WARNING, warn));
         }
-        if picker.draft != picker.original.stored
-            && let Some(cleared) = cleared_hidden_note(picker.base(), picker.draft.as_ref())
-        {
-            body = body.child(note_line(WARNING, cleared));
-        }
-        if let Some(preserved) = effective.and_then(preserved_hidden_note) {
-            body = body.child(note_line(MUTED, preserved));
-        }
-
         // Search, provider/model list, and deliberate custom native entry (hidden while Utility is Off).
         if !utility || picker.draft.is_some() {
             let raw_query = picker
@@ -720,6 +988,23 @@ impl Spark {
             body = body.child(effort_block);
         }
 
+        let (controls, modes) = picker.controls(discovery);
+        if !controls.is_empty() || !modes.is_empty() {
+            body = body.child(self.more_options(
+                picker,
+                controls,
+                modes,
+                busy || loading || stale,
+                cx,
+            ));
+        }
+
+        if picker.draft != picker.original.stored
+            && let Some(cleared) = cleared_hidden_note(picker.base(), picker.draft.as_ref())
+        {
+            body = body.child(note_line(WARNING, cleared));
+        }
+
         // Explicit actions: optional Reset (Chat/Workspace), Cancel, Save.
         let draft_to_save = picker.draft.clone();
         let save_label = if !utility {
@@ -932,33 +1217,16 @@ fn matches_settings(settings: Option<&ModelSettings>, provider: &str, model_id: 
 }
 
 fn effort_display_names(status: Option<&Value>) -> HashMap<String, String> {
-    let mut names = HashMap::new();
-    let Some(items) = status
+    status
         .and_then(|s| s["config_options"].as_array())
         .and_then(|opts| {
             opts.iter()
                 .find(|o| o["category"] == "thought_level" && o["type"] == "select")
         })
-        .and_then(|t| t["options"].as_array())
-    else {
-        return names;
-    };
-    for item in items {
-        let entries: &[Value] = item["options"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(std::slice::from_ref(item));
-        for entry in entries {
-            if let Some(val) = entry["value"].as_str() {
-                let name = entry["name"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(val);
-                names.insert(val.to_owned(), name.to_owned());
-            }
-        }
-    }
-    names
+        .into_iter()
+        .flat_map(select_values)
+        .map(|(id, name, _)| (id.to_owned(), name.to_owned()))
+        .collect()
 }
 
 fn format_effort(effort: &str, names: &HashMap<String, String>) -> String {
@@ -1105,40 +1373,37 @@ fn selection_warning(
     }
 }
 
-fn hidden_items(settings: &ModelSettings) -> Vec<String> {
-    let mut parts = Vec::new();
-    if let Some(summary) = settings.reasoning_summary.as_deref() {
-        parts.push(format!("summary ({summary})"));
-    }
-    if let Some(tier) = settings.service_tier.as_deref() {
-        parts.push(format!("service tier ({tier})"));
-    }
-    if !settings.session_config.is_empty() {
-        let keys: Vec<&str> = settings.session_config.keys().map(String::as_str).collect();
-        parts.push(format!("ACP session controls ({})", keys.join(", ")));
-    }
-    parts
-}
-
-fn preserved_hidden_note(settings: &ModelSettings) -> Option<String> {
-    let parts = hidden_items(settings);
-    (!parts.is_empty()).then(|| {
-        format!(
-            "Read-only preserved settings ({}) — edit in the regular Spark client.",
-            parts.join(" · ")
-        )
-    })
-}
-
 fn cleared_hidden_note(
     before: Option<&ModelSettings>,
     after: Option<&ModelSettings>,
 ) -> Option<String> {
-    let retained = after.map(hidden_items).unwrap_or_default();
-    let cleared: Vec<_> = hidden_items(before?)
-        .into_iter()
-        .filter(|s| !retained.contains(s))
+    let before = before?;
+    let mut cleared = Vec::new();
+    if let Some(summary) = before.reasoning_summary.as_deref()
+        && after.is_none_or(|s| s.reasoning_summary.is_none())
+    {
+        cleared.push(format!("summary ({summary})"));
+    }
+    if let Some(tier) = OptionKey::Tier.value(before)
+        && after.is_none_or(|s| OptionKey::Tier.value(s).is_none())
+    {
+        cleared.push(format!("service tier ({tier})"));
+    }
+    let removed: Vec<_> = before
+        .session_config
+        .keys()
+        .filter(|k| {
+            after.is_none_or(|s| {
+                s.provider.as_deref().map(canonical_provider)
+                    != before.provider.as_deref().map(canonical_provider)
+                    || !s.session_config.contains_key(*k)
+            })
+        })
+        .map(String::as_str)
         .collect();
+    if !removed.is_empty() {
+        cleared.push(format!("ACP session controls ({})", removed.join(", ")));
+    }
     (!cleared.is_empty()).then(|| format!("Saving will remove {}.", cleared.join(", ")))
 }
 
@@ -1223,6 +1488,136 @@ mod tests {
             validation_errors: Vec::new(),
             source: source.into(),
         }
+    }
+
+    #[test]
+    fn picker_options_pin_inheritance_and_check_new_choices_against_latest_discovery() {
+        let mut disc = sample_discovery();
+        let saved = ModelSettings {
+            provider: Some("codex".into()),
+            model: Some("gpt-5".into()),
+            reasoning_effort: Some("low".into()),
+            service_tier: Some("standard".into()),
+            ..Default::default()
+        };
+        let mut picker = ModelPicker::new(
+            PickerScope::Chat,
+            &view_of(None, Some(saved.clone()), "workspace"),
+        );
+        assert!(picker.controls(Some(&disc)).0[1].selected.is_none());
+        picker.set_option(&OptionKey::Summary, Some("unlisted"), Some(&disc));
+        assert!(picker.is_inheriting());
+        picker.set_option(&OptionKey::Summary, Some("detailed"), Some(&disc));
+        assert_eq!(
+            picker.draft,
+            Some(ModelSettings {
+                reasoning_summary: Some("detailed".into()),
+                ..saved.clone()
+            })
+        );
+        picker.set_option(&OptionKey::Tier, Some("fast"), Some(&disc));
+        assert!(picker.can_save(Some(&disc)));
+        disc.models[0].supported_service_tiers.clear();
+        assert!(!picker.can_save(Some(&disc)));
+        picker.set_option(&OptionKey::Tier, None, Some(&disc));
+        assert!(picker.can_save(Some(&disc)));
+        picker.set_option(&OptionKey::Summary, None, Some(&disc));
+        assert_eq!(
+            picker.draft,
+            Some(ModelSettings {
+                service_tier: None,
+                ..saved
+            })
+        );
+    }
+
+    #[test]
+    fn unlisted_utility_can_clear_saved_options_without_inventing_new_ones() {
+        let disc = sample_discovery();
+        let custom = ModelSettings {
+            provider: Some("codex".into()),
+            model: Some("Cedar".into()),
+            reasoning_summary: Some("concise".into()),
+            service_tier: Some("fast".into()),
+            ..Default::default()
+        };
+        let mut p = ModelPicker::new(
+            PickerScope::Utility,
+            &view_of(Some(custom.clone()), None, "workspace"),
+        );
+        assert!(
+            p.controls(Some(&disc))
+                .0
+                .iter()
+                .all(|c| c.choices.is_empty())
+        );
+        p.set_option(&OptionKey::Summary, Some("detailed"), Some(&disc));
+        assert_eq!(p.draft, Some(custom.clone()));
+        p.set_option(&OptionKey::Summary, None, Some(&disc));
+        assert!(p.can_save(Some(&disc)));
+        assert_eq!(
+            p.draft,
+            Some(ModelSettings {
+                reasoning_summary: None,
+                ..custom
+            })
+        );
+        p.set_utility_enabled(false, Some(&disc));
+        assert!(p.controls(Some(&disc)).0.is_empty());
+    }
+
+    #[test]
+    fn acp_options_use_exact_ids_preserve_other_keys_and_do_not_remap_selectors() {
+        let mut disc = sample_discovery();
+        let status = &mut disc.providers.get_mut("acp:plain").unwrap()["config_options"];
+        *status = json!([
+            {"type":"select","id":"main","category":"model","options":[{"value":"a"}]},
+            {"type":"select","id":"thought","category":"thought_level","options":[{"value":"deep"}]},
+            {"type":"boolean","id":"flag"},
+            {"type":"select","id":"Path/ID","options":[
+                {"group":"West","options":[{"name":"Ridge","value":"West/Trail"}]},
+                {"name":"East","options":[{"name":"Ridge","value":"East/Trail"}]}
+            ]},
+            {"type":"select","id":"extra","category":"model","options":[{"value":"Map"}]}
+        ]);
+        let original = ModelSettings {
+            provider: Some("acp:plain".into()),
+            reasoning_effort: Some("deep".into()),
+            session_config: BTreeMap::from([("Old".into(), "MiX".into())]),
+            ..Default::default()
+        };
+        let mut p = ModelPicker::new(
+            PickerScope::Workspace,
+            &view_of(Some(original.clone()), None, "workspace"),
+        );
+        let (options, _) = p.controls(Some(&disc));
+        assert_eq!(options.len(), 3);
+        assert_eq!(
+            options[0].choices[1],
+            ("East/Trail".into(), "East · Ridge (East/Trail)".into())
+        );
+        assert_eq!(options[1].key, OptionKey::Session("extra".into()));
+        let route = &options[0].key;
+        p.set_option(route, Some("east/trail"), Some(&disc));
+        assert_eq!(p.draft, Some(original.clone()));
+        p.set_option(route, Some("East/Trail"), Some(&disc));
+        assert!(p.can_save(Some(&disc)));
+        assert!(cleared_hidden_note(p.base(), p.effective()).is_none());
+        let updated = p.draft.as_ref().unwrap();
+        assert_eq!(updated.session_config["Old"], "MiX");
+        assert_eq!(updated.session_config["Path/ID"], "East/Trail");
+        assert_eq!(updated.reasoning_effort, original.reasoning_effort);
+        assert!(updated.model.is_none());
+        disc.providers.insert(
+            "acp:plain".into(),
+            json!({"status":"available","modes":{"availableModes":[{"name":"Travel"}]}}),
+        );
+        assert_eq!(p.controls(Some(&disc)).1, ["Travel"]);
+        assert!(!p.can_save(Some(&disc)));
+        p.set_option(route, None, Some(&disc));
+        p.set_option(&options[2].key, None, Some(&disc));
+        assert!(p.can_save(Some(&disc)));
+        assert!(p.draft.unwrap().session_config.is_empty());
     }
 
     #[test]
@@ -1365,7 +1760,10 @@ mod tests {
             PickerScope::Workspace,
             &view_of(Some(acp_saved.clone()), Some(acp_saved), "workspace"),
         );
-        assert!(preserved_hidden_note(picker.effective().unwrap()).is_some());
+        assert_eq!(
+            picker.controls(Some(&disc)).0[0].selected.as_deref(),
+            Some("plan")
+        );
         picker.select_effort(Some("deep".into()), Some(&disc));
         assert!(picker.can_save(Some(&disc)));
         assert_eq!(
