@@ -48,19 +48,6 @@ impl Api {
         }
     }
 
-    #[cfg(all(test, not(target_family = "wasm")))]
-    pub fn loopback(addr: std::net::SocketAddr) -> Self {
-        Self {
-            home: None,
-            client: Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap(),
-            base: Url::parse(&format!("http://{addr}/workspace/api/")).unwrap(),
-        }
-    }
-
     #[cfg(target_family = "wasm")]
     pub fn browser() -> Self {
         let origin = web_sys::window().unwrap().location().origin().unwrap();

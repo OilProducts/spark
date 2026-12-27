@@ -201,7 +201,7 @@ In **Overview → Utility model**, select **On**, review the provider and model,
 
 Utility work starts off and never inherits or changes a chat model. On suggests Codex `gpt-5.6-luna`, then Claude Code `claude-sonnet-5-5`, based on provider availability. A suggested ID can be saved even if discovery omits it. The provider may still reject it. With neither available, recheck and choose a model. ACP cannot run title requests.
 
-Save checks the workspace revision, receipt and readback. If settings changed, cancel and reopen before editing. Use Overview **Refresh** to recheck unavailable settings. Automatic titles run after the first completed exchange in an untitled chat. If generation fails the derived title stays.
+Save checks the workspace revision and response, closes the picker, and refreshes settings independently. If settings change while editing, cancel and reopen; after an unconfirmed save, check the refreshed setting and reopen before retrying. Use Overview **Refresh** to recheck unavailable settings. Automatic titles run after the first completed exchange in an untitled chat. If generation fails the derived title stays.
 
 ### Model choices
 
