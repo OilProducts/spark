@@ -1,4 +1,4 @@
-//! Shared read-only trigger list and details.
+//! Shared trigger list, details and schedule navigation.
 use crate::board_view::project_display;
 use crate::graph_view::{ACCENT, BORDER, MUTED, SURFACE, WARNING, card_btn, chat_full, note};
 use crate::triggers::{Invalid, Trigger};
@@ -9,7 +9,7 @@ use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-fn heading(title: impl Into<SharedString>, color: u32) -> impl IntoElement {
+pub(super) fn heading(title: impl Into<SharedString>, color: u32) -> impl IntoElement {
     div()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
@@ -17,7 +17,7 @@ fn heading(title: impl Into<SharedString>, color: u32) -> impl IntoElement {
         .child(title.into())
 }
 
-fn card() -> gpui::Div {
+pub(super) fn card() -> gpui::Div {
     v_flex()
         .w_full()
         .gap_1p5()
@@ -124,7 +124,12 @@ fn refresh_a11y(status: Option<&str>, invalid: &[Invalid], projects: &[Project])
 impl Spark {
     pub(super) fn triggers_panel(&self, cx: &Context<Self>) -> AnyElement {
         let status = self.triggers_status();
-        let nav_disabled = self.sending || self.action_pending;
+        use schedule::{Action, Page};
+        use trigger_editor::on_action;
+        let page = self.schedule.page;
+        let editing = page != Page::Inspector;
+        let epoch = self.schedule.epoch;
+        let nav_disabled = self.sending || self.action_pending || self.schedule.busy;
         let has_selected = self.triggers.selected.is_some();
         let back = match (&self.triggers.selected, self.triggers.current()) {
             (_, Some(t)) => format!(
@@ -141,7 +146,16 @@ impl Spark {
         let mut header = h_flex()
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Triggers"));
-        if has_selected {
+        if editing {
+            header = header.child(
+                Button::new("schedule-back")
+                    .ghost()
+                    .xsmall()
+                    .label("← Back")
+                    .disabled(nav_disabled)
+                    .on_click(on_action(epoch, Action::Back, cx)),
+            );
+        } else if has_selected {
             header = header.child(
                 Button::new("triggers-back")
                     .ghost()
@@ -152,14 +166,53 @@ impl Spark {
                     .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
             );
         }
+        if !editing
+            && (!has_selected
+                || self
+                    .triggers
+                    .current()
+                    .is_some_and(|t| t.schedule.is_some()))
+        {
+            header = header.child(
+                Button::new("schedule-open")
+                    .xsmall()
+                    .label(if has_selected { "Edit" } else { "New schedule" })
+                    .disabled(nav_disabled || status.is_some())
+                    .on_click(on_action(
+                        epoch,
+                        if has_selected {
+                            Action::Edit
+                        } else {
+                            Action::New
+                        },
+                        cx,
+                    )),
+            );
+        }
+        let notice = if self.schedule.busy {
+            Some("Checking and saving…")
+        } else {
+            self.schedule.notice
+        };
+        let blocker = self
+            .schedule_block()
+            .filter(|msg| !self.schedule.busy && status.is_none() && Some(*msg) != notice);
+        let mut summary = refresh_a11y(status, &self.triggers.invalid, &self.projects);
+        for msg in notice.into_iter().chain(blocker) {
+            summary.push_str(" · ");
+            summary.push_str(msg);
+        }
         let refresh = Button::new("triggers-refresh")
             .ghost()
             .xsmall()
             .label("Refresh")
-            .accessibility_label(refresh_a11y(status, &self.triggers.invalid, &self.projects))
+            .accessibility_label(summary)
             .disabled(nav_disabled)
             .on_click(cx.listener(|v, _, w, cx| {
                 v.picker_focus.focus(w, cx);
+                if v.schedule.notice == Some(schedule::CHECK_FAILED) {
+                    v.schedule.notice = None;
+                }
                 v.refresh_triggers(cx);
             }));
         let close = Button::new("triggers-close")
@@ -175,11 +228,14 @@ impl Spark {
             .gap_1()
             .child(header)
             .child(h_flex().gap_1().child(refresh).child(close));
-        let body = match &self.triggers.selected {
-            Some(key) => self.render_trigger_detail(key, status, nav_disabled, cx),
-            None => self.render_trigger_list(status, nav_disabled, cx),
+        let body = if editing {
+            self.trigger_editor_panel(cx)
+        } else {
+            match &self.triggers.selected {
+                Some(key) => self.render_trigger_detail(key, status, nav_disabled, cx),
+                None => self.render_trigger_list(status, nav_disabled, cx),
+            }
         };
-
         v_flex()
             .id("triggers-panel")
             .track_focus(&self.picker_focus)
@@ -190,7 +246,9 @@ impl Spark {
             .gap_2p5()
             .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape" {
-                    if v.triggers.selected.is_some() {
+                    if v.schedule.page != Page::Inspector {
+                        v.schedule_action(v.schedule.epoch, Action::Back, w, cx);
+                    } else if v.triggers.selected.is_some() {
                         v.open_triggers(None, w, cx);
                     } else {
                         v.close_triggers(w, cx);
@@ -198,6 +256,8 @@ impl Spark {
                 }
             }))
             .child(header)
+            .when_some(notice, |c, msg| c.child(note(WARNING, msg)))
+            .when_some(blocker, |c, msg| c.child(note(WARNING, msg)))
             .when_some(status, |c, msg| c.child(note(WARNING, msg)))
             .child(
                 div()
@@ -206,10 +266,13 @@ impl Spark {
                     .min_w_0()
                     .child(body)
                     .overflow_y_scrollbar()
-                    .id(if has_selected {
-                        "triggers-detail-scroll"
-                    } else {
-                        "triggers-list-scroll"
+                    .id(match page {
+                        Page::Form => "schedule-form",
+                        Page::Chats => "schedule-chats",
+                        Page::Projects => "schedule-projects",
+                        Page::Confirm => "schedule-confirm",
+                        Page::Inspector if has_selected => "triggers-detail-scroll",
+                        Page::Inspector => "triggers-list-scroll",
                     }),
             )
             .into_any_element()
@@ -406,6 +469,7 @@ mod tests {
             next: Some("2026-12-27 00:15:00 UTC".into()),
             result: Some("Succeeded"),
             history: vec![("2026-12-27 00:10:00 UTC".into(), "Succeeded")],
+            schedule: None,
             destination: Some("chat-1".into()),
         }
     }

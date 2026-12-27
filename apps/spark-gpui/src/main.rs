@@ -22,8 +22,10 @@ mod native;
 mod overview;
 mod overview_view;
 mod questions;
+mod schedule;
 mod sidebar;
 mod transcript;
+mod trigger_editor;
 mod triggers;
 mod triggers_view;
 
@@ -110,6 +112,8 @@ struct Project {
 #[derive(Default, Deserialize)]
 struct ChatMetadata {
     #[serde(default)]
+    revision: i64,
+    #[serde(default)]
     inbox_paused: bool,
     last_user_activity_at: Option<String>,
     created_by_conversation_id: Option<String>,
@@ -118,6 +122,8 @@ struct ChatMetadata {
 
 #[derive(Default, Deserialize)]
 struct Chat {
+    #[serde(default)]
+    scope: String,
     metadata: ChatMetadata,
     created_at: String,
     needs_attention: bool,
@@ -161,6 +167,7 @@ struct Spark {
     controls: controls::Controls,
     overview: overview::Overview,
     triggers: triggers::Triggers,
+    schedule: schedule::Schedule,
     board: board::Board,
     projects: Vec<Project>,
     project_list: Option<Task<()>>,
@@ -229,6 +236,7 @@ impl Spark {
             graph: Default::default(),
             controls: Default::default(),
             triggers: Default::default(),
+            schedule: Default::default(),
             overview: overview::Overview {
                 open: true,
                 ..Default::default()
@@ -282,6 +290,7 @@ impl Spark {
         }
         if self.overview.open || self.graph.open {
             self.graph.open = false;
+            self.schedule.leave(cx);
             self.triggers.open = false;
             self.overview.open = false;
             self.overview.resume_board = false;
@@ -588,6 +597,7 @@ impl Spark {
 
     fn ready_to_send(&self, cx: &App) -> bool {
         !self.overview.open
+            && !self.triggers.open
             && !self.graph.open
             && !self.adding
             && !self.inbox.open
@@ -984,6 +994,17 @@ impl Render for Spark {
                             .on_click(cx.listener(|view, _, _, cx| view.connect(cx))),
                     ),
             );
+        }
+        // Visiting another panel cancels a pending check or delete confirmation.
+        if self.schedule.page != schedule::Page::Inspector
+            && (self.board.open
+                || self.inbox.open
+                || self.target.is_some()
+                || self.auth.is_some()
+                || self.picker.is_some()
+                || self.graph.open)
+        {
+            self.schedule.leave(cx);
         }
         if self.board.open {
             panel = panel.child(self.board_panel(window, cx));

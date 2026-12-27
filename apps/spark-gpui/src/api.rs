@@ -161,6 +161,18 @@ impl Api {
         self.client.get(self.base.join("triggers").unwrap())
     }
 
+    pub fn schedule(&self, method: reqwest::Method, path: &str, id: &str) -> RequestBuilder {
+        let mut url = self.base.join("triggers").unwrap();
+        url.path_segments_mut().unwrap().push(id);
+        self.client
+            .request(method, url)
+            .query(&[("project_path", path)])
+    }
+
+    pub fn create_schedule(&self) -> RequestBuilder {
+        self.client.post(self.base.join("triggers").unwrap())
+    }
+
     pub fn attention(&self) -> RequestBuilder {
         self.client.get(self.base.join("attention").unwrap())
     }

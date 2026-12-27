@@ -73,6 +73,7 @@ impl Spark {
             self.overview.resume_board = true;
             self.board.hide();
         }
+        self.schedule.leave(cx);
         self.triggers.open = false;
         self.graph.open = false;
         self.inbox.open = false;

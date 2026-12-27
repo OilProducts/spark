@@ -1,10 +1,11 @@
-//! Read-only local inventory shared by Overview and the trigger inspector.
+//! Local inventory shared by Overview and the trigger inspector.
 use super::*;
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 #[derive(Default)]
 pub(super) struct Triggers {
     pub open: bool,
+    pub generation: u64,
     pub selected: Option<(String, String)>,
     pub items: Vec<Trigger>,
     pub invalid: Vec<Invalid>,
@@ -32,6 +33,7 @@ pub(super) struct Trigger {
     pub result: Option<&'static str>,
     pub history: Vec<(String, &'static str)>,
     pub destination: Option<String>,
+    pub schedule: Option<schedule::Definition>,
 }
 
 fn utc(text: &str) -> Result<String> {
@@ -50,7 +52,7 @@ fn outcome(result: &str) -> &'static str {
 
 // Only display known schedule fields. Poll URLs, headers, actions, raw errors
 // (including TOML source lines) and history messages can all contain secrets.
-fn source_summary(kind: &str, s: &Value) -> Result<String> {
+pub(super) fn source_summary(kind: &str, s: &Value) -> Result<String> {
     Ok(match (kind, s["kind"].as_str()) {
         ("schedule", Some("once")) => {
             format!("Once · {}", utc(s["run_at"].as_str().unwrap_or_default())?)
@@ -104,12 +106,13 @@ fn source_summary(kind: &str, s: &Value) -> Result<String> {
     })
 }
 
-fn inventory(data: Value) -> Result<Vec<Trigger>> {
+pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
     #[derive(Deserialize)]
     struct Row {
         project_path: String,
         id: String,
         name: String,
+        revision: String,
         enabled: bool,
         protected: bool,
         source_type: String,
@@ -121,6 +124,7 @@ fn inventory(data: Value) -> Result<Vec<Trigger>> {
     struct Action {
         mode: String,
         conversation_id: Option<String>,
+        message: Option<String>,
     }
     #[derive(Deserialize)]
     struct State {
@@ -155,7 +159,21 @@ fn inventory(data: Value) -> Result<Vec<Trigger>> {
         } else {
             None
         };
+        let schedule = (chat
+            && t.source_type == "schedule"
+            && !t.revision.is_empty()
+            && !matches!(key.1.as_str(), "." | ".."))
+        .then(|| schedule::Definition {
+            revision: t.revision,
+            protected: t.protected,
+            name: t.name.clone(),
+            enabled: t.enabled,
+            source: t.source.clone(),
+            chat: t.action.conversation_id.clone(),
+            reminder: t.action.message,
+        });
         items.push(Trigger {
+            schedule,
             key,
             title: t.name,
             enabled: t.enabled,
@@ -188,6 +206,7 @@ impl Triggers {
     }
 
     pub fn reset_reads(&mut self) {
+        self.generation += 1;
         self.read = None;
         self.issue_read = None;
         self.error = Some("Checking triggers…");
@@ -195,6 +214,7 @@ impl Triggers {
     }
 
     pub fn apply(&mut self, data: Result<Value>) {
+        self.generation += 1;
         self.read = None;
         match data.and_then(inventory) {
             Ok(items) => {
@@ -245,6 +265,7 @@ impl Spark {
         }
         // Private bindings can change without bumping the definition revision.
         // Replace both tasks on each update, including while a refresh is pending.
+        self.triggers.generation += 1;
         let request = self.api.triggers();
         self.triggers.read = Some(cx.spawn(async move |this, cx| {
             let data = api::json(request).await;
@@ -285,6 +306,7 @@ impl Spark {
         if self.sending || self.action_pending || !(self.overview_visible() || self.triggers.open) {
             return;
         }
+        self.schedule.leave(cx);
         self.overview.choosing = false;
         self.triggers.open = true;
         self.triggers.selected = key;
@@ -293,6 +315,7 @@ impl Spark {
     }
 
     pub(super) fn close_triggers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.schedule.leave(cx);
         self.triggers.open = false;
         self.picker_focus.focus(window, cx);
         cx.notify();

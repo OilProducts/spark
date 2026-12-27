@@ -1098,6 +1098,7 @@ mod tests {
         (
             id.into(),
             Chat {
+                scope: "workspace".into(),
                 preview_role: None,
                 title: id.into(),
                 handle: format!("{id}-handle"),
