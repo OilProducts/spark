@@ -46,6 +46,8 @@ impl Spark {
         if self.chat_visible()
             && self.overview.summaries
             && !self.disconnected
+            && !self.history_syncing
+            && !self.awaiting_live_sync
             && self.error.is_none()
             && let Some(id) = &self.active
             && let Some(chat) = self.chats.get(id)

@@ -188,6 +188,7 @@ impl Spark {
     fn file_current(&self, epoch: u64, chat: &str, project: &str, sent: &Sent, cx: &App) -> bool {
         self.chat_visible()
             && !self.disconnected
+            && !self.history_syncing
             && self.transcript.read(cx).epoch == epoch
             && self
                 .selected()

@@ -188,7 +188,7 @@ impl Spark {
         !self.sending
             && !self.action_pending
             && self.chat_visible()
-            && self.history.loaded()
+            && self.history_ready()
             && self.selected().is_some_and(|(id, c)| {
                 (c.local() || c.registration.is_some())
                     && self

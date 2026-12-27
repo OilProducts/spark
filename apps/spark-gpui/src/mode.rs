@@ -117,7 +117,7 @@ impl Spark {
                 .selected()
                 .is_some_and(|(_, c)| self.draft_available(c))
             && !self.disconnected
-            && self.history.loaded()
+            && self.history_ready()
             && self.overview.summaries
             && !self.settings_busy()
             && self.model_list.is_none()
@@ -287,7 +287,7 @@ impl Spark {
         };
         let text = self.composer.read(cx).value();
         if !self.chat_visible()
-            || !self.history.loaded()
+            || !self.history_ready()
             || d.questions.is_pending()
             || self.composer.read(cx).is_composing()
         {

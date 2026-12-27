@@ -202,7 +202,8 @@ impl QuestionTarget {
     fn pending<'a>(&self, view: &'a Spark) -> Option<&'a Questions> {
         let (id, _) = view.selected()?;
         let pending = &view.drafts.get(id)?.questions;
-        (view.history.loaded()
+        (view.history_ready()
+            && !view.disconnected
             && view.chat_visible()
             && !view.sending
             && !pending.submitted
@@ -220,7 +221,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.history.loaded() {
+        if !self.history_ready() || self.disconnected {
             return None;
         }
         let chat_id = self.active.clone()?;

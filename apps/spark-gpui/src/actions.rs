@@ -194,6 +194,7 @@ impl Spark {
                 self.active.as_ref() == Some(&snap.id)
                     && self.slash.epoch == *epoch
                     && self.history.generation.as_ref() == Some(&snap.generation)
+                    && !self.history_syncing
                     && self.chat_visible()
                     && !self.disconnected
                     && self

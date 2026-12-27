@@ -326,6 +326,8 @@ struct Spark {
     transcript: Entity<Transcript>,
     sent_task: Option<Task<()>>,
     history: History,
+    history_cache: history::HistoryCache,
+    history_syncing: bool,
     thinking_clock: Option<Task<()>>,
     live_epoch: u64,
     chat_epoch: u64,
@@ -466,6 +468,8 @@ impl Spark {
             transcript,
             sent_task: None,
             history: History::default(),
+            history_cache: Default::default(),
+            history_syncing: false,
             thinking_clock: None,
             live_epoch: 0,
             chat_epoch: 0,
@@ -516,6 +520,7 @@ impl Spark {
         if !switching {
             return;
         }
+        self.stash_active_history();
         if let Some(previous) = self.active.replace(id.clone())
             && let Some(draft) = self.drafts.get_mut(&previous)
         {
@@ -750,6 +755,7 @@ impl Spark {
     /// Full window resynchronization: resets workspace and active-chat state
     /// and opens a cursorless live stream for a full snapshot.
     fn connect(&mut self, cx: &mut Context<Self>) {
+        self.history_cache.clear();
         self.reset_chat_state(cx);
         self.error = None;
         self.disconnected = false;
@@ -769,8 +775,52 @@ impl Spark {
         self.discovery = None;
         self.peers_dirty = false;
         self.trigger_issues_dirty = false;
-        self.open_live(None, cx);
+        self.open_live(None, None, cx);
         cx.notify();
+    }
+
+    fn history_ready(&self) -> bool {
+        self.history.loaded() && !self.history_syncing
+    }
+
+    fn history_identity(&self, id: &str) -> Option<history::HistoryIdentity> {
+        let chat = self.chats.get(id)?;
+        let generation = self.summary_generation.as_ref()?;
+        (!chat.handle.is_empty()).then(|| history::HistoryIdentity {
+            project_path: chat.project_path.clone(),
+            created_at: chat.created_at.clone(),
+            handle: chat.handle.clone(),
+            generation: generation.clone(),
+        })
+    }
+
+    fn stash_active_history(&mut self) {
+        if self.disconnected || !self.history.loaded() || self.history.cursor_revision.is_none() {
+            return;
+        }
+        let Some(id) = self.active.as_deref() else {
+            return;
+        };
+        let Some(identity) = self.history_identity(id) else {
+            return;
+        };
+        if self.history.generation.as_deref() != Some(identity.generation.as_str()) {
+            return;
+        }
+        let id = id.to_owned();
+        let history = std::mem::take(&mut self.history);
+        self.history_cache.put(id, identity, history);
+    }
+
+    fn restore_cached_history(&mut self, cx: &mut Context<Self>) -> Option<(String, u64)> {
+        let id = self.active.as_deref()?;
+        let identity = self.history_identity(id)?;
+        let history = self.history_cache.take(id, &identity)?;
+        let revision = history.cursor_revision?;
+        self.history = history;
+        self.history_syncing = true;
+        self.show(true, cx);
+        Some((identity.generation, revision))
     }
 
     /// Reset only active-chat state while preserving valid window-wide state.
@@ -780,6 +830,7 @@ impl Spark {
         self.instructions_epoch += 1;
         self.clear_sent(cx);
         self.history = History::default();
+        self.history_syncing = false;
         self.sync_progress(cx);
         self.inbox.question = None;
         self.chat_model = None;
@@ -788,7 +839,12 @@ impl Spark {
         self.older = None;
     }
 
-    fn open_live(&mut self, summary_cursor: Option<(&str, u64)>, cx: &mut Context<Self>) {
+    fn open_live(
+        &mut self,
+        conversation_cursor: Option<(&str, u64)>,
+        summary_cursor: Option<(&str, u64)>,
+        cx: &mut Context<Self>,
+    ) {
         // A replacement subscription may have missed the probe's completion.
         if let Some(s) = &mut self.acp_sign_in
             && s.phase == acp_sign_in::Phase::Checking
@@ -802,6 +858,7 @@ impl Spark {
         let request = self.api.live(
             self.selected()
                 .map(|(id, chat)| (id, chat.project_path.as_str())),
+            conversation_cursor,
             summary_cursor,
         );
         // Replacing the task closes the old SSE subscription and its in-flight page.
@@ -819,9 +876,10 @@ impl Spark {
                 let _ = this.update(cx, |view, cx| {
                     if view.live_epoch == epoch && view.active == scope {
                         view.awaiting_live_sync = false;
+                        view.history_syncing = false;
                         view.error = Some(error.to_string());
                         view.disconnected = true;
-                        view.history.thinking = Default::default();
+                        view.history.clear_transient();
                         view.sync_progress(cx);
                         view.controls.invalidate();
                         view.clear_management();
@@ -833,8 +891,8 @@ impl Spark {
     }
 
     /// Switch the active chat on the single live stream using the summary
-    /// cursor. Keeps last-known window-wide state visible while resetting only
-    /// per-chat state; cursorless resources refresh after the new stream subscribes.
+    /// cursor and, for visited chats, the cached conversation cursor so the
+    /// transcript appears immediately while reconciling in the background.
     fn switch_chat(&mut self, cx: &mut Context<Self>) {
         if self.disconnected || self.summary_generation.is_none() {
             self.connect(cx);
@@ -842,11 +900,16 @@ impl Spark {
         }
         self.reset_chat_state(cx);
         self.error = None;
-        let cursor = self
+        let conversation_cursor = self.restore_cached_history(cx);
+        let summary_cursor = self
             .summary_generation
             .clone()
             .map(|g| (g, self.summary_revision));
-        self.open_live(cursor.as_ref().map(|(g, r)| (g.as_str(), *r)), cx);
+        self.open_live(
+            conversation_cursor.as_ref().map(|(g, r)| (g.as_str(), *r)),
+            summary_cursor.as_ref().map(|(g, r)| (g.as_str(), *r)),
+            cx,
+        );
         cx.notify();
     }
 
@@ -998,6 +1061,7 @@ impl Spark {
                     self.summary_generation = Some(batch.generation.clone());
                     self.overview.summaries = true;
                     self.chats.clear();
+                    self.history_cache.clear();
                 } else if batch.rows.is_empty() {
                     if initial_sync {
                         self.refresh_after_subscribe(cx);
@@ -1029,6 +1093,7 @@ impl Spark {
                             self.controls.invalidate();
                         }
                         self.chats.remove(&row.id);
+                        self.history_cache.remove(&row.id);
                         if let Some(draft) = self.drafts.get_mut(&row.id)
                             && let Some(blank) = &mut draft.blank
                         {
@@ -1064,6 +1129,15 @@ impl Spark {
                 self.check_controls();
                 self.drafts
                     .retain(|id, d| d.blank.is_some() || self.chats.contains_key(id));
+                let summary_gen = self.summary_generation.as_deref();
+                self.history_cache.retain_identities(|id, ident| {
+                    summary_gen == Some(ident.generation.as_str())
+                        && self.chats.get(id).is_some_and(|c| {
+                            c.project_path == ident.project_path
+                                && c.created_at == ident.created_at
+                                && c.handle == ident.handle
+                        })
+                });
                 if self.active.is_some()
                     && self.selected().is_none()
                     && (self.chats.is_empty()
@@ -1094,7 +1168,24 @@ impl Spark {
                 }
                 cx.notify();
             }
-            Some("conversation.reset" | "conversations.reset") => {
+            Some("conversation.reset") => {
+                let same_gen = self.summary_generation.as_deref() == payload["generation"].as_str()
+                    && payload["reason"] != "generation_changed";
+                if same_gen
+                    && self.history_syncing
+                    && let Some(id) = self.active.as_deref()
+                    && frame["resource"]["id"] == id
+                {
+                    self.history_cache.remove(id);
+                    self.history = History::default();
+                    self.history_syncing = false;
+                    self.show(true, cx);
+                    self.switch_chat(cx);
+                    return Ok(());
+                }
+                anyhow::bail!("Conversation data was reset")
+            }
+            Some("conversations.reset") => {
                 anyhow::bail!("Conversation data was reset")
             }
             Some("conversation.window" | "conversation.changes" | "conversation.stream_delta") => {
@@ -1106,6 +1197,9 @@ impl Spark {
                 }
                 let reset = frame["type"] == "conversation.window";
                 if frame["type"] == "conversation.stream_delta" {
+                    if self.history_syncing {
+                        return Ok(());
+                    }
                     if payload["delta_kind"] == "thinking" {
                         if frame["resource"]["kind"] == "conversation"
                             && self
@@ -1122,16 +1216,34 @@ impl Spark {
                     }
                 } else {
                     let batch: Batch = serde_json::from_value(payload)?;
-                    if reset
-                        && self
-                            .summary_generation
-                            .as_deref()
-                            .is_some_and(|g| g != batch.generation)
+                    let watermark: Option<u64> = (!batch.watermark.is_empty())
+                        .then(|| batch.watermark.parse())
+                        .transpose()?;
+                    if self
+                        .summary_generation
+                        .as_deref()
+                        .is_some_and(|g| g != batch.generation)
                     {
                         anyhow::bail!("Conversation data was reset");
                     }
                     // An update to another chat can advance the cursor without changing this one.
                     if !reset && batch.rows.is_empty() {
+                        if self
+                            .history
+                            .generation
+                            .as_deref()
+                            .is_some_and(|g| g != batch.generation)
+                        {
+                            anyhow::bail!("Conversation data was reset");
+                        }
+                        if let Some(w) = watermark {
+                            self.history.cursor_revision =
+                                Some(self.history.cursor_revision.map_or(w, |old| old.max(w)));
+                        }
+                        if std::mem::take(&mut self.history_syncing) {
+                            self.sync_questions_for_active();
+                            cx.notify();
+                        }
                         return Ok(());
                     }
                     // The scoped live stream starts with an empty window for a new ID.
@@ -1140,6 +1252,8 @@ impl Spark {
                         && self.drafts.get(id).is_some_and(|d| d.blank.is_some())
                     {
                         self.history.generation = Some(batch.generation);
+                        self.history.cursor_revision = watermark;
+                        self.history_syncing = false;
                         self.show(true, cx);
                         cx.notify();
                         return Ok(());
@@ -1152,9 +1266,15 @@ impl Spark {
                             .iter()
                             .any(|r| r.kind == "conversation" && r.deleted)
                     {
-                        self.history.live_revision = 0;
-                        self.history.thinking = Default::default();
+                        let had_cached = self.history.loaded();
+                        self.history_cache.remove(id);
+                        self.history = History::default();
+                        self.history_syncing = false;
                         self.sync_progress(cx);
+                        if had_cached {
+                            self.show(true, cx);
+                            cx.notify();
+                        }
                         return Ok(());
                     }
                     if !reset {
@@ -1191,8 +1311,13 @@ impl Spark {
                     }
                     if reset {
                         self.history.thinking = Default::default();
+                        self.history.cursor_revision = watermark;
+                    } else if let Some(w) = watermark {
+                        self.history.cursor_revision =
+                            Some(self.history.cursor_revision.map_or(w, |old| old.max(w)));
                     }
                     self.history.merge(id, batch, reset)?;
+                    self.history_syncing = false;
                     self.sync_progress(cx);
                     if changed {
                         self.load_settings(cx);
@@ -1248,6 +1373,18 @@ impl Spark {
         }));
     }
 
+    fn sync_questions_for_active(&mut self) {
+        let (_, segments) = self.history.ordered();
+        if let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id))
+            && !draft.sync_questions(&segments, self.inbox.question.take().as_ref())
+        {
+            self.error = Some(
+                "Could not match that Inbox question. Review the current chat before answering."
+                    .into(),
+            );
+        }
+    }
+
     fn show(&mut self, reset: bool, cx: &mut Context<Self>) {
         if reset
             || self
@@ -1260,7 +1397,8 @@ impl Spark {
             self.clear_sent(cx);
         }
         let (turns, segments) = self.history.ordered();
-        if let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id))
+        if !self.history_syncing
+            && let Some(draft) = self.active.as_ref().and_then(|id| self.drafts.get_mut(id))
             && !draft.sync_questions(&segments, self.inbox.question.take().as_ref())
         {
             self.error = Some(
@@ -1273,6 +1411,9 @@ impl Spark {
     }
 
     fn earlier(&mut self, cx: &mut Context<Self>) {
+        if self.history_syncing || self.disconnected {
+            return;
+        }
         let (Some((id, chat)), Some(before)) = (self.selected(), &self.history.before) else {
             return;
         };
@@ -1564,7 +1705,11 @@ impl Render for Spark {
                             Button::new("older")
                                 .small()
                                 .label("Load earlier")
-                                .disabled(self.older.is_some() || self.disconnected)
+                                .disabled(
+                                    self.older.is_some()
+                                        || self.disconnected
+                                        || self.history_syncing,
+                                )
                                 .on_click(cx.listener(|view, _, _, cx| view.earlier(cx))),
                         )
                     }),
@@ -2040,26 +2185,35 @@ mod nav_tests {
     fn chat_switch_preserves_window_state_and_guards_stale_scoped_updates(
         cx: &mut gpui::TestAppContext,
     ) {
-        // Cursored live URL carries summary cursor only for incremental switches.
+        // Cursored live URL carries independent conversation and summary cursors.
         let full = Api::offline()
-            .live(Some(("a", "/east")), None)
+            .live(Some(("a", "/east")), None, None)
             .build()
             .unwrap();
-        assert!(
-            !full
-                .url()
-                .query()
-                .unwrap()
-                .contains("conversations_revision")
-        );
+        let full_query = full.url().query().unwrap();
+        assert!(!full_query.contains("conversations_revision"));
+        assert!(!full_query.contains("conversation_revision"));
         let cursored = Api::offline()
-            .live(Some(("b", "/east")), Some(("db", 12)))
+            .live(Some(("b", "/east")), Some(("db", 9)), Some(("db", 12)))
             .build()
             .unwrap();
         let query = cursored.url().query().unwrap();
         assert!(query.contains("conversation_id=b"));
+        assert!(query.contains("conversation_generation=db"));
+        assert!(query.contains("conversation_revision=9"));
         assert!(query.contains("conversations_generation=db"));
         assert!(query.contains("conversations_revision=12"));
+        let overview_only = Api::offline()
+            .live(None, Some(("db", 9)), Some(("db", 12)))
+            .build()
+            .unwrap();
+        assert!(
+            !overview_only
+                .url()
+                .query()
+                .unwrap()
+                .contains("conversation_revision")
+        );
 
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|w, cx| {
@@ -2386,6 +2540,354 @@ mod nav_tests {
                 assert!(!v.peers_dirty && !v.trigger_issues_dirty);
                 assert_eq!(v.peer_status(), Some("Refreshing connections…"));
                 assert!(v.triggers.status().is_some());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn cached_chat_return_displays_immediately_and_reconciles_safely(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.receive(
+                    json!({
+                        "type": "conversations.snapshot",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "20",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "18", "deleted": false, "payload": {
+                                    "title": "Alpha", "scope": "workspace", "project_path": "/east",
+                                    "created_at": "c-a", "updated_at": "now", "handle": "alpha",
+                                    "preview": "", "running": false, "needs_attention": true,
+                                    "metadata": {"revision": 18, "settings_revision": 1, "chat_mode": "chat"}
+                                 }},
+                                {"kind": "conversation", "id": "b", "conversation_id": "b",
+                                 "revision": "20", "deleted": false, "payload": {
+                                    "title": "Beta", "scope": "workspace", "project_path": "/east",
+                                    "created_at": "c-b", "updated_at": "now", "handle": "beta",
+                                    "preview": "", "running": false, "needs_attention": false,
+                                    "metadata": {"revision": 20, "settings_revision": 1, "chat_mode": "chat"}
+                                 }}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.project_list = None;
+                v.settings_task = None;
+
+                // 1. Cold visit A: load window + older page + active thinking + pending question + draft.
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(!v.history.loaded());
+                assert!(!v.history_syncing);
+                v.receive(
+                    json!({
+                        "type": "conversation.window",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "20",
+                            "older_cursor": "older-a-1",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "18", "deleted": false, "payload": {
+                                    "project_path": "/east", "handle": "alpha"
+                                 }},
+                                {"kind": "turn", "id": "ta2", "conversation_id": "a",
+                                 "revision": "18", "position": "2", "deleted": false,
+                                 "payload": {"id": "ta2", "role": "assistant", "status": "streaming"}},
+                                {"kind": "segment", "id": "sa-q", "conversation_id": "a",
+                                 "revision": "18", "deleted": false,
+                                 "payload": {
+                                    "id": "sa-q", "turn_id": "ta2", "order": 1,
+                                    "kind": "request_user_input",
+                                    "request_user_input": {
+                                        "request_id": "req-a",
+                                        "status": "pending",
+                                        "questions": [{"id": "q1", "question": "Proceed?"}]
+                                    }
+                                 }}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                // Simulate a loaded older page on A (updates before without touching cursor_revision).
+                v.history
+                    .merge(
+                        "a",
+                        serde_json::from_value(json!({
+                            "generation": "db",
+                            "older_cursor": "older-a-2",
+                            "rows": [{
+                                "kind": "turn", "id": "ta1", "conversation_id": "a",
+                                "revision": "10", "position": "1", "deleted": false,
+                                "payload": {"id": "ta1", "role": "user", "content": "Earlier"}
+                            }]
+                        }))
+                        .unwrap(),
+                        true,
+                    )
+                    .unwrap();
+                v.show(false, cx);
+                v.receive(
+                    json!({
+                        "type": "conversation.stream_delta",
+                        "resource": {"kind": "conversation", "id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "delta_kind": "thinking",
+                            "conversation_id": "a",
+                            "turn_id": "ta2",
+                            "active": true,
+                            "stream_sequence": 5,
+                            "elapsed_ms": 9000
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(v.history.thinking.elapsed.is_some());
+                assert!(v.drafts["a"].questions.is_pending());
+                v.composer.update(cx, |s, cx| s.set_value("Draft A", w, cx));
+
+                // 2. Switch A -> B (cold B): A is stashed, B loads cold.
+                v.select("b".into(), w, cx);
+                v.live = None;
+                assert!(!v.history.loaded());
+                assert_eq!(v.history_cache.len(), 1);
+                v.receive(
+                    json!({
+                        "type": "conversation.window",
+                        "resource": {"id": "b"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "21",
+                            "rows": [
+                                {"kind": "conversation", "id": "b", "conversation_id": "b",
+                                 "revision": "20", "deleted": false, "payload": {
+                                    "project_path": "/east", "handle": "beta"
+                                 }},
+                                {"kind": "turn", "id": "tb1", "conversation_id": "b",
+                                 "revision": "20", "position": "1", "deleted": false,
+                                 "payload": {"id": "tb1", "role": "user", "content": "Hello B"}}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.composer.update(cx, |s, cx| s.set_value("Draft B", w, cx));
+
+                // 3. Return B -> A BEFORE any network response resolves:
+                // A's cached transcript (including older page) + draft display immediately,
+                // stale thinking is cleared, and actions/questions/read-marking wait for catch-up.
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded());
+                assert!(v.history_syncing);
+                assert!(!v.history_ready());
+                assert_eq!(v.history.before.as_deref(), Some("older-a-2"));
+                assert_eq!(v.history.ordered_turns().len(), 2);
+                assert!(v.transcript.read(cx).row_count() > 0);
+                assert_eq!(v.composer.read(cx).value().as_ref(), "Draft A");
+                assert!(v.history.thinking.elapsed.is_none());
+                assert!(v.question_panel(w, cx).is_none());
+                assert!(!v.can_send(cx));
+
+                // Rapid switch A -> B -> A while streams are held preserves both cached chats.
+                v.select("b".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded() && v.history_syncing);
+                assert_eq!(v.composer.read(cx).value().as_ref(), "Draft B");
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded() && v.history_syncing);
+                assert_eq!(v.history.before.as_deref(), Some("older-a-2"));
+
+                // Summary moves ahead on A before conversation catch-up arrives:
+                // must NOT mark rev 22 read while cached history is still at rev 18.
+                v.chats.get_mut("a").unwrap().needs_attention = false;
+                v.chats.get_mut("a").unwrap().revision = 22;
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+
+                // 4. Catch-up arrives on A: empty conversation.changes advances watermark and
+                // reconciles without losing older pages; post-subscribe workspace sync still fires.
+                v.project_list = None;
+                v.settings_task = None;
+                v.receive(
+                    json!({
+                        "type": "conversation.changes",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {"generation": "db", "watermark": "22", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.history_syncing);
+                assert!(v.history_ready());
+                assert_eq!(v.history.cursor_revision, Some(22));
+                assert_eq!(v.history.before.as_deref(), Some("older-a-2"));
+                // Still unread because live_revision is 18 while summary is 22.
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {"generation": "db", "watermark": "22", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.awaiting_live_sync);
+                assert!(v.project_list.is_some());
+                assert!(v.settings_task.is_some());
+
+                // 5. Real delta updates A (question answered + rev 22) and enables read marking.
+                v.receive(
+                    json!({
+                        "type": "conversation.changes",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "23",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "22", "deleted": false, "payload": {
+                                    "project_path": "/east", "handle": "alpha"
+                                 }},
+                                {"kind": "segment", "id": "sa-q", "conversation_id": "a",
+                                 "revision": "22", "deleted": false,
+                                 "payload": {
+                                    "id": "sa-q", "turn_id": "ta2", "order": 1,
+                                    "kind": "request_user_input",
+                                    "request_user_input": {
+                                        "request_id": "req-a",
+                                        "status": "answered"
+                                    }
+                                 }}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.drafts["a"].questions.is_pending());
+                assert_eq!(v.history.live_revision, 22);
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Read);
+
+                // 6. conversation.reset (catchup_limit) on cached B recovers via cursorless
+                // switch_chat without disconnecting; generation_changed still bails.
+                v.select("b".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded() && v.history_syncing);
+                v.receive(
+                    json!({
+                        "type": "conversation.reset",
+                        "resource": {"id": "b"},
+                        "payload": {
+                            "code": "resync_required",
+                            "reason": "catchup_limit",
+                            "generation": "db",
+                            "watermark": "900"
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.live = None;
+                assert!(!v.disconnected);
+                assert!(!v.history.loaded());
+                assert!(!v.history_syncing);
+                assert!(
+                    v.receive(
+                        json!({
+                            "type": "conversation.reset",
+                            "resource": {"id": "b"},
+                            "payload": {
+                                "code": "resync_required",
+                                "reason": "generation_changed",
+                                "generation": "db-2",
+                                "watermark": "1"
+                            }
+                        }),
+                        w,
+                        cx,
+                    )
+                    .is_err()
+                );
+
+                // 7. Deletion while away evicts cached chat A; tombstone on active cached chat
+                // clears the displayed transcript immediately; full connect clears cache.
+                assert_eq!(v.history_cache.len(), 1);
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded() && v.transcript.read(cx).row_count() > 0);
+                v.receive(
+                    json!({
+                        "type": "conversation.changes",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "24",
+                            "rows": [{
+                                "kind": "conversation", "id": "a", "conversation_id": "a",
+                                "revision": "24", "deleted": true, "payload": {}
+                            }]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.history.loaded());
+                assert!(!v.history_syncing);
+                assert_eq!(v.transcript.read(cx).row_count(), 0);
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "24",
+                            "rows": [{
+                                "kind": "conversation", "id": "a", "conversation_id": "a",
+                                "revision": "24", "deleted": true, "payload": {}
+                            }]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert_eq!(v.history_cache.len(), 0);
+                v.connect(cx);
+                v.live = None;
+                assert_eq!(v.history_cache.len(), 0);
             });
         });
     }

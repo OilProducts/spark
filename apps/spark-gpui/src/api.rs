@@ -60,6 +60,7 @@ impl Api {
     pub fn live(
         &self,
         active: Option<(&str, &str)>,
+        conversation_cursor: Option<(&str, u64)>,
         summary_cursor: Option<(&str, u64)>,
     ) -> RequestBuilder {
         let mut request = self
@@ -77,6 +78,12 @@ impl Api {
                 ("conversation_id", id),
                 ("conversation_project_path", project),
             ]);
+            if let Some((generation, revision)) = conversation_cursor {
+                request = request.query(&[
+                    ("conversation_generation", generation),
+                    ("conversation_revision", &revision.to_string()),
+                ]);
+            }
         }
         if let Some((generation, revision)) = summary_cursor {
             request = request.query(&[

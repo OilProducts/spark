@@ -7,6 +7,8 @@ use std::{collections::HashMap, time::Duration};
 #[derive(Deserialize)]
 pub struct Batch {
     pub generation: String,
+    #[serde(default)]
+    pub watermark: String,
     pub rows: Vec<Row>,
     pub older_cursor: Option<String>,
 }
@@ -56,10 +58,79 @@ pub struct History {
     pub thinking: Thinking,
     pub generation: Option<String>,
     pub live_revision: u64,
+    pub cursor_revision: Option<u64>,
     pub before: Option<String>,
     turns: HashMap<String, Entry>,
     segments: HashMap<String, Entry>,
     streams: HashMap<String, Stream>,
+}
+
+// ponytail: bounded LRU over visited chats (count + loaded row cap); no extra crates.
+const MAX_CACHED_CHATS: usize = 12;
+const MAX_CACHED_ROWS: usize = 4_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryIdentity {
+    pub project_path: String,
+    pub created_at: String,
+    pub handle: String,
+    pub generation: String,
+}
+
+#[derive(Default)]
+pub struct HistoryCache {
+    entries: Vec<(String, HistoryIdentity, History)>,
+}
+
+impl HistoryCache {
+    pub fn put(&mut self, id: String, identity: HistoryIdentity, mut history: History) {
+        history.clear_transient();
+        self.remove(&id);
+        let rows = history.row_count();
+        if history.cursor_revision.is_none() || rows > MAX_CACHED_ROWS {
+            return;
+        }
+        while self.entries.len() >= MAX_CACHED_CHATS
+            || self.total_rows().saturating_add(rows) > MAX_CACHED_ROWS
+        {
+            if self.entries.is_empty() {
+                return;
+            }
+            self.entries.remove(0);
+        }
+        self.entries.push((id, identity, history));
+    }
+
+    pub fn take(&mut self, id: &str, expected: &HistoryIdentity) -> Option<History> {
+        let index = self.entries.iter().position(|(k, _, _)| k == id)?;
+        let (_, identity, mut history) = self.entries.remove(index);
+        if &identity != expected || history.cursor_revision.is_none() {
+            return None;
+        }
+        history.clear_transient();
+        Some(history)
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.entries.retain(|(k, _, _)| k != id);
+    }
+
+    pub fn retain_identities(&mut self, mut keep: impl FnMut(&str, &HistoryIdentity) -> bool) {
+        self.entries.retain(|(id, identity, _)| keep(id, identity));
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn total_rows(&self) -> usize {
+        self.entries.iter().map(|(_, _, h)| h.row_count()).sum()
+    }
 }
 
 fn text_slot(segment: &mut Value) -> &mut Value {
@@ -73,6 +144,15 @@ fn text_slot(segment: &mut Value) -> &mut Value {
 impl History {
     pub fn loaded(&self) -> bool {
         self.generation.is_some()
+    }
+
+    pub fn clear_transient(&mut self) {
+        self.thinking = Thinking::default();
+        self.streams.clear();
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.turns.len() + self.segments.len()
     }
 
     pub fn has_file(&self, turn: &str, file: &crate::attachments::Attachment) -> bool {
@@ -467,5 +547,81 @@ mod tests {
         history.merge("chat", batch(json!([done])), false).unwrap();
         assert!(!history.delta(&event));
         assert_eq!(history.ordered().1[0]["content"], "Final");
+    }
+
+    #[test]
+    fn cache_bounds_evict_lru_enforces_identity_and_clears_transient_state() {
+        let id_of = |handle: &str, generation: &str| HistoryIdentity {
+            project_path: "/east".into(),
+            created_at: "t0".into(),
+            handle: handle.into(),
+            generation: generation.into(),
+        };
+
+        // 1. Transient thinking + stream sequence clear on stash so replay is accepted.
+        let mut h = open();
+        h.cursor_revision = Some(9);
+        let mut assistant = turn("a", 12);
+        assistant["payload"]["role"] = json!("assistant");
+        h.merge("chat", batch(json!([assistant, segment()])), false)
+            .unwrap();
+        h.report_thinking(
+            "chat",
+            &json!({"conversation_id":"chat","turn_id":"a","active":true,
+                "stream_sequence":5,"elapsed_ms":12000}),
+        );
+        assert!(h.delta(&json!({"turn_id":"t","segment_id":"s",
+            "delta_kind":"segment_text","stream_sequence":5,"text":"Streaming"})));
+        let mut cache = HistoryCache::default();
+        cache.put("chat".into(), id_of("bay", "db"), h);
+
+        // Wrong identity evicts and rejects the entry.
+        assert!(cache.take("chat", &id_of("other", "db")).is_none());
+        assert_eq!(cache.len(), 0);
+
+        let mut h2 = open();
+        h2.cursor_revision = Some(9);
+        h2.merge("chat", batch(json!([segment()])), false).unwrap();
+        assert!(h2.delta(&json!({"turn_id":"t","segment_id":"s",
+            "delta_kind":"segment_text","stream_sequence":5,"text":"Before"})));
+        cache.put("chat".into(), id_of("bay", "db"), h2);
+        let mut restored = cache.take("chat", &id_of("bay", "db")).unwrap();
+        assert!(restored.thinking.elapsed.is_none());
+        // Lower or equal stream_sequence segment_text replay is accepted after clear_transient.
+        assert!(restored.delta(&json!({"turn_id":"t","segment_id":"s",
+            "delta_kind":"segment_text","stream_sequence":2,"text":"Replayed"})));
+        assert_eq!(restored.ordered().1[0]["content"], "Replayed");
+
+        // 2. LRU eviction enforces MAX_CACHED_CHATS.
+        for i in 0..(MAX_CACHED_CHATS + 3) {
+            let mut item = open();
+            item.cursor_revision = Some(i as u64);
+            cache.put(format!("c{i}"), id_of("bay", "db"), item);
+        }
+        assert_eq!(cache.len(), MAX_CACHED_CHATS);
+        assert!(cache.take("c0", &id_of("bay", "db")).is_none());
+        assert!(cache.take("c2", &id_of("bay", "db")).is_none());
+        assert!(cache.take("c3", &id_of("bay", "db")).is_some());
+
+        // 3. Oversized chat is never retained.
+        let mut huge = History {
+            generation: Some("db".into()),
+            cursor_revision: Some(1),
+            ..Default::default()
+        };
+        for i in 0..=MAX_CACHED_ROWS {
+            huge.turns.insert(
+                format!("t{i}"),
+                Entry {
+                    revision: 1,
+                    position: i as u64,
+                    payload: json!({"id": format!("t{i}")}),
+                },
+            );
+        }
+        let before_len = cache.len();
+        cache.put("huge".into(), id_of("bay", "db"), huge);
+        assert_eq!(cache.len(), before_len);
+        assert!(cache.take("huge", &id_of("bay", "db")).is_none());
     }
 }

@@ -105,6 +105,11 @@ impl Transcript {
         self.sync_rows(reset, cx);
     }
 
+    #[cfg(test)]
+    pub(super) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
     pub(super) fn set_sent(&mut self, sent: Option<Sent>, cx: &mut Context<Self>) {
         let old = self.sent.take();
         let old_turn = old.as_ref().map(|s| s.turn.clone());

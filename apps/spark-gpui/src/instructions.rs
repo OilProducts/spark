@@ -96,7 +96,7 @@ impl Spark {
                 !self.chat_visible()
                     || self.sending
                     || self.disconnected
-                    || !self.history.loaded()
+                    || !self.history_ready()
                     || !self.overview.summaries,
             )
             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
@@ -116,6 +116,9 @@ impl Spark {
         let Some(generation) = self.history.generation.clone() else {
             return;
         };
+        if self.history_syncing {
+            return;
+        }
         let ed = self
             .drafts
             .entry(id)

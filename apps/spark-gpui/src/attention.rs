@@ -236,7 +236,7 @@ impl Spark {
         self.select(id.clone(), window, cx);
         if item.kind == "chat_question" {
             self.inbox.question = Some(item.clone());
-            if self.history.loaded() {
+            if self.history_ready() {
                 self.show(false, cx);
             }
         }

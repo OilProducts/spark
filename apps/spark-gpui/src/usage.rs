@@ -201,7 +201,7 @@ impl Spark {
             )];
         }
         let mut chat = vec![graph_view::chat_full(id, &self.chats, &self.projects)];
-        if self.disconnected || !self.history.loaded() {
+        if self.disconnected || !self.history_ready() {
             chat.push(
                 if self.disconnected {
                     "Chat usage unavailable while disconnected."
@@ -243,7 +243,7 @@ impl Spark {
         let Some((id, chat)) = self.selected() else {
             return rows;
         };
-        if self.disconnected || !self.history.loaded() || !self.overview.summaries {
+        if self.disconnected || !self.history_ready() || !self.overview.summaries {
             return vec![("Selected chat", vec!["Chat status unavailable.".into()])];
         }
         if chat.registration.is_some() {
