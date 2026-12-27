@@ -8,7 +8,9 @@ mod auth;
 mod board;
 mod board_view;
 mod connect;
+mod controls;
 mod graph;
+mod graph_controls;
 mod graph_view;
 mod history;
 mod inbox_view;
@@ -154,6 +156,7 @@ struct Spark {
     sidebar: sidebar::SidebarState,
     inbox: attention::Inbox,
     graph: graph::Graph,
+    controls: controls::Controls,
     overview: overview::Overview,
     board: board::Board,
     projects: Vec<Project>,
@@ -221,6 +224,7 @@ impl Spark {
             project_error: None,
             inbox: Default::default(),
             graph: Default::default(),
+            controls: Default::default(),
             overview: overview::Overview {
                 open: true,
                 ..Default::default()
@@ -322,6 +326,7 @@ impl Spark {
         self.project_list = None;
         self.inbox.read = None;
         self.graph.reset_feeds();
+        self.controls.invalidate();
         self.inbox.question = None;
         self.clear_management();
         self.auth = None;
@@ -353,6 +358,7 @@ impl Spark {
                     if view.active == scope {
                         view.error = Some(error.to_string());
                         view.disconnected = true;
+                        view.controls.invalidate();
                         view.clear_management();
                         cx.notify();
                     }
@@ -379,6 +385,7 @@ impl Spark {
                 }
             }
             Some("resync_required") if frame["resource"]["kind"] == "peers" => {
+                self.controls.invalidate();
                 self.load_peers(cx);
                 self.refresh_inbox(cx)
             }
@@ -444,12 +451,18 @@ impl Spark {
                             .retain(|i| i.conversation_id.as_ref() != Some(&row.id));
                     }
                     if row.deleted {
+                        if self.controls.selected.contains(&row.id) {
+                            self.controls.invalidate();
+                        }
                         self.chats.remove(&row.id);
                     } else {
-                        self.chats
-                            .insert(row.id, serde_json::from_value(row.payload)?);
+                        let chat = serde_json::from_value(row.payload)?;
+                        self.controls
+                            .observe(&row.id, self.chats.get(&row.id), &chat);
+                        self.chats.insert(row.id, chat);
                     }
                 }
+                self.check_controls();
                 self.drafts.retain(|id, _| self.chats.contains_key(id));
                 if self.active.is_some()
                     && self.selected().is_none()
@@ -821,11 +834,7 @@ impl Spark {
         let Some((id, chat)) = self.selected() else {
             return;
         };
-        let request = self.api.post(
-            id,
-            &["interrupt"],
-            json!({"project_path":chat.project_path}),
-        );
+        let request = self.api.interrupt(id, &chat.project_path);
         self.submit(request, window, cx, |_, ack, _, _| {
             ensure!(
                 ack["interrupted"] == true,
@@ -991,6 +1000,7 @@ impl Render for Spark {
             );
         } else if self.graph.open {
             self.initial_focus();
+            self.check_controls();
             panel = panel.child(self.graph_panel(cx));
         } else if self.overview.open {
             panel = panel.child(self.overview_panel(cx));

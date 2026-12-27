@@ -109,6 +109,7 @@ pub(super) struct Detail<'a> {
     pub choices: Vec<&'a str>,
     pub focus: Option<&'a str>,
     pub members: Vec<&'a str>,
+    pub hidden: Vec<&'a str>,
     pub connections: Vec<Connection<'a>>,
     pub messages: Vec<&'a Message>,
     pub requests: Vec<&'a Request>,
@@ -300,7 +301,10 @@ impl<'a> Network<'a> {
                     });
                 }
             }
-            detail.members.retain(|id| participants.contains(id));
+            (detail.members, detail.hidden) = detail
+                .members
+                .into_iter()
+                .partition(|id| participants.contains(id));
         }
         detail
     }
@@ -324,6 +328,7 @@ impl Spark {
             let _ = this.update(cx, |v, cx| {
                 v.graph.messages = result.ok();
                 v.graph.links_task = None;
+                v.check_controls();
                 cx.notify();
             });
         }));
@@ -334,6 +339,7 @@ impl Spark {
                 // Never keep assigning work from a failed request feed.
                 v.graph.requests = result.ok();
                 v.graph.requests_task = None;
+                v.check_controls();
                 cx.notify();
             });
         }));
@@ -462,6 +468,7 @@ impl Spark {
         self.adding = false;
         self.close_models(cx);
         self.overview.choosing = false;
+        self.controls.close();
         self.graph.open = true;
         self.graph.choosing = false;
         self.graph.requests_only = false;
@@ -484,6 +491,7 @@ impl Spark {
     }
 
     pub(super) fn close_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.controls.close();
         self.graph.open = false;
         if !self.overview.open && self.selected().is_some() {
             self.composer.update(cx, |s, cx| s.focus(window, cx));
@@ -645,6 +653,49 @@ mod tests {
         let mut r = request("old", "a", "b");
         r["status"] = "resolved".into();
         assert!(requests(json!({"requests":[r]})).is_err());
+    }
+
+    #[gpui::test]
+    fn controls_reject_hidden_chats_and_old_callbacks_after_group_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|window, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), window, cx));
+            spark.update(cx, |v, cx| {
+                v.live = None;
+                v.overview.summaries = true;
+                v.inbox.items = Some(Vec::new());
+                v.chats = chats(&["east", "west", "lead", "other"]);
+                v.chats
+                    .get_mut("east")
+                    .unwrap()
+                    .metadata
+                    .created_by_conversation_id = Some("lead".into());
+                v.graph.messages = Some(Vec::new());
+                v.graph.requests =
+                    Some(requests(json!({"requests":[request("1","east","west")]})).unwrap());
+                v.open_graph(Some(("east".into(), "/east".into())), window, cx);
+                v.graph.requests_only = true;
+                v.controls.open = true;
+                v.check_controls();
+                for id in ["other", "lead", "east"] {
+                    v.toggle_control(v.controls.epoch, id, cx);
+                }
+                assert_eq!(v.controls.selected, HashSet::from(["east".into()]));
+                let epoch = v.controls.epoch;
+                v.chats.remove("lead");
+                v.control_action(epoch, controls::Action::Resume, window, cx);
+                assert!(!v.controls.busy && v.controls.selected.is_empty());
+                v.toggle_control(epoch, "east", cx);
+                assert!(v.controls.selected.is_empty());
+                v.toggle_control(v.controls.epoch, "west", cx);
+                assert!(v.controls.selected.contains("west"));
+                v.graph.requests = Some(Vec::new());
+                v.control_action(v.controls.epoch, controls::Action::Pause, window, cx);
+                assert!(!v.controls.busy && v.controls.selected.is_empty());
+            });
+        });
     }
 
     #[gpui::test]

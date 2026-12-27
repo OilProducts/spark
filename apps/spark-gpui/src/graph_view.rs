@@ -14,12 +14,12 @@ use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const MUTED: u32 = 0xa0a4b2;
-const ACCENT: u32 = 0xa6c4ff;
-const WARNING: u32 = 0xf5b96b;
-const SURFACE: u32 = 0x26282f;
+pub(super) const MUTED: u32 = 0xa0a4b2;
+pub(super) const ACCENT: u32 = 0xa6c4ff;
+pub(super) const WARNING: u32 = 0xf5b96b;
+pub(super) const SURFACE: u32 = 0x26282f;
 const CANVAS_BG: u32 = 0x1d1f25;
-const BORDER: u32 = 0x424653;
+pub(super) const BORDER: u32 = 0x424653;
 const EDGE_PEER: u32 = 0x7d8499;
 
 const NODE_W: f32 = 216.0;
@@ -67,7 +67,7 @@ struct GraphLayout {
     edges: Vec<RoutedEdge>,
 }
 
-fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
+pub(super) fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .min_w_0()
         .max_w_full()
@@ -95,7 +95,7 @@ fn section_heading(title: String, color: u32) -> impl IntoElement {
         .child(title)
 }
 
-fn card_btn(id: String, focused: bool) -> Button {
+pub(super) fn card_btn(id: String, focused: bool) -> Button {
     Button::new(SharedString::from(id))
         .ghost()
         .w_full()
@@ -118,7 +118,7 @@ fn box_card(id: String) -> gpui::Stateful<gpui::Div> {
         .border_color(rgb(BORDER))
 }
 
-fn state_color(state: &str) -> u32 {
+pub(super) fn state_color(state: &str) -> u32 {
     match state {
         "Needs you" | "Waiting for reply" => WARNING,
         "Working" => ACCENT,
@@ -134,7 +134,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-fn chat_name<'a>(chat: &'a Chat, id: &'a str) -> &'a str {
+pub(super) fn chat_name<'a>(chat: &'a Chat, id: &'a str) -> &'a str {
     let title = chat.title.trim();
     if !title.is_empty() {
         title
@@ -145,7 +145,7 @@ fn chat_name<'a>(chat: &'a Chat, id: &'a str) -> &'a str {
     }
 }
 
-fn chat_meta(chat: &Chat, id: &str, projects: &[Project]) -> String {
+pub(super) fn chat_meta(chat: &Chat, id: &str, projects: &[Project]) -> String {
     let mut parts = Vec::new();
     if !chat.handle.trim().is_empty() {
         parts.push(format!("@{}", chat.handle.trim()));
@@ -160,7 +160,7 @@ fn chat_meta(chat: &Chat, id: &str, projects: &[Project]) -> String {
     }
 }
 
-fn chat_full(id: &str, chats: &HashMap<String, Chat>, projects: &[Project]) -> String {
+pub(super) fn chat_full(id: &str, chats: &HashMap<String, Chat>, projects: &[Project]) -> String {
     let chat = &chats[id];
     let (name, meta) = (chat_name(chat, id), chat_meta(chat, id, projects));
     if meta == name {
@@ -559,7 +559,9 @@ impl Spark {
         );
         let mut body = v_flex().w_full().gap_3();
 
-        if choosing {
+        if self.controls.open {
+            body = body.child(self.graph_controls_panel(&d.members, cx));
+        } else if choosing {
             body = body.child(self.render_graph_chooser(&d.choices, d.focus, nav_disabled, cx));
         } else {
             if !list_mode && !d.members.is_empty() {
@@ -642,7 +644,13 @@ impl Spark {
             .gap_2p5()
             .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape" {
-                    if v.graph.choosing {
+                    if v.controls.confirming() {
+                        v.control_action(v.controls.epoch, crate::controls::Action::Cancel, w, cx);
+                    } else if v.controls.open {
+                        v.controls.close();
+                        v.picker_focus.focus(w, cx);
+                        cx.notify();
+                    } else if v.graph.choosing {
                         v.graph.choosing = false;
                         cx.notify();
                     } else {
@@ -658,7 +666,13 @@ impl Spark {
                     .min_w_0()
                     .child(body)
                     .overflow_y_scrollbar()
-                    .id(if choosing {
+                    .id(if self.controls.confirming() {
+                        "graph-interrupt-scroll"
+                    } else if self.controls.open && self.controls.notice.is_some() {
+                        "graph-results-scroll"
+                    } else if self.controls.open {
+                        "graph-controls-scroll"
+                    } else if choosing {
                         "graph-chooser-scroll"
                     } else {
                         "graph-body-scroll"
@@ -685,6 +699,7 @@ impl Spark {
         let btn = if active { btn.primary() } else { btn.ghost() };
         btn.on_click(cx.listener(move |v, _, w, cx| {
             v.picker_focus.focus(w, cx);
+            v.controls.close();
             update(&mut v.graph);
             cx.notify();
         }))
@@ -781,6 +796,7 @@ impl Spark {
                             .disabled(nav_disabled || !has_choices)
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.picker_focus.focus(w, cx);
+                                v.controls.close();
                                 v.graph.choosing = !v.graph.choosing;
                                 cx.notify();
                             }))
@@ -793,7 +809,7 @@ impl Spark {
                         "graph-mode-diagram",
                         "Graph",
                         "Show graph diagram",
-                        !list_mode,
+                        !list_mode && !self.controls.open,
                         |g| g.list = false,
                         cx,
                     ))
@@ -801,7 +817,7 @@ impl Spark {
                         "graph-mode-list",
                         "List",
                         "Show conversation list",
-                        list_mode,
+                        list_mode && !self.controls.open,
                         |g| g.list = true,
                         cx,
                     ))
@@ -820,7 +836,30 @@ impl Spark {
                         req_only,
                         |g| g.requests_only = !g.requests_only,
                         cx,
-                    )),
+                    ))
+                    .child(
+                        Button::new("chat-controls")
+                            .xsmall()
+                            .label("Chat controls")
+                            .aria_expanded(self.controls.open)
+                            .when(self.controls.open, |b| b.primary())
+                            .disabled(
+                                !self.controls.open
+                                    && members.is_empty()
+                                    && self.controls.results.is_empty(),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.picker_focus.focus(w, cx);
+                                v.graph.choosing = false;
+                                if v.controls.open {
+                                    v.controls.close();
+                                } else {
+                                    v.controls.open = true;
+                                    v.check_controls();
+                                }
+                                cx.notify();
+                            })),
+                    ),
             )
             .when_some(status, |col, msg| col.child(note(WARNING, msg)))
             .into_any_element()

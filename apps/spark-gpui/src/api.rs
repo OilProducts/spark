@@ -79,6 +79,28 @@ impl Api {
         url
     }
 
+    pub fn latest(&self, id: &str, project: &str) -> RequestBuilder {
+        self.client
+            .get(self.conversation(id))
+            .query(&[("project_path", project), ("limit", "1")])
+    }
+
+    pub fn interrupt(&self, id: &str, project: &str) -> RequestBuilder {
+        self.post(
+            id,
+            &["interrupt"],
+            serde_json::json!({"project_path":project}),
+        )
+    }
+
+    pub fn pause_inbox(&self, id: &str, paused: bool) -> RequestBuilder {
+        let mut url = self.conversation(id);
+        url.path_segments_mut().unwrap().push("inbox");
+        self.client
+            .put(url)
+            .json(&serde_json::json!({"paused":paused}))
+    }
+
     pub fn older(&self, id: &str, project: &str, before: &str) -> RequestBuilder {
         self.client
             .get(self.conversation(id))

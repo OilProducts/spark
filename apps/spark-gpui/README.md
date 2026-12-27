@@ -43,7 +43,13 @@ Expand a **Collaborations** row to see its members across projects. **View graph
 
 Solid arrows show who created whom. Dashed lines connect peers. **Open requests only** keeps the same group and shows arrows from requester to assignee, even if the focus has no requests. Each ask has its own detail. Peer message counts include request traffic. Requests for you contribute to attention and stay in Inbox.
 
-The graph is read-only. A failed peer check can split a group or hide requests. Use **Refresh** to retry. Use the shipping app for linked machines and group controls.
+Open **Chat controls** and select local chats from the current view. Check the handle and project path for matching titles. Changing focus or filter clears the selection. A failed peer check can split a group or hide requests. Controls wait for a complete view. Use **Refresh** to retry. Linked machines still require the shipping app.
+
+- **Pause** queues incoming events while current work continues. You can still send manually.
+- **Resume** allows delivery and may start queued work. A failed response can follow a saved change. Check the live **Inbox paused** labels and per-chat results before trying again. The client never automatically repeats a write.
+- **Interrupt** lists only selected **Working** chats. Review the targets and confirm, or press Escape to cancel. This asks the provider to stop current work. Queued messages and separate runs can still proceed.
+
+The client compares assistant turn IDs at review and confirmation. If it cannot identify the same working turns from the latest pages, it stops the whole action. A turn can still change after the last check because the server accepts only a chat ID and project path for Interrupt. Each write has a separate outcome.
 
 ### Project Board
 
