@@ -253,7 +253,7 @@ impl Spark {
             Some("Disconnected. Refresh to reconnect. Shown triggers may be out of date.")
         } else if self.project_error.is_some() {
             Some("Could not check projects. Refresh to retry.")
-        } else if !self.overview.summaries || self.project_list.is_some() {
+        } else if !self.overview.summaries || self.projects_busy() {
             Some("Checking projects and chats…")
         } else {
             self.triggers.status()

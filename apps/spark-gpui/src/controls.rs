@@ -138,7 +138,7 @@ impl Spark {
             && !self.controls.busy
             && !self.graph.choosing
             && self.graph_status().is_none()
-            && self.project_list.is_none()
+            && !self.projects_busy()
             && !self.action_pending
             && !self.sending
     }

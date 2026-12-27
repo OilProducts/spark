@@ -274,7 +274,7 @@ impl Spark {
             details.push(format!("Updated {t}"));
         }
         let model = match &self.chat_model {
-            _ if self.settings_busy(PickerScope::Chat) => "Checking settings…".into(),
+            _ if self.settings_busy() => "Checking settings…".into(),
             None => "Settings unavailable.".into(),
             Some(m)
                 if m.stored.is_none()

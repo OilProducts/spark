@@ -306,14 +306,12 @@ struct Spark {
     workspace_model: Option<ModelSettingsView>,
     utility_model: Option<ModelSettingsView>,
     chat_model: Option<ModelSettingsView>,
-    workspace_settings_epoch: u64,
-    workspace_settings_task: Option<Task<()>>,
-    chat_settings_task: Option<Task<()>>,
+    settings_task: Option<Task<()>>,
     discovery: Option<ModelDiscovery>,
-    discovery_project: Option<Option<String>>,
     model_list: Option<Task<()>>,
     peers_dirty: bool,
     trigger_issues_dirty: bool,
+    awaiting_live_sync: bool,
     icon: std::sync::Arc<gpui::Image>,
     api: Api,
     chats: HashMap<String, Chat>,
@@ -443,14 +441,12 @@ impl Spark {
             workspace_model: None,
             utility_model: None,
             chat_model: None,
-            workspace_settings_epoch: 0,
-            workspace_settings_task: None,
-            chat_settings_task: None,
+            settings_task: None,
             discovery: None,
-            discovery_project: None,
             model_list: None,
             peers_dirty: false,
             trigger_issues_dirty: false,
+            awaiting_live_sync: false,
             icon: gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
                 include_bytes!("../../spark-desktop/icons/32x32.png").to_vec(),
@@ -503,7 +499,6 @@ impl Spark {
             {
                 self.picker = None;
                 self.discovery = None;
-                self.discovery_project = None;
                 self.model_list = None;
             }
             self.leave_overlays(cx);
@@ -751,12 +746,6 @@ impl Spark {
     /// Full window resynchronization: resets workspace and active-chat state
     /// and opens a cursorless live stream for a full snapshot.
     fn connect(&mut self, cx: &mut Context<Self>) {
-        // A full reconnect may have missed the probe's completion.
-        if let Some(s) = &mut self.acp_sign_in
-            && s.phase == acp_sign_in::Phase::Checking
-        {
-            s.invalidate();
-        }
         self.reset_chat_state(cx);
         self.error = None;
         self.disconnected = false;
@@ -773,11 +762,7 @@ impl Spark {
         self.picker = None;
         self.workspace_model = None;
         self.utility_model = None;
-        self.workspace_settings_epoch += 1;
-        self.workspace_settings_task = None;
         self.discovery = None;
-        self.discovery_project = None;
-        self.model_list = None;
         self.peers_dirty = false;
         self.trigger_issues_dirty = false;
         self.open_live(None, cx);
@@ -794,12 +779,20 @@ impl Spark {
         self.sync_progress(cx);
         self.inbox.question = None;
         self.chat_model = None;
-        self.chat_settings_task = None;
+        self.settings_task = None;
+        self.model_list = None;
         self.older = None;
     }
 
     fn open_live(&mut self, summary_cursor: Option<(&str, u64)>, cx: &mut Context<Self>) {
+        // A replacement subscription may have missed the probe's completion.
+        if let Some(s) = &mut self.acp_sign_in
+            && s.phase == acp_sign_in::Phase::Checking
+        {
+            s.invalidate();
+        }
         self.live_epoch += 1;
+        self.awaiting_live_sync = summary_cursor.is_some();
         let epoch = self.live_epoch;
         let scope = self.active.clone();
         let request = self.api.live(
@@ -821,6 +814,7 @@ impl Spark {
             if let Err(error) = result {
                 let _ = this.update(cx, |view, cx| {
                     if view.live_epoch == epoch && view.active == scope {
+                        view.awaiting_live_sync = false;
                         view.error = Some(error.to_string());
                         view.disconnected = true;
                         view.history.thinking = Default::default();
@@ -835,8 +829,8 @@ impl Spark {
     }
 
     /// Switch the active chat on the single live stream using the summary
-    /// cursor so window-wide state stays intact while refreshing only what can
-    /// change across a chat switch.
+    /// cursor. Keeps last-known window-wide state visible while resetting only
+    /// per-chat state; cursorless resources refresh after the new stream subscribes.
     fn switch_chat(&mut self, cx: &mut Context<Self>) {
         if self.disconnected || self.summary_generation.is_none() {
             self.connect(cx);
@@ -849,20 +843,20 @@ impl Spark {
             .clone()
             .map(|g| (g, self.summary_revision));
         self.open_live(cursor.as_ref().map(|(g, r)| (g.as_str(), *r)), cx);
-        self.load_settings(cx);
-        if let Some((_, chat)) = self.selected() {
-            let project = Some(chat.project_path.as_str());
-            let same_discovery = self.discovery.is_some()
-                && self.model_list.is_none()
-                && self.discovery_project.as_ref().and_then(Option::as_deref) == project;
-            if !same_discovery {
-                self.discovery = None;
-                self.discovery_project = None;
-                self.model_list = None;
-                self.load_models(false, cx);
-            }
-        }
         cx.notify();
+    }
+
+    /// Refresh cursorless workspace and active-chat resources after a live
+    /// stream has subscribed on the server, closing the switch/reconnect gap.
+    fn refresh_after_subscribe(&mut self, cx: &mut Context<Self>) {
+        self.load_projects(cx);
+        self.load_preferences(cx);
+        self.load_settings(cx);
+        self.load_harnesses(false, cx);
+        self.load_models(false, cx);
+        if self.showing_limits() {
+            self.refresh_usage(cx);
+        }
     }
 
     fn sync_visible_feeds(&mut self, cx: &mut Context<Self>) {
@@ -949,16 +943,7 @@ impl Spark {
                     self.schedule.reset_topic();
                     self.triggers.generation += 1;
                 }
-                if payload["scope"] == "conversation" {
-                    if frame["project_path"]
-                        .as_str()
-                        .is_none_or(|p| self.selected().is_some_and(|(_, c)| c.project_path == p))
-                    {
-                        self.load_chat_settings(cx);
-                    }
-                } else {
-                    self.load_settings(cx);
-                }
+                self.load_settings(cx);
                 if payload["scope"] == "workspace" {
                     if payload["section"] == "agents"
                         && let Some(s) = &mut self.acp_sign_in
@@ -1003,13 +988,17 @@ impl Spark {
                 {
                     self.refresh_inbox(cx);
                 }
-                if frame["type"] == "conversations.snapshot" {
+                let snapshot = frame["type"] == "conversations.snapshot";
+                let initial_sync = std::mem::take(&mut self.awaiting_live_sync);
+                if snapshot {
                     self.summary_generation = Some(batch.generation.clone());
                     self.overview.summaries = true;
                     self.chats.clear();
-                    self.load_projects(cx);
-                    self.load_preferences(cx);
                 } else if batch.rows.is_empty() {
+                    if initial_sync {
+                        self.refresh_after_subscribe(cx);
+                        cx.notify();
+                    }
                     return Ok(());
                 }
                 for row in batch.rows {
@@ -1071,7 +1060,6 @@ impl Spark {
                 self.check_controls();
                 self.drafts
                     .retain(|id, d| d.blank.is_some() || self.chats.contains_key(id));
-                let mut switched = false;
                 if self.active.is_some()
                     && self.selected().is_none()
                     && (self.chats.is_empty()
@@ -1091,22 +1079,14 @@ impl Spark {
                     }
                     self.sync_visible_feeds(cx);
                     self.switch_chat(cx);
-                    switched = true;
                 } else if self.active.is_some()
                     && self.selected().is_none()
                     && let Some(id) = self.first_chat_in(previous.as_deref())
                 {
                     self.select(id, window, cx);
-                    switched = true;
                 }
-                if frame["type"] == "conversations.snapshot" {
-                    self.load_harnesses(false, cx);
-                    if !switched {
-                        self.load_settings(cx);
-                        if self.selected().is_some() {
-                            self.load_models(false, cx);
-                        }
-                    }
+                if (initial_sync || snapshot) && !self.awaiting_live_sync {
+                    self.refresh_after_subscribe(cx);
                 }
                 cx.notify();
             }
@@ -1211,7 +1191,7 @@ impl Spark {
                     self.history.merge(id, batch, reset)?;
                     self.sync_progress(cx);
                     if changed {
-                        self.load_chat_settings(cx);
+                        self.load_settings(cx);
                     }
                     cx.notify();
                 }
@@ -1381,10 +1361,14 @@ impl Spark {
         !self.sending && !self.action_pending && self.registry_ready()
     }
 
+    fn projects_busy(&self) -> bool {
+        self.project_list.is_some() || self.awaiting_live_sync
+    }
+
     fn registry_ready(&self) -> bool {
         !self.disconnected
             && self.overview.summaries
-            && self.project_list.is_none()
+            && !self.projects_busy()
             && self.project_error.is_none()
     }
 
@@ -1888,9 +1872,9 @@ mod nav_tests {
                 v.project_list = None;
                 v.select("a".into(), w, cx);
                 v.live = None;
+                v.awaiting_live_sync = false;
                 v.overview.summaries = true;
-                v.workspace_settings_task = None;
-                v.chat_settings_task = None;
+                v.settings_task = None;
                 v.model_list = None;
                 v.receive(chat_frame("conversation.window", 10), w, cx)
                     .unwrap();
@@ -2032,8 +2016,7 @@ mod nav_tests {
 
                 // From Overview, ModelPicker hides the chat header and returns to Overview.
                 v.open_overview(w, cx);
-                v.workspace_settings_task = None;
-                v.chat_settings_task = None;
+                v.settings_task = None;
                 v.workspace_model = Some(ModelSettingsView {
                     revision: "1".into(),
                     stored: None,
@@ -2133,7 +2116,7 @@ mod nav_tests {
                 )
                 .unwrap();
                 v.project_list = None;
-                v.workspace_settings_task = None;
+                v.settings_task = None;
 
                 let ws_model = ModelSettingsView {
                     revision: "ws-1".into(),
@@ -2148,16 +2131,52 @@ mod nav_tests {
                     models: vec![],
                     providers: HashMap::new(),
                 });
-                v.discovery_project = Some(Some("/east".into()));
 
-                // Select chat a in /east: keeps workspace state and reuses /east discovery.
+                // Select chat a in /east: keeps last-known workspace state visible and waits
+                // until the replacement stream subscribes before refreshing cursorless resources.
                 v.select("a".into(), w, cx);
                 v.live = None;
                 assert!(v.overview.summaries);
+                assert!(v.awaiting_live_sync);
                 assert_eq!(v.summary_generation.as_deref(), Some("db"));
                 assert_eq!(v.workspace_model.as_ref(), Some(&ws_model));
                 assert_eq!(v.utility_model.as_ref(), Some(&ws_model));
-                assert!(v.discovery.is_some());
+                assert!(v.settings_task.is_none());
+                assert!(v.project_list.is_none());
+                assert!(v.model_list.is_none());
+                assert!(v.models_locked(PickerScope::Workspace));
+
+                // First conversations.changes (even empty) arrives after subscribe and triggers
+                // gap-safe refreshes of projects, preferences, settings, and discovery.
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {"generation": "db", "watermark": "12", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.awaiting_live_sync);
+                assert!(v.project_list.is_some());
+                assert!(v.settings_task.is_some());
+                assert!(v.model_list.is_some());
+                v.project_list = None;
+                v.settings_task = None;
+                v.model_list = None;
+
+                // Subsequent empty conversations.changes do not re-fetch.
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {"generation": "db", "watermark": "12", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(v.project_list.is_none());
+                assert!(v.settings_task.is_none());
                 assert!(v.model_list.is_none());
 
                 // Off-screen peer & trigger-issue refreshes defer while on Chat, while Inbox updates.
@@ -2178,7 +2197,7 @@ mod nav_tests {
                 assert_eq!(v.triggers.status(), None);
                 assert!(v.inbox.read.is_some());
 
-                // Delayed chat window at rev 10 cannot mark summary rev 12 read.
+                // Delayed chat window at rev 10 cannot mark summary rev 13 read.
                 v.receive(
                     json!({
                         "type": "conversation.window",
@@ -2221,7 +2240,6 @@ mod nav_tests {
                 let old_epoch = v.chat_epoch;
                 v.select("b".into(), w, cx);
                 v.live = None;
-                assert!(v.discovery.is_some() && v.model_list.is_none());
                 v.select("a".into(), w, cx);
                 v.live = None;
                 let stale = ModelSettingsView {
@@ -2231,15 +2249,135 @@ mod nav_tests {
                     source: "conversation".into(),
                     validation_errors: vec![],
                 };
-                v.apply_chat_settings(Some("a".into()), old_epoch, Ok(stale), cx);
+                v.apply_settings(
+                    Some("a".into()),
+                    old_epoch,
+                    model_settings::LoadedSettings {
+                        default: Ok(ws_model.clone()),
+                        current: Ok(Some(stale)),
+                        utility: Some(ws_model.clone()),
+                        agents: None,
+                    },
+                    cx,
+                );
                 assert!(v.chat_model.is_none());
 
-                // Cross-project switch clears /east discovery and requests /west discovery.
+                // Deleting the newly selected chat while its stream was held replaces the
+                // stream and keeps awaiting_live_sync armed until the fallback stream subscribes.
+                v.select("b".into(), w, cx);
+                v.live = None;
+                v.project_list = None;
+                v.settings_task = None;
+                assert!(v.awaiting_live_sync);
+                assert!(!v.registry_ready());
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "14",
+                            "rows": [{
+                                "kind": "conversation", "id": "b", "conversation_id": "b",
+                                "revision": "14", "deleted": true, "payload": {}
+                            }]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.live = None;
+                assert_eq!(v.active.as_deref(), Some("a"));
+                assert!(v.awaiting_live_sync);
+                assert!(v.project_list.is_none());
+                assert!(v.settings_task.is_none());
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {"generation": "db", "watermark": "14", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.awaiting_live_sync);
+                assert!(v.project_list.is_some());
+                assert!(v.settings_task.is_some());
+                assert!(v.model_list.is_some());
+                v.project_list = None;
+                v.settings_task = None;
+                v.model_list = None;
+
+                // Switching chats invalidates an in-flight ACP sign-in probe whose
+                // harness.checked completion could be missed across stream replacement.
+                let make_panel = |rev: &str| {
+                    let mut p = harnesses::Panel::default();
+                    p.login = true;
+                    p.agents = harnesses::Agents::parse(json!({
+                        "agents": {
+                            "revision": rev,
+                            "acp_harnesses": {
+                                "demo": {"registration": {"name": "Demo"}, "error": null}
+                            },
+                            "detected_acp_harnesses": []
+                        }
+                    }));
+                    p.rows = vec![harnesses::Row {
+                        id: "demo".into(),
+                        name: "Demo".into(),
+                        kind: harnesses::Kind::Registered,
+                        status: "Signed out".into(),
+                        methods: Some(vec![]),
+                        capabilities: vec![],
+                    }];
+                    p
+                };
+                v.harnesses = Some(make_panel("rev-1"));
+                let h_epoch = v.harnesses.as_ref().unwrap().epoch;
+                v.open_acp_sign_in(h_epoch, "demo", w, cx);
+                v.acp_sign_in.as_mut().unwrap().phase = acp_sign_in::Phase::Checking;
                 v.select("c".into(), w, cx);
                 v.live = None;
-                assert!(v.discovery.is_none());
-                assert!(v.model_list.is_some());
-                v.model_list = None;
+                assert!(v.acp_sign_in.as_ref().unwrap().is_stale());
+
+                // Waiting sign-in stays valid across switch when agents are unchanged,
+                // and becomes stale when post-subscribe settings report a changed revision.
+                v.acp_sign_in = None;
+                v.harnesses = Some(make_panel("rev-1"));
+                let h_epoch = v.harnesses.as_ref().unwrap().epoch;
+                v.open_acp_sign_in(h_epoch, "demo", w, cx);
+                v.acp_sign_in.as_mut().unwrap().phase = acp_sign_in::Phase::Waiting;
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(!v.acp_sign_in.as_ref().unwrap().is_stale());
+                let same_agents = make_panel("rev-1").agents;
+                let a_epoch = v.chat_epoch;
+                v.apply_settings(
+                    Some("a".into()),
+                    a_epoch,
+                    model_settings::LoadedSettings {
+                        default: Ok(ws_model.clone()),
+                        current: Ok(None),
+                        utility: Some(ws_model.clone()),
+                        agents: same_agents,
+                    },
+                    cx,
+                );
+                assert!(!v.acp_sign_in.as_ref().unwrap().is_stale());
+                let changed_agents = make_panel("rev-2").agents;
+                v.apply_settings(
+                    Some("a".into()),
+                    a_epoch,
+                    model_settings::LoadedSettings {
+                        default: Ok(ws_model.clone()),
+                        current: Ok(None),
+                        utility: Some(ws_model),
+                        agents: changed_agents,
+                    },
+                    cx,
+                );
+                assert!(v.acp_sign_in.as_ref().unwrap().is_stale());
+                v.acp_sign_in = None;
 
                 // Returning to Overview flushes deferred peer and trigger-issue refreshes.
                 v.open_overview(w, cx);

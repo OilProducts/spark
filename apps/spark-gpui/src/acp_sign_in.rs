@@ -138,6 +138,11 @@ impl SignIn {
         }
     }
 
+    #[cfg(test)]
+    pub fn is_stale(&self) -> bool {
+        self.stale
+    }
+
     pub fn check_catalog(&mut self, p: &Panel) {
         if matches!(self.phase, Choose | Checking)
             && !p

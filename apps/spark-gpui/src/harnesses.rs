@@ -96,7 +96,7 @@ impl Agents {
                 == expected.native.as_ref().map(|s| &s.stored)
     }
 
-    fn parse(mut data: Value) -> Option<Self> {
+    pub(super) fn parse(mut data: Value) -> Option<Self> {
         let native = native_settings::Settings::parse(&data["agents"]);
         let mut view: Self = serde_json::from_value(data["agents"].take()).ok()?;
         view.native = native;

@@ -75,7 +75,7 @@ impl Spark {
         } else if self.inbox.failure.is_some() {
             Some("Could not check Inbox. Refresh to try again.")
         } else if !self.overview.summaries
-            || self.project_list.is_some()
+            || self.projects_busy()
             || self.projects.is_empty()
             || self.inbox.items.is_none()
             || self.inbox.read.is_some()

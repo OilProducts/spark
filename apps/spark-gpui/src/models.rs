@@ -616,11 +616,7 @@ impl Spark {
         pin: Option<bool>,
         cx: &mut Context<Self>,
     ) {
-        if self.sending
-            || self.disconnected
-            || self.settings_busy(scope)
-            || self.model_list.is_some()
-        {
+        if self.sending || self.disconnected || self.settings_busy() || self.model_list.is_some() {
             return;
         }
         let (Some(picker), Some(disc)) = (&mut self.picker, &self.discovery) else {
@@ -657,7 +653,7 @@ impl Spark {
     pub(super) fn model_panel(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
         let discovery = self.discovery.as_ref();
         let loading = self.model_list.is_some();
-        let busy = self.sending || self.disconnected || self.settings_busy(picker.scope);
+        let busy = self.sending || self.disconnected || self.settings_busy();
         let utility = picker.scope == PickerScope::Utility;
         let stale =
             utility && !self.sending && self.utility_model.as_ref() != Some(&picker.original);
