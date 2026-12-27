@@ -83,7 +83,7 @@ impl ModelDiscovery {
     }
 }
 
-#[derive(Deserialize, Clone, PartialEq)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 pub(super) struct ModelSettingsView {
     pub revision: String,
     pub stored: Option<ModelSettings>,
@@ -150,10 +150,6 @@ impl ModelSettingsView {
         Some(view)
     }
 
-    async fn read_utility(request: reqwest::RequestBuilder) -> Option<Self> {
-        Self::utility(&api::json(request).await.ok()?)
-    }
-
     // A delayed GET may itself predate a change already received over SSE.
     pub(super) fn matches_current(&self, fetched: &Self, live: Option<&Self>) -> bool {
         self == fetched && live == Some(self)
@@ -213,7 +209,6 @@ pub(super) fn choice_label(group: &ModelSettings) -> String {
     format!("{provider}/{model} · {effort}")
 }
 
-const UNVERIFIED: &str = "Utility settings could not be verified. Nothing sent.";
 const UNCONFIRMED: &str = "Utility model change unconfirmed. Check settings before retrying.";
 const REOPEN: &str = "Model settings changed. Reopen the picker to review the current choice.";
 
@@ -259,23 +254,14 @@ impl Spark {
             let _ = this.update(cx, |view, cx| {
                 view.settings_task = None;
                 if default.is_err() || current.is_err() {
-                    view.error =
-                        Some("Could not read model settings. Reload to check again.".into());
+                    view.error.get_or_insert_with(|| {
+                        "Could not read model settings. Reload to check again.".into()
+                    });
                 }
                 view.workspace_model = default.ok();
                 view.chat_model = current.ok().flatten();
                 view.utility_model = utility;
-                // Only the latest read can confirm a write, including when our
-                // own settings event supersedes the first readback.
-                if let Some(receipt) = view.utility_receipt.take() {
-                    view.sending = false;
-                    match receipt {
-                        Ok(saved) if Some(&saved) == view.utility_model.as_ref() => {
-                            view.close_models(cx);
-                        }
-                        result => view.error = Some(result.err().unwrap_or(UNCONFIRMED).into()),
-                    }
-                } else if !view.sending
+                if !view.sending
                     && let Some(picker) = &view.picker
                     && picker.scope != PickerScope::Utility
                     && view.model_view(picker.scope) != Some(&picker.original)
@@ -319,7 +305,9 @@ impl Spark {
                 .and_then(|data| Ok(serde_json::from_value(data)?));
             let _ = this.update(cx, |view, cx| {
                 if result.is_err() {
-                    view.error = Some("Could not list models. Reload to check again.".into());
+                    view.error.get_or_insert_with(|| {
+                        "Could not list models. Reload to check again.".into()
+                    });
                 }
                 view.discovery = result.ok();
                 view.model_list = None;
@@ -423,8 +411,7 @@ impl Spark {
             self.favorites.reload(&self.api);
             self.picker = Some(picker);
             if self.error.as_deref() == Some(REOPEN)
-                || (scope == PickerScope::Utility
-                    && matches!(self.error.as_deref(), Some(UNCONFIRMED | UNVERIFIED)))
+                || (scope == PickerScope::Utility && self.error.as_deref() == Some(UNCONFIRMED))
             {
                 self.error = None;
             }
@@ -444,7 +431,7 @@ impl Spark {
         {
             self.discovery = None;
             self.model_list = None;
-            if self.selected().is_some() {
+            if !self.disconnected && self.selected().is_some() {
                 self.load_models(false, cx);
             }
         }
@@ -464,52 +451,6 @@ impl Spark {
         }))
     }
 
-    fn utility_ready(&self, group: &Option<ModelSettings>) -> bool {
-        !self.disconnected
-            && self.settings_task.is_none()
-            && self.model_list.is_none()
-            && self.picker.as_ref().is_some_and(|p| {
-                p.scope == PickerScope::Utility
-                    && self.utility_model.as_ref() == Some(&p.original)
-                    && &p.draft == group
-                    && p.can_save(self.discovery.as_ref())
-            })
-    }
-
-    fn save_utility(&mut self, group: Option<ModelSettings>, cx: &mut Context<Self>) {
-        let Some(original) = self.utility_model.clone() else {
-            return;
-        };
-        if !self.utility_ready(&group) {
-            return;
-        }
-        let api = self.api.clone();
-        self.sending = true;
-        self.error = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let current = ModelSettingsView::read_utility(api.settings(None)).await;
-            let ready = current.as_ref() == Some(&original)
-                && this.update(cx, |v, _| {
-                    v.utility_model == current && v.utility_ready(&group)
-                }).unwrap_or(false);
-            let receipt = if ready {
-                let patch = api.patch_settings(json!({
-                    "section": "utility_models", "expected_revision": original.revision, "value": group
-                }));
-                ModelSettingsView::read_utility(patch).await
-                    .filter(|ack| ack.stored == group && ack.revision != original.revision)
-                    .ok_or(UNCONFIRMED)
-            } else {
-                Err(UNVERIFIED)
-            };
-            this.update(cx, |v, cx| {
-                v.utility_receipt = Some(receipt);
-                v.load_settings(cx);
-            }).ok();
-        }).detach();
-    }
-
     pub(super) fn save_model(
         &mut self,
         group: Option<ModelSettings>,
@@ -517,52 +458,59 @@ impl Spark {
         cx: &mut Context<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
-        if self.sending || self.disconnected || self.settings_task.is_some() {
-            return;
-        }
-        if picker.scope == PickerScope::Utility {
-            self.save_utility(group, cx);
-            return;
-        }
-        if self.model_view(picker.scope) != Some(&picker.original)
-            || group.is_some()
-                && (group != picker.draft
-                    || self.model_list.is_some()
-                    || !picker.can_save(self.discovery.as_ref()))
+        let scope = picker.scope;
+        if self.sending
+            || self.disconnected
+            || self.settings_task.is_some()
+            || self.model_view(scope) != Some(&picker.original)
         {
             return;
         }
-        let workspace = picker.scope == PickerScope::Workspace;
+        if (scope == PickerScope::Utility || group.is_some())
+            && (group != picker.draft
+                || self.model_list.is_some()
+                || !picker.can_save(self.discovery.as_ref()))
+        {
+            return;
+        }
         let mut inherited = None;
         let mut blank = None;
-        let revision = &picker.original.revision;
-        let request = if workspace {
-            self.api.patch_settings(
-                json!({"section":"models","expected_revision":revision,"value":group}),
-            )
-        } else {
-            let Some((id, c)) = self.selected() else {
-                return;
-            };
-            if !self.draft_available(c) {
-                return;
+        let revision = picker.original.revision.clone();
+        let request = match scope {
+            PickerScope::Utility => self.api.patch_settings(json!({
+                "section": "utility_models",
+                "expected_revision": &revision,
+                "value": &group,
+            })),
+            PickerScope::Workspace => self.api.patch_settings(json!({
+                "section": "models",
+                "expected_revision": &revision,
+                "value": &group,
+            })),
+            PickerScope::Chat => {
+                let Some((id, c)) = self.selected() else {
+                    return;
+                };
+                if !self.draft_available(c) {
+                    return;
+                }
+                if let Some(stamp) = &c.registration {
+                    blank = Some((
+                        self.api.clone(),
+                        id.to_owned(),
+                        c.project_path.clone(),
+                        stamp.clone(),
+                    ));
+                }
+                // The chat revision alone cannot detect a newly inherited default.
+                if picker.original.stored.is_none() {
+                    inherited = Some((
+                        picker.original.clone(),
+                        self.api.settings(Some((id, &c.project_path))),
+                    ));
+                }
+                self.patch_chat_model(id, &c.project_path, &revision, group.as_ref())
             }
-            if let Some(stamp) = &c.registration {
-                blank = Some((
-                    self.api.clone(),
-                    id.to_owned(),
-                    c.project_path.clone(),
-                    stamp.clone(),
-                ));
-            }
-            // The chat revision alone cannot detect a newly inherited default.
-            if picker.original.stored.is_none() {
-                inherited = Some((
-                    picker.original.clone(),
-                    self.api.settings(Some((id, &c.project_path))),
-                ));
-            }
-            self.patch_chat_model(id, &c.project_path, revision, group.as_ref())
         };
         self.sending = true;
         self.error = None;
@@ -584,8 +532,18 @@ impl Spark {
                         "Draft changed."
                     );
                 }
-                let ack = ModelSettingsView::read(request, workspace).await?;
-                ensure!(ack.stored == group, "Unexpected saved model");
+                if scope == PickerScope::Utility {
+                    let data = api::json(request).await?;
+                    let ack = ModelSettingsView::utility(&data);
+                    ensure!(
+                        ack.is_some_and(|ack| ack.stored == group && ack.revision != revision),
+                        UNCONFIRMED
+                    );
+                } else {
+                    let ack =
+                        ModelSettingsView::read(request, scope == PickerScope::Workspace).await?;
+                    ensure!(ack.stored == group, "Unexpected saved model");
+                }
                 Ok::<_, anyhow::Error>(())
             }
             .await;
@@ -599,14 +557,18 @@ impl Spark {
                     view.select(id, window, cx);
                 }
                 if let Err(error) = result {
-                    view.error = Some(if blank.is_some() {
+                    view.error = Some(if scope == PickerScope::Utility {
+                        UNCONFIRMED.into()
+                    } else if blank.is_some() {
                         "Model change not confirmed. Check this draft and project.".into()
                     } else {
                         format!("Model change not confirmed. {error}")
                     });
                 }
                 // Never apply the acknowledgement over newer live settings.
-                view.load_settings(cx);
+                if !view.disconnected {
+                    view.load_settings(cx);
+                }
             });
         })
         .detach();
@@ -734,5 +696,375 @@ mod tests {
             turn,
             json!({"project_path":"/atlas", "message":"Which trail?"})
         );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    mod utility_save_tests {
+        use super::*;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn utility_doc(rev: &str, stored: Option<&ModelSettings>) -> Value {
+            json!({
+                "models": {
+                    "scope": "workspace",
+                    "source": "workspace",
+                    "revision": rev,
+                    "stored": null,
+                    "effective": null,
+                    "validation_errors": []
+                },
+                "utility_models": {
+                    "scope": "workspace",
+                    "source": "workspace",
+                    "revision": rev,
+                    "stored": stored,
+                    "effective": stored,
+                    "validation_errors": []
+                }
+            })
+        }
+
+        fn utility_view(rev: &str, stored: Option<ModelSettings>) -> ModelSettingsView {
+            ModelSettingsView::utility(&utility_doc(rev, stored.as_ref())).unwrap()
+        }
+
+        fn native_discovery() -> ModelDiscovery {
+            ModelDiscovery {
+                models: vec![Model {
+                    provider: "codex".into(),
+                    id: "gpt-5".into(),
+                    display: "GPT-5".into(),
+                    ..Default::default()
+                }],
+                providers: HashMap::from([("codex".into(), json!({"status": "available"}))]),
+            }
+        }
+
+        fn choice(model: &str) -> ModelSettings {
+            ModelSettings {
+                provider: Some("codex".into()),
+                model: Some(model.into()),
+                ..Default::default()
+            }
+        }
+
+        fn http_response(status: &str, body: &str) -> String {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        }
+
+        fn start_stub(
+            rt: &tokio::runtime::Runtime,
+            handler: impl Fn(String, String) -> futures_util::future::BoxFuture<'static, String>
+            + Send
+            + Sync
+            + 'static,
+        ) -> std::net::SocketAddr {
+            let handler = Arc::new(handler);
+            let listener = rt
+                .block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+            rt.spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let handler = handler.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 8192];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let mut parts = req.lines().next().unwrap_or_default().split_whitespace();
+                        let method = parts.next().unwrap_or_default().to_owned();
+                        let target = parts.next().unwrap_or_default().to_owned();
+                        let reply = handler(method, target).await;
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    });
+                }
+            });
+            addr
+        }
+
+        fn pump_until(
+            window: &mut gpui::VisualTestContext,
+            mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+        ) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                window.run_until_parked();
+                if done(window) {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Timed out waiting for async GPUI state"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        #[gpui::test]
+        fn rejected_utility_save_releases_recovery_when_chat_deletion_cancels_follow_up_read(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let _guard = rt.enter();
+            let log = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+            let patches = Arc::new(AtomicUsize::new(0));
+            let hold_read = Arc::new(tokio::sync::Notify::new());
+            let read_arrived = Arc::new(AtomicUsize::new(0));
+
+            let log_s = log.clone();
+            let patches_s = patches.clone();
+            let hold_s = hold_read.clone();
+            let arrived_s = read_arrived.clone();
+            let addr = start_stub(&rt, move |method, target| {
+                let log = log_s.clone();
+                let patches = patches_s.clone();
+                let hold = hold_s.clone();
+                let arrived = arrived_s.clone();
+                Box::pin(async move {
+                    log.lock().unwrap().push((method.clone(), target.clone()));
+                    if method == "PATCH" && target == "/workspace/api/settings" {
+                        patches.fetch_add(1, Ordering::SeqCst);
+                        http_response("500 Internal Server Error", r#"{"detail":"rejected"}"#)
+                    } else if method == "GET" && target.starts_with("/workspace/api/settings") {
+                        arrived.fetch_add(1, Ordering::SeqCst);
+                        hold.notified().await;
+                        http_response("200 OK", &utility_doc("rev-1", None).to_string())
+                    } else {
+                        http_response(
+                            "503 Service Unavailable",
+                            r#"{"detail":"stream unavailable"}"#,
+                        )
+                    }
+                })
+            });
+
+            cx.background_executor.allow_parking();
+            cx.update(gpui_component::init);
+            let window = cx.add_empty_window();
+            let spark = window.update(|w, cx| {
+                let app = cx.new(|cx| Spark::new(Api::loopback(addr), w, cx));
+                app.update(cx, |v, cx| {
+                    // Start from a connected state with an active chat and open Utility picker.
+                    v.live = None;
+                    v.disconnected = false;
+                    v.error = None;
+                    v.overview.open = true;
+                    v.active = Some("chat-1".into());
+                    v.chats.insert(
+                        "chat-1".into(),
+                        Chat {
+                            title: "Test chat".into(),
+                            project_path: "/atlas".into(),
+                            ..Default::default()
+                        },
+                    );
+                    let original = utility_view("rev-1", None);
+                    v.utility_model = Some(original.clone());
+                    v.discovery = Some(native_discovery());
+                    let mut picker = ModelPicker::new(PickerScope::Utility, &original);
+                    picker.draft = Some(choice("gpt-5"));
+                    v.picker = Some(picker);
+                    v.save_model(Some(choice("gpt-5")), w, cx);
+                    assert!(v.sending);
+                });
+                app
+            });
+
+            // Wait until the rejected PATCH finishes and starts the held follow-up GET /settings.
+            pump_until(window, |_| read_arrived.load(Ordering::SeqCst) == 1);
+            // Completion must already have released sending even while the follow-up read is held.
+            spark.read_with(window, |v, _| {
+                assert!(!v.sending);
+                assert!(v.settings_task.is_some());
+                assert!(v.picker.is_none());
+                assert_eq!(v.error.as_deref(), Some(UNCONFIRMED));
+            });
+
+            // Delete the selected chat while the follow-up read is held, forcing reconnect -> 503.
+            window.update(|w, cx| {
+                spark.update(cx, |v, cx| {
+                    v.receive(
+                        json!({
+                            "type": "conversations.changes",
+                            "payload": {
+                                "generation": "1",
+                                "watermark": "2",
+                                "rows": [{
+                                    "id": "chat-1",
+                                    "conversation_id": "chat-1",
+                                    "revision": "2",
+                                    "kind": "conversation",
+                                    "deleted": true,
+                                    "payload": null
+                                }]
+                            }
+                        }),
+                        w,
+                        cx,
+                    )
+                    .unwrap();
+                });
+            });
+
+            pump_until(window, |window| {
+                spark.read_with(window, |v, _| v.disconnected)
+            });
+            spark.read_with(window, |v, _| {
+                assert!(v.disconnected);
+                // Both recovery controls (Reload and Overview Refresh) are gated on sending/action_pending.
+                assert!(!v.sending);
+                assert!(!v.action_pending);
+                assert!(v.settings_task.is_none());
+            });
+            assert_eq!(patches.load(Ordering::SeqCst), 1);
+            // No preliminary GET /settings before the PATCH.
+            let recorded = log.lock().unwrap();
+            let first_settings = recorded
+                .iter()
+                .find(|(_, path)| path.starts_with("/workspace/api/settings"))
+                .unwrap();
+            assert_eq!(first_settings.0, "PATCH");
+            hold_read.notify_waiters();
+        }
+
+        #[gpui::test]
+        fn utility_save_does_not_overwrite_newer_live_settings_and_keeps_uncertain_errors(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let _guard = rt.enter();
+            let patch_arrived = Arc::new(AtomicUsize::new(0));
+            let release_patch = Arc::new(tokio::sync::Notify::new());
+            let phase = Arc::new(AtomicUsize::new(0));
+            let patch_arrived_s = patch_arrived.clone();
+            let release_patch_s = release_patch.clone();
+            let phase_s = phase.clone();
+            let group_a = choice("gpt-5");
+            let group_b = choice("claude-sonnet");
+            let group_a_s = group_a.clone();
+            let group_b_s = group_b.clone();
+
+            let addr = start_stub(&rt, move |method, target| {
+                let arrived = patch_arrived_s.clone();
+                let release = release_patch_s.clone();
+                let phase = phase_s.clone();
+                let group_a = group_a_s.clone();
+                let group_b = group_b_s.clone();
+                Box::pin(async move {
+                    if phase.load(Ordering::SeqCst) == 0 {
+                        if method == "PATCH" && target == "/workspace/api/settings" {
+                            arrived.fetch_add(1, Ordering::SeqCst);
+                            release.notified().await;
+                            http_response(
+                                "200 OK",
+                                &utility_doc("rev-2", Some(&group_a)).to_string(),
+                            )
+                        } else if method == "GET" && target.starts_with("/workspace/api/settings") {
+                            http_response(
+                                "200 OK",
+                                &utility_doc("rev-3", Some(&group_b)).to_string(),
+                            )
+                        } else {
+                            http_response("503 Service Unavailable", "{}")
+                        }
+                    } else if method == "PATCH" && target == "/workspace/api/settings" {
+                        // Unchanged revision must be treated as unconfirmed.
+                        http_response("200 OK", &utility_doc("rev-3", Some(&group_a)).to_string())
+                    } else {
+                        http_response("500 Internal Server Error", r#"{"detail":"read failed"}"#)
+                    }
+                })
+            });
+
+            cx.background_executor.allow_parking();
+            cx.update(gpui_component::init);
+            let window = cx.add_empty_window();
+            let spark = window.update(|w, cx| {
+                let app = cx.new(|cx| Spark::new(Api::loopback(addr), w, cx));
+                app.update(cx, |v, cx| {
+                    v.live = None;
+                    v.disconnected = false;
+                    v.error = None;
+                    v.overview.open = true;
+                    let original = utility_view("rev-1", None);
+                    v.utility_model = Some(original.clone());
+                    v.discovery = Some(native_discovery());
+                    let mut picker = ModelPicker::new(PickerScope::Utility, &original);
+                    picker.draft = Some(group_a.clone());
+                    v.picker = Some(picker);
+                    v.save_model(Some(group_a.clone()), w, cx);
+                    assert!(v.sending);
+                });
+                app
+            });
+
+            pump_until(window, |_| patch_arrived.load(Ordering::SeqCst) == 1);
+            // Newer live settings arrive while the PATCH is still in flight.
+            let newer = utility_view("rev-3", Some(group_b.clone()));
+            window.update(|_, cx| {
+                spark.update(cx, |v, _| v.utility_model = Some(newer.clone()));
+            });
+            release_patch.notify_waiters();
+
+            pump_until(window, |window| {
+                spark.read_with(window, |v, _| !v.sending && v.settings_task.is_none())
+            });
+            spark.read_with(window, |v, _| {
+                assert!(v.picker.is_none());
+                assert!(v.error.is_none());
+                assert_eq!(v.utility_model, Some(newer.clone()));
+            });
+
+            // Phase 2: unchanged-revision ACK plus failing follow-up read must keep UNCONFIRMED visible.
+            phase.store(1, Ordering::SeqCst);
+            window.update(|w, cx| {
+                spark.update(cx, |v, cx| {
+                    v.discovery = Some(native_discovery());
+                    let mut picker = ModelPicker::new(PickerScope::Utility, &newer);
+                    picker.draft = Some(group_a.clone());
+                    v.picker = Some(picker);
+                    v.save_model(Some(group_a.clone()), w, cx);
+                    assert!(v.sending);
+                });
+            });
+            pump_until(window, |window| {
+                spark.read_with(window, |v, _| !v.sending && v.settings_task.is_none())
+            });
+            spark.read_with(window, |v, _| {
+                assert!(v.picker.is_none());
+                assert_eq!(v.error.as_deref(), Some(UNCONFIRMED));
+            });
+
+            // Existing guard conditions refuse stale/mismatched/busy Utility saves without sending.
+            window.update(|w, cx| {
+                spark.update(cx, |v, cx| {
+                    let stale_base = utility_view("rev-old", None);
+                    v.utility_model = Some(newer.clone());
+                    let mut picker = ModelPicker::new(PickerScope::Utility, &stale_base);
+                    picker.draft = Some(group_a.clone());
+                    v.picker = Some(picker);
+                    v.save_model(Some(group_a.clone()), w, cx);
+                    assert!(!v.sending);
+
+                    let mut picker = ModelPicker::new(PickerScope::Utility, &newer);
+                    picker.draft = Some(group_a.clone());
+                    v.picker = Some(picker);
+                    v.save_model(None, w, cx);
+                    assert!(!v.sending);
+
+                    v.disconnected = true;
+                    v.save_model(Some(group_a.clone()), w, cx);
+                    assert!(!v.sending);
+                });
+            });
+        }
     }
 }
