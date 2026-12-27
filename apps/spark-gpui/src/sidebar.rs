@@ -141,7 +141,8 @@ impl Spark {
             .iter()
             .filter_map(|(id, d)| Some((id, d.blank.as_deref()?)))
             .collect();
-        drafts.sort_by_key(|(_, chat)| &chat.title);
+        // All draft titles are "Draft N". Compare digit counts first so 2 precedes 10.
+        drafts.sort_by_key(|(_, chat)| (chat.title.len(), &chat.title));
         let drafts = drafts.into_iter().map(|(id, chat)| {
             let selected = active_id == Some(id);
             let id = id.clone();
