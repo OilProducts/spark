@@ -280,10 +280,12 @@ impl Spark {
                 cx.notify();
             });
         }));
-        self.check_definitions(cx);
+        self.trigger_issues_dirty = true;
+        self.sync_visible_feeds(cx);
     }
 
     pub(super) fn check_definitions(&mut self, cx: &mut Context<Self>) {
+        self.trigger_issues_dirty = false;
         let request = self.api.trigger_issues();
         self.triggers.issue_read = Some(cx.spawn(async move |this, cx| {
             let data = api::json(request).await.and_then(|data| {
@@ -318,6 +320,7 @@ impl Spark {
         self.leave_overlays(cx);
         self.page = BasePage::Triggers;
         self.triggers.selected = key;
+        self.sync_visible_feeds(cx);
         self.picker_focus.focus(window, cx);
         cx.notify();
     }

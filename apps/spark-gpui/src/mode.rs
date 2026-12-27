@@ -119,7 +119,7 @@ impl Spark {
             && !self.disconnected
             && self.history.loaded()
             && self.overview.summaries
-            && self.settings_task.is_none()
+            && !self.settings_busy(PickerScope::Chat)
             && self.model_list.is_none()
             && self
                 .chat_model
@@ -198,7 +198,7 @@ impl Spark {
                     if chat.running || chat.needs_attention {
                         return Err("Wait for an idle chat before forking.");
                     }
-                    if self.settings_task.is_some()
+                    if self.settings_busy(PickerScope::Chat)
                         || draft.instructions.as_ref().is_some_and(|ed| ed.busy)
                     {
                         return Err("Wait for chat settings to finish saving.");
@@ -627,7 +627,7 @@ impl Spark {
                 }
                 if registration.is_some() || model.is_some() || mode.is_some() || v.error.is_some()
                 {
-                    v.load_settings(cx);
+                    v.load_chat_settings(cx);
                 }
             });
         })

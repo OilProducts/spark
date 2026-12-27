@@ -57,7 +57,11 @@ impl Api {
         }
     }
 
-    pub fn live(&self, active: Option<(&str, &str)>) -> RequestBuilder {
+    pub fn live(
+        &self,
+        active: Option<(&str, &str)>,
+        summary_cursor: Option<(&str, u64)>,
+    ) -> RequestBuilder {
         let mut request = self
             .client
             .get(self.base.join("live/events").unwrap())
@@ -72,6 +76,12 @@ impl Api {
             request = request.query(&[
                 ("conversation_id", id),
                 ("conversation_project_path", project),
+            ]);
+        }
+        if let Some((generation, revision)) = summary_cursor {
+            request = request.query(&[
+                ("conversations_generation", generation),
+                ("conversations_revision", &revision.to_string()),
             ]);
         }
         request

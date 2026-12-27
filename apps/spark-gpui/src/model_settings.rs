@@ -178,7 +178,7 @@ impl ModelSettingsView {
         let current = this.update(cx, |view, _| {
             self.matches_current(&fetched, view.chat_model.as_ref())
                 && !view.disconnected
-                && view.settings_task.is_none()
+                && !view.settings_busy(PickerScope::Chat)
                 && view.model_list.is_none()
                 && view
                     .picker
@@ -250,52 +250,132 @@ impl Spark {
         }
     }
 
+    pub(super) fn settings_busy(&self, scope: PickerScope) -> bool {
+        match scope {
+            PickerScope::Workspace | PickerScope::Utility => self.workspace_settings_task.is_some(),
+            PickerScope::Chat => {
+                self.workspace_settings_task.is_some() || self.chat_settings_task.is_some()
+            }
+        }
+    }
+
     pub(super) fn load_settings(&mut self, cx: &mut Context<Self>) {
+        self.load_workspace_settings(cx);
+        self.load_chat_settings(cx);
+    }
+
+    pub(super) fn load_workspace_settings(&mut self, cx: &mut Context<Self>) {
         let workspace = self.api.settings(None);
-        let chat = self
-            .selected()
-            .map(|(id, c)| self.api.settings(Some((id, &c.project_path))));
-        // Replacing the task cancels late reads on navigation or a newer live event.
-        self.settings_task = Some(cx.spawn(async move |this, cx| {
+        self.workspace_settings_epoch += 1;
+        let epoch = self.workspace_settings_epoch;
+        // Replacing the task cancels late reads on reconnect or a newer live event.
+        self.workspace_settings_task = Some(cx.spawn(async move |this, cx| {
             let data = api::json(workspace).await;
             let utility = data.as_ref().ok().and_then(ModelSettingsView::utility);
             let default = data.and_then(|data| ModelSettingsView::parse(data, true));
-            let current = match chat {
-                Some(request) => ModelSettingsView::read(request, false).await.map(Some),
-                None => Ok(None),
-            };
             let _ = this.update(cx, |view, cx| {
-                view.apply_settings(default, current, utility, cx);
+                if view.workspace_settings_epoch != epoch {
+                    return;
+                }
+                view.apply_workspace_settings(default, utility, cx);
             });
         }));
         cx.notify();
     }
 
-    fn apply_settings(
+    fn apply_workspace_settings(
         &mut self,
         default: Result<ModelSettingsView>,
-        current: Result<Option<ModelSettingsView>>,
         utility: Option<ModelSettingsView>,
         cx: &mut Context<Self>,
     ) {
-        self.settings_task = None;
-        if default.is_err() || current.is_err() {
+        self.workspace_settings_task = None;
+        if default.is_err() {
             self.error.get_or_insert_with(|| {
                 "Could not read model settings. Reload to check again.".into()
             });
         }
+        let previous = self.workspace_model.clone();
         self.workspace_model = default.ok();
-        self.chat_model = current.ok().flatten();
         self.utility_model = utility;
         if !self.sending
             && let Some(picker) = &self.picker
-            && picker.scope != PickerScope::Utility
-            && self.model_view(picker.scope) != Some(&picker.original)
+            && picker.scope == PickerScope::Workspace
+            && self.workspace_model.as_ref() != Some(&picker.original)
+        {
+            self.close_models(cx);
+            self.error.get_or_insert_with(|| REOPEN.into());
+        }
+        // A workspace default change can update an inheriting chat even if a
+        // chat switch read completed just before this workspace read returned.
+        if self.workspace_model != previous
+            && !self.disconnected
+            && self.selected().is_some()
+            && self.chat_settings_task.is_none()
+            && self.chat_model.as_ref().is_some_and(|c| c.stored.is_none())
+        {
+            self.load_chat_settings(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn load_chat_settings(&mut self, cx: &mut Context<Self>) {
+        let Some((id, c)) = self.selected() else {
+            self.chat_settings_task = None;
+            self.chat_model = None;
+            return;
+        };
+        let request = self.api.settings(Some((id, &c.project_path)));
+        let scope = self.active.clone();
+        let epoch = self.chat_epoch;
+        // Replacing the task cancels late reads on chat switch or a newer live event.
+        self.chat_settings_task = Some(cx.spawn(async move |this, cx| {
+            let current = ModelSettingsView::read(request, false).await;
+            let _ = this.update(cx, |view, cx| {
+                view.apply_chat_settings(scope, epoch, current, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn apply_chat_settings(
+        &mut self,
+        scope: Option<String>,
+        epoch: u64,
+        current: Result<ModelSettingsView>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active != scope || self.chat_epoch != epoch {
+            return;
+        }
+        self.chat_settings_task = None;
+        if current.is_err() {
+            self.error.get_or_insert_with(|| {
+                "Could not read model settings. Reload to check again.".into()
+            });
+        }
+        self.chat_model = current.ok();
+        if !self.sending
+            && let Some(picker) = &self.picker
+            && picker.scope == PickerScope::Chat
+            && self.chat_model.as_ref() != Some(&picker.original)
         {
             self.close_models(cx);
             self.error.get_or_insert_with(|| REOPEN.into());
         }
         cx.notify();
+    }
+
+    fn model_scope(&self) -> Option<String> {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.scope != PickerScope::Chat)
+        {
+            None
+        } else {
+            self.selected().map(|(_, c)| c.project_path.clone())
+        }
     }
 
     pub(super) fn load_models(&mut self, refresh: bool, cx: &mut Context<Self>) {
@@ -312,27 +392,23 @@ impl Spark {
             }
             s.invalidate();
         }
-        let path = if self
-            .picker
-            .as_ref()
-            .is_some_and(|p| p.scope != PickerScope::Chat)
-        {
-            None
-        } else {
-            self.selected().map(|(_, c)| c.project_path.as_str())
-        };
-        let request = self.api.models(path, refresh);
+        let scope_path = self.model_scope();
+        let request = self.api.models(scope_path.as_deref(), refresh);
         self.model_list = Some(cx.spawn(async move |this, cx| {
             let result = api::json(request)
                 .await
                 .and_then(|data| Ok(serde_json::from_value(data)?));
             let _ = this.update(cx, |view, cx| {
+                if view.model_scope() != scope_path {
+                    return;
+                }
                 if result.is_err() {
                     view.error.get_or_insert_with(|| {
                         "Could not list models. Reload to check again.".into()
                     });
                 }
                 view.discovery = result.ok();
+                view.discovery_project = view.discovery.as_ref().map(|_| scope_path);
                 view.model_list = None;
                 cx.notify();
             });
@@ -356,7 +432,9 @@ impl Spark {
                     Some(group) => format!("Utility model · {}", choice_label(group)),
                     None => "Utility model · Off".into(),
                 },
-                None if self.settings_task.is_some() => "Utility model · Checking…".into(),
+                None if self.settings_busy(PickerScope::Utility) => {
+                    "Utility model · Checking…".into()
+                }
                 None => "Utility model · Unavailable".into(),
             };
         }
@@ -402,7 +480,7 @@ impl Spark {
             || self.disconnected
             || self.picker.is_some()
             || self.model_view(scope).is_none()
-            || self.settings_task.is_some()
+            || self.settings_busy(scope)
             || (scope == PickerScope::Chat
                 && self.selected().is_some_and(|(id, c)| {
                     c.running
@@ -442,6 +520,7 @@ impl Spark {
             self.picker_focus.focus(window, cx);
             if scope != PickerScope::Chat {
                 self.discovery = None;
+                self.discovery_project = None;
             }
             self.load_models(false, cx);
         }
@@ -454,6 +533,7 @@ impl Spark {
             .is_some_and(|p| p.scope != PickerScope::Chat)
         {
             self.discovery = None;
+            self.discovery_project = None;
             self.model_list = None;
             if !self.disconnected && self.selected().is_some() {
                 self.load_models(false, cx);
@@ -485,7 +565,7 @@ impl Spark {
         let scope = picker.scope;
         if self.sending
             || self.disconnected
-            || self.settings_task.is_some()
+            || self.settings_busy(scope)
             || self.model_view(scope) != Some(&picker.original)
         {
             return;
@@ -552,7 +632,7 @@ impl Spark {
                         this.update(cx, |v, _| v.active.as_ref() == Some(id)
                             && v.blank_current(id, stamp)
                             && v.chat_model.as_ref().is_some_and(|m| m.revision == "0")
-                            && v.settings_task.is_none())?,
+                            && !v.settings_busy(PickerScope::Chat))?,
                         "Draft changed."
                     );
                 }
@@ -601,7 +681,11 @@ impl Spark {
         }
         // Never apply the acknowledgement over newer live settings.
         if !self.disconnected {
-            self.load_settings(cx);
+            match scope {
+                PickerScope::Utility => self.load_workspace_settings(cx),
+                PickerScope::Workspace => self.load_settings(cx),
+                PickerScope::Chat => self.load_chat_settings(cx),
+            }
         }
     }
 }
@@ -831,15 +915,15 @@ mod tests {
                 );
                 assert!(!v.sending);
                 assert!(v.picker.is_none());
-                assert!(v.settings_task.is_some());
+                assert!(v.workspace_settings_task.is_some());
                 assert_eq!(v.error.as_deref(), Some(UNCONFIRMED));
 
                 // A failing follow-up read must not clobber UNCONFIRMED.
-                v.apply_settings(Err(anyhow::anyhow!("read failed")), Ok(None), None, cx);
+                v.apply_workspace_settings(Err(anyhow::anyhow!("read failed")), None, cx);
                 assert_eq!(v.error.as_deref(), Some(UNCONFIRMED));
                 assert!(v.utility_model.is_none());
-                v.load_settings(cx);
-                assert!(v.settings_task.is_some());
+                v.load_workspace_settings(cx);
+                assert!(v.workspace_settings_task.is_some());
 
                 // Deleting the active chat cancels the pending read via reconnect; a subsequent
                 // stream failure must leave Reload and Overview Refresh enabled.
@@ -854,7 +938,7 @@ mod tests {
                     cx,
                 )
                 .unwrap();
-                assert!(v.settings_task.is_none());
+                assert!(v.workspace_settings_task.is_none());
                 v.live = None;
                 v.disconnected = true;
                 v.error = Some("503 stream failed".into());
@@ -872,7 +956,7 @@ mod tests {
                 assert!(v.picker.is_none());
                 assert!(v.error.is_none());
                 assert_eq!(v.utility_model, Some(newer));
-                v.settings_task = None;
+                v.workspace_settings_task = None;
             });
         });
     }

@@ -297,6 +297,7 @@ struct Spark {
     management: manage::Management,
     action_pending: bool,
     summary_revision: u64,
+    summary_generation: Option<String>,
     draft_number: usize,
     auth: Option<auth::SignIn>,
     picker: Option<ModelPicker>,
@@ -305,9 +306,14 @@ struct Spark {
     workspace_model: Option<ModelSettingsView>,
     utility_model: Option<ModelSettingsView>,
     chat_model: Option<ModelSettingsView>,
-    settings_task: Option<Task<()>>,
+    workspace_settings_epoch: u64,
+    workspace_settings_task: Option<Task<()>>,
+    chat_settings_task: Option<Task<()>>,
     discovery: Option<ModelDiscovery>,
+    discovery_project: Option<Option<String>>,
     model_list: Option<Task<()>>,
+    peers_dirty: bool,
+    trigger_issues_dirty: bool,
     icon: std::sync::Arc<gpui::Image>,
     api: Api,
     chats: HashMap<String, Chat>,
@@ -320,6 +326,8 @@ struct Spark {
     sent_task: Option<Task<()>>,
     history: History,
     thinking_clock: Option<Task<()>>,
+    live_epoch: u64,
+    chat_epoch: u64,
     live: Option<Task<()>>,
     older: Option<Task<()>>,
     sending: bool,
@@ -426,6 +434,7 @@ impl Spark {
             management: Default::default(),
             action_pending: false,
             summary_revision: 0,
+            summary_generation: None,
             draft_number: 0,
             auth: None,
             picker: None,
@@ -434,9 +443,14 @@ impl Spark {
             workspace_model: None,
             utility_model: None,
             chat_model: None,
-            settings_task: None,
+            workspace_settings_epoch: 0,
+            workspace_settings_task: None,
+            chat_settings_task: None,
             discovery: None,
+            discovery_project: None,
             model_list: None,
+            peers_dirty: false,
+            trigger_issues_dirty: false,
             icon: gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
                 include_bytes!("../../spark-desktop/icons/32x32.png").to_vec(),
@@ -453,6 +467,8 @@ impl Spark {
             sent_task: None,
             history: History::default(),
             thinking_clock: None,
+            live_epoch: 0,
+            chat_epoch: 0,
             live: None,
             older: None,
             sending: false,
@@ -475,17 +491,30 @@ impl Spark {
         if self.sending {
             return;
         }
+        let switching = self.active.as_ref() != Some(&id);
         let keep_overlay = matches!(self.overlay, Some(Overlay::Board | Overlay::Inbox));
         if !keep_overlay && !self.chat_visible() {
+            // Avoid reloading the old chat's models when switching straight to another chat.
+            if switching
+                && self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.scope != PickerScope::Chat)
+            {
+                self.picker = None;
+                self.discovery = None;
+                self.discovery_project = None;
+                self.model_list = None;
+            }
             self.leave_overlays(cx);
             self.page = BasePage::Chat;
             self.overview.resume_board = false;
-            if self.active.as_ref() == Some(&id) {
+            if !switching {
                 self.return_from_panel(window, cx);
                 return;
             }
         }
-        if self.active.as_ref() == Some(&id) {
+        if !switching {
             return;
         }
         if let Some(previous) = self.active.replace(id.clone())
@@ -509,7 +538,7 @@ impl Spark {
         });
         // set_value is silent. File operations may have finished while away.
         self.track_draft_mode(cx);
-        self.connect(cx);
+        self.switch_chat(cx);
     }
 
     fn selected(&self) -> Option<(&str, &Chat)> {
@@ -719,20 +748,19 @@ impl Spark {
         }
     }
 
+    /// Full window resynchronization: resets workspace and active-chat state
+    /// and opens a cursorless live stream for a full snapshot.
     fn connect(&mut self, cx: &mut Context<Self>) {
-        // A replacement subscription may have missed the probe's completion.
+        // A full reconnect may have missed the probe's completion.
         if let Some(s) = &mut self.acp_sign_in
             && s.phase == acp_sign_in::Phase::Checking
         {
             s.invalidate();
         }
-        self.slash.reset(false);
-        self.instructions_epoch += 1;
+        self.reset_chat_state(cx);
         self.error = None;
         self.disconnected = false;
-        self.clear_sent(cx);
-        self.history = History::default();
-        self.sync_progress(cx);
+        self.summary_generation = None;
         self.overview.summaries = false;
         self.triggers.reset_reads();
         self.schedule.reset_topic();
@@ -740,27 +768,50 @@ impl Spark {
         self.inbox.read = None;
         self.graph.reset_feeds();
         self.controls.invalidate();
-        self.inbox.question = None;
         self.clear_management();
         self.auth = None;
         self.picker = None;
-        self.chat_model = None;
         self.workspace_model = None;
         self.utility_model = None;
+        self.workspace_settings_epoch += 1;
+        self.workspace_settings_task = None;
         self.discovery = None;
-        self.settings_task = None;
+        self.discovery_project = None;
         self.model_list = None;
+        self.peers_dirty = false;
+        self.trigger_issues_dirty = false;
+        self.open_live(None, cx);
+        cx.notify();
+    }
+
+    /// Reset only active-chat state while preserving valid window-wide state.
+    fn reset_chat_state(&mut self, cx: &mut Context<Self>) {
+        self.chat_epoch += 1;
+        self.slash.reset(false);
+        self.instructions_epoch += 1;
+        self.clear_sent(cx);
+        self.history = History::default();
+        self.sync_progress(cx);
+        self.inbox.question = None;
+        self.chat_model = None;
+        self.chat_settings_task = None;
         self.older = None;
+    }
+
+    fn open_live(&mut self, summary_cursor: Option<(&str, u64)>, cx: &mut Context<Self>) {
+        self.live_epoch += 1;
+        let epoch = self.live_epoch;
+        let scope = self.active.clone();
         let request = self.api.live(
             self.selected()
                 .map(|(id, chat)| (id, chat.project_path.as_str())),
+            summary_cursor,
         );
-        let scope = self.active.clone();
-        // Replacing the task closes the old subscription and its in-flight page.
+        // Replacing the task closes the old SSE subscription and its in-flight page.
         self.live = Some(cx.spawn(async move |this, cx| {
             let result = api::listen(request, |frame| {
                 this.update_in(cx, |view, window, cx| {
-                    if view.active != scope {
+                    if view.live_epoch != epoch || view.active != scope {
                         return Ok(());
                     }
                     view.receive(frame, window, cx)
@@ -769,7 +820,7 @@ impl Spark {
             .await;
             if let Err(error) = result {
                 let _ = this.update(cx, |view, cx| {
-                    if view.active == scope {
+                    if view.live_epoch == epoch && view.active == scope {
                         view.error = Some(error.to_string());
                         view.disconnected = true;
                         view.history.thinking = Default::default();
@@ -781,7 +832,51 @@ impl Spark {
                 });
             }
         }));
+    }
+
+    /// Switch the active chat on the single live stream using the summary
+    /// cursor so window-wide state stays intact while refreshing only what can
+    /// change across a chat switch.
+    fn switch_chat(&mut self, cx: &mut Context<Self>) {
+        if self.disconnected || self.summary_generation.is_none() {
+            self.connect(cx);
+            return;
+        }
+        self.reset_chat_state(cx);
+        self.error = None;
+        let cursor = self
+            .summary_generation
+            .clone()
+            .map(|g| (g, self.summary_revision));
+        self.open_live(cursor.as_ref().map(|(g, r)| (g.as_str(), *r)), cx);
+        self.load_settings(cx);
+        if let Some((_, chat)) = self.selected() {
+            let project = Some(chat.project_path.as_str());
+            let same_discovery = self.discovery.is_some()
+                && self.model_list.is_none()
+                && self.discovery_project.as_ref().and_then(Option::as_deref) == project;
+            if !same_discovery {
+                self.discovery = None;
+                self.discovery_project = None;
+                self.model_list = None;
+                self.load_models(false, cx);
+            }
+        }
         cx.notify();
+    }
+
+    fn sync_visible_feeds(&mut self, cx: &mut Context<Self>) {
+        if self.disconnected {
+            return;
+        }
+        if self.peers_dirty && (self.page == BasePage::Overview || self.panel_is(Panel::Graph)) {
+            self.peers_dirty = false;
+            self.load_peers(cx);
+        }
+        if self.trigger_issues_dirty && self.page != BasePage::Chat {
+            self.trigger_issues_dirty = false;
+            self.check_definitions(cx);
+        }
     }
 
     fn receive(
@@ -795,14 +890,16 @@ impl Spark {
         };
         match frame["type"].as_str() {
             Some("peers.changed") => {
-                self.load_peers(cx);
+                self.peers_dirty = true;
+                self.sync_visible_feeds(cx);
                 if payload["attention_changed"] == true {
                     self.refresh_inbox(cx);
                 }
             }
             Some("resync_required") if frame["resource"]["kind"] == "peers" => {
                 self.controls.invalidate();
-                self.load_peers(cx);
+                self.peers_dirty = true;
+                self.sync_visible_feeds(cx);
                 self.refresh_inbox(cx)
             }
             Some("trigger.snapshot") => {
@@ -812,7 +909,8 @@ impl Spark {
                     .get_mut("triggers")
                     .map(Value::take)
                     .unwrap_or_default()));
-                self.check_definitions(cx);
+                self.trigger_issues_dirty = true;
+                self.sync_visible_feeds(cx);
             }
             Some("trigger.upsert" | "trigger.delete") => self.refresh_triggers(cx),
             Some("resync_required") if frame["resource"]["kind"] == "trigger" => {
@@ -851,7 +949,16 @@ impl Spark {
                     self.schedule.reset_topic();
                     self.triggers.generation += 1;
                 }
-                self.load_settings(cx);
+                if payload["scope"] == "conversation" {
+                    if frame["project_path"]
+                        .as_str()
+                        .is_none_or(|p| self.selected().is_some_and(|(_, c)| c.project_path == p))
+                    {
+                        self.load_chat_settings(cx);
+                    }
+                } else {
+                    self.load_settings(cx);
+                }
                 if payload["scope"] == "workspace" {
                     if payload["section"] == "agents"
                         && let Some(s) = &mut self.acp_sign_in
@@ -897,6 +1004,7 @@ impl Spark {
                     self.refresh_inbox(cx);
                 }
                 if frame["type"] == "conversations.snapshot" {
+                    self.summary_generation = Some(batch.generation.clone());
                     self.overview.summaries = true;
                     self.chats.clear();
                     self.load_projects(cx);
@@ -963,6 +1071,7 @@ impl Spark {
                 self.check_controls();
                 self.drafts
                     .retain(|id, d| d.blank.is_some() || self.chats.contains_key(id));
+                let mut switched = false;
                 if self.active.is_some()
                     && self.selected().is_none()
                     && (self.chats.is_empty()
@@ -980,17 +1089,23 @@ impl Spark {
                     if self.page == BasePage::Chat {
                         self.page = BasePage::Overview;
                     }
-                    self.connect(cx);
+                    self.sync_visible_feeds(cx);
+                    self.switch_chat(cx);
+                    switched = true;
                 } else if self.active.is_some()
                     && self.selected().is_none()
                     && let Some(id) = self.first_chat_in(previous.as_deref())
                 {
                     self.select(id, window, cx);
-                } else if frame["type"] == "conversations.snapshot" {
-                    self.load_settings(cx);
+                    switched = true;
+                }
+                if frame["type"] == "conversations.snapshot" {
                     self.load_harnesses(false, cx);
-                    if self.selected().is_some() {
-                        self.load_models(false, cx);
+                    if !switched {
+                        self.load_settings(cx);
+                        if self.selected().is_some() {
+                            self.load_models(false, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -1023,6 +1138,14 @@ impl Spark {
                     }
                 } else {
                     let batch: Batch = serde_json::from_value(payload)?;
+                    if reset
+                        && self
+                            .summary_generation
+                            .as_deref()
+                            .is_some_and(|g| g != batch.generation)
+                    {
+                        anyhow::bail!("Conversation data was reset");
+                    }
                     // An update to another chat can advance the cursor without changing this one.
                     if !reset && batch.rows.is_empty() {
                         return Ok(());
@@ -1088,7 +1211,7 @@ impl Spark {
                     self.history.merge(id, batch, reset)?;
                     self.sync_progress(cx);
                     if changed {
-                        self.load_settings(cx);
+                        self.load_chat_settings(cx);
                     }
                     cx.notify();
                 }
@@ -1171,11 +1294,15 @@ impl Spark {
         };
         let request = self.api.older(id, &chat.project_path, before);
         let id = id.to_owned();
+        let epoch = self.chat_epoch;
         self.older = Some(cx.spawn(async move |this, cx| {
             let result = api::json(request)
                 .await
                 .and_then(|page| Ok(serde_json::from_value(page)?));
             let _ = this.update(cx, |view, cx| {
+                if view.active.as_deref() != Some(id.as_str()) || view.chat_epoch != epoch {
+                    return;
+                }
                 view.older = None;
                 match result.and_then(|page| view.history.merge(&id, page, true)) {
                     Ok(()) => view.show(false, cx),
@@ -1762,7 +1889,8 @@ mod nav_tests {
                 v.select("a".into(), w, cx);
                 v.live = None;
                 v.overview.summaries = true;
-                v.settings_task = None;
+                v.workspace_settings_task = None;
+                v.chat_settings_task = None;
                 v.model_list = None;
                 v.receive(chat_frame("conversation.window", 10), w, cx)
                     .unwrap();
@@ -1904,7 +2032,8 @@ mod nav_tests {
 
                 // From Overview, ModelPicker hides the chat header and returns to Overview.
                 v.open_overview(w, cx);
-                v.settings_task = None;
+                v.workspace_settings_task = None;
+                v.chat_settings_task = None;
                 v.workspace_model = Some(ModelSettingsView {
                     revision: "1".into(),
                     stored: None,
@@ -1918,6 +2047,205 @@ mod nav_tests {
                 v.cancel_models(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Overview);
                 assert!(v.picker_focus.is_focused(w));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn chat_switch_preserves_window_state_and_guards_stale_scoped_updates(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Cursored live URL carries summary cursor only for incremental switches.
+        let full = Api::offline()
+            .live(Some(("a", "/east")), None)
+            .build()
+            .unwrap();
+        assert!(
+            !full
+                .url()
+                .query()
+                .unwrap()
+                .contains("conversations_revision")
+        );
+        let cursored = Api::offline()
+            .live(Some(("b", "/east")), Some(("db", 12)))
+            .build()
+            .unwrap();
+        let query = cursored.url().query().unwrap();
+        assert!(query.contains("conversation_id=b"));
+        assert!(query.contains("conversations_generation=db"));
+        assert!(query.contains("conversations_revision=12"));
+
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.projects.push(Project {
+                    project_path: "/east".into(),
+                    display_name: "East".into(),
+                    created_at: "reg-1".into(),
+                    is_default: true,
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                v.projects.push(Project {
+                    project_path: "/west".into(),
+                    display_name: "West".into(),
+                    created_at: "reg-2".into(),
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                v.receive(
+                    json!({
+                        "type": "conversations.snapshot",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "12",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "12", "deleted": false, "payload": {
+                                    "title": "Map reader", "scope": "workspace", "project_path": "/east",
+                                    "created_at": "now", "updated_at": "now", "handle": "map",
+                                    "preview": "", "running": false, "needs_attention": false,
+                                    "metadata": {"revision": 1, "settings_revision": 1}
+                                 }},
+                                {"kind": "conversation", "id": "b", "conversation_id": "b",
+                                 "revision": "11", "deleted": false, "payload": {
+                                    "title": "Path finder", "scope": "workspace", "project_path": "/east",
+                                    "created_at": "now", "updated_at": "now", "handle": "path",
+                                    "preview": "", "running": false, "needs_attention": false,
+                                    "metadata": {"revision": 1, "settings_revision": 1}
+                                 }},
+                                {"kind": "conversation", "id": "c", "conversation_id": "c",
+                                 "revision": "10", "deleted": false, "payload": {
+                                    "title": "West chat", "scope": "workspace", "project_path": "/west",
+                                    "created_at": "now", "updated_at": "now", "handle": "west",
+                                    "preview": "", "running": false, "needs_attention": false,
+                                    "metadata": {"revision": 1, "settings_revision": 1}
+                                 }}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.project_list = None;
+                v.workspace_settings_task = None;
+
+                let ws_model = ModelSettingsView {
+                    revision: "ws-1".into(),
+                    stored: None,
+                    effective: None,
+                    source: "workspace".into(),
+                    validation_errors: vec![],
+                };
+                v.workspace_model = Some(ws_model.clone());
+                v.utility_model = Some(ws_model.clone());
+                v.discovery = Some(ModelDiscovery {
+                    models: vec![],
+                    providers: HashMap::new(),
+                });
+                v.discovery_project = Some(Some("/east".into()));
+
+                // Select chat a in /east: keeps workspace state and reuses /east discovery.
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(v.overview.summaries);
+                assert_eq!(v.summary_generation.as_deref(), Some("db"));
+                assert_eq!(v.workspace_model.as_ref(), Some(&ws_model));
+                assert_eq!(v.utility_model.as_ref(), Some(&ws_model));
+                assert!(v.discovery.is_some());
+                assert!(v.model_list.is_none());
+
+                // Off-screen peer & trigger-issue refreshes defer while on Chat, while Inbox updates.
+                v.receive(
+                    json!({"type": "peers.changed", "payload": {"attention_changed": true}}),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.receive(
+                    json!({"type": "trigger.snapshot", "payload": {"triggers": []}}),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(v.peers_dirty && v.trigger_issues_dirty);
+                assert_ne!(v.peer_status(), Some("Refreshing connections…"));
+                assert_eq!(v.triggers.status(), None);
+                assert!(v.inbox.read.is_some());
+
+                // Delayed chat window at rev 10 cannot mark summary rev 12 read.
+                v.receive(
+                    json!({
+                        "type": "conversation.window",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "rows": [{
+                                "kind": "conversation", "id": "a", "conversation_id": "a",
+                                "revision": "10", "deleted": false, "payload": {
+                                    "project_path": "/east", "handle": "map"
+                                }
+                            }]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.chats.get_mut("a").unwrap().revision = 13;
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+
+                // Generation mismatch on conversation.window fails cleanly into resync.
+                assert!(
+                    v.receive(
+                        json!({
+                            "type": "conversation.window",
+                            "resource": {"id": "a"},
+                            "project_path": "/east",
+                            "payload": {"generation": "db-reset", "rows": []}
+                        }),
+                        w,
+                        cx,
+                    )
+                    .is_err()
+                );
+
+                // Rapid switch a -> b -> a rejects late scoped settings from the earlier epoch.
+                let old_epoch = v.chat_epoch;
+                v.select("b".into(), w, cx);
+                v.live = None;
+                assert!(v.discovery.is_some() && v.model_list.is_none());
+                v.select("a".into(), w, cx);
+                v.live = None;
+                let stale = ModelSettingsView {
+                    revision: "old".into(),
+                    stored: None,
+                    effective: None,
+                    source: "conversation".into(),
+                    validation_errors: vec![],
+                };
+                v.apply_chat_settings(Some("a".into()), old_epoch, Ok(stale), cx);
+                assert!(v.chat_model.is_none());
+
+                // Cross-project switch clears /east discovery and requests /west discovery.
+                v.select("c".into(), w, cx);
+                v.live = None;
+                assert!(v.discovery.is_none());
+                assert!(v.model_list.is_some());
+                v.model_list = None;
+
+                // Returning to Overview flushes deferred peer and trigger-issue refreshes.
+                v.open_overview(w, cx);
+                assert!(!v.peers_dirty && !v.trigger_issues_dirty);
+                assert_eq!(v.peer_status(), Some("Refreshing connections…"));
+                assert!(v.triggers.status().is_some());
             });
         });
     }

@@ -62,6 +62,7 @@ impl Spark {
         }
         self.leave_overlays(cx);
         self.page = BasePage::Overview;
+        self.sync_visible_feeds(cx);
         self.picker_focus.focus(window, cx);
         cx.notify();
     }

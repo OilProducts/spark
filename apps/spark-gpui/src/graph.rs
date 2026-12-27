@@ -320,6 +320,7 @@ impl Graph {
 
 impl Spark {
     pub(super) fn load_peers(&mut self, cx: &mut Context<Self>) {
+        self.peers_dirty = false;
         // Refresh independently. Replacing a task cancels even a delayed old response.
         let links = self.api.peer_links();
         self.graph.links_task = Some(cx.spawn(async move |this, cx| {
@@ -469,6 +470,7 @@ impl Spark {
         self.graph.choosing = false;
         self.graph.requests_only = false;
         self.graph.focus = focus;
+        self.sync_visible_feeds(cx);
         self.picker_focus.focus(window, cx);
         cx.notify();
     }
