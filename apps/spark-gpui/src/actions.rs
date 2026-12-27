@@ -44,6 +44,7 @@ impl Spark {
             return;
         }
         self.board.hide();
+        self.graph.open = false;
         self.inbox.open = false;
         self.adding = false;
         self.auth = None;

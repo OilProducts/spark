@@ -121,6 +121,16 @@ impl Api {
         self.client.post(url.unwrap()).json(body)
     }
 
+    pub fn peer_links(&self) -> RequestBuilder {
+        self.client
+            .get(self.base.join("conversation-peer-links").unwrap())
+    }
+
+    pub fn peer_requests(&self) -> RequestBuilder {
+        self.client
+            .get(self.base.join("conversation-requests").unwrap())
+    }
+
     pub fn triggers(&self) -> RequestBuilder {
         self.client.get(self.base.join("triggers").unwrap())
     }

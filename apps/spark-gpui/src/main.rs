@@ -8,6 +8,8 @@ mod auth;
 mod board;
 mod board_view;
 mod connect;
+mod graph;
+mod graph_view;
 mod history;
 mod inbox_view;
 mod manage;
@@ -151,6 +153,7 @@ impl Draft {
 struct Spark {
     sidebar: sidebar::SidebarState,
     inbox: attention::Inbox,
+    graph: graph::Graph,
     overview: overview::Overview,
     board: board::Board,
     projects: Vec<Project>,
@@ -217,6 +220,7 @@ impl Spark {
             project_list: None,
             project_error: None,
             inbox: Default::default(),
+            graph: Default::default(),
             overview: overview::Overview {
                 open: true,
                 ..Default::default()
@@ -268,7 +272,8 @@ impl Spark {
         if self.sending {
             return;
         }
-        if self.overview.open {
+        if self.overview.open || self.graph.open {
+            self.graph.open = false;
             self.overview.open = false;
             self.overview.resume_board = false;
             self.adding = false;
@@ -276,6 +281,7 @@ impl Spark {
             self.close_models(cx);
             if self.active.as_ref() == Some(&id) {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));
+                cx.notify();
             }
         }
         if self.active.as_ref() == Some(&id) {
@@ -315,6 +321,7 @@ impl Spark {
         self.overview.triggers = None;
         self.project_list = None;
         self.inbox.read = None;
+        self.graph.reset_feeds();
         self.inbox.question = None;
         self.clear_management();
         self.auth = None;
@@ -365,8 +372,14 @@ impl Spark {
             anyhow::bail!("Missing event payload")
         };
         match frame["type"].as_str() {
-            Some("peers.changed") if payload["attention_changed"] == true => self.refresh_inbox(cx),
+            Some("peers.changed") => {
+                self.load_peers(cx);
+                if payload["attention_changed"] == true {
+                    self.refresh_inbox(cx);
+                }
+            }
             Some("resync_required") if frame["resource"]["kind"] == "peers" => {
+                self.load_peers(cx);
                 self.refresh_inbox(cx)
             }
             Some("trigger.snapshot") => {
@@ -440,7 +453,7 @@ impl Spark {
                 self.drafts.retain(|id, _| self.chats.contains_key(id));
                 if self.active.is_some()
                     && self.selected().is_none()
-                    && (self.chats.is_empty() || self.overview.open)
+                    && (self.chats.is_empty() || self.overview.open || self.graph.open)
                 {
                     self.active = None;
                     self.overview.open = true;
@@ -557,6 +570,7 @@ impl Spark {
 
     fn ready_to_send(&self, cx: &App) -> bool {
         !self.overview.open
+            && !self.graph.open
             && !self.adding
             && !self.inbox.open
             && !self.board.open
@@ -711,6 +725,7 @@ impl Spark {
         {
             return;
         }
+        self.graph.open = false;
         self.board.hide();
         self.inbox.open = false;
         self.clear_management();
@@ -767,6 +782,7 @@ impl Spark {
         if !self.can_create() {
             return;
         }
+        self.graph.open = false;
         self.board.hide();
         self.inbox.open = false;
         self.clear_management();
@@ -829,6 +845,7 @@ impl Render for Spark {
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         if !self.overview.open
+            && !self.graph.open
             && !self.inbox.open
             && !self.board.open
             && self.target.is_none()
@@ -840,7 +857,7 @@ impl Render for Spark {
                     .flex_shrink_0()
                     .items_center()
                     .flex_wrap()
-                    .gap_x_4()
+                    .gap_x_2()
                     .gap_y_1()
                     .min_h_16()
                     .py_2()
@@ -855,10 +872,6 @@ impl Render for Spark {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(chat.title.clone()),
                     )
-                    .when(self.auth.is_none(), |row| {
-                        row.child(self.model_button(true, cx))
-                            .child(self.auth_button(cx))
-                    })
                     .when(chat.running, |row| {
                         row.child(div().text_sm().text_color(accent).child("Working…"))
                             .child(
@@ -871,6 +884,11 @@ impl Render for Spark {
                                         view.interrupt(window, cx)
                                     })),
                             )
+                    })
+                    .when(self.auth.is_none(), |row| {
+                        row.child(self.graph_button(true, cx))
+                            .child(self.model_button(true, cx))
+                            .child(self.auth_button(cx))
                     })
                     .when(self.history.before.is_some(), |row| {
                         row.child(
@@ -971,6 +989,9 @@ impl Render for Spark {
                     .overflow_y_scroll()
                     .child(self.model_panel(picker, cx)),
             );
+        } else if self.graph.open {
+            self.initial_focus();
+            panel = panel.child(self.graph_panel(cx));
         } else if self.overview.open {
             panel = panel.child(self.overview_panel(cx));
         } else if let Some(questions) = self.question_panel(window, cx) {

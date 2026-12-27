@@ -324,6 +324,7 @@ impl Spark {
             return;
         }
         self.clear_management();
+        self.graph.open = false;
         self.inbox.open = false;
         self.auth = None;
         self.close_models(cx);

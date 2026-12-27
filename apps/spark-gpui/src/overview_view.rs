@@ -57,12 +57,13 @@ impl Spark {
             && all_attention.is_empty()
             && issues.is_empty();
 
+        let groups = self.network().groups;
         let running = running_chats(&self.chats);
         let recent = recent_chats(
             &self.chats,
             &active_attention,
             self.active.as_deref(),
-            !running.is_empty(),
+            !running.is_empty() || !groups.is_empty(),
         );
         let home = self
             .projects
@@ -94,6 +95,7 @@ impl Spark {
                                 status.unwrap_or("Across all projects"),
                             )),
                     )
+                    .child(self.graph_button(false, cx))
                     .child(
                         Button::new("overview-refresh")
                             .ghost()
@@ -193,6 +195,9 @@ impl Spark {
                 nav_disabled || self.inbox.sending.is_some(),
                 cx,
             ));
+            if !groups.is_empty() {
+                body = body.child(self.collaborations(&groups, cx));
+            }
             if !recent.is_empty() {
                 body = body.child(self.render_chat_section(
                     "Recent chats",
@@ -375,6 +380,144 @@ impl Spark {
         col.into_any_element()
     }
 
+    fn collaborations(&self, groups: &[graph::Group], cx: &Context<Self>) -> AnyElement {
+        let mut col = v_flex()
+            .gap_2()
+            .child(note(ACCENT, format!("Collaborations ({})", groups.len())));
+        let disabled =
+            self.sending || self.action_pending || self.disconnected || !self.overview.summaries;
+        for g in groups.iter().take(if self.graph.all_groups {
+            groups.len()
+        } else {
+            4
+        }) {
+            let lead = &self.chats[g.lead];
+            let members = &g.detail.members;
+            let paths: HashSet<_> = members
+                .iter()
+                .map(|id| &self.chats[*id].project_path)
+                .collect();
+            let location = if paths.len() == 1 {
+                project_display(&lead.project_path, &self.projects)
+            } else {
+                format!("{} projects", paths.len())
+            };
+            let mut counts = vec![location, format!("{} conversations", members.len())];
+            if g.working > 0 {
+                counts.push(format!("{} working", g.working));
+            }
+            let n = g.detail.requests.len();
+            if n > 0 {
+                counts.push(format!("{n} open request{}", if n == 1 { "" } else { "s" }));
+            }
+            if g.attention > 0 {
+                counts.push(format!("{} waiting on you", g.attention));
+            }
+            let summary = counts.join(" · ");
+            let expanded = self.graph.expanded.as_deref() == Some(g.lead);
+            let title = format!("{} · @{}", lead.title, lead.handle);
+            let id = g.lead.to_owned();
+            let focus = (id.clone(), lead.project_path.clone());
+            col = col.child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        card(format!("group:{id}"))
+                            .flex_1()
+                            .min_w_0()
+                            .aria_expanded(expanded)
+                            .accessibility_label(format!("{title} · {summary}"))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.graph.expanded = (!expanded).then(|| id.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(div().text_sm().whitespace_normal().child(format!(
+                                        "{} {title}",
+                                        if expanded { "▾" } else { "▸" }
+                                    )))
+                                    .child(note(MUTED, summary)),
+                            ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("group-graph:{}", g.lead)))
+                            .xsmall()
+                            .ghost()
+                            .label("View graph")
+                            .accessibility_label(format!("Agent graph for {title} · {}", focus.1))
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.open_graph(Some(focus.clone()), w, cx)
+                            })),
+                    ),
+            );
+            if expanded {
+                for r in &g.detail.requests {
+                    col = col.child(note(
+                        WARNING,
+                        format!(
+                            "@{} → @{} · {}",
+                            self.chats[&r.requester].handle,
+                            self.chats[&r.assignee].handle,
+                            r.message
+                        ),
+                    ));
+                }
+                for &id in members {
+                    let chat = &self.chats[id];
+                    let label = format!(
+                        "{} · @{} · {}",
+                        chat.title,
+                        chat.handle,
+                        self.agent_state(id)
+                    );
+                    let path = chat.project_path.clone();
+                    let id = id.to_owned();
+                    col = col.child(
+                        Button::new(SharedString::from(format!("group-chat:{id}")))
+                            .ghost()
+                            .w_full()
+                            .h_auto()
+                            .accessibility_label(format!("Open {label} · {path}"))
+                            .disabled(disabled)
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(note(ACCENT, label))
+                                    .child(note(MUTED, path.clone())),
+                            )
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.overview_chat(id.clone(), path.clone(), w, cx)
+                            })),
+                    );
+                }
+            }
+        }
+        if groups.len() > 4 {
+            col = col.child(
+                Button::new("all-groups")
+                    .ghost()
+                    .xsmall()
+                    .aria_expanded(self.graph.all_groups)
+                    .label(if self.graph.all_groups {
+                        "Show fewer".to_owned()
+                    } else {
+                        format!("Show {} more", groups.len() - 4)
+                    })
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.graph.all_groups = !v.graph.all_groups;
+                        cx.notify();
+                    })),
+            );
+        }
+        col.into_any_element()
+    }
+
     fn render_chat_section(
         &self,
         title: &'static str,
@@ -504,7 +647,7 @@ fn recent_chats<'a>(
     available
 }
 
-fn chat_preview(chat: &Chat) -> Option<String> {
+pub(super) fn chat_preview(chat: &Chat) -> Option<String> {
     let text = chat.preview.trim();
     if text.is_empty() {
         return None;

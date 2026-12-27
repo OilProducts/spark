@@ -35,7 +35,15 @@ The window and browser preview start on **Overview**. Return from the sidebar to
 
 **Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The **New** indicator tracks unseen Inbox activity for this session. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
-Trigger warnings are read-only. Use the shipping client to edit triggers, inspect invalid definitions, view the agent graph or access linked environments.
+Trigger warnings are read-only. Use the shipping client to edit triggers, inspect invalid definitions or access linked environments.
+
+### Local Agent graph
+
+Expand a **Collaborations** row to see its members across projects. **View graph** focuses that group. **Agent graph** on Overview offers all local chats, including isolated ones. In a chat header it starts with that chat focused. Choose a focus to inspect another group. Select a card or a **List** row to open its chat. Escape closes the focus picker or returns from the graph.
+
+Solid arrows show who created whom. Dashed lines connect peers. **Open requests only** keeps the same group and shows arrows from requester to assignee, even if the focus has no requests. Each ask has its own detail. Peer message counts include request traffic. Requests for you contribute to attention and stay in Inbox.
+
+The graph is read-only. A failed peer check can split a group or hide requests. Use **Refresh** to retry. Use the shipping app for linked machines and group controls.
 
 ### Project Board
 

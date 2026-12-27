@@ -897,7 +897,7 @@ fn activity_key(chat: &Chat) -> &str {
 }
 
 /// Only local creators in the same environment may group descendants.
-fn local_creator_id(chat: &Chat) -> Option<&str> {
+pub(super) fn local_creator_id(chat: &Chat) -> Option<&str> {
     if chat
         .metadata
         .created_by_environment_id

@@ -385,6 +385,14 @@ mod tests {
                 view.select("chat".into(), window, cx);
                 assert!(view.can_send(cx));
 
+                view.overview.summaries = true;
+                view.open_graph(Some(("chat".into(), String::new())), window, cx);
+                view.send(window, cx);
+                assert!(!view.sending);
+                view.open_agent("chat".into(), "/wrong".into(), window, cx);
+                assert!(view.graph.open);
+                view.close_graph(window, cx);
+                assert!(view.can_send(cx));
                 view.open_auth(Provider::Claude, window, cx);
                 let pending = json!({"status":"pending","login_url":"https://example.test/"});
                 view.auth.as_mut().unwrap().apply(Ok(pending.clone()));

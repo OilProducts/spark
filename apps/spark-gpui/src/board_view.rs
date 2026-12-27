@@ -696,8 +696,8 @@ pub(super) fn project_display(path: &str, projects: &[Project]) -> String {
         Some(p) if path.rsplit(['/', '\\']).next() != Some(project_label(p)) => {
             format!("{} ({path})", project_label(p))
         }
-        Some(_) => path.to_owned(),
-        None => format!("{path} (removed)"),
+        None if !projects.is_empty() => format!("{path} (removed)"),
+        _ => path.to_owned(),
     }
 }
 
@@ -743,6 +743,7 @@ mod tests {
 
     #[test]
     fn formats_board_host_destination_utc_and_duplicate_project_paths() {
+        assert_eq!(project_display("/tmp/atlas-a", &[]), "/tmp/atlas-a");
         let projects = vec![
             Project {
                 project_path: "/tmp/atlas-a".into(),

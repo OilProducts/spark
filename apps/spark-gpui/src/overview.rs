@@ -110,6 +110,7 @@ impl Overview {
 impl Spark {
     pub(super) fn overview_visible(&self) -> bool {
         self.overview.open
+            && !self.graph.open
             && !self.inbox.open
             && !self.board.open
             && self.target.is_none()
@@ -148,6 +149,7 @@ impl Spark {
             self.overview.resume_board = true;
             self.board.hide();
         }
+        self.graph.open = false;
         self.inbox.open = false;
         self.inbox.replying = None;
         self.clear_management();
@@ -176,18 +178,15 @@ impl Spark {
         {
             Some("Checking activity…")
         } else {
-            self.overview.trigger_status
+            self.overview.trigger_status.or_else(|| self.peer_status())
         }
     }
 
     pub(super) fn refresh_overview(&mut self, cx: &mut Context<Self>) {
-        if self.disconnected || !self.overview.summaries {
-            self.connect(cx);
-        } else {
-            self.load_projects(cx);
-            self.refresh_inbox(cx);
+        if !self.disconnected && self.overview.summaries {
             self.refresh_triggers(cx);
         }
+        self.refresh_graph(cx);
     }
 
     pub(super) fn refresh_triggers(&mut self, cx: &mut Context<Self>) {
