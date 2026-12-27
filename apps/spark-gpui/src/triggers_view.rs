@@ -29,7 +29,7 @@ pub(super) fn card() -> gpui::Div {
 }
 
 // Plain text below the fold must also be reachable without a pointer.
-fn section(title: &'static str, lines: Vec<String>) -> impl IntoElement {
+pub(super) fn section(title: &'static str, lines: Vec<String>) -> impl IntoElement {
     card()
         .id(title)
         .role(Role::Group)

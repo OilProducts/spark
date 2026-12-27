@@ -36,7 +36,7 @@ pub(super) struct Trigger {
     pub schedule: Option<schedule::Definition>,
 }
 
-fn utc(text: &str) -> Result<String> {
+pub(super) fn utc(text: &str) -> Result<String> {
     let t = OffsetDateTime::parse(text, &Rfc3339)?.to_offset(UtcOffset::UTC);
     let (h, m, s) = t.time().as_hms();
     Ok(format!("{} {h:02}:{m:02}:{s:02} UTC", t.date()))

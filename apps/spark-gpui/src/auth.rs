@@ -385,6 +385,11 @@ mod tests {
                 view.select("chat".into(), window, cx);
                 assert!(view.can_send(cx));
 
+                view.refresh_usage(cx);
+                view.send(window, cx);
+                assert!(!view.sending);
+                view.close_usage(window, cx);
+                assert!(view.can_send(cx));
                 view.overview.summaries = true;
                 view.open_graph(Some(("chat".into(), String::new())), window, cx);
                 view.send(window, cx);

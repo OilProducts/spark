@@ -32,7 +32,8 @@ impl Overview {
 
 impl Spark {
     pub(super) fn overview_visible(&self) -> bool {
-        self.overview.open
+        self.usage.is_none()
+            && self.overview.open
             && !self.triggers.open
             && !self.graph.open
             && !self.inbox.open
@@ -65,10 +66,11 @@ impl Spark {
             .on_click(cx.listener(|v, _, w, cx| v.open_overview(w, cx)))
     }
 
-    fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending || self.action_pending {
             return;
         }
+        self.usage = None;
         if self.board.open {
             self.overview.resume_board = true;
             self.board.hide();

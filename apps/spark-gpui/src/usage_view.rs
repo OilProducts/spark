@@ -1,0 +1,270 @@
+//! Shared native and Wasm read-only local Usage panel: current chat context and
+//! token summaries first, followed by per-provider subscription plan windows
+//! with bounded visual meters and Tab-accessible labels at 650×420+.
+
+use crate::graph_view::{ACCENT, MUTED, WARNING, note};
+use crate::triggers_view::{card, heading, section};
+use crate::usage::{Limit, Plan, Provider};
+use gpui::{AnyElement, Role, SharedString, relative};
+use gpui_base::A11yDisabledExt as _;
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{h_flex, v_flex};
+
+use super::*;
+
+const ERROR: u32 = 0xffab99;
+const TRACK: u32 = 0x353944;
+
+fn meter_color(percent: f64) -> u32 {
+    if percent >= 90.0 {
+        ERROR
+    } else if percent >= 70.0 {
+        WARNING
+    } else {
+        ACCENT
+    }
+}
+
+fn limit_detail(limit: &Limit) -> String {
+    let pct = limit.used_percent.round() as u8;
+    match &limit.reset {
+        Some(reset) => format!("{pct}% used · reset {reset}"),
+        None => format!("{pct}% used"),
+    }
+}
+
+fn plan_message(plan: &Plan) -> Option<(u32, &'static str)> {
+    match plan {
+        Plan::Checking => Some((MUTED, "Checking plan limits…")),
+        Plan::Unavailable => Some((MUTED, "Plan limits unavailable.")),
+        Plan::Failed => Some((ERROR, "Could not check plan limits. Refresh to retry.")),
+        Plan::Reported(limits) if limits.is_empty() => {
+            Some((MUTED, "No subscription plan limits reported."))
+        }
+        Plan::Reported(_) => None,
+    }
+}
+
+fn provider_status_a11y(name: &str, message: &str) -> String {
+    format!("{name} · {message}")
+}
+
+fn window_a11y(provider_name: &str, limit: &Limit) -> String {
+    format!("{provider_name} · {}: {}", limit.label, limit_detail(limit))
+}
+
+fn provider_card(ix: usize, provider: &Provider) -> AnyElement {
+    if let Some((color, message)) = plan_message(&provider.plan) {
+        return card()
+            .id(SharedString::from(format!("usage-provider:{ix}")))
+            .role(Role::Group)
+            .aria_label(provider_status_a11y(&provider.name, message))
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(rgb(ACCENT)))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(provider.name.clone()),
+            )
+            .child(note(color, message))
+            .a11y_disabled(false)
+            .into_any_element();
+    }
+
+    let Plan::Reported(limits) = &provider.plan else {
+        unreachable!();
+    };
+    let mut col = card();
+    for (win_ix, limit) in limits.iter().enumerate() {
+        // Focus each window row individually so Tab reveals every window at 650×420.
+        col = col.child(
+            v_flex()
+                .id(SharedString::from(format!("usage-win:{ix}:{win_ix}")))
+                .role(Role::Group)
+                .aria_label(window_a11y(&provider.name, limit))
+                .tab_index(0)
+                .rounded_md()
+                .p_1()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|s| s.border_color(rgb(ACCENT)))
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_xs()
+                                .whitespace_normal()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{} · {}", provider.name, limit.label)),
+                        )
+                        .child(note(MUTED, limit_detail(limit))),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(rgb(TRACK))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative((limit.used_percent / 100.0) as f32))
+                                .rounded_full()
+                                .bg(rgb(meter_color(limit.used_percent))),
+                        ),
+                )
+                .a11y_disabled(false),
+        );
+    }
+    col.into_any_element()
+}
+
+impl Spark {
+    pub(super) fn usage_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(usage) = self.usage.as_ref() else {
+            return div().into_any_element();
+        };
+        let nav_disabled = self.sending || self.action_pending;
+
+        let header = h_flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Usage"),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("usage-refresh")
+                            .ghost()
+                            .xsmall()
+                            .label("Refresh")
+                            .accessibility_label("Refresh usage")
+                            .disabled(nav_disabled)
+                            .on_click(cx.listener(|v, event: &gpui::ClickEvent, w, cx| {
+                                if event.click_count() == 1 {
+                                    v.picker_focus.focus(w, cx);
+                                    v.refresh_usage(cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("usage-close")
+                            .ghost()
+                            .xsmall()
+                            .label("Close")
+                            .accessibility_label("Close usage")
+                            .on_click(cx.listener(|v, event: &gpui::ClickEvent, w, cx| {
+                                if event.click_count() == 1 {
+                                    v.close_usage(w, cx);
+                                }
+                            })),
+                    ),
+            );
+
+        let mut body = v_flex().w_full().gap_2p5();
+        for (title, lines) in self.usage_lines() {
+            body = body.child(section(title, lines));
+        }
+
+        body = body.child(heading("Plan limits", MUTED));
+        for (ix, provider) in usage.providers.iter().enumerate() {
+            body = body.child(provider_card(ix, provider));
+        }
+
+        v_flex()
+            .id("usage-panel")
+            .track_focus(&self.picker_focus)
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .p_3()
+            .gap_2p5()
+            .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" {
+                    v.close_usage(w, cx);
+                }
+            }))
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(body)
+                    .overflow_y_scrollbar()
+                    .id("usage-scroll"),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn displays_share_state_copy_window_resets_and_meter_tones() {
+        assert_eq!(meter_color(69.9), ACCENT);
+        assert_eq!(meter_color(70.0), WARNING);
+        assert_eq!(meter_color(90.0), ERROR);
+
+        let (_, checking) = plan_message(&Plan::Checking).unwrap();
+        assert_eq!(
+            provider_status_a11y("Codex", checking),
+            "Codex · Checking plan limits…"
+        );
+        let (_, unavailable) = plan_message(&Plan::Unavailable).unwrap();
+        assert_eq!(
+            provider_status_a11y("Claude Code", unavailable),
+            "Claude Code · Plan limits unavailable."
+        );
+        let (fail_color, failed) = plan_message(&Plan::Failed).unwrap();
+        assert_eq!(fail_color, ERROR);
+        assert_eq!(
+            provider_status_a11y("Codex", failed),
+            "Codex · Could not check plan limits. Refresh to retry."
+        );
+        let (_, empty) = plan_message(&Plan::Reported(Vec::new())).unwrap();
+        assert_eq!(
+            provider_status_a11y("Codex", empty),
+            "Codex · No subscription plan limits reported."
+        );
+
+        let with_reset = Limit {
+            label: "5-hour window".into(),
+            used_percent: 72.4,
+            reset: Some("2026-12-27 05:00:00 UTC".into()),
+        };
+        let without_reset = Limit {
+            label: "Weekly window".into(),
+            used_percent: 18.6,
+            reset: None,
+        };
+        assert_eq!(
+            window_a11y("Claude Code", &with_reset),
+            "Claude Code · 5-hour window: 72% used · reset 2026-12-27 05:00:00 UTC"
+        );
+        assert_eq!(
+            window_a11y("Claude Code", &without_reset),
+            "Claude Code · Weekly window: 19% used"
+        );
+    }
+}

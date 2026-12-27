@@ -43,6 +43,12 @@ The window and browser preview start on **Overview**. Return from the sidebar to
 
 Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. Raw errors, history messages, action payloads, poll URLs, headers and webhook credentials are omitted. Use the shipping app for other sources, retired actions and linked environments.
 
+### Local Usage
+
+Open **Usage** in the sidebar, even before starting a chat. Spark checks Codex, Claude Code and any registered Antigravity harness separately. Each bar shows the reported percentage used, with a UTC reset time when supplied. Use **Refresh** to check again. Changes to provider settings also refresh an open panel. There is no background usage polling.
+
+When the latest assistant turn reports context, the sidebar shows its window and any reported occupancy. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. No billing estimates or chat commands are involved.
+
 ### Local Board reply triggers
 
 Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Spark verifies the local Board and topic, then shows the number on **Create trigger**. New triggers start disabled.

@@ -241,6 +241,11 @@ impl Api {
             .json(&serde_json::json!({"project_path":path}))
     }
 
+    pub fn usage(&self, harness: &str) -> RequestBuilder {
+        self.client
+            .get(self.base.join(&format!("{harness}/usage")).unwrap())
+    }
+
     pub fn connection(&self, provider: Provider, action: &Action) -> RequestBuilder {
         let base = self
             .base

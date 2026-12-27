@@ -195,6 +195,7 @@ impl Spark {
                     })
                     .children(blocks),
             )
+            .child(div().px_3().py_1().child(self.usage_button(cx)))
             .child(
                 h_flex()
                     .p_3()

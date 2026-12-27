@@ -28,6 +28,8 @@ mod transcript;
 mod trigger_editor;
 mod triggers;
 mod triggers_view;
+mod usage;
+mod usage_view;
 
 use anyhow::{Result, ensure};
 use api::Api;
@@ -165,6 +167,7 @@ struct Spark {
     inbox: attention::Inbox,
     graph: graph::Graph,
     controls: controls::Controls,
+    usage: Option<usage::Usage>,
     overview: overview::Overview,
     triggers: triggers::Triggers,
     schedule: schedule::Schedule,
@@ -228,6 +231,15 @@ impl Spark {
             }
         })
         .detach();
+        // A live refresh can remove the focused limit or its whole provider.
+        cx.on_focus_lost(window, |view, window, cx| {
+            if view.usage.is_some()
+                && window.focus_lost_restore_target(cx).as_ref() == Some(&view.picker_focus)
+            {
+                view.picker_focus.focus(window, cx);
+            }
+        })
+        .detach();
         let transcript = cx.new(Transcript::new);
         cx.subscribe(&transcript, |view, _, event, cx| {
             view.file_action(event, cx)
@@ -243,6 +255,7 @@ impl Spark {
             controls: Default::default(),
             triggers: Default::default(),
             schedule: Default::default(),
+            usage: None,
             overview: overview::Overview {
                 open: true,
                 ..Default::default()
@@ -295,7 +308,8 @@ impl Spark {
         if self.sending {
             return;
         }
-        if self.overview.open || self.graph.open {
+        if self.overview.open || self.graph.open || self.usage.is_some() {
+            self.usage = None;
             self.graph.open = false;
             self.schedule.leave(cx);
             self.triggers.open = false;
@@ -444,6 +458,9 @@ impl Spark {
                     Some("agents" | "codex" | "claude_code")
                 ) {
                     self.load_models(false, cx);
+                    if self.usage.is_some() {
+                        self.refresh_usage(cx);
+                    }
                 }
             }
             Some("resync_required") if frame["resource"]["kind"] == "settings" => {
@@ -451,6 +468,9 @@ impl Spark {
                 self.triggers.generation += 1;
                 self.load_settings(cx);
                 self.load_models(false, cx);
+                if self.usage.is_some() {
+                    self.refresh_usage(cx);
+                }
             }
             Some("conversations.snapshot" | "conversations.changes") => {
                 self.summary_revision =
@@ -496,7 +516,10 @@ impl Spark {
                 self.drafts.retain(|id, _| self.chats.contains_key(id));
                 if self.active.is_some()
                     && self.selected().is_none()
-                    && (self.chats.is_empty() || self.overview.open || self.graph.open)
+                    && (self.chats.is_empty()
+                        || self.overview.open
+                        || self.graph.open
+                        || self.usage.is_some())
                 {
                     self.active = None;
                     self.overview.open = true;
@@ -622,7 +645,8 @@ impl Spark {
     }
 
     fn chat_visible(&self) -> bool {
-        !self.overview.open
+        self.usage.is_none()
+            && !self.overview.open
             && !self.triggers.open
             && !self.graph.open
             && !self.adding
@@ -783,6 +807,7 @@ impl Spark {
         {
             return;
         }
+        self.usage = None;
         self.graph.open = false;
         self.board.hide();
         self.inbox.open = false;
@@ -840,6 +865,7 @@ impl Spark {
         if !self.can_create() {
             return;
         }
+        self.usage = None;
         self.graph.open = false;
         self.board.hide();
         self.inbox.open = false;
@@ -901,7 +927,8 @@ impl Render for Spark {
         let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
-        if !self.overview.open
+        if self.usage.is_none()
+            && !self.overview.open
             && !self.graph.open
             && !self.inbox.open
             && !self.board.open
@@ -1063,6 +1090,8 @@ impl Render for Spark {
             panel = panel.child(self.graph_panel(cx));
         } else if self.triggers.open {
             panel = panel.child(self.triggers_panel(cx));
+        } else if self.usage.is_some() {
+            panel = panel.child(self.usage_panel(cx));
         } else if self.overview.open {
             panel = panel.child(self.overview_panel(cx));
         } else if let Some(questions) = self.question_panel(window, cx) {

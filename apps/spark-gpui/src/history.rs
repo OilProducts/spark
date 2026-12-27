@@ -190,13 +190,25 @@ impl History {
     }
 
     // ponytail: sort the loaded pages. Cache order if large windows make token updates slow.
-    pub fn ordered(&self) -> (Vec<&Value>, Vec<&Value>) {
+    pub fn ordered_turns(&self) -> Vec<&Value> {
         let mut turns: Vec<_> = self
             .turns
             .iter()
             .filter(|(_, r)| !r.payload.is_null())
             .collect();
         turns.sort_unstable_by_key(|(id, r)| (r.position, *id));
+        turns.into_iter().map(|(_, r)| &r.payload).collect()
+    }
+
+    pub fn latest_assistant(&self) -> Option<&Value> {
+        self.turns
+            .iter()
+            .filter(|(_, r)| r.payload["role"] == "assistant")
+            .max_by_key(|(id, r)| (r.position, *id))
+            .map(|(_, r)| &r.payload)
+    }
+
+    pub fn ordered(&self) -> (Vec<&Value>, Vec<&Value>) {
         let mut segments: Vec<_> = self
             .segments
             .iter()
@@ -208,7 +220,7 @@ impl History {
             .collect();
         segments.sort_unstable_by_key(|(key, _)| *key);
         (
-            turns.into_iter().map(|(_, r)| &r.payload).collect(),
+            self.ordered_turns(),
             segments.into_iter().map(|(_, s)| s).collect(),
         )
     }
@@ -250,6 +262,27 @@ mod tests {
             )
             .unwrap();
         history
+    }
+
+    #[test]
+    fn latest_assistant_tracks_order_across_prepends_and_deletion() {
+        let mut history = open();
+        let mut recent = turn("recent", 8);
+        recent["payload"]["role"] = json!("assistant");
+        let mut older = turn("older", 3);
+        older["payload"]["role"] = json!("assistant");
+        older["payload"]["token_usage"] = json!({"context":{"window_tokens":8000}});
+        history
+            .merge("chat", batch(json!([recent])), false)
+            .unwrap();
+        history.merge("chat", batch(json!([older])), true).unwrap();
+        assert_eq!(history.latest_assistant().unwrap()["id"], "recent");
+        recent["revision"] = json!("10");
+        recent["deleted"] = json!(true);
+        history
+            .merge("chat", batch(json!([recent])), false)
+            .unwrap();
+        assert_eq!(history.latest_assistant().unwrap()["id"], "older");
     }
 
     #[test]
