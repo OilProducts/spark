@@ -32,6 +32,8 @@ pub(super) struct ModelPicker {
     pub(super) scope: PickerScope,
     pub(super) original: ModelSettingsView,
     pub(super) draft: Option<ModelSettings>,
+    pub(super) search: Option<Entity<InputState>>,
+    custom: bool,
 }
 
 impl ModelDiscovery {
@@ -136,6 +138,8 @@ impl ModelPicker {
             scope,
             original: view.clone(),
             draft: view.stored.clone(),
+            search: None,
+            custom: false,
         }
     }
 
@@ -167,6 +171,7 @@ impl ModelPicker {
             return;
         }
         if !enabled {
+            self.custom = false;
             self.draft = None;
         } else if self.draft.is_none() {
             self.draft = Some(utility_default(discovery));
@@ -176,12 +181,36 @@ impl ModelPicker {
     fn select_model(&mut self, provider: &str, model_id: &str, discovery: Option<&ModelDiscovery>) {
         let next_provider = canonical_provider(provider);
         if self.scope == PickerScope::Utility
-            && (!is_utility_provider(&next_provider)
+            && (!is_native_provider(&next_provider)
                 || model_id.trim().is_empty()
                 || is_acp_harness_default_model(model_id))
         {
             return;
         }
+        self.stage_model(next_provider, model_id, discovery, false);
+    }
+
+    fn select_custom_model(
+        &mut self,
+        provider: &str,
+        model_id: &str,
+        discovery: Option<&ModelDiscovery>,
+    ) {
+        if custom_candidates(self.scope, discovery, model_id)
+            .iter()
+            .any(|(p, _)| *p == provider)
+        {
+            self.stage_model(provider.to_owned(), model_id.trim(), discovery, true);
+        }
+    }
+
+    fn stage_model(
+        &mut self,
+        next_provider: String,
+        model_id: &str,
+        discovery: Option<&ModelDiscovery>,
+        custom: bool,
+    ) {
         let model = (!model_id.is_empty()).then(|| model_id.to_owned());
         let from = self.effective();
         let same_provider = from
@@ -199,13 +228,19 @@ impl ModelPicker {
             (same_model || offered.is_some_and(|list| list.iter().any(|x| x == value)))
                 .then(|| value.clone())
         };
-        self.draft = Some(ModelSettings {
+        let effort = from.and_then(|s| s.reasoning_effort.as_ref());
+        let reasoning_effort = if custom {
+            effort.cloned()
+        } else {
+            keep(
+                effort,
+                meta.map(|m| m.supported_reasoning_efforts.as_slice()),
+            )
+        };
+        let draft = ModelSettings {
             provider: Some(next_provider),
             model,
-            reasoning_effort: keep(
-                from.and_then(|s| s.reasoning_effort.as_ref()),
-                meta.map(|m| m.supported_reasoning_efforts.as_slice()),
-            ),
+            reasoning_effort,
             reasoning_summary: keep(
                 from.and_then(|s| s.reasoning_summary.as_ref()),
                 meta.map(|m| m.supported_reasoning_summaries.as_slice()),
@@ -214,12 +249,14 @@ impl ModelPicker {
                 from.and_then(|s| s.service_tier.as_ref()),
                 meta.map(|m| m.supported_service_tiers.as_slice()),
             ),
-            session_config: if same_provider {
+            session_config: if same_provider && self.scope != PickerScope::Utility {
                 from.map(|s| s.session_config.clone()).unwrap_or_default()
             } else {
                 BTreeMap::new()
             },
-        });
+        };
+        self.custom = custom;
+        self.draft = Some(draft);
     }
 
     fn select_effort(&mut self, effort: Option<String>, discovery: Option<&ModelDiscovery>) {
@@ -227,16 +264,30 @@ impl ModelPicker {
             return;
         };
         if self.scope == PickerScope::Utility
-            && !next.provider.as_deref().is_some_and(is_utility_provider)
+            && !next.provider.as_deref().is_some_and(is_native_provider)
         {
             return;
         }
         if let Some(model) = discovery.and_then(|d| d.find(&next)) {
             next.provider = Some(model.provider.clone());
             next.model = (!model.id.is_empty()).then(|| model.id.clone());
+            self.custom = false;
+        } else if effort.is_some() {
+            // Never set an unoffered effort level on an unlisted or unavailable model.
+            return;
         }
         next.reasoning_effort = effort;
         self.draft = Some(next);
+    }
+
+    fn allows_unlisted_custom(&self, draft: &ModelSettings, disc: &ModelDiscovery) -> bool {
+        let clearing_saved_effort = self.base().is_some_and(|orig| {
+            orig.provider == draft.provider
+                && orig.model == draft.model
+                && orig.reasoning_effort.is_some()
+                && draft.reasoning_effort.is_none()
+        });
+        (self.custom || clearing_saved_effort) && disc.supports_custom(draft)
     }
 
     pub(super) fn can_save(&self, discovery: Option<&ModelDiscovery>) -> bool {
@@ -250,21 +301,20 @@ impl ModelPicker {
             return false;
         };
         if self.scope != PickerScope::Utility {
-            return disc.supports(draft);
+            return disc.supports(draft) || self.allows_unlisted_custom(draft, disc);
         }
         let (Some(provider), Some(model)) = (draft.provider.as_deref(), draft.model.as_deref())
         else {
             return false;
         };
-        is_utility_provider(provider)
-            && !is_acp_harness_default_model(model)
-            && (disc.supports(draft)
-                || (is_utility_default(provider, model)
-                    && draft.reasoning_effort.is_none()
-                    && disc
-                        .providers
-                        .get(provider)
-                        .is_some_and(|s| s["status"] == "available")))
+        if !is_native_provider(provider) || is_acp_harness_default_model(model) {
+            return false;
+        }
+        disc.supports(draft)
+            || (is_utility_default(provider, model)
+                && draft.reasoning_effort.is_none()
+                && disc.supports_custom(draft))
+            || self.allows_unlisted_custom(draft, disc)
     }
 
     fn can_reset(&self) -> bool {
@@ -307,7 +357,7 @@ impl Spark {
         let effective = picker.effective();
         let utility_supported_provider = effective
             .and_then(|s| s.provider.as_deref())
-            .is_some_and(is_utility_provider);
+            .is_some_and(is_native_provider);
         let eff_meta = effective
             .filter(|_| !utility || utility_supported_provider)
             .and_then(|s| discovery?.find(s));
@@ -405,45 +455,107 @@ impl Spark {
             body = body.child(note_line(MUTED, preserved));
         }
 
-        // Provider and model list (hidden while Utility is staged Off).
+        // Search, provider/model list, and deliberate custom native entry (hidden while Utility is Off).
         if !utility || picker.draft.is_some() {
-            let mut list = v_flex()
-                .id("model-list")
-                .gap_2()
-                .when(!utility, |list| list.max_h(px(210.)).overflow_y_scroll());
+            let raw_query = picker
+                .search
+                .as_ref()
+                .map(|s| s.read(cx).value().to_string())
+                .unwrap_or_default();
+            let trimmed_query = raw_query.trim();
+            let query = trimmed_query.to_lowercase();
+            let filtering = !query.is_empty();
+
+            if let Some(search) = &picker.search {
+                let esc_input = search.clone();
+                let clear_input = search.clone();
+                body = body.child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .capture_key_down(cx.listener(
+                                    move |view, event: &gpui::KeyDownEvent, w, cx| {
+                                        if esc_input.read(cx).is_composing() {
+                                            return;
+                                        }
+                                        if event.keystroke.key == "escape" && !view.sending {
+                                            w.prevent_default();
+                                            cx.stop_propagation();
+                                            view.cancel_models(w, cx);
+                                        } else if event.keystroke.key == "enter" {
+                                            // A typo + Enter must never stage a custom model, save, or send.
+                                            w.prevent_default();
+                                            cx.stop_propagation();
+                                        }
+                                    },
+                                ))
+                                .child(
+                                    Input::new(search)
+                                        .small()
+                                        .aria_label("Search models or enter custom model ID")
+                                        .readonly(busy),
+                                ),
+                        )
+                        .when(!raw_query.is_empty(), |row| {
+                            row.child(action(
+                                "model-search-clear".into(),
+                                "Clear",
+                                "Clear model search",
+                                false,
+                                busy,
+                                cx.listener(move |_, _, w, cx| {
+                                    clear_input.update(cx, |s, cx| {
+                                        s.set_value("", w, cx);
+                                        s.focus(w, cx);
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                        }),
+                );
+            }
+
+            let mut list = v_flex().id("model-list").gap_2();
 
             let providers: Vec<_> = discovery
                 .map(|disc| {
                     let mut entries: Vec<_> = disc
                         .providers
                         .iter()
-                        .filter(|(id, _)| !utility || is_utility_provider(id))
+                        .filter(|(id, _)| !utility || is_native_provider(id))
                         .collect();
                     entries.sort_unstable_by_key(|(id, _)| *id);
                     entries
                 })
                 .unwrap_or_default();
 
+            let mut matched_models = 0usize;
             if let Some(disc) = discovery.filter(|_| !providers.is_empty()) {
                 for (provider, status) in providers {
                     let label = provider_label(discovery, provider);
                     if status["status"] != "available" {
-                        list = list.child(if status["status"] == "checking" {
-                            note_line(WARNING, format!("{label} · Checking…"))
-                        } else {
-                            note_line(ERROR, format!("{label} · Unavailable"))
-                        });
+                        if provider_matches_query(provider, &label, &query) {
+                            list = list.child(if status["status"] == "checking" {
+                                note_line(WARNING, format!("{label} · Checking…"))
+                            } else {
+                                note_line(ERROR, format!("{label} · Unavailable"))
+                            });
+                        }
                         continue;
                     }
                     let mut group = h_flex().flex_wrap().gap_1p5();
-                    let mut count = 0;
+                    let mut count = 0usize;
                     for model in disc.models.iter().filter(|m| {
                         &m.provider == provider
-                            && (!utility
-                                || (!m.id.trim().is_empty()
-                                    && !is_acp_harness_default_model(&m.id)))
+                            && is_eligible_model(picker.scope, m)
+                            && model_matches_query(&label, m, &query)
                     }) {
                         count += 1;
+                        matched_models += 1;
                         let selected = matches_settings(picker.effective(), provider, &model.id);
                         let caption = if selected && picker.is_inheriting() {
                             format!("{} (default)", model.display)
@@ -465,6 +577,9 @@ impl Spark {
                             }),
                         ));
                     }
+                    if count == 0 && filtering {
+                        continue;
+                    }
                     list = list.child(v_flex().gap_1().child(note_line(MUTED, label)).child(
                         if count == 0 && utility {
                             note_line(MUTED, "No listed models.").into_any_element()
@@ -485,6 +600,47 @@ impl Spark {
                     },
                 ));
             }
+
+            let custom_options = custom_candidates(picker.scope, discovery, trimmed_query);
+            if filtering {
+                let status = search_status(matched_models, custom_options.len());
+                body = body.child(
+                    div()
+                        .id("model-search-status")
+                        .role(gpui::Role::Status)
+                        .aria_label(status.clone())
+                        .child(note_line(MUTED, status)),
+                );
+            }
+            if !custom_options.is_empty() {
+                let mut row = h_flex().flex_wrap().gap_1p5();
+                for (provider, mid) in custom_options {
+                    let label = provider_label(discovery, provider);
+                    let selected =
+                        picker.custom && matches_settings(picker.effective(), provider, &mid);
+                    let caption = format!("Use for {label}");
+                    let a11y = format!("Use unlisted custom model {mid} with {label}");
+                    row = row.child(action(
+                        format!("model-custom-{provider}-{mid}"),
+                        caption,
+                        a11y,
+                        selected,
+                        busy,
+                        cx.listener(move |view, _, _, cx| {
+                            if let Some(p) = &mut view.picker {
+                                p.select_custom_model(provider, &mid, view.discovery.as_ref());
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+                list = list.child(
+                    v_flex()
+                        .gap_1()
+                        .child(note_line(WARNING, "Custom model (unlisted)"))
+                        .child(row),
+                );
+            }
             body = body.child(list);
         }
 
@@ -493,10 +649,17 @@ impl Spark {
             .map(|m| m.supported_reasoning_efforts.as_slice())
             .unwrap_or(&[]);
         let saved_effort = effective.and_then(|s| s.reasoning_effort.as_deref());
-        let can_edit_effort = !busy && (!picker.is_inheriting() || eff_meta.is_some());
+        let can_edit_effort = !busy
+            && (eff_meta.is_some()
+                || effective.is_some_and(|s| discovery.is_some_and(|d| d.supports_custom(s))));
 
+        // Keep Default mounted (and focused) after clearing an unverified effort.
+        let cleared = picker.draft.as_ref().is_some_and(|draft| {
+            draft.reasoning_effort.is_none()
+                && discovery.is_some_and(|d| picker.allows_unlisted_custom(draft, d))
+        });
         if (!utility || (picker.draft.is_some() && utility_supported_provider))
-            && (!supported_efforts.is_empty() || saved_effort.is_some())
+            && (!supported_efforts.is_empty() || saved_effort.is_some() || cleared)
         {
             let default_caption = eff_meta
                 .and_then(|m| m.default_reasoning_effort.as_deref())
@@ -525,10 +688,15 @@ impl Spark {
             if let Some(saved) = saved_effort
                 && !supported_efforts.iter().any(|e| e == saved)
             {
+                let reason = if eff_meta.is_none() {
+                    "unverified"
+                } else {
+                    "not offered by this model"
+                };
                 effort_row = effort_row.child(note_line(
                     WARNING,
                     format!(
-                        "Current: {} (not offered by this model)",
+                        "Current: {} ({reason})",
                         format_effort(saved, &effort_names)
                     ),
                 ));
@@ -630,8 +798,76 @@ impl Spark {
     }
 }
 
-fn is_utility_provider(provider: &str) -> bool {
+fn is_native_provider(provider: &str) -> bool {
     matches!(provider, "codex" | "claude-code")
+}
+
+fn is_eligible_model(scope: PickerScope, model: &Model) -> bool {
+    if HarnessIdentity::is_acp(&model.provider) {
+        return scope != PickerScope::Utility;
+    }
+    is_native_provider(&model.provider)
+        && !model.id.trim().is_empty()
+        && !is_acp_harness_default_model(&model.id)
+}
+
+fn provider_matches_query(provider: &str, label: &str, query: &str) -> bool {
+    query.is_empty()
+        || provider.to_lowercase().contains(query)
+        || label.to_lowercase().contains(query)
+}
+
+fn model_matches_query(label: &str, model: &Model, query: &str) -> bool {
+    provider_matches_query(&model.provider, label, query)
+        || model.id.to_lowercase().contains(query)
+        || model.display.to_lowercase().contains(query)
+}
+
+fn is_exact_listed_match(scope: PickerScope, disc: &ModelDiscovery, query: &str) -> bool {
+    let lower = query.to_lowercase();
+    disc.models.iter().any(|m| {
+        is_eligible_model(scope, m)
+            && disc
+                .providers
+                .get(&m.provider)
+                .is_some_and(|s| s["status"] == "available")
+            && (m.id.to_lowercase() == lower || m.display.to_lowercase() == lower)
+    })
+}
+
+fn custom_candidates(
+    scope: PickerScope,
+    discovery: Option<&ModelDiscovery>,
+    query: &str,
+) -> Vec<(&'static str, String)> {
+    let trimmed = query.trim();
+    let Some(disc) = discovery.filter(|_| !trimmed.is_empty()) else {
+        return Vec::new();
+    };
+    if is_exact_listed_match(scope, disc, trimmed) {
+        return Vec::new();
+    }
+    ["codex", "claude-code"]
+        .into_iter()
+        .filter_map(|provider| {
+            let probe = ModelSettings {
+                provider: Some(provider.into()),
+                model: Some(trimmed.to_owned()),
+                ..Default::default()
+            };
+            disc.supports_custom(&probe)
+                .then(|| (provider, trimmed.to_owned()))
+        })
+        .collect()
+}
+
+fn search_status(matched: usize, custom: usize) -> String {
+    match matched {
+        0 if custom > 0 => "No listed matches.".into(),
+        0 => "No matching models.".into(),
+        1 => "1 matching model".into(),
+        n => format!("{n} matching models"),
+    }
 }
 
 fn is_utility_default(provider: &str, model: &str) -> bool {
@@ -797,6 +1033,9 @@ fn selection_warning(
     meta: Option<&Model>,
 ) -> Option<String> {
     let eff = picker.effective()?;
+    if picker.custom && meta.is_none() && discovery?.supports_custom(eff) {
+        return Some("This custom model is unlisted. It may not work.".into());
+    }
     if picker.scope == PickerScope::Utility {
         let Some(provider) = eff.provider.as_deref() else {
             if utility_default(discovery).provider.is_some() {
@@ -814,7 +1053,7 @@ fn selection_warning(
                 "Neither Codex nor Claude Code is available. Turn Utility model off or refresh after signing in.".into()
             });
         };
-        if !is_utility_provider(provider) {
+        if !is_native_provider(provider) {
             return Some(if canonical_provider(provider).starts_with("acp:") {
                 "ACP harnesses are not supported for the utility model. Choose Codex or Claude Code, or turn Utility model off.".into()
             } else {
@@ -828,7 +1067,8 @@ fn selection_warning(
             Some("available") if meta.is_none() => Some(match stored_model(Some(eff)) {
                 Some(id)
                     if is_utility_default(provider, id)
-                        && picker.draft != picker.original.stored =>
+                        && picker.draft != picker.original.stored
+                        && !picker.custom =>
                 {
                     format!(
                         "Default suggestion “{id}” is missing from {label}’s list. It may not work."
@@ -847,18 +1087,18 @@ fn selection_warning(
         };
     }
     let provider = eff.provider.as_deref()?;
+    let label = provider_label(discovery, provider);
     let state = provider_status(discovery, provider).and_then(|s| s["status"].as_str());
     match state {
         Some("unavailable") => Some(format!(
-            "{} is unavailable. Pick an available model or reset this selection.",
-            provider_label(discovery, provider)
+            "{label} is unavailable. Pick an available model or reset this selection."
         )),
-        Some("checking") => Some(format!(
-            "{} is still being checked.",
-            provider_label(discovery, provider)
-        )),
+        Some("checking") => Some(format!("{label} is still being checked.")),
         _ if discovery.is_some() && meta.is_none() => Some(match stored_model(Some(eff)) {
-            Some(id) => format!("Saved model “{id}” is not available in the current list."),
+            Some(id) if discovery?.supports_custom(eff) => {
+                format!("Saved model “{id}” is unlisted for {label}. It may not work.")
+            }
+            Some(id) => format!("Model “{id}” is unavailable. Choose another or reset."),
             None => "Choose a model for this provider before saving.".into(),
         }),
         _ => None,
@@ -1188,7 +1428,7 @@ mod tests {
                     model: Some("removed-model".into()),
                     ..Default::default()
                 },
-                "not available",
+                "unlisted",
             ),
         ] {
             let mut picker = ModelPicker::new(
@@ -1277,6 +1517,17 @@ mod tests {
             display: "Default".into(),
             ..Default::default()
         });
+        for scope in [
+            PickerScope::Chat,
+            PickerScope::Workspace,
+            PickerScope::Utility,
+        ] {
+            assert!(!is_eligible_model(scope, disc.models.last().unwrap()));
+        }
+        assert!(!disc.supports(&ModelSettings {
+            provider: Some("claude-code".into()),
+            ..Default::default()
+        }));
 
         let acp_saved = ModelSettings {
             provider: Some("acp:codex".into()),
@@ -1389,5 +1640,179 @@ mod tests {
         assert!(picker.can_save(Some(&disc)));
         let on_warn = cleared_hidden_note(picker.base(), picker.draft.as_ref()).unwrap();
         assert!(on_warn.contains("summary (detailed)") && on_warn.contains("service tier (fast)"));
+    }
+
+    #[test]
+    fn search_filters_across_fields_and_offers_native_only_custom_candidates() {
+        let mut disc = sample_discovery();
+        disc.providers.insert(
+            "acp:codex".into(),
+            json!({"status": "available", "label": "ACP Codex"}),
+        );
+        let matches = |query: &str| -> Vec<&str> {
+            disc.models
+                .iter()
+                .filter(|m| {
+                    model_matches_query(
+                        &provider_label(Some(&disc), &m.provider),
+                        m,
+                        &query.to_lowercase(),
+                    )
+                })
+                .map(|m| m.id.as_str())
+                .collect()
+        };
+        assert_eq!(matches("5-MINI"), vec!["gpt-5-mini"]);
+        assert_eq!(matches("claude sonnet"), vec!["claude-sonnet"]);
+        assert_eq!(matches("acp:plain"), vec![""]);
+        assert_eq!(matches("Plain ACP"), vec![""]);
+
+        // Empty, exact listed ID/display (case-insensitive), and ACP marker suppress custom buttons.
+        for suppressed in ["", "   ", "GPT-5", "claude sonnet", "Harness Default"] {
+            assert!(
+                custom_candidates(PickerScope::Chat, Some(&disc), suppressed).is_empty(),
+                "{suppressed:?}"
+            );
+        }
+
+        // Mixed-case Unicode and internal spaces preserve exact trimmed spelling on available native providers only.
+        for custom_id in [
+            "  Café/Elm.v2  ",
+            "Maple Peak",
+            "Pine/北",
+            "River View [1m]",
+        ] {
+            let expected = custom_id.trim().to_owned();
+            assert_eq!(
+                custom_candidates(PickerScope::Chat, Some(&disc), custom_id),
+                vec![("codex", expected.clone()), ("claude-code", expected)]
+            );
+        }
+
+        // `Alpha` is listed on `acp:choosy` (suppressed in Chat, not in Utility where ACP is ineligible).
+        assert!(custom_candidates(PickerScope::Chat, Some(&disc), "alpha").is_empty());
+        assert_eq!(
+            custom_candidates(PickerScope::Utility, Some(&disc), "Alpha"),
+            vec![("codex", "Alpha".into()), ("claude-code", "Alpha".into())]
+        );
+
+        // Unavailable native providers are excluded; `acp:codex` never qualifies.
+        disc.providers.get_mut("codex").unwrap()["status"] = json!("unavailable");
+        assert_eq!(
+            custom_candidates(PickerScope::Workspace, Some(&disc), "Maple Peak"),
+            vec![("claude-code", "Maple Peak".into())]
+        );
+        disc.providers.get_mut("claude-code").unwrap()["status"] = json!("unavailable");
+        assert!(custom_candidates(PickerScope::Chat, Some(&disc), "Maple Peak").is_empty());
+    }
+
+    #[test]
+    fn custom_staging_preserves_case_and_effort_allows_clearing_and_warns_hidden_loss() {
+        let disc = sample_discovery();
+        let saved = ModelSettings {
+            provider: Some("codex".into()),
+            model: Some("gpt-5".into()),
+            reasoning_effort: Some("high".into()),
+            reasoning_summary: Some("detailed".into()),
+            service_tier: Some("fast".into()),
+            session_config: BTreeMap::new(),
+        };
+        for scope in [
+            PickerScope::Chat,
+            PickerScope::Workspace,
+            PickerScope::Utility,
+        ] {
+            let mut picker =
+                ModelPicker::new(scope, &view_of(Some(saved.clone()), None, "workspace"));
+            // ACP and exact listed display names cannot be staged as custom.
+            picker.select_custom_model("acp:plain", "Maple Peak", Some(&disc));
+            picker.select_custom_model("codex", "Claude Sonnet", Some(&disc));
+            assert_eq!(picker.draft.as_ref(), Some(&saved));
+
+            // Deliberate custom choice preserves exact trimmed case and prior effort, while warning on hidden loss.
+            picker.select_custom_model("codex", "  Café/Elm.v2  ", Some(&disc));
+            let draft = picker.draft.as_ref().unwrap();
+            assert_eq!(draft.provider.as_deref(), Some("codex"));
+            assert_eq!(draft.model.as_deref(), Some("Café/Elm.v2"));
+            assert_eq!(draft.reasoning_effort.as_deref(), Some("high"));
+            assert_eq!(draft.reasoning_summary, None);
+            assert_eq!(draft.service_tier, None);
+            assert!(picker.can_save(Some(&disc)));
+            assert!(
+                selection_warning(&picker, Some(&disc), None)
+                    .unwrap()
+                    .contains("custom model is unlisted")
+            );
+            let loss = cleared_hidden_note(picker.base(), picker.draft.as_ref()).unwrap();
+            assert!(loss.contains("summary (detailed)") && loss.contains("service tier (fast)"));
+
+            // Unlisted model rejects invented effort levels, but allows clearing effort to Default.
+            picker.select_effort(Some("low".into()), Some(&disc));
+            assert_eq!(
+                picker.draft.as_ref().unwrap().reasoning_effort.as_deref(),
+                Some("high")
+            );
+            picker.select_effort(None, Some(&disc));
+            assert_eq!(picker.draft.as_ref().unwrap().reasoning_effort, None);
+            assert!(picker.can_save(Some(&disc)));
+        }
+
+        // Reopening a saved or inherited unlisted custom choice with effort allows clearing to Default, not setting unoffered levels.
+        let saved_custom = ModelSettings {
+            provider: Some("claude-code".into()),
+            model: Some("Maple Peak".into()),
+            reasoning_effort: Some("high".into()),
+            ..Default::default()
+        };
+        for view in [
+            view_of(
+                Some(saved_custom.clone()),
+                Some(saved_custom.clone()),
+                "conversation",
+            ),
+            view_of(None, Some(saved_custom), "workspace"),
+        ] {
+            let mut reopened = ModelPicker::new(PickerScope::Chat, &view);
+            assert!(!reopened.can_save(Some(&disc)));
+            reopened.select_effort(Some("low".into()), Some(&disc));
+            assert!(!reopened.can_save(Some(&disc)));
+            reopened.select_effort(None, Some(&disc));
+            assert!(reopened.can_save(Some(&disc)));
+        }
+    }
+
+    #[test]
+    fn stale_listed_choice_after_refresh_is_not_treated_as_custom() {
+        let mut disc = sample_discovery();
+        let saved = ModelSettings {
+            provider: Some("codex".into()),
+            model: Some("gpt-5".into()),
+            reasoning_effort: Some("high".into()),
+            ..Default::default()
+        };
+        let mut picker = ModelPicker::new(
+            PickerScope::Chat,
+            &view_of(Some(saved.clone()), Some(saved), "conversation"),
+        );
+        picker.select_model("codex", "gpt-5-mini", Some(&disc));
+        assert!(picker.can_save(Some(&disc)));
+
+        // If refresh removes the previously listed model, it must not become a saveable custom choice.
+        disc.models.retain(|m| m.id != "gpt-5-mini");
+        assert!(!picker.can_save(Some(&disc)));
+
+        // Deliberate custom model stays saveable while provider is available, but never bypasses newly listed efforts.
+        picker.select_model("codex", "gpt-5", Some(&disc));
+        picker.select_effort(Some("high".into()), Some(&disc));
+        picker.select_custom_model("codex", "Maple Peak", Some(&disc));
+        assert!(picker.can_save(Some(&disc)));
+        disc.models.push(Model {
+            provider: "codex".into(),
+            id: "Maple Peak".into(),
+            display: "Maple Peak".into(),
+            supported_reasoning_efforts: vec!["low".into()],
+            ..Default::default()
+        });
+        assert!(!picker.can_save(Some(&disc)));
     }
 }

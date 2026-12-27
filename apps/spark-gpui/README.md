@@ -209,7 +209,11 @@ In an idle chat, type `/model <name>` to match an available model by ID, display
 
 The command stays in the draft if verification fails. Check the current selection before retrying. If the exact override is already saved, a retry confirms it without writing again. The server checks the chat revision. A workspace edit or new turn can still race the final client check.
 
-A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. The picker lists discovered models only. **Refresh** rechecks providers. Sending requires an available model and supported effort. Use the shipping client for advanced provider settings, custom IDs, summaries, service tiers and ACP session options. Check the warning before saving a change that would remove an incompatible option.
+A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. **Refresh** rechecks providers. Search by model ID, name or provider in the chat, workspace default and utility pickers. Enter in search makes no selection. Choose a result, then **Save**. Escape discards changes.
+
+For an available Codex or Claude Code provider, you can also choose a custom ID. Spark trims the ends and keeps case and internal spaces. Avoid leading dashes, invisible characters and the reserved harness default. The provider may reject an unlisted ID or a retained effort. Choose **Default** to clear the effort. Saved and inherited custom models use the provider’s Plan capability. Listed models require an offered effort, and ACP requires a listed choice or its offered harness default. Slash commands still match discovery only.
+
+Check the warning before saving a change that would remove an incompatible option. Use the shipping client for advanced settings, summaries, service tiers, ACP session controls, pins and recent choices.
 
 Spark checks the saved revision on writes. If someone changes the selection while the picker is open, reopen it and review the latest settings. The draft message and files stay in the chat. The client rechecks inherited choices before pinning and the current choice before sending. A concurrent edit between the final check and server execution can still affect a turn because the turn endpoint has no settings precondition.
 

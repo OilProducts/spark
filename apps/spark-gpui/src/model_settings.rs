@@ -31,6 +31,35 @@ impl ModelDiscovery {
         })
     }
 
+    // Discovery lists suggestions for native CLIs, but is authoritative for
+    // ACP and for the controls offered on a listed model.
+    pub(super) fn supports_custom(&self, choice: &ModelSettings) -> bool {
+        let (Some(provider @ ("codex" | "claude-code")), Some(id)) =
+            (choice.provider.as_deref(), choice.model.as_deref())
+        else {
+            return false;
+        };
+        let folded = id.to_lowercase();
+        !id.is_empty()
+            && id == id.trim()
+            && !id.starts_with('-')
+            // Preserve spelling (including combining marks) but reject hidden
+            // separators and directional formatting that can disguise the ID.
+            && !id.chars().any(|c| c.is_control() || (c != ' ' && c.is_whitespace())
+                || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+            && !is_acp_harness_default_model(id)
+            && self
+                .providers
+                .get(provider)
+                .is_some_and(|s| s["status"] == "available")
+            && !self
+                .models
+                .iter()
+                .any(|m| m.provider == provider && m.id.to_lowercase() == folded)
+            && choice.validate().is_ok()
+    }
+
     pub fn find(&self, choice: &ModelSettings) -> Option<&Model> {
         let provider = HarnessIdentity::parse(choice.provider.as_deref()?)
             .ok()??
@@ -43,6 +72,11 @@ impl ModelDiscovery {
             .as_deref()
             .filter(|id| !is_acp_harness_default_model(id))
             .unwrap_or_default();
+        // A blank Claude catalog entry cannot be saved. Only ACP can
+        // advertise a harness default in place of a concrete model ID.
+        if id.trim().is_empty() && !HarnessIdentity::is_acp(&provider) {
+            return None;
+        }
         self.models
             .iter()
             .find(|m| m.provider == provider && m.id == id)
@@ -195,7 +229,9 @@ impl Spark {
         let Some(choice) = &chat.effective else {
             return false;
         };
-        self.discovery.as_ref().is_some_and(|d| d.supports(choice))
+        self.discovery
+            .as_ref()
+            .is_some_and(|d| d.supports(choice) || d.supports_custom(choice))
     }
 
     fn model_view(&self, scope: PickerScope) -> Option<&ModelSettingsView> {
@@ -373,7 +409,18 @@ impl Spark {
         if !self.models_locked(scope)
             && let Some(settings) = self.model_view(scope)
         {
-            self.picker = Some(ModelPicker::new(scope, settings));
+            let mut picker = ModelPicker::new(scope, settings);
+            let search = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Search models or enter a custom ID")
+            });
+            cx.subscribe(&search, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+            picker.search = Some(search);
+            self.picker = Some(picker);
             if self.error.as_deref() == Some(REOPEN)
                 || (scope == PickerScope::Utility
                     && matches!(self.error.as_deref(), Some(UNCONFIRMED | UNVERIFIED)))
@@ -476,6 +523,14 @@ impl Spark {
             self.save_utility(group, cx);
             return;
         }
+        if self.model_view(picker.scope) != Some(&picker.original)
+            || group.is_some()
+                && (group != picker.draft
+                    || self.model_list.is_some()
+                    || !picker.can_save(self.discovery.as_ref()))
+        {
+            return;
+        }
         let workspace = picker.scope == PickerScope::Workspace;
         let mut inherited = None;
         let mut blank = None;
@@ -560,6 +615,58 @@ impl Spark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_native_choices_need_an_available_provider_and_cannot_bypass_listed_efforts() {
+        let mut discovery = ModelDiscovery {
+            models: vec![Model {
+                provider: "codex".into(),
+                id: "Birch".into(),
+                supported_reasoning_efforts: vec!["low".into()],
+                ..Default::default()
+            }],
+            providers: ["codex", "claude-code", "acp:codex"]
+                .map(|p| (p.into(), json!({"status":"available"})))
+                .into(),
+        };
+        let choice = |provider: &str, model: &str| ModelSettings {
+            provider: Some(provider.into()),
+            model: Some(model.into()),
+            reasoning_effort: Some("high".into()),
+            ..Default::default()
+        };
+        for id in [
+            "Slate-32[1m]",
+            "Pine/北",
+            "Cafe\u{301}/Elm",
+            "जंगल/1",
+            "Café Peak [1m]",
+            "مكتبة/ألف",
+        ] {
+            assert!(discovery.supports_custom(&choice("claude-code", id)));
+        }
+        assert!(!discovery.supports_custom(&choice("acp:codex", "Maple")));
+        for id in [
+            "",
+            " two words",
+            "ab\u{200b}cd",
+            "foo\nbar",
+            "-flag",
+            "a\u{202e}b",
+            "Birch",
+            "birch",
+            spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL,
+        ] {
+            let invalid = choice("codex", id);
+            assert!(!discovery.supports(&invalid) && !discovery.supports_custom(&invalid));
+        }
+        let saved = choice("codex", "Maple/Field.V2");
+        assert!(discovery.supports_custom(&saved));
+        discovery
+            .providers
+            .insert("codex".into(), json!({"status":"checking"}));
+        assert!(!discovery.supports_custom(&saved));
+    }
 
     #[test]
     fn utility_requires_an_explicit_complete_selection_at_the_workspace_revision() {

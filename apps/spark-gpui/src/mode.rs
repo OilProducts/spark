@@ -102,8 +102,12 @@ impl Spark {
         let Some(discovery) = &self.discovery else {
             return false;
         };
-        discovery.find(choice).is_some_and(|model| {
-            supports_plan(&model.provider, &discovery.providers[&model.provider])
+        // Plan is a provider capability, including for unlisted native IDs.
+        choice.provider.as_deref().is_some_and(|provider| {
+            discovery
+                .providers
+                .get(provider)
+                .is_some_and(|s| supports_plan(provider, s))
         })
     }
 

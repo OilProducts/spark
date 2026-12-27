@@ -741,7 +741,13 @@ pub(super) mod web {
                 .update(|w, cx| {
                     view.update(cx, |v, cx| {
                         if !v.paste_focused(w, cx) {
-                            return false;
+                            // Defer the shortcut to the browser for text search too.
+                            // Actual files still belong only to the composer.
+                            return files.is_undefined()
+                                && v.picker
+                                    .as_ref()
+                                    .and_then(|p| p.search.as_ref())
+                                    .is_some_and(|s| s.focus_handle(cx).is_focused(w));
                         }
                         if !files.is_undefined() {
                             v.change_files(
