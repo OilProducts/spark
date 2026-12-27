@@ -208,10 +208,14 @@ impl Transcript {
                 continue;
             }
             changed.push(ix);
-            if let Some(markdown) = row.markdown_source() {
-                self.sync_text(&row.key, &markdown, cx);
-            } else {
-                self.texts.remove(&row.key);
+            // Only update text the scroller has requested. Unseen rows still have
+            // their latest content in `next` and need no parser or observer yet.
+            if let Some(cached) = self.texts.get(&row.key) {
+                if let Some(markdown) = row.markdown_source() {
+                    cached.state.update(cx, |s, cx| s.set_text(&markdown, cx));
+                } else {
+                    self.texts.remove(&row.key);
+                }
             }
         }
         self.texts.retain(|key, _| live.contains(key));
@@ -249,11 +253,7 @@ impl Transcript {
         cx.notify();
     }
 
-    fn sync_text(&mut self, key: &str, markdown: &str, cx: &mut Context<Self>) {
-        if let Some(cached) = self.texts.get(key) {
-            cached.state.update(cx, |s, cx| s.set_text(markdown, cx));
-            return;
-        }
+    fn new_text(key: &str, markdown: &str, cx: &mut Context<Self>) -> CachedText {
         let state = cx.new(|cx| TextViewState::markdown(markdown, cx).selectable(true));
         let obs_key = key.to_string();
         let sub = cx.observe(&state, move |this, _, cx| {
@@ -263,8 +263,7 @@ impl Transcript {
                 });
             }
         });
-        self.texts
-            .insert(key.to_string(), CachedText { state, _sub: sub });
+        CachedText { state, _sub: sub }
     }
 
     fn text_view(
@@ -306,10 +305,16 @@ impl Transcript {
             })
     }
 
-    fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
         };
+        if !self.texts.contains_key(&row.key)
+            && let Some(markdown) = row.markdown_source()
+        {
+            self.texts
+                .insert(row.key.clone(), Self::new_text(&row.key, &markdown, cx));
+        }
         let theme = cx.theme();
 
         let body: AnyElement = match &row.kind {
@@ -1840,6 +1845,13 @@ mod tests {
                     && s.contains("[image: remote]"),
                 "unexpected rendered text: {s}"
             );
+        });
+        // The rich reply can fill the viewport. Scroll back to the question.
+        transcript.update(&mut cx, |t, cx| {
+            t.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx));
+        });
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, cx| {
             assert_eq!(
                 t.texts
                     .get("user:u1")
@@ -1890,11 +1902,12 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let (all_t, all_s) = make(0..40);
+        let (all_t, mut all_s) = make(0..40);
         set_owned(&transcript, &all_t, &all_s, false, &mut cx);
         cx.run_until_parked();
         transcript.read_with(&cx, |t, cx| {
-            assert!(t.rows.len() == 80 && t.scroller.read(cx).logical_scroll_top().item_ix == 50)
+            assert!(t.rows.len() == 80 && t.scroller.read(cx).logical_scroll_top().item_ix == 50);
+            assert!(t.rows[..40].iter().all(|r| !t.texts.contains_key(&r.key)));
         });
 
         let (more_t, more_s) = make(0..41);
@@ -1902,6 +1915,23 @@ mod tests {
         cx.run_until_parked();
         transcript.read_with(&cx, |t, cx| {
             assert_eq!(t.scroller.read(cx).logical_scroll_top().item_ix, 50);
+        });
+
+        // The first render of an older row must use its latest text and image policy.
+        all_s[0]["content"] = json!(format!(
+            "![Map](https://example.invalid/map.png)\n\n{}",
+            "Trail ".repeat(800)
+        ));
+        set_owned(&transcript, &all_t, &all_s, false, &mut cx);
+        cx.run_until_parked();
+        transcript.update(&mut cx, |t, cx| {
+            assert!(!t.texts.contains_key("msg:s-0"));
+            t.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx));
+        });
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, cx| {
+            let text = t.texts["msg:s-0"].state.read(cx).rendered_text();
+            assert!(text.as_str().contains("[image: Map]"));
         });
 
         let (other_t, other_s) = make(100..102);
@@ -2057,6 +2087,7 @@ mod tests {
             t.set(&[&turn], &[&seg], false, cx);
             assert!(t.has_thinking && t.rows.is_empty());
             t.set_show_thinking(true, false, cx);
+            let _ = t.render_row(0, cx);
             let text = t.texts["think:r"].state.entity_id();
             t.set_live_thinking(Some((4,Some(500))),cx);
             assert_eq!(text, t.texts["think:r"].state.entity_id());
