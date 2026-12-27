@@ -1042,7 +1042,7 @@ impl Spark {
         request: reqwest::RequestBuilder,
         window: &mut Window,
         cx: &mut Context<Self>,
-        apply: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) -> Result<()> + 'static,
+        apply: impl FnOnce(&mut Self, Result<Value>) -> Result<()> + 'static,
     ) {
         if self.sending {
             return;
@@ -1052,9 +1052,9 @@ impl Spark {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = api::json(request).await;
-            let _ = this.update_in(cx, |view, window, cx| {
+            let _ = this.update_in(cx, |view, _, cx| {
                 view.sending = false;
-                if let Err(error) = result.and_then(|data| apply(view, data, window, cx)) {
+                if let Err(error) = apply(view, result) {
                     view.error = Some(error.to_string());
                 }
                 cx.notify();
@@ -1160,9 +1160,9 @@ impl Spark {
             return;
         };
         let request = self.api.interrupt(id, &chat.project_path);
-        self.submit(request, window, cx, |_, ack, _, _| {
+        self.submit(request, window, cx, |_, ack| {
             ensure!(
-                ack["interrupted"] == true,
+                ack?["interrupted"] == true,
                 "No running turn was interrupted."
             );
             Ok(())
@@ -1501,6 +1501,7 @@ impl Render for Spark {
                     k.contains("ThinkingSummary")
                         || k.contains("ThinkingToggle")
                         || k.contains("ModelPicker")
+                        || k.contains("QuestionPanel")
                 }) {
                     view.slash.hold(key, cx);
                 }

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::attachments::{Attachment, FileAction, FileEvent, Sent};
+use crate::questions::{form_fields, prop_choices, public_question};
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
     ImageSource, InteractiveElement as _, IntoElement, ListAlignment, ObjectFit, Overflow,
@@ -20,6 +21,7 @@ use gpui_component::{
     v_flex,
 };
 use serde_json::Value;
+use spark_common::forms::{FormReply, check_reply};
 
 #[cfg(target_family = "wasm")]
 const SAVE_LABEL: &str = "Download";
@@ -679,15 +681,26 @@ impl Transcript {
             }
 
             RowKind::Notice { text, warning } => h_flex()
+                .id(SharedString::from(row.key.clone()))
+                .role(gpui::Role::Status)
+                .aria_label(text.clone())
                 .w_full()
                 .min_w_0()
-                .items_center()
+                .items_start()
                 .gap_1p5()
                 .py_0p5()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .children(warning.then(|| div().text_color(theme.warning).child("⚠")))
-                .child(div().flex_1().min_w_0().child(text.clone()))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .children(text.lines().map(|line| {
+                            div().min_w_0().whitespace_normal().child(line.to_owned())
+                        })),
+                )
                 .into_any_element(),
         };
 
@@ -1215,6 +1228,16 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                 }
                 let sid = s(seg, "id").to_string();
                 let skind = s(seg, "kind");
+                // Even a malformed question must never reach a message or Copy action.
+                if skind == "request_user_input" || !seg["request_user_input"].is_null() {
+                    let (text, warning) = question_history_notice(seg);
+                    rows.push(row(
+                        format!("notice:{sid}"),
+                        true,
+                        RowKind::Notice { text, warning },
+                    ));
+                    continue;
+                }
                 let raw_status = opt_s(seg, "status").unwrap_or_else(|| "complete".into());
                 let seg_status = if raw_status == "running" {
                     "streaming".into()
@@ -1340,22 +1363,6 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                             warning: true,
                         },
                     )),
-                    "request_user_input" => rows.push(row(
-                        format!("notice:{sid}"),
-                        true,
-                        RowKind::Notice {
-                            text: match s(&seg["request_user_input"], "status") {
-                                // For typed forms Spark already stores the reply summary as content.
-                                "answered" if !seg["request_user_input"]["form"].is_object() => {
-                                    "Questions answered".into()
-                                }
-                                "expired" => "This request expired.".into(),
-                                _ if seg_content.trim().is_empty() => "Waiting for input…".into(),
-                                _ => seg_content,
-                            },
-                            warning: seg["request_user_input"]["status"] == "expired",
-                        },
-                    )),
                     _ => {}
                 }
             }
@@ -1405,6 +1412,133 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
         }
     }
     (rows, has_thinking)
+}
+
+fn format_form_value(prop: &Value, value: &Value) -> Option<String> {
+    let choices = prop_choices(prop);
+    let shown = |item: &str| {
+        choices.iter().find(|(id, _, _)| *id == item).map_or_else(
+            || {
+                if item.is_empty() {
+                    "(empty)".into()
+                } else {
+                    item.to_owned()
+                }
+            },
+            |(_, label, _)| label.to_string(),
+        )
+    };
+    match value {
+        Value::Array(items) if items.iter().all(Value::is_string) => Some(if items.is_empty() {
+            "None".into()
+        } else {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(shown)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+        Value::Bool(flag) => Some(if *flag { "Yes" } else { "No" }.into()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(text) => Some(shown(text)),
+        _ => None,
+    }
+}
+
+/// Read-only question history strictly from structured `request_user_input`
+/// fields. Never reads `seg["content"]`, which may hold raw secret answers.
+fn question_history_notice(seg: &Value) -> (String, bool) {
+    let request = &seg["request_user_input"];
+    let expired = match request.get("status").and_then(Value::as_str) {
+        Some("answered") => false,
+        Some("expired") => true,
+        Some("pending") => return ("Waiting for input…".into(), false),
+        _ => return ("Input request.".into(), false),
+    };
+
+    let mut lines = vec![if expired {
+        "Expired request · Send a new message to continue.".to_owned()
+    } else {
+        "Answered request".to_owned()
+    }];
+
+    let questions = request["questions"].as_array();
+    if let Some(form) = request.get("form").filter(|v| v.is_object()) {
+        let prompt = opt_s(form, "message").unwrap_or_else(|| "Form".into());
+        let asker = opt_s(form, "harness_label")
+            .or_else(|| opt_s(form, "harness"))
+            .unwrap_or_else(|| "The agent".into());
+        let reply = request
+            .get("reply")
+            .filter(|r| r.is_object())
+            .and_then(|r| serde_json::from_value::<FormReply>(r.clone()).ok());
+        let outcome = match &reply {
+            Some(FormReply::Accept { .. }) => "Submitted",
+            Some(FormReply::Decline) => "Declined",
+            Some(FormReply::Cancel) => "Cancelled",
+            None => "No answer submitted",
+        };
+        let req_id = opt_s(form, "request_id")
+            .map(|id| format!(" · Request ID: {id}"))
+            .unwrap_or_default();
+        lines.push(format!("{prompt} · Asked by {asker} · {outcome}{req_id}"));
+
+        if let Some(reply @ FormReply::Accept { content }) = &reply {
+            if request
+                .get("questions")
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+                && let Some(schema) = form.get("schema")
+                && check_reply(schema, reply).is_ok()
+            {
+                let start = lines.len();
+                for (name, label) in form_fields(schema) {
+                    if let Some(raw_val) = content.get(name)
+                        && let Some(shown) = format_form_value(&schema["properties"][name], raw_val)
+                    {
+                        lines.push(format!("{label}: {shown}"));
+                    }
+                }
+                if lines.len() == start {
+                    lines.push("No values given.".into());
+                }
+            } else {
+                lines.push("Answer submitted.".into());
+            }
+        }
+    }
+
+    if let Some(raw_questions) = questions {
+        // An absent ID on a secret entry makes the mapping ambiguous.
+        let hidden: HashSet<_> = raw_questions
+            .iter()
+            .filter(|q| !public_question(q))
+            .map(|q| s(q, "id").trim())
+            .collect();
+        let answers = request["answers"].as_object();
+        for q in raw_questions {
+            let Some(prompt) = opt_s(q, "question").or_else(|| opt_s(q, "header")) else {
+                continue;
+            };
+            let qid = opt_s(q, "id");
+            let is_secret =
+                hidden.contains("") || qid.as_deref().is_some_and(|id| hidden.contains(id));
+            let answer = qid
+                .as_deref()
+                .and_then(|id| answers?.get(id))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|a| !a.is_empty());
+            let shown = match (is_secret, answer) {
+                (true, Some(_)) => "Answer submitted",
+                (false, Some(text)) => text,
+                (_, None) => "No answer submitted",
+            };
+            lines.push(format!("{prompt} · {shown}"));
+        }
+    }
+
+    (lines.join("\n"), expired)
 }
 
 fn filter_visible_rows(all: &[Row], show_thinking: bool, live_thinking: bool) -> Vec<Row> {
@@ -1923,9 +2057,191 @@ mod tests {
             assert_eq!(text, t.texts["think:r"].state.entity_id());
             t.set_live_thinking(None,cx);
             seg["content"]=json!(" ");
-            seg["status"]=json!("complete");
-            t.set(&[&turn], &[&seg],false,cx);
+            seg["status"] = json!("complete");
+            t.set(&[&turn], &[&seg], false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());
+        });
+    }
+
+    #[test]
+    fn question_history_renders_structured_answers_and_withholds_secrets_and_raw_content() {
+        let (text, warning) = question_history_notice(&json!({
+            "content": "SENTINEL-RAW SENTINEL-SECRET",
+            "request_user_input": {
+                "status": "answered",
+                "questions": [
+                    { "id": "env", "question": "Env?", "is_secret": false },
+                    { "id": "tok", "question": "Token?", "is_secret": true }
+                ],
+                "answers": { "env": "staging", "tok": "SENTINEL-SECRET", "rogue": "SENTINEL-EXTRA" }
+            }
+        }));
+        assert!(
+            !warning
+                && text.contains("Env? · staging")
+                && text.contains("Token? · Answer submitted")
+        );
+        for s in ["SENTINEL-RAW", "SENTINEL-SECRET", "SENTINEL-EXTRA"] {
+            assert!(!text.contains(s), "leaked {s}");
+        }
+
+        // Missing/null/ambiguous secret flags, duplicate IDs, unidentified secrets, pending/unknown/corrupt all withhold.
+        for seg in [
+            json!({ "content": "SENTINEL-RAW", "request_user_input": { "status": "answered", "questions": [{ "id": "q1", "question": "K?" }], "answers": { "q1": "SENTINEL-AMB" } } }),
+            json!({ "content": "SENTINEL-RAW", "request_user_input": { "status": "answered", "questions": [{ "id": "q1", "question": "K?", "is_secret": null }], "answers": { "q1": "SENTINEL-AMB" } } }),
+            json!({ "content": "SENTINEL-RAW", "request_user_input": { "status": "answered", "questions": [{ "id": "q1", "question": "K?", "isSecret": true }], "answers": { "q1": "SENTINEL-AMB" } } }),
+            json!({ "content": "SENTINEL-RAW", "request_user_input": { "status": "answered", "questions": [{ "id": "q1", "question": "K?", "is_secret": "false" }], "answers": { "q1": "SENTINEL-AMB" } } }),
+            json!({ "content": "SENTINEL-RAW", "request_user_input": { "status": "answered", "questions": [{ "id": "q1", "question": "P?", "is_secret": false }, { "id": "q1", "question": "S?", "is_secret": true }], "answers": { "q1": "SENTINEL-AMB" } } }),
+            json!({ "content": "SENTINEL-RAW", "request_user_input": { "status": "answered", "questions": [{ "id": "q1", "question": "P?", "is_secret": false }, { "question": "No ID", "is_secret": true }], "answers": { "q1": "SENTINEL-AMB" } } }),
+            json!({ "content": "SENTINEL-RAW", "request_user_input": { "status": "pending", "questions": [{ "id": "q1", "question": "P?" }], "answers": { "q1": "SENTINEL-AMB" } } }),
+            json!({ "content": "SENTINEL-RAW", "request_user_input": { "status": "mystery" } }),
+            json!({ "content": "SENTINEL-RAW", "request_user_input": "corrupt" }),
+        ] {
+            let (out, _) = question_history_notice(&seg);
+            assert!(
+                !out.contains("SENTINEL-RAW") && !out.contains("SENTINEL-AMB"),
+                "{out}"
+            );
+        }
+
+        // Expired keeps non-secret retained data, withholds secrets, marks unanswered and warning=true.
+        let (exp, warn) = question_history_notice(&json!({
+            "content": "SENTINEL-RAW",
+            "request_user_input": {
+                "status": "expired",
+                "questions": [
+                    { "id": "env", "question": "Env?", "is_secret": false },
+                    { "id": "tok", "question": "Token?", "is_secret": true },
+                    { "id": "note", "question": "Note?", "is_secret": false }
+                ],
+                "answers": { "env": "sandbox", "tok": "SENTINEL-EXP" }
+            }
+        }));
+        assert!(warn && exp.contains("Expired request") && exp.contains("Env? · sandbox"));
+        assert!(
+            exp.contains("Token? · Answer submitted")
+                && exp.contains("Note? · No answer submitted")
+        );
+        assert!(!exp.contains("SENTINEL-EXP") && !exp.contains("SENTINEL-RAW"));
+    }
+
+    #[test]
+    fn question_history_renders_acp_forms_and_guards_invalid_or_mixed_secrets() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "q10": { "type": "boolean", "title": "Confirm" },
+            "q2_other":{"type":"string","title":"Other"},
+                "q1": { "type": "string", "title": "Region", "oneOf": [{ "const": "us_east", "title": "US East", "description": "Primary" }] },
+                "q2": { "type": "array", "title": "Checks", "items": { "type": "string", "anyOf": [{ "const": "lint", "title": "Lint" }, { "const": "smoke", "title": "Smoke" }] } }
+            },
+            "required": ["q1"]
+        });
+        let (text, warn) = question_history_notice(&json!({
+            "content": "SENTINEL-RAW",
+            "request_user_input": {
+                "status": "answered",
+                "form": { "request_id": "req-42", "harness_label": "Antigravity", "message": "Deploy", "schema": schema },
+                "reply": { "action": "accept", "content": { "q10": true, "q2_other":"Walk", "q2": ["lint", "smoke"], "q1": "us_east" } }
+            }
+        }));
+        assert!(!warn && !text.contains("SENTINEL-RAW"));
+        assert_eq!(
+            text,
+            "Answered request\nDeploy · Asked by Antigravity · Submitted · Request ID: req-42\nRegion: US East\nChecks: Lint, Smoke\nChecks (Other): Walk\nConfirm: Yes"
+        );
+
+        for (status, reply, expect, expect_warn) in [
+            (
+                "answered",
+                Some(json!({ "action": "decline" })),
+                "Declined",
+                false,
+            ),
+            (
+                "answered",
+                Some(json!({ "action": "cancel" })),
+                "Cancelled",
+                false,
+            ),
+            (
+                "answered",
+                Some(json!({ "action": "accept", "content": {} })),
+                "No values given.",
+                false,
+            ),
+            ("expired", None, "No answer submitted", true),
+        ] {
+            let mut rui = json!({ "status": status, "form": { "harness_label": "Agy", "message": "Go?", "schema": { "type": "object", "properties": {} } } });
+            if let Some(reply) = reply {
+                rui["reply"] = reply;
+            }
+            let (out, w) = question_history_notice(
+                &json!({ "content": "SENTINEL-RAW", "request_user_input": rui }),
+            );
+            assert_eq!(w, expect_warn);
+            assert!(
+                out.contains(expect) && !out.contains("SENTINEL-RAW"),
+                "{out}"
+            );
+        }
+
+        // Invalid reply or mixed form + secret legacy field withholds content.
+        for rui in [
+            json!({ "status": "answered", "form": { "harness_label": "Agy", "message": "Bad", "schema": { "type": "object", "properties": { "a": { "type": "string" } } } }, "reply": { "action": "accept", "content": { "rogue": "SENTINEL-BAD" } } }),
+            json!({ "status": "answered", "questions": [{ "id": "k", "question": "K?", "is_secret": true }], "answers": { "k": "SENTINEL-SEC" }, "form": { "harness_label": "Agy", "message": "Mix", "schema": { "type": "object", "properties": { "a": { "type": "string" } } } }, "reply": { "action": "accept", "content": { "a": "SENTINEL-FORM" } } }),
+        ] {
+            let (out, _) = question_history_notice(
+                &json!({ "content": "SENTINEL-RAW", "request_user_input": rui }),
+            );
+            for s in [
+                "SENTINEL-BAD",
+                "SENTINEL-SEC",
+                "SENTINEL-FORM",
+                "SENTINEL-RAW",
+            ] {
+                assert!(!out.contains(s), "leaked {s} in {out}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn question_history_updates_in_live_transcript_without_markdown_or_leaks(
+        cx: &mut TestAppContext,
+    ) {
+        let (transcript, mut cx) = mount(cx);
+        let turn = json!({ "id": "t1", "role": "assistant", "status": "streaming" });
+        let mut seg = json!({
+            "id": "qseg", "turn_id": "t1", "kind": "request_user_input", "content": "SENTINEL-RAW",
+            "request_user_input": { "status": "pending", "questions": [{ "id": "env", "question": "Env?" }] }
+        });
+        set_owned(
+            &transcript,
+            std::slice::from_ref(&turn),
+            std::slice::from_ref(&seg),
+            true,
+            &mut cx,
+        );
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, _| {
+            assert!(t.texts.is_empty());
+            assert!(matches!(&t.rows[0].kind, RowKind::Notice { text, warning: false } if text == "Waiting for input…"));
+        });
+        seg["request_user_input"] = json!({
+            "status": "answered",
+            "questions": [{ "id": "env", "question": "Env?", "is_secret": false }, { "id": "k", "question": "K?", "is_secret": true }],
+            "answers": { "env": "prod", "k": "SENTINEL-SEC" }
+        });
+        seg["kind"] = json!("assistant_message"); // Contradictory tag must not offer Copy.
+        set_owned(&transcript, &[turn], &[seg], false, &mut cx);
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, _| {
+            assert!(t.texts.is_empty());
+            assert!(
+                matches!(&t.rows[0].kind, RowKind::Notice { text, warning: false }
+                if text.contains("Env? · prod") && text.contains("K? · Answer submitted")
+                && !text.contains("SENTINEL-SEC") && !text.contains("SENTINEL-RAW"))
+            );
         });
     }
 }

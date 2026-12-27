@@ -11,6 +11,7 @@ use serde_json::{Map, Number};
 use spark_common::forms::{FormReply, check_reply, check_schema};
 
 use super::*;
+use harnesses_view::action;
 
 const MUTED: u32 = 0xa0a4b2;
 const WARNING: u32 = 0xf5b96b;
@@ -21,11 +22,13 @@ pub(super) struct Questions {
     segment_id: Value,
     request: Value,
     fields: Vec<Entity<InputState>>,
+    selected: HashMap<usize, usize>,
+    submitted: bool,
     form_ready: bool,
     form_inputs: HashMap<String, Entity<InputState>>,
     form_values: Map<String, Value>,
     form_unset: HashSet<String>,
-    form_error: Option<String>,
+    error: Option<String>,
 }
 
 impl Draft {
@@ -93,7 +96,12 @@ impl Questions {
 
     // Spark resolves an exact segment before matching non-unique provider IDs.
     fn answer_path(&self) -> Option<[&str; 3]> {
-        Some(["request-user-input", self.segment_id.as_str()?, "answer"])
+        let id = self.segment_id.as_str()?;
+        (!matches!(id, "" | "." | "..") && id.trim() == id).then_some([
+            "request-user-input",
+            id,
+            "answer",
+        ])
     }
 
     pub fn is_pending(&self) -> bool {
@@ -103,10 +111,7 @@ impl Questions {
     fn supported_form(&self) -> Option<&Value> {
         self.request["request_id"].as_str()?;
         let form = self.request.get("form").filter(|v| !v.is_null())?;
-        if self.request["questions"]
-            .as_array()
-            .is_some_and(|qs| qs.iter().any(|q| q["is_secret"] == true))
-        {
+        if !self.request["questions"].as_array()?.is_empty() {
             return None;
         }
         check_schema(form.get("schema")?).ok()?;
@@ -115,34 +120,95 @@ impl Questions {
 
     fn supported_legacy(&self) -> Option<&[Value]> {
         let questions = self.request["questions"].as_array()?;
-        (self.request["form"].is_null()
-            && self.request["request_id"].is_string()
+        let mut ids = HashSet::new();
+        (self.request.get("form").is_none()
             && !questions.is_empty()
             && questions.iter().all(|q| {
-                q["is_secret"] != true
-                    && q["question"].is_string()
-                    && q["id"].is_string()
+                public_question(q)
+                    && non_empty_str(q, "question").is_some()
+                    && non_empty_str(q, "id").is_some_and(|id| ids.insert(id))
                     && matches!(
                         q["question_type"].as_str(),
                         Some("MULTIPLE_CHOICE" | "FREEFORM")
                     )
+                    && (free_text(q)
+                        || q["options"].as_array().is_some_and(|opts| {
+                            opts.iter().any(|o| non_empty_str(o, "label").is_some())
+                        }))
             }))
         .then_some(questions)
     }
+
+    fn answer(&self, i: usize, q: &Value, cx: &App) -> Option<String> {
+        if let Some(&j) = self.selected.get(&i) {
+            let label = non_empty_str(&q["options"][j], "label")?;
+            return Some(spark_common::segments::normalize_assistant_text(label));
+        }
+        let text = self.fields.get(i)?.read(cx).value();
+        (free_text(q) && !text.trim().is_empty()).then(|| text.trim().to_owned())
+    }
+
+    fn answers(&self, cx: &App) -> Option<Map<String, Value>> {
+        self.supported_legacy()?
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                Some((
+                    q["id"].as_str()?.to_owned(),
+                    Value::String(self.answer(i, q, cx)?),
+                ))
+            })
+            .collect()
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn text_focused(&self, w: &Window, cx: &App) -> bool {
+        use gpui::Focusable as _;
+        self.fields
+            .iter()
+            .chain(self.form_inputs.values())
+            .any(|e| e.focus_handle(cx).is_focused(w))
+    }
+}
+
+pub(super) fn public_question(q: &Value) -> bool {
+    q["is_secret"] == false && q.get("isSecret").is_none_or(|v| v == false)
+}
+
+fn free_text(q: &Value) -> bool {
+    q["question_type"] == "FREEFORM" || q["allow_other"] == true
 }
 
 #[derive(Clone)]
-struct FormTarget {
+struct QuestionTarget {
     chat_id: String,
     segment_id: Value,
     request_id: String,
 }
 
-impl FormTarget {
+impl QuestionTarget {
+    fn acknowledged(&self, ack: &Value) -> bool {
+        ack["changes"]["rows"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| {
+                let q = &r["payload"]["request_user_input"];
+                r["conversation_id"] == self.chat_id
+                    && r["id"] == self.segment_id
+                    && r["kind"] == "segment"
+                    && r["deleted"] == false
+                    && q["request_id"] == self.request_id
+                    && q["status"] == "answered"
+            })
+        })
+    }
+
     fn pending<'a>(&self, view: &'a Spark) -> Option<&'a Questions> {
         let (id, _) = view.selected()?;
         let pending = &view.drafts.get(id)?.questions;
-        (id == self.chat_id
+        (view.history.loaded()
+            && view.chat_visible()
+            && !view.sending
+            && !pending.submitted
+            && id == self.chat_id
             && pending.segment_id == self.segment_id
             && pending.request["request_id"] == self.request_id
             && pending.request["status"] == "pending")
@@ -164,145 +230,227 @@ impl Spark {
         if !pending.is_pending() {
             return None;
         }
-        if pending.form_ready || pending.supported_form().is_some() {
-            return self.render_form_question(&chat_id, window, cx);
-        }
-        let mut panel = div()
-            .id("questions")
-            .flex_shrink_0()
-            .mx_6()
-            .mb_5()
-            .p_4()
-            .rounded_xl()
-            .bg(rgb(0x26282f))
-            .max_h(px(280.))
-            .overflow_y_scroll();
-        let Some(questions) = pending.supported_legacy() else {
-            return Some(
-                panel
-                    .child("Open this request in the regular Spark client.")
-                    .into_any_element(),
-            );
+        let Some(request_id) = non_empty_str(&pending.request, "request_id")
+            .filter(|_| pending.answer_path().is_some())
+        else {
+            return Some(unsupported());
         };
-        let count = questions.len();
-        pending.fields.resize_with(count, || {
-            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Your answer"));
-            cx.subscribe(&field, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
-            .detach();
-            field
-        });
-        let questions = pending.supported_legacy()?;
-        let mut answers = serde_json::Map::new();
-        for (i, (q, field)) in questions.iter().zip(&pending.fields).enumerate() {
-            let prompt = q["question"].as_str()?.to_owned();
-            let text = field.read(cx).value();
-            if !text.trim().is_empty() {
-                answers.insert(q["id"].as_str()?.to_owned(), json!(text.trim()));
+        let target = QuestionTarget {
+            chat_id: chat_id.clone(),
+            segment_id: pending.segment_id.clone(),
+            request_id: request_id.to_owned(),
+        };
+        // Switching chats usually focuses the composer, which this panel replaces.
+        use gpui::Focusable as _;
+        if window.focused(cx).is_none() || self.composer.focus_handle(cx).is_focused(window) {
+            self.picker_focus.focus(window, cx);
+        }
+        let panel = if pending.form_ready || pending.supported_form().is_some() {
+            self.render_form_question(target, window, cx)?
+        } else if let Some(qs) = pending.supported_legacy() {
+            let count = qs.len();
+            while pending.fields.len() < count {
+                let i = pending.fields.len();
+                let placeholder = if pending.request["questions"][i]["options"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+                {
+                    "Or enter another answer"
+                } else {
+                    "Type your answer"
+                };
+                let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                let owner = chat_id.clone();
+                cx.subscribe(&field, move |v, field, event, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(d) = v.drafts.get_mut(&owner)
+                        && d.questions.fields.get(i) == Some(&field)
+                    {
+                        d.questions.selected.remove(&i);
+                        cx.notify();
+                    }
+                })
+                .detach();
+                pending.fields.push(field);
             }
-            panel = panel.child(
-                div()
-                    .mb_2()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(prompt.clone()),
-            );
-            if let Some(options) = q["options"].as_array() {
-                for (j, option) in options.iter().enumerate() {
-                    let Some(label) = option["label"].as_str() else {
+            let disabled = self.sending || pending.submitted;
+            let mut answered = 0;
+            let mut body = v_flex().min_w_0().gap_3().pr_2();
+            for (i, q) in pending.supported_legacy()?.iter().enumerate() {
+                answered += usize::from(pending.answer(i, q, cx).is_some());
+                let header = non_empty_str(q, "header").unwrap_or("Question");
+                let prompt = q["question"].as_str()?;
+                let title = format!("{}. {header}", i + 1);
+                let mut block = v_flex()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(WARNING))
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(prompt.to_owned()),
+                    );
+                let mut options = h_flex().flex_wrap().gap_1p5();
+                let mut details = Vec::new();
+                for (j, opt) in q["options"].as_array().into_iter().flatten().enumerate() {
+                    let Some(label) = non_empty_str(opt, "label") else {
                         continue;
                     };
-                    let answer = label.to_owned();
-                    let input = field.clone();
-                    let caption = match option["description"].as_str().filter(|s| !s.is_empty()) {
-                        Some(detail) => format!("{label} — {detail}"),
-                        None => label.to_owned(),
-                    };
-                    panel = panel.child(
-                        Button::new(format!("answer-{i}-{j}"))
-                            .small()
-                            .mb_2()
-                            .mr_2()
-                            .label(caption)
-                            .disabled(self.sending)
-                            .when(text.as_ref() == label, |b| b.primary())
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                input.update(cx, |s, cx| s.set_value(answer.clone(), window, cx));
+                    let detail = non_empty_str(opt, "description").unwrap_or_default();
+                    let chosen = pending.selected.get(&i) == Some(&j);
+                    let choice = target.clone();
+                    let field = pending.fields[i].clone();
+                    let state = if chosen { "selected" } else { "choose" };
+                    options = options.child(action(
+                        format!("answer-{}-{i}-{j}", target.segment_id),
+                        if chosen {
+                            format!("✓ {label}")
+                        } else {
+                            label.to_owned()
+                        },
+                        format!("{title}. {prompt} · {state} {label}. {detail}"),
+                        chosen,
+                        disabled,
+                        cx.listener(move |v, _, window, cx| {
+                            if choice
+                                .pending(v)
+                                .is_some_and(|p| p.fields.get(i) == Some(&field))
+                            {
+                                let p = &mut v.drafts.get_mut(&choice.chat_id).unwrap().questions;
+                                field.update(cx, |s, cx| s.set_value("", window, cx));
+                                p.selected.insert(i, j);
                                 cx.notify();
-                            })),
+                            }
+                        }),
+                    ));
+                    if !detail.is_empty() {
+                        details.push(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{label} — {detail}")),
+                        );
+                    }
+                }
+                if q["options"].as_array().is_some_and(|opts| !opts.is_empty()) {
+                    block = block.child(options);
+                }
+                if free_text(q) {
+                    let purpose = if q["allow_other"] == true {
+                        "Other answer"
+                    } else {
+                        "Answer"
+                    };
+                    block = block.child(
+                        Input::new(&pending.fields[i])
+                            .small()
+                            .aria_label(format!("{title}. {prompt} · {purpose}"))
+                            .readonly(disabled),
                     );
                 }
+                body = body.child(block.children(details));
             }
-            if q["question_type"] == "FREEFORM" || q["allow_other"] == true {
-                panel = panel.child(
-                    div()
-                        .mb_2()
-                        .child(Input::new(field).aria_label(prompt).readonly(self.sending)),
-                );
-            }
-        }
-        let segment_id = pending.segment_id.clone();
-        let request_id = pending.request["request_id"].as_str()?.to_owned();
-        Some(
-            panel
+            let ready = answered == count;
+            let status = pending.error.clone().unwrap_or_else(|| {
+                if self.sending || pending.submitted {
+                    "Waiting for chat update…".into()
+                } else if ready {
+                    "Ready to submit".into()
+                } else if count == 1 {
+                    "Answer required".into()
+                } else {
+                    format!("{answered} of {count} answered")
+                }
+            });
+            v_flex()
+                .mx_4()
+                .mb_3()
+                .p_3()
+                .gap_2()
+                .rounded_xl()
+                .bg(rgb(0x26282f))
                 .child(
-                    Button::new("submit-answers")
-                        .primary()
-                        .small()
-                        .label("Submit answers")
-                        .disabled(self.sending || self.disconnected || answers.len() != count)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            let Some((id, chat)) = view.selected() else {
-                                return;
-                            };
-                            let Some(pending) = view.drafts.get(id).map(|draft| &draft.questions)
-                            else {
-                                return;
-                            };
-                            if id != chat_id
-                                || pending.segment_id != segment_id
-                                || pending.request["request_id"] != request_id
-                            {
-                                return;
-                            }
-                            let Some(path) = pending.answer_path() else {
-                                return;
-                            };
-                            let request = view.api.post(
-                                id,
-                                &path,
-                                json!({"project_path":chat.project_path,"answers":answers}),
-                            );
-                            view.submit(request, window, cx, |_, _, _, _| Ok(()));
-                        })),
+                    div()
+                        .min_h_0()
+                        .max_h((window.viewport_size().height * 0.43).min(px(380.)))
+                        .overflow_y_scrollbar()
+                        .id(format!("questions-{chat_id}-{}", target.segment_id))
+                        .child(body),
                 )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(rgb(if pending.error.is_some() {
+                                    ERROR
+                                } else {
+                                    MUTED
+                                }))
+                                .id("question-status")
+                                .role(gpui::Role::Status)
+                                .aria_label(status.clone())
+                                .child(status),
+                        )
+                        .child(action(
+                            "submit-answers".into(),
+                            "Submit answers",
+                            "Submit answers",
+                            ready,
+                            disabled || self.disconnected || !ready,
+                            cx.listener(move |v, _, w, cx| {
+                                if let Some(answers) = target.pending(v).and_then(|p| p.answers(cx))
+                                {
+                                    submit_reply(v, &target, json!({"answers":answers}), w, cx);
+                                }
+                            }),
+                        )),
+                )
+                .into_any_element()
+        } else {
+            return Some(unsupported());
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .key_context("QuestionPanel")
+                .track_focus(&self.picker_focus)
+                .on_key_down(|event, _, cx| {
+                    if event.keystroke.key == "enter" {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(panel)
                 .into_any_element(),
         )
     }
 
     fn render_form_question(
         &mut self,
-        chat_id: &str,
+        target: QuestionTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let chat_id = target.chat_id.as_str();
         let pending = &mut self.drafts.get_mut(chat_id)?.questions;
-        let target = FormTarget {
-            chat_id: chat_id.to_owned(),
-            segment_id: pending.segment_id.clone(),
-            request_id: pending.request["request_id"].as_str()?.to_owned(),
-        };
         if !pending.form_ready {
             let schema = pending.request["form"]["schema"].clone();
-            init_form_draft(pending, &schema, chat_id, window, cx);
+            init_form_draft(pending, &schema, &target, window, cx);
         }
         let form = &pending.request["form"];
         let schema = &form["schema"];
-        let disabled = self.sending;
-        let actions_disabled = self.sending || self.disconnected;
+        let disabled = self.sending || pending.submitted;
+        let actions_disabled = disabled || self.disconnected;
         let asker = non_empty_str(form, "harness_label")
             .or_else(|| non_empty_str(form, "harness"))
             .unwrap_or("The agent");
@@ -328,7 +476,11 @@ impl Spark {
                         .text_color(rgb(MUTED))
                         .child(format!("Asked by {asker}"))
                         .when(!display_req_id.is_empty(), |row| {
-                            row.child(format!("· Request ID: {display_req_id}"))
+                            row.child(
+                                div()
+                                    .max_w_full()
+                                    .child(format!("Request ID · {display_req_id}")),
+                            )
                         }),
                 )
                 .child(
@@ -345,23 +497,25 @@ impl Spark {
                 ),
         );
 
-        if let Some(props) = schema["properties"].as_object() {
-            for (ix, (name, prop)) in props.iter().enumerate() {
-                content = content.child(render_form_field(
-                    ix,
-                    name,
-                    prop,
-                    is_required(schema, name),
-                    pending,
-                    chat_id,
-                    disabled,
-                    cx,
-                ));
-            }
+        for (ix, (name, label)) in form_fields(schema).into_iter().enumerate() {
+            content = content.child(render_form_field(
+                ix, name, label, pending, &target, disabled, cx,
+            ));
         }
 
-        let cancel_target = target.clone();
-        let decline_target = target.clone();
+        let skip = |label: &'static str, reply: FormReply| {
+            let target = target.clone();
+            action(
+                format!("form-{label}"),
+                label,
+                format!("{label} form"),
+                false,
+                actions_disabled,
+                cx.listener(move |v, _, w, cx| {
+                    submit_reply(v, &target, json!({"form":reply}), w, cx)
+                }),
+            )
+        };
         let panel = v_flex()
             .flex_shrink_0()
             .mx_6()
@@ -371,12 +525,12 @@ impl Spark {
             .bg(rgb(0x26282f))
             .child(
                 div()
-                    .id("form-fields")
-                    .max_h(px(292.))
-                    .overflow_y_scroll()
+                    .max_h((window.viewport_size().height * 0.48).min(px(292.)))
+                    .overflow_y_scrollbar()
+                    .id(format!("form-fields-{chat_id}-{}", target.segment_id))
                     .child(content),
             )
-            .when_some(pending.form_error.clone(), |col, err| {
+            .when_some(pending.error.clone(), |col, err| {
                 col.child(div().text_sm().text_color(rgb(ERROR)).child(err))
             })
             .child(
@@ -385,74 +539,36 @@ impl Spark {
                     .justify_end()
                     .gap_2()
                     .pt_1()
-                    .child(
-                        Button::new("form-cancel")
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .disabled(actions_disabled)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                submit_form_reply(
-                                    view,
-                                    &cancel_target,
-                                    FormReply::Cancel,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("form-decline")
-                            .small()
-                            .label("Decline")
-                            .disabled(actions_disabled)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                submit_form_reply(
-                                    view,
-                                    &decline_target,
-                                    FormReply::Decline,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("form-submit")
-                            .primary()
-                            .small()
-                            .label(if self.sending {
-                                "Submitting…"
-                            } else {
-                                "Submit"
-                            })
-                            .disabled(actions_disabled)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                let Some(pending) = target.pending(view) else {
-                                    return;
-                                };
-                                let texts: HashMap<String, String> = pending
-                                    .form_inputs
-                                    .iter()
-                                    .map(|(k, e)| (k.clone(), e.read(cx).value().to_string()))
-                                    .collect();
-                                match build_form_reply(
-                                    &pending.request["form"]["schema"],
-                                    &pending.form_values,
-                                    &texts,
-                                    &pending.form_unset,
-                                ) {
-                                    Ok(reply) => {
-                                        submit_form_reply(view, &target, reply, window, cx)
-                                    }
-                                    Err(err) => edit_form(
-                                        view,
-                                        &target.chat_id,
-                                        |q| q.form_error = Some(err),
-                                        cx,
-                                    ),
+                    .child(skip("Cancel", FormReply::Cancel))
+                    .child(skip("Decline", FormReply::Decline))
+                    .child(action(
+                        "form-submit".into(),
+                        if disabled { "Submitting…" } else { "Submit" },
+                        "Submit form",
+                        true,
+                        actions_disabled,
+                        cx.listener(move |view, _, window, cx| {
+                            let Some(pending) = target.pending(view) else {
+                                return;
+                            };
+                            let texts: HashMap<String, String> = pending
+                                .form_inputs
+                                .iter()
+                                .map(|(k, e)| (k.clone(), e.read(cx).value().to_string()))
+                                .collect();
+                            match build_form_reply(
+                                &pending.request["form"]["schema"],
+                                &pending.form_values,
+                                &texts,
+                                &pending.form_unset,
+                            ) {
+                                Ok(reply) => {
+                                    submit_reply(view, &target, json!({"form":reply}), window, cx)
                                 }
-                            })),
-                    ),
+                                Err(err) => edit_form(view, &target, |q| q.error = Some(err), cx),
+                            }
+                        }),
+                    )),
             );
 
         Some(panel.into_any_element())
@@ -461,21 +577,34 @@ impl Spark {
 
 fn edit_form(
     view: &mut Spark,
-    chat_id: &str,
+    target: &QuestionTarget,
     edit: impl FnOnce(&mut Questions),
     cx: &mut Context<Spark>,
 ) {
-    if let Some(draft) = view.drafts.get_mut(chat_id) {
-        draft.questions.form_error = None;
+    if target.pending(view).is_some()
+        && let Some(draft) = view.drafts.get_mut(&target.chat_id)
+    {
+        draft.questions.error = None;
         edit(&mut draft.questions);
     }
     cx.notify();
 }
 
-fn submit_form_reply(
+fn unsupported() -> AnyElement {
+    let msg = "Open this request in the regular Spark client.";
+    div()
+        .id("unsupported-question")
+        .role(gpui::Role::Status)
+        .aria_label(msg)
+        .p_4()
+        .child(msg)
+        .into_any_element()
+}
+
+fn submit_reply(
     view: &mut Spark,
-    target: &FormTarget,
-    reply: FormReply,
+    target: &QuestionTarget,
+    mut body: Value,
     window: &mut Window,
     cx: &mut Context<Spark>,
 ) {
@@ -485,24 +614,31 @@ fn submit_form_reply(
     let Some(path) = pending.answer_path() else {
         return;
     };
+    if view.disconnected {
+        return;
+    }
     let Some((id, chat)) = view.selected() else {
         return;
     };
-    let request = view.api.post(
-        id,
-        &path,
-        json!({"project_path": chat.project_path, "form": reply}),
-    );
-    if let Some(draft) = view.drafts.get_mut(&target.chat_id) {
-        draft.questions.form_error = None;
-    }
-    view.submit(request, window, cx, |_, _, _, _| Ok(()));
+    body["project_path"] = json!(chat.project_path);
+    let request = view.api.post(id, &path, body);
+    let target = target.clone();
+    view.submit(request, window, cx, move |view, result| {
+        // A live answer or expiry can win the race with the HTTP receipt.
+        if target.pending(view).is_some() {
+            let p = &mut view.drafts.get_mut(&target.chat_id).unwrap().questions;
+            p.submitted = result.is_ok_and(|ack| target.acknowledged(&ack));
+            p.error = (!p.submitted)
+                .then(|| "Reply unconfirmed. Check this chat before trying again.".into());
+        }
+        Ok(())
+    });
 }
 
 fn init_form_draft(
     pending: &mut Questions,
     schema: &Value,
-    chat_id: &str,
+    target: &QuestionTarget,
     window: &mut Window,
     cx: &mut Context<Spark>,
 ) {
@@ -571,7 +707,7 @@ fn init_form_draft(
                     s
                 });
                 let field_name = name.clone();
-                let owner = chat_id.to_owned();
+                let owner = target.clone();
                 cx.subscribe(&input, move |view, entity, event, cx| {
                     if matches!(event, InputEvent::Change) {
                         let non_empty = !entity.read(cx).value().is_empty();
@@ -597,18 +733,18 @@ fn init_form_draft(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_form_field(
     ix: usize,
     name: &str,
-    prop: &Value,
-    required: bool,
+    label: String,
     pending: &Questions,
-    chat_id: &str,
+    target: &QuestionTarget,
     disabled: bool,
     cx: &Context<Spark>,
 ) -> AnyElement {
-    let label = prop_label(name, prop);
+    let schema = &pending.request["form"]["schema"];
+    let prop = &schema["properties"][name];
+    let required = is_required(schema, name);
     let mut header = h_flex().flex_wrap().items_center().gap_1p5().child(
         div()
             .text_sm()
@@ -640,7 +776,7 @@ fn render_form_field(
                 .collect()
         };
         for (j, (val, title)) in options.into_iter().enumerate() {
-            let (owner, key) = (chat_id.to_owned(), name.to_owned());
+            let (owner, key) = (target.clone(), name.to_owned());
             let picked = if multiple {
                 current
                     .and_then(Value::as_array)
@@ -648,39 +784,39 @@ fn render_form_field(
             } else {
                 current == Some(&val)
             };
-            row = row.child(
-                Button::new(format!("form-choice-{ix}-{j}"))
-                    .small()
-                    .disabled(disabled)
-                    .label(if picked {
-                        format!("✓ {title}")
-                    } else {
-                        title.to_owned()
-                    })
-                    .when(picked, |b| b.primary())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        edit_form(
-                            view,
-                            &owner,
-                            |q| {
-                                if multiple {
-                                    let list =
-                                        q.form_values.entry(&key).or_insert_with(|| json!([]));
-                                    if let Some(picks) = list.as_array_mut() {
-                                        if picks.contains(&val) {
-                                            picks.retain(|item| item != &val);
-                                        } else {
-                                            picks.push(val.clone());
-                                        }
+            let state = if picked { "selected" } else { "choose" };
+            row = row.child(action(
+                format!("form-choice-{ix}-{j}"),
+                if picked {
+                    format!("✓ {title}")
+                } else {
+                    title.to_owned()
+                },
+                format!("{label} · {state} {title}"),
+                picked,
+                disabled,
+                cx.listener(move |view, _, _, cx| {
+                    edit_form(
+                        view,
+                        &owner,
+                        |q| {
+                            if multiple {
+                                let list = q.form_values.entry(&key).or_insert_with(|| json!([]));
+                                if let Some(picks) = list.as_array_mut() {
+                                    if picks.contains(&val) {
+                                        picks.retain(|item| item != &val);
+                                    } else {
+                                        picks.push(val.clone());
                                     }
-                                } else {
-                                    q.form_values.insert(key.clone(), val.clone());
                                 }
-                            },
-                            cx,
-                        );
-                    })),
-            );
+                            } else {
+                                q.form_values.insert(key.clone(), val.clone());
+                            }
+                        },
+                        cx,
+                    );
+                }),
+            ));
         }
     }
     // An optional empty string or empty list differs from an omitted field.
@@ -706,41 +842,42 @@ fn render_form_field(
                 row.child(div().text_xs().text_color(rgb(MUTED)).child(label))
             });
         }
-        let (owner, key, input) = (chat_id.to_owned(), name.to_owned(), field.cloned());
-        row = row.child(
-            Button::new(format!("form-unset-{ix}"))
-                .ghost()
-                .small()
-                .disabled(disabled)
-                .label(if unset && multiple {
-                    "Include empty list"
-                } else if unset && field.is_some() {
-                    "Include empty text"
-                } else if unset {
-                    "✓ Not set"
-                } else {
-                    "Leave unset"
-                })
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    edit_form(
-                        view,
-                        &owner,
-                        |q| {
-                            if input.is_some() {
-                                if !q.form_unset.remove(&key) {
-                                    q.form_unset.insert(key.clone());
-                                }
-                            } else if q.form_values.remove(&key).is_none() && multiple {
-                                q.form_values.insert(key.clone(), json!([]));
+        let (owner, key, input) = (target.clone(), name.to_owned(), field.cloned());
+        let caption = if unset && multiple {
+            "Include empty list"
+        } else if unset && field.is_some() {
+            "Include empty text"
+        } else if unset {
+            "✓ Not set"
+        } else {
+            "Leave unset"
+        };
+        row = row.child(action(
+            format!("form-unset-{ix}"),
+            caption,
+            format!("{label} · {caption}"),
+            false,
+            disabled,
+            cx.listener(move |view, _, window, cx| {
+                edit_form(
+                    view,
+                    &owner,
+                    |q| {
+                        if input.is_some() {
+                            if !q.form_unset.remove(&key) {
+                                q.form_unset.insert(key.clone());
                             }
-                        },
-                        cx,
-                    );
-                    if !unset && let Some(input) = &input {
-                        input.update(cx, |s, cx| s.set_value("", window, cx));
-                    }
-                })),
-        );
+                        } else if q.form_values.remove(&key).is_none() && multiple {
+                            q.form_values.insert(key.clone(), json!([]));
+                        }
+                    },
+                    cx,
+                );
+                if !unset && let Some(input) = &input {
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            }),
+        ));
     }
     if field.is_none() || can_unset {
         block = block.child(row);
@@ -774,6 +911,54 @@ fn non_empty_str<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+// Keep a choice and its optional Other text together in both the form and history.
+pub(super) fn form_fields(schema: &Value) -> Vec<(&str, String)> {
+    let Some(props) = schema["properties"].as_object() else {
+        return vec![];
+    };
+    let companion = |base: &str, name: &str| {
+        let Some(prop) = props.get(base) else {
+            return false;
+        };
+        let other = &props[name];
+        (prop["type"] == "array" || !prop_choices(prop).is_empty())
+            && other["type"] == "string"
+            && !is_choice(other)
+            && !is_required(schema, name)
+            && prop_label(name, other).eq_ignore_ascii_case("other")
+    };
+    let mut fields = Vec::new();
+    let mut others = HashMap::new();
+    for name in props.keys() {
+        if let Some(base) = name.strip_suffix("_other")
+            && companion(base, name)
+        {
+            others.insert(base, name.as_str());
+        } else {
+            fields.push(name);
+        }
+    }
+    // Compare numeric suffixes without a machine integer size limit.
+    if fields.iter().all(|k| {
+        k.strip_prefix('q')
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    }) {
+        fields.sort_by_key(|k| {
+            let d = k[1..].trim_start_matches('0');
+            (d.len(), d)
+        });
+    }
+    let mut ordered = Vec::new();
+    for name in fields {
+        let label = prop_label(name, &props[name]);
+        ordered.push((name.as_str(), label.to_owned()));
+        if let Some(&other) = others.get(name.as_str()) {
+            ordered.push((other, format!("{label} (Other)")));
+        }
+    }
+    ordered
+}
+
 fn prop_label<'a>(name: &'a str, prop: &'a Value) -> &'a str {
     non_empty_str(prop, "title").unwrap_or(name)
 }
@@ -788,7 +973,7 @@ fn is_choice(prop: &Value) -> bool {
     !prop["enum"].is_null() || !prop["oneOf"].is_null()
 }
 
-fn prop_choices(prop: &Value) -> Vec<(&str, &str, Option<&str>)> {
+pub(super) fn prop_choices(prop: &Value) -> Vec<(&str, &str, Option<&str>)> {
     let list = if prop["type"] == "array" {
         prop["items"]
             .get("anyOf")
@@ -965,6 +1150,34 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_must_confirm_the_same_answered_request() {
+        let target = QuestionTarget {
+            chat_id: "here".into(),
+            segment_id: json!("two"),
+            request_id: "choice".into(),
+        };
+        let row = json!({"conversation_id":"here","kind":"segment","id":"two","deleted":false,
+            "payload":{"request_user_input":{"request_id":"choice","status":"answered"}}});
+        let confirmed = |r: Value| target.acknowledged(&json!({"changes":{"rows":[r]}}));
+        assert!(confirmed(row.clone()));
+        for (key, value) in [
+            ("conversation_id", json!("elsewhere")),
+            ("id", json!("one")),
+            ("deleted", json!(true)),
+            ("payload", json!(null)),
+        ] {
+            let mut wrong = row.clone();
+            wrong[key] = value;
+            assert!(!confirmed(wrong));
+        }
+        for (key, value) in [("request_id", "other"), ("status", "expired")] {
+            let mut wrong = row.clone();
+            wrong["payload"]["request_user_input"][key] = json!(value);
+            assert!(!confirmed(wrong));
+        }
+    }
+
+    #[test]
     fn answer_the_pending_segment_when_a_provider_reuses_a_request_id() {
         let mut q = Questions::default();
         let old =
@@ -1017,11 +1230,50 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn only_complete_answers_to_the_current_prompts_can_be_sent(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut pending = Questions::default();
+        let mut seg = json!({"id":"segment","request_user_input":{"status":"pending","request_id":"request",
+            "questions":[{"id":"path","question":"Which?","is_secret":false,"question_type":"MULTIPLE_CHOICE",
+                "options":[{"label":"Lake   trail"}]},
+                {"id":"notes","question":"What else?","is_secret":false,"question_type":"FREEFORM"}]}});
+        pending.sync(&[&seg]);
+        cx.add_empty_window().update(|w, cx| {
+            for text in ["Other", "  Water  "] {
+                let field = cx.new(|cx| InputState::new(w, cx));
+                field.update(cx, |s, cx| s.set_value(text, w, cx));
+                pending.fields.push(field);
+            }
+            assert_eq!(pending.answers(cx), None);
+            pending.selected.insert(0, 2);
+            assert_eq!(pending.answers(cx), None);
+            pending.selected.insert(0, 0);
+            assert_eq!(
+                json!(pending.answers(cx)),
+                json!({"path":"Lake trail","notes":"Water"})
+            );
+            pending.selected.clear();
+            pending.request["questions"][0]["allow_other"] = json!(true);
+            assert_eq!(
+                json!(pending.answers(cx)),
+                json!({"path":"Other","notes":"Water"})
+            );
+            pending.fields[1].update(cx, |s, cx| s.set_value("   ", w, cx));
+            assert_eq!(pending.answers(cx), None);
+        });
+        let qs = &mut seg["request_user_input"]["questions"];
+        qs[1]["id"] = json!("path");
+        pending.sync(&[&seg]);
+        assert!(pending.supported_legacy().is_none());
+        assert!(pending.fields.is_empty());
+    }
+
     #[test]
     fn show_pending_only_and_never_guess_unsupported_forms_or_secret_replies() {
         let mut q = Questions::default();
         let mut segment = json!({"request_user_input":{"status":"pending","request_id":"id",
-            "questions":[{"id":"notes","question":"Notes?","question_type":"FREEFORM"}]}});
+            "questions":[{"id":"notes","question":"Notes?","question_type":"FREEFORM","is_secret":false}]}});
         q.sync(&[&segment]);
         assert_eq!(q.supported_legacy().map(<[Value]>::len), Some(1));
         segment["request_user_input"]["questions"][0]["is_secret"] = json!(true);
@@ -1141,7 +1393,7 @@ mod tests {
         let mut q = Questions::default();
         q.sync(&[&seg]);
         q.form_ready = true;
-        q.form_error = Some("Copies is required.".into());
+        q.error = Some("Copies is required.".into());
         q.form_values.insert("env".into(), json!("prod"));
 
         // Same pending segment preserves draft across live updates.
@@ -1154,7 +1406,7 @@ mod tests {
         reused["id"] = json!("seg-form-2");
         q.sync(&[&reused]);
         assert!(!q.form_ready);
-        assert!(q.form_error.is_none());
+        assert!(q.error.is_none());
         assert!(q.form_values.is_empty());
         assert_eq!(
             q.answer_path(),

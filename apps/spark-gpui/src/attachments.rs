@@ -741,13 +741,18 @@ pub(super) mod web {
                 .update(|w, cx| {
                     view.update(cx, |v, cx| {
                         if !v.paste_focused(w, cx) {
-                            // Defer the shortcut to the browser for text search too.
+                            // Let the browser paste text in search and answer fields.
                             // Actual files still belong only to the composer.
                             return files.is_undefined()
-                                && v.picker
+                                && (v
+                                    .picker
                                     .as_ref()
                                     .and_then(|p| p.search.as_ref())
-                                    .is_some_and(|s| s.focus_handle(cx).is_focused(w));
+                                    .is_some_and(|s| s.focus_handle(cx).is_focused(w))
+                                    || v.active
+                                        .as_ref()
+                                        .and_then(|id| v.drafts.get(id))
+                                        .is_some_and(|d| d.questions.text_focused(w, cx)));
                         }
                         if !files.is_undefined() {
                             v.change_files(
