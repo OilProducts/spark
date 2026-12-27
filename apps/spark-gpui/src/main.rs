@@ -1903,8 +1903,20 @@ impl Render for Spark {
             Panel::Harnesses => panel = panel.child(self.harnesses_panel(cx)),
             Panel::Overview => panel = panel.child(self.overview_panel(cx)),
             Panel::Chat => {
+                // GPUI replays cached paint but rebuilds the accessibility tree each frame.
+                let transcript = if window.is_a11y_active() {
+                    self.transcript.clone().into_element()
+                } else {
+                    self.transcript.clone().cached(
+                        gpui::StyleRefinement::default()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .min_w_0(),
+                    )
+                };
                 if let Some(questions) = self.question_panel(window, cx) {
-                    panel = panel.child(self.transcript.clone()).child(questions);
+                    panel = panel.child(transcript).child(questions);
                 } else if let Some((id, _)) = self.selected()
                     && let Some(draft) = self.drafts.get(id)
                     // Keep focus (and the Enter key-up) through /new's initial live window.
@@ -2013,7 +2025,7 @@ impl Render for Spark {
                                 )),
                         );
                     } else {
-                        panel = panel.child(self.transcript.clone());
+                        panel = panel.child(transcript);
                     }
                     panel = panel.child(
                         div()
