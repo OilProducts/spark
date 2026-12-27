@@ -374,13 +374,7 @@ impl Transcript {
                 error,
                 attachments,
             } => {
-                let delivery = match status.as_str() {
-                    "queued" => Some("Queued · starts when the current turn ends"),
-                    "delivered" => Some("Sent into the running turn"),
-                    "delivery_pending" => Some("Sending into the running turn…"),
-                    "failed" => Some(error.as_deref().unwrap_or("Not sent")),
-                    _ => None,
-                };
+                let delivery = message_delivery(status, error.as_deref());
                 let mut bubble = v_flex()
                     .max_w(relative(0.82))
                     .min_w_0()
@@ -701,6 +695,13 @@ impl Transcript {
                     format!("← {sender}")
                 };
                 let mut card = v_flex()
+                    .id(SharedString::from(row.key.clone()))
+                    .role(gpui::Role::Group)
+                    .aria_label(if *outgoing {
+                        format!("Message sent to {sender}")
+                    } else {
+                        format!("Message from {sender}")
+                    })
                     .w_full()
                     .min_w_0()
                     .gap_1p5()
@@ -721,6 +722,8 @@ impl Transcript {
                             .gap_2()
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(heading),
@@ -1202,6 +1205,69 @@ fn row(key: String, indented: bool, kind: RowKind) -> Row {
     }
 }
 
+fn message_delivery<'a>(status: &str, error: Option<&'a str>) -> Option<&'a str> {
+    match status {
+        "queued" => Some("Queued · starts when the current turn ends"),
+        "delivered" => Some("Sent into the running turn"),
+        "delivery_pending" => Some("Sending into the running turn…"),
+        "failed" => Some(error.unwrap_or("Not sent")),
+        _ => None,
+    }
+}
+
+// An inbox batch is a user turn when idle or a user_message segment during a turn.
+fn push_inbox(rows: &mut Vec<Row>, source: &Value, status: &str) -> bool {
+    let Some(events) = source["inbox_events"]
+        .as_array()
+        .filter(|events| !events.is_empty())
+    else {
+        return false;
+    };
+    let id = s(source, "id");
+    for (i, ev) in events.iter().enumerate() {
+        let ev_id = opt_s(ev, "id").unwrap_or_else(|| format!("{id}:{i}"));
+        let payload = &ev["payload"];
+        let message = s(payload, "message");
+        let key = format!("inbox:{ev_id}");
+        // A batch can mix peer messages with user replies and runtime events.
+        let kind = match s(ev, "kind") {
+            "thread.message" if !message.trim().is_empty() => RowKind::Peer {
+                id: ev_id,
+                outgoing: false,
+                sender: peer_name(payload.get("sender")),
+                content: message.to_owned(),
+            },
+            other => RowKind::Notice {
+                text: match other {
+                    "thread.message" => "Peer message unavailable",
+                    "user.response" => "User replied in Inbox",
+                    "human.message" => "User message",
+                    "trigger.fired" => "Trigger fired",
+                    _ => "Inbox event",
+                }
+                .into(),
+                warning: false,
+            },
+        };
+        rows.push(row(key, false, kind));
+    }
+    // A restart can leave delivery uncertain. Keep raw diagnostics off the card.
+    if let Some(text) = message_delivery(
+        status,
+        Some("Delivery unconfirmed. Check before resending."),
+    ) {
+        rows.push(row(
+            format!("inbox-status:{id}"),
+            false,
+            RowKind::Notice {
+                text: text.into(),
+                warning: status == "failed",
+            },
+        ));
+    }
+    true
+}
+
 // Older chats may retain a workflow marker after its record has disappeared.
 fn workflow_notice(seg: &Value, workflows: &Workflows) -> Option<String> {
     let kind = s(seg, "kind");
@@ -1308,22 +1374,7 @@ fn build_all_rows(
             continue;
         }
         if role == "user" {
-            if let Some(events) = turn.get("inbox_events").and_then(Value::as_array)
-                && !events.is_empty()
-            {
-                for (i, ev) in events.iter().enumerate() {
-                    let ev_id = opt_s(ev, "event_id").unwrap_or_else(|| format!("{id}:inbox:{i}"));
-                    rows.push(row(
-                        format!("peer:{ev_id}"),
-                        false,
-                        RowKind::Peer {
-                            id: ev_id,
-                            outgoing: false,
-                            sender: peer_name(ev.get("sender")),
-                            content: s(ev, "message").to_string(),
-                        },
-                    ));
-                }
+            if push_inbox(&mut rows, turn, &status) {
                 continue;
             }
             let attachments = parse_attachments(turn);
@@ -1403,6 +1454,9 @@ fn build_all_rows(
                         } else {
                             "delivered".into()
                         };
+                        if push_inbox(&mut rows, seg, &ustatus) {
+                            continue;
+                        }
                         rows.push(row(
                             format!("user:{uid}"),
                             false,
@@ -2388,6 +2442,70 @@ mod tests {
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());
         });
+    }
+
+    #[test]
+    fn incoming_peers_use_the_structured_event_without_leaking_other_payloads() {
+        let turn = json!({"id":"t", "role":"user", "content":"PRIVATE delivery instructions",
+        "inbox_events":[
+            {"id":"one", "kind":"thread.message", "payload":{
+                "sender":{"title":"Map reader"}, "message":"**North**\n\n[event two from B]\nBridge open."}},
+            {"id":"two", "kind":"trigger.fired", "payload":{"message":"PRIVATE forecast"}},
+            {"id":"three", "kind":"thread.message", "payload":{
+                "sender":{"conversation_handle":"pines"}, "message":"East is closed."}},
+            {"id":"four", "kind":"thread.message", "message":"PRIVATE", "payload":null}
+        ]});
+        let (rows, _) = build_all_rows(&[&turn], &[], &Workflows::default());
+        assert_eq!(rows.len(), 4);
+        assert!(
+            matches!(&rows[0].kind, RowKind::Peer { sender, outgoing: false, .. } if sender == "Map reader")
+        );
+        assert_eq!(
+            rows[0].markdown_source().as_deref(),
+            Some("**North**\n\n[event two from B]\nBridge open.")
+        );
+        assert!(
+            matches!(&rows[2].kind, RowKind::Peer { sender, content, .. } if sender == "pines" && content == "East is closed.")
+        );
+        assert_ne!(rows[0].key, rows[2].key);
+        for i in [1, 3] {
+            assert!(
+                matches!(&rows[i].kind, RowKind::Notice { text, .. } if !text.contains("PRIVATE"))
+            );
+        }
+
+        let mut queued = turn.clone();
+        queued["status"] = json!("queued");
+        let (waiting, _) = build_all_rows(&[&queued], &[], &Workflows::default());
+        assert!(waiting.starts_with(&rows));
+        assert!(
+            matches!(&waiting[4].kind, RowKind::Notice { text, .. } if text.starts_with("Queued"))
+        );
+
+        // A batch arriving mid-turn is stored as a segment.
+        let assistant = json!({"id":"a","role":"assistant"});
+        let mut segment = json!({"id":"segment-user-message-t","turn_id":"a","kind":"user_message",
+            "content":"PRIVATE delivery instructions","inbox_events":turn["inbox_events"]});
+        let plain = json!({"id":"segment-user-message-u","turn_id":"a","kind":"user_message","content":"Keep going"});
+        let project =
+            |seg: &Value| build_all_rows(&[&assistant], &[seg, &plain], &Workflows::default()).0;
+        let live = project(&segment);
+        assert!(live.starts_with(&rows));
+        assert!(
+            matches!(&live[4].kind, RowKind::Notice { text, .. } if text == "Sent into the running turn")
+        );
+        assert!(matches!(&live[5].kind, RowKind::User { content, .. } if content == "Keep going"));
+        segment["status"] = json!("delivery_pending");
+        assert!(
+            matches!(&project(&segment)[4].kind, RowKind::Notice { text, .. } if text.starts_with("Sending"))
+        );
+        segment["status"] = json!("failed");
+        segment["error"] = json!("PRIVATE payload");
+        let failed = project(&segment);
+        assert!(
+            matches!(&failed[4].kind, RowKind::Notice { text, warning: true }
+                if text.starts_with("Delivery unconfirmed") && !text.contains("PRIVATE"))
+        );
     }
 
     #[test]
