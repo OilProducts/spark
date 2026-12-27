@@ -329,6 +329,22 @@ impl Api {
         }
     }
 
+    pub async fn acp_sign_in(&self, id: &str, method: &str) -> Result<Value> {
+        // The server waits up to three minutes for an interactive method.
+        let url = self.base.join("projects/acp-sign-in")?;
+        let request = self
+            .client
+            .post(url)
+            .json(&serde_json::json!({"harness_id":id, "method_id":method}));
+        json_with_timeout(request, 200).await
+    }
+
+    pub fn cancel_acp_sign_in(&self, id: &str) -> RequestBuilder {
+        self.client
+            .delete(self.base.join("projects/acp-sign-in").unwrap())
+            .query(&[("harness_id", id)])
+    }
+
     pub fn models(&self, path: Option<&str>, refresh: bool) -> RequestBuilder {
         let request = self
             .client
@@ -394,8 +410,12 @@ impl Api {
 }
 
 pub async fn json(request: RequestBuilder) -> Result<Value> {
+    json_with_timeout(request, 30).await
+}
+
+async fn json_with_timeout(request: RequestBuilder, seconds: u64) -> Result<Value> {
     let response = request
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(seconds))
         .send()
         .await?;
     let status = response.status();

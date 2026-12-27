@@ -112,6 +112,45 @@ impl Spark {
         let Some(panel) = self.harnesses.as_ref() else {
             return div().into_any_element();
         };
+        if let Some(s) = &self.acp_sign_in {
+            if panel.login {
+                return self.acp_sign_in_panel(s, cx);
+            }
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(h_flex().p_1().child(action(
+                    format!("resume-acp:{}", s.epoch),
+                    format!(
+                        "{} · acp:{}",
+                        if s.phase == acp_sign_in::Phase::Finished {
+                            "Sign-in result"
+                        } else {
+                            "Signing in…"
+                        },
+                        s.id
+                    ),
+                    format!("View sign-in for acp:{}", s.id),
+                    true,
+                    self.sending,
+                    cx.listener(|v, _: &(), w, cx| {
+                        if let Some(p) = &mut v.harnesses
+                            && !v.sending
+                        {
+                            p.login = true;
+                            v.picker_focus.focus(w, cx);
+                            cx.notify();
+                        }
+                    }),
+                )))
+                .child(self.registrations(panel, cx))
+                .into_any_element();
+        }
+        self.registrations(panel, cx)
+    }
+
+    fn registrations(&self, panel: &Panel, cx: &Context<Self>) -> AnyElement {
         if let Some(ed) = &self.harness_editor {
             return self.harness_editor_panel(ed, panel.epoch, cx);
         }
@@ -248,6 +287,17 @@ impl Spark {
                         MUTED,
                         format!("Capabilities: {}", row.capabilities.join(", ")),
                     ));
+                }
+                if row.methods.is_some() {
+                    let id = row.id.clone();
+                    info = info.child(h_flex().child(action(
+                        format!("harnesses-sign-in:{epoch}:{ix}"),
+                        "Sign in…",
+                        format!("Sign in to {who} · acp:{id}"),
+                        true,
+                        disabled || self.acp_sign_in.is_some(),
+                        cx.listener(move |v, _: &(), w, cx| v.open_acp_sign_in(epoch, &id, w, cx)),
+                    )));
                 }
                 let btn = row.actionable().then(|| {
                     let is_add = row.kind == Kind::Detected;
@@ -431,6 +481,7 @@ mod tests {
             name: "Atlas".into(),
             kind: Kind::Registered,
             status: "Ready".into(),
+            methods: None,
             capabilities: vec!["Model choice", "Plan mode"],
         };
         let det = Row {
@@ -438,6 +489,7 @@ mod tests {
             name: "Atlas".into(),
             kind: Kind::Detected,
             status: "Detected on the server".into(),
+            methods: None,
             capabilities: Vec::new(),
         };
         assert_ne!(row_a11y(&reg), row_a11y(&det));

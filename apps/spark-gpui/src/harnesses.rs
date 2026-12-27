@@ -16,6 +16,7 @@ pub(super) struct Row {
     pub name: String,
     pub kind: Kind,
     pub status: String,
+    pub methods: Option<Vec<acp_sign_in::Method>>,
     pub capabilities: Vec<&'static str>,
 }
 
@@ -35,6 +36,7 @@ pub(super) struct Review {
 #[derive(Default)]
 pub(super) struct Panel {
     pub epoch: u64,
+    pub login: bool,
     pub rows: Vec<Row>,
     pub review: Option<Review>,
     pub notice: Option<&'static str>,
@@ -101,7 +103,7 @@ impl Agents {
         Some(view)
     }
 
-    async fn read(api: &Api) -> Option<Self> {
+    pub(super) async fn read(api: &Api) -> Option<Self> {
         Self::parse(api::json(api.settings(None)).await.ok()?)
     }
 
@@ -171,6 +173,7 @@ impl Agents {
                 name: provider.label().into(),
                 kind: Kind::Builtin,
                 status: native_status(&providers[id], account),
+                methods: None,
                 capabilities: vec![],
             });
         }
@@ -181,6 +184,7 @@ impl Agents {
                     name: registration_name(entry).into(),
                     kind: Kind::Registered,
                     status: "Misconfigured".into(),
+                    methods: None,
                     capabilities: vec![],
                 });
                 continue;
@@ -215,6 +219,9 @@ impl Agents {
                 name: registration_name(entry).into(),
                 kind: Kind::Registered,
                 status: format!("{status}{policy}"),
+                methods: (status == "Signed out")
+                    .then(|| acp_sign_in::methods(info))
+                    .flatten(),
                 capabilities,
             });
         }
@@ -224,6 +231,7 @@ impl Agents {
                 name: d.name.clone(),
                 kind: Kind::Detected,
                 status: "Available to add".into(),
+                methods: None,
                 capabilities: vec![],
             });
         }
@@ -287,7 +295,10 @@ impl Spark {
         if !self.overview_visible() || self.sending || self.action_pending {
             return;
         }
-        self.harnesses = Some(Panel::default());
+        self.harnesses = Some(Panel {
+            login: self.acp_sign_in.is_some(),
+            ..Default::default()
+        });
         self.picker_focus.focus(w, cx);
         self.load_harnesses(false, cx);
     }
@@ -342,6 +353,11 @@ impl Spark {
                 if changed && p.review.take().is_some() {
                     p.notice = Some(CHANGED);
                 }
+                if let Some(s) = &mut v.acp_sign_in
+                    && !s.matches(next.as_ref())
+                {
+                    s.invalidate();
+                }
                 p.agents = next;
                 p.accounts = accounts;
                 p.notice = match (&p.agents, receipt) {
@@ -382,6 +398,9 @@ impl Spark {
                 p.catalog = None;
                 if let Some(a) = &p.agents {
                     p.rows = a.rows(&models.unwrap_or_default()["providers"], p.accounts);
+                    if let Some(s) = &mut v.acp_sign_in {
+                        s.check_catalog(p);
+                    }
                 }
                 if refresh && v.selected().is_some() {
                     v.load_models(false, cx);

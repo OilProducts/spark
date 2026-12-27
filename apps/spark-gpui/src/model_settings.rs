@@ -202,6 +202,16 @@ impl Spark {
         if self.selected().is_none() && self.picker.is_none() {
             return;
         }
+        // harness.checked does not identify the work area. Defer competing
+        // project probes until the sign-in check has read the workspace result.
+        if let Some(s) = &mut self.acp_sign_in
+            && s.phase == acp_sign_in::Phase::Checking
+        {
+            if !refresh {
+                return;
+            }
+            s.invalidate();
+        }
         let path = if self.picker.as_ref().is_some_and(|p| p.workspace) {
             None
         } else {

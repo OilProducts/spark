@@ -22,6 +22,13 @@ The window starts Spark’s server on a private loopback port and stops it on cl
 
 The window keeps one manual draft across navigation. Reopen **Models & accounts** to resume. Escape or **Cancel** asks before discarding changes. A save checks the settings revision and the full redacted registration list. Hidden values cannot be read back. Replacing a hidden value with the identical value can leave the revision unchanged and the save unconfirmed. If settings changed, check them and reopen a fresh draft before saving.
 
+For a signed-out registered ACP agent, open **Sign in…** in **Models & accounts**. Check the exact `acp:` ID. If no method is offered, follow the agent’s own instructions or edit its environment, then **Recheck**.
+
+- **Sign in** starts the selected interactive method on the server. The agent may open a browser. Spark waits up to three minutes. Back and Escape leave the attempt running. Reopen **Models & accounts** or use the sign-in status button to return. **Cancel all** affects every pending sign-in for that ID, including other clients. A sign-in can finish before cancellation. After an uncertain result or a window restart, recheck before trying again.
+- **Show command** reveals terminal instructions. Check the program, arguments and any assignments before using **Copy command**. Treat the command as private. It can include sensitive values supplied by the method. Saved environment values are omitted. Only printable ASCII words with a recognizable program and argument boundary can be shown. Use a POSIX shell. GPUI never runs this text or opens links. Recheck after completing the steps yourself.
+
+The preview tracks one attempt per window. It checks the registration revision and the latest reported workspace methods before starting. Switching chats during that check can stop dispatch. Discovery is cached and completion events omit the work area. Another client checking the same ID in another project can wake the check early. The server accepts no revision or probe ID with sign-in or cancellation. It rejects methods now marked terminal but a removed method can still reach the agent. Avoid concurrent setup changes.
+
 Open **Provider sign-in** from Overview or a chat header. Choosing a provider checks its connection. A model can be listed while the provider is signed out.
 
 - **Connect Codex** starts browser sign-in. Choose **Use a device code** instead if the server runs on another computer. Use **Open sign-in page** and follow the provider's instructions.
@@ -219,7 +226,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 ## Scope and checks
 
-Use the shipping client for ACP sign-in, secret questions, unsupported requests, other approvals and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
+Use the shipping client for secret questions, unsupported requests, other approvals and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
 cd apps/spark-gpui

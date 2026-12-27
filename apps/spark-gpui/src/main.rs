@@ -1,5 +1,7 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 
+mod acp_sign_in;
+mod acp_sign_in_view;
 mod actions;
 mod api;
 mod attachments;
@@ -223,6 +225,7 @@ struct Spark {
     inbox: attention::Inbox,
     graph: graph::Graph,
     controls: controls::Controls,
+    acp_sign_in: Option<acp_sign_in::SignIn>,
     harnesses: Option<harnesses::Panel>,
     harness_editor: Option<harness_editor::Editor>,
     usage: Option<usage::Usage>,
@@ -356,6 +359,7 @@ impl Spark {
             controls: Default::default(),
             triggers: Default::default(),
             schedule: Default::default(),
+            acp_sign_in: None,
             harnesses: None,
             harness_editor: None,
             usage: None,
@@ -497,12 +501,25 @@ impl Spark {
     fn leave_chat_tools(&mut self) {
         self.adding = None;
         self.harnesses = None;
+        if self
+            .acp_sign_in
+            .as_ref()
+            .is_some_and(|s| s.phase == acp_sign_in::Phase::Choose)
+        {
+            self.acp_sign_in = None;
+        }
         self.usage = None;
         self.instructions_open = false;
         self.instructions_epoch += 1;
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
+        // A replacement subscription may have missed the probe's completion.
+        if let Some(s) = &mut self.acp_sign_in
+            && s.phase == acp_sign_in::Phase::Checking
+        {
+            s.invalidate();
+        }
         self.slash.reset(false);
         self.instructions_epoch += 1;
         self.error = None;
@@ -603,6 +620,12 @@ impl Spark {
                 self.refresh_triggers(cx);
             }
             Some("harness.checked") => {
+                if let Some(s) = &mut self.acp_sign_in
+                    && s.phase == acp_sign_in::Phase::Checking
+                {
+                    s.checked |= payload["provider"] == format!("acp:{}", s.id);
+                    return Ok(());
+                }
                 self.load_models(false, cx);
                 // The effective harness default is validated against the cached ACP probe.
                 if payload["provider"]
@@ -623,6 +646,11 @@ impl Spark {
                 }
                 self.load_settings(cx);
                 if payload["scope"] == "workspace" {
+                    if payload["section"] == "agents"
+                        && let Some(s) = &mut self.acp_sign_in
+                    {
+                        s.invalidate();
+                    }
                     self.load_harnesses(false, cx);
                 }
                 if matches!(
