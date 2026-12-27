@@ -327,7 +327,9 @@ impl Attachments {
                         Ok(None) => {}
                         Err(err) => files.error = Some(err.to_string()),
                     }
-                    view.track_draft_mode(cx);
+                    if view.active.as_ref() == Some(&id) {
+                        view.track_draft_mode(cx);
+                    }
                     cx.notify();
                 }
             });
@@ -673,6 +675,41 @@ mod tests {
         assert!(link.is_symlink());
         assert_eq!(fs::read(&original).unwrap(), b"one");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn background_cancel_clears_mode_only_for_empty_drafts(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let window = cx.add_empty_window();
+        let view = window.update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                v.live = None;
+                v.active = Some("away".into());
+                for (id, text) in [("empty", ""), ("written", "Keep me")] {
+                    let draft = v.drafts.entry(id.into()).or_default();
+                    draft.text = text.into();
+                    draft.composed_in = Some(mode::Mode::Chat);
+                    draft.attachments.start(id.into(), async { Ok(None) }, cx);
+                }
+            });
+            view
+        });
+        window.run_until_parked();
+        window.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                for id in ["empty", "written"] {
+                    assert!(!v.drafts[id].attachments.pending());
+                    v.chats.entry(id.into()).or_default().metadata.chat_mode =
+                        Some(mode::Mode::Plan);
+                    v.select(id.into(), w, cx);
+                    v.live = None;
+                }
+                assert_eq!(v.drafts["empty"].composed_in, None);
+                assert_eq!(v.drafts["written"].composed_in, Some(mode::Mode::Chat));
+                assert_eq!(v.composer.read(cx).value(), "Keep me");
+            })
+        });
     }
 
     #[test]

@@ -375,6 +375,8 @@ impl Spark {
                 input.focus(window, cx);
             }
         });
+        // set_value is silent. File operations may have finished while away.
+        self.track_draft_mode(cx);
         self.connect(cx);
     }
 
