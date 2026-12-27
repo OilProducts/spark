@@ -99,16 +99,19 @@ impl ModelPicker {
     fn controls(&self, discovery: Option<&ModelDiscovery>) -> (Vec<Control>, Vec<String>) {
         let mut controls = Vec::new();
         let mut modes = Vec::new();
-        let Some(current) = self.effective() else {
+        let (Some(current), Some(disc)) = (self.effective(), discovery) else {
             return (controls, modes);
         };
         let provider = canonical_provider(current.provider.as_deref().unwrap_or_default());
         let provider = provider.as_str();
         let acp = HarnessIdentity::is_acp(provider);
-        if self.scope == PickerScope::Utility && !is_native_provider(provider) {
+        let status = disc.providers.get(provider);
+        if status.is_some_and(|s| s["status"] == "checking")
+            || self.scope == PickerScope::Utility && !is_native_provider(provider)
+        {
             return (controls, modes);
         }
-        let model = discovery.and_then(|d| d.find(current));
+        let model = disc.find(current);
         // Keep a cleared choice mounted and focused even if no longer advertised.
         let base = self.base().filter(|b| {
             matches_settings(
@@ -159,7 +162,6 @@ impl ModelPicker {
         if !acp {
             return (controls, modes);
         }
-        let status = provider_status(discovery, provider);
         let options = status
             .and_then(|s| s["config_options"].as_array())
             .map_or(&[][..], Vec::as_slice);
@@ -926,7 +928,9 @@ impl Spark {
             draft.reasoning_effort.is_none()
                 && discovery.is_some_and(|d| picker.allows_unlisted_custom(draft, d))
         });
-        if (!utility || (picker.draft.is_some() && utility_supported_provider))
+        if discovery.is_some()
+            && eff_status.is_none_or(|s| s["status"] != "checking")
+            && (!utility || (picker.draft.is_some() && utility_supported_provider))
             && (!supported_efforts.is_empty() || saved_effort.is_some() || cleared)
         {
             let default_caption = eff_meta
@@ -1529,6 +1533,31 @@ mod tests {
                 ..saved
             })
         );
+    }
+
+    #[test]
+    fn pending_discovery_does_not_offer_to_clear_saved_options() {
+        let mut disc = sample_discovery();
+        let saved = ModelSettings {
+            provider: Some("acp:slow".into()),
+            session_config: BTreeMap::from([("detail".into(), "Full.V2".into())]),
+            ..Default::default()
+        };
+        let mut picker = ModelPicker::new(
+            PickerScope::Workspace,
+            &view_of(Some(saved.clone()), None, "workspace"),
+        );
+        let key = OptionKey::Session("detail".into());
+        disc.providers.get_mut("acp:slow").unwrap()["config_options"] = json!([]);
+        for pending in [None, Some(&disc)] {
+            assert!(picker.controls(pending).0.is_empty());
+            picker.set_option(&key, None, pending);
+            assert_eq!(picker.draft.as_ref(), Some(&saved));
+        }
+        // After the check, a genuinely missing option can be cleared.
+        disc.providers.get_mut("acp:slow").unwrap()["status"] = json!("available");
+        picker.set_option(&key, None, Some(&disc));
+        assert!(picker.draft.unwrap().session_config.is_empty());
     }
 
     #[test]
