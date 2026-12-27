@@ -260,14 +260,29 @@ impl Api {
         })
     }
 
+    pub fn browse(&self, path: Option<&str>) -> RequestBuilder {
+        self.client
+            .get(self.base.join("projects/browse").unwrap())
+            .query(&[("path", path)])
+    }
+
     pub fn register(&self, path: &str) -> RequestBuilder {
         self.client
             .post(self.base.join("projects/register").unwrap())
             .json(&serde_json::json!({"project_path":path}))
     }
 
-    pub async fn check_project(&self, path: &str, registered: &str) -> Result<()> {
+    pub async fn list_projects(&self) -> Result<Vec<crate::Project>> {
         let projects: Vec<crate::Project> = serde_json::from_value(json(self.projects()).await?)?;
+        ensure!(
+            projects.iter().any(|p| p.is_default),
+            "Missing Home project."
+        );
+        Ok(projects)
+    }
+
+    pub async fn check_project(&self, path: &str, registered: &str) -> Result<()> {
+        let projects = self.list_projects().await?;
         ensure!(
             projects.iter().any(|p| p.matches(path, registered)),
             "The project registration changed."

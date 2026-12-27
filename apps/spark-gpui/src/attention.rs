@@ -194,7 +194,6 @@ impl Spark {
         self.clear_management();
         self.auth = None;
         self.close_models(cx);
-        self.adding = false;
         self.board.hide();
         self.leave_chat_tools();
         self.graph.open = false;

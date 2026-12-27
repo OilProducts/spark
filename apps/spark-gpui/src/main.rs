@@ -7,6 +7,8 @@ mod attention;
 mod auth;
 mod board;
 mod board_view;
+mod browse;
+mod browse_view;
 mod connect;
 mod controls;
 mod graph;
@@ -77,6 +79,11 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
     app.run(move |cx| {
         gpui_component::init(cx);
         slash::bind_keys(cx);
+        cx.bind_keys([gpui::KeyBinding::new(
+            "enter",
+            gpui::NoAction,
+            Some("BrowsePath > Input"),
+        )]);
         Theme::change(ThemeMode::Dark, None, cx);
         if !fonts.is_empty() {
             cx.text_system()
@@ -215,7 +222,7 @@ struct Spark {
     project_list: Option<Task<()>>,
     project_error: Option<String>,
     path: Entity<InputState>,
-    adding: bool,
+    adding: Option<browse::Browser>,
     target: Option<actions::Target>,
     management: manage::Management,
     action_pending: bool,
@@ -278,9 +285,13 @@ impl Spark {
         .detach();
         let path =
             cx.new(|cx| InputState::new(window, cx).placeholder("Absolute project folder path"));
-        cx.subscribe_in(&path, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.register(window, cx);
+        cx.subscribe(&path, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change)
+                && !this.sending
+                && let Some(browser) = &mut this.adding
+            {
+                browser.edited();
+                cx.notify();
             }
         })
         .detach();
@@ -291,7 +302,7 @@ impl Spark {
                 view.mode_focus.focus(window, cx);
                 // GPUI suppresses refresh inside the focus-lost draw pass.
                 window.defer(cx, |window, _| window.refresh());
-            } else if (view.usage.is_some() || view.instructions_open)
+            } else if (view.usage.is_some() || view.instructions_open || view.adding.is_some())
                 && target.as_ref() == Some(&view.picker_focus)
             {
                 view.picker_focus.focus(window, cx);
@@ -322,7 +333,7 @@ impl Spark {
             },
             board: board::Board::new(window, cx),
             path,
-            adding: false,
+            adding: None,
             target: None,
             management: Default::default(),
             action_pending: false,
@@ -371,14 +382,18 @@ impl Spark {
         if self.sending {
             return;
         }
-        if self.overview.open || self.graph.open || self.usage.is_some() || self.instructions_open {
+        if self.overview.open
+            || self.graph.open
+            || self.usage.is_some()
+            || self.instructions_open
+            || self.adding.is_some()
+        {
             self.leave_chat_tools();
             self.graph.open = false;
             self.schedule.leave(cx);
             self.triggers.open = false;
             self.overview.open = false;
             self.overview.resume_board = false;
-            self.adding = false;
             self.auth = None;
             self.close_models(cx);
             if self.active.as_ref() == Some(&id) {
@@ -392,7 +407,6 @@ impl Spark {
             }
             return;
         }
-        self.adding = false;
         if let Some(previous) = self.active.replace(id.clone())
             && let Some(draft) = self.drafts.get_mut(&previous)
         {
@@ -429,10 +443,7 @@ impl Spark {
 
     fn draft_available(&self, chat: &Chat) -> bool {
         chat.registration.as_ref().is_none_or(|stamp| {
-            !self.disconnected
-                && self.overview.summaries
-                && self.project_list.is_none()
-                && self.project_error.is_none()
+            self.registry_ready()
                 && self
                     .projects
                     .iter()
@@ -448,6 +459,7 @@ impl Spark {
     }
 
     fn leave_chat_tools(&mut self) {
+        self.adding = None;
         self.usage = None;
         self.instructions_open = false;
         self.instructions_epoch += 1;
@@ -788,7 +800,7 @@ impl Spark {
             && !self.overview.open
             && !self.triggers.open
             && !self.graph.open
-            && !self.adding
+            && self.adding.is_none()
             && !self.inbox.open
             && !self.board.open
             && self.target.is_none()
@@ -797,17 +809,10 @@ impl Spark {
     }
 
     fn load_projects(&mut self, cx: &mut Context<Self>) {
-        let request = self.api.projects();
+        let api = self.api.clone();
         self.project_list = Some(cx.spawn(async move |this, cx| {
-            let result = api::json(request).await.and_then(|data| {
-                let projects: Vec<Project> = serde_json::from_value(data)?;
-                ensure!(
-                    projects.iter().any(|p| p.is_default),
-                    "Missing Home project."
-                );
-                Ok(projects)
-            });
-            let _ = this.update(cx, |view, cx| {
+            let result = api.list_projects().await;
+            let finish = this.update(cx, |view, cx| {
                 view.project_list = None;
                 view.project_error = None;
                 match result {
@@ -823,7 +828,13 @@ impl Spark {
                     }
                 }
                 cx.notify();
+                view.adding.as_mut()?.registered.take()
             });
+            if let Ok(Some((window, project))) = finish {
+                let _ = window.update(cx, |_, w, cx| {
+                    this.update(cx, |v, cx| v.finish_registration(project, w, cx))
+                });
+            }
         }));
     }
 
@@ -854,9 +865,11 @@ impl Spark {
     }
 
     fn can_create(&self) -> bool {
-        !self.sending
-            && !self.action_pending
-            && !self.disconnected
+        !self.sending && !self.action_pending && self.registry_ready()
+    }
+
+    fn registry_ready(&self) -> bool {
+        !self.disconnected
             && self.overview.summaries
             && self.project_list.is_none()
             && self.project_error.is_none()
@@ -943,46 +956,6 @@ impl Spark {
         Ok(())
     }
 
-    fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_create() {
-            return;
-        }
-        self.leave_chat_tools();
-        self.graph.open = false;
-        self.board.hide();
-        self.inbox.open = false;
-        self.clear_management();
-        self.auth = None;
-        self.adding = true;
-        self.path.update(cx, |path, cx| path.focus(window, cx));
-        cx.notify();
-    }
-
-    fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.adding || !self.can_create() {
-            return;
-        }
-        let path = self.path.read(cx).value().trim().to_owned();
-        if path.is_empty() {
-            self.error = Some("Enter an absolute path to an existing project folder.".into());
-            cx.notify();
-            return;
-        }
-        self.submit(
-            self.api.register(&path),
-            window,
-            cx,
-            |view, data, window, cx| {
-                let _: Project = serde_json::from_value(data)?;
-                view.load_projects(cx);
-                view.adding = false;
-                view.path
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-                Ok(())
-            },
-        );
-    }
-
     fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, chat)) = self.selected() else {
             return;
@@ -1012,7 +985,8 @@ impl Render for Spark {
         let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
-        if self.usage.is_none()
+        if self.adding.is_none()
+            && self.usage.is_none()
             && !self.instructions_open
             && !self.overview.open
             && !self.graph.open
@@ -1080,46 +1054,6 @@ impl Render for Spark {
                     }),
             );
         }
-        if self.adding {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_6()
-                    .py_3()
-                    .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "escape" && !view.sending {
-                            view.adding = false;
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.path)
-                                .aria_label("Project folder")
-                                .readonly(self.sending),
-                        ),
-                    )
-                    .child(
-                        Button::new("register")
-                            .label("Add")
-                            .primary()
-                            .disabled(!self.can_create())
-                            .on_click(cx.listener(|view, _, window, cx| view.register(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel-path")
-                            .label("Cancel")
-                            .ghost()
-                            .disabled(self.sending)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.adding = false;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
         if let Some(error) = self.error.as_ref().or(self
             .project_error
             .as_ref()
@@ -1161,7 +1095,9 @@ impl Render for Spark {
         {
             self.schedule.leave(cx);
         }
-        if self.board.open {
+        if let Some(browser) = &self.adding {
+            panel = panel.child(self.browse_panel(browser, cx));
+        } else if self.board.open {
             panel = panel.child(self.board_panel(window, cx));
         } else if self.inbox.open {
             panel = panel.child(self.inbox_panel(cx));

@@ -184,6 +184,14 @@ impl Picker {
         }
     }
 
+    pub(super) fn first_enter(&mut self, cx: &mut App) -> bool {
+        if self.enter.is_some() {
+            return false;
+        }
+        self.hold("enter", cx);
+        true
+    }
+
     pub fn release(&mut self, key: &str) {
         match key {
             "enter" => self.enter = None,
@@ -289,8 +297,7 @@ impl Spark {
         }
         match event.keystroke.key.as_str() {
             "enter" => {
-                if !event.is_held && self.slash.enter.is_none() {
-                    self.slash.hold("enter", cx);
+                if !event.is_held && self.slash.first_enter(cx) {
                     self.send(w, cx);
                 }
             }

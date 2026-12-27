@@ -329,7 +329,6 @@ impl Spark {
         self.inbox.open = false;
         self.auth = None;
         self.close_models(cx);
-        self.adding = false;
         if std::mem::take(&mut self.overview.resume_board)
             && self.board.registered_in(&self.projects)
         {

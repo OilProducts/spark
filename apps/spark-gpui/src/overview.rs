@@ -32,7 +32,8 @@ impl Overview {
 
 impl Spark {
     pub(super) fn overview_visible(&self) -> bool {
-        self.usage.is_none()
+        self.adding.is_none()
+            && self.usage.is_none()
             && self.overview.open
             && !self.triggers.open
             && !self.graph.open
@@ -83,7 +84,6 @@ impl Spark {
         self.clear_management();
         self.close_models(cx);
         self.auth = None;
-        self.adding = false;
         self.overview.open = true;
         self.overview.choosing = false;
         self.picker_focus.focus(window, cx);

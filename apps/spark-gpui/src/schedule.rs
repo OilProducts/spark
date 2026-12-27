@@ -658,7 +658,7 @@ impl Spark {
                 .update(cx, |v, cx| {
                     let current = v.schedule.epoch == epoch
                         && v.triggers.open
-                        && !v.adding
+                        && v.adding.is_none()
                         && v.schedule_block().is_none()
                         && v.triggers.generation == generation
                         && v.schedule.editor.as_ref().is_some_and(|ed| {

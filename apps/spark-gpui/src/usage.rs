@@ -326,6 +326,10 @@ impl Spark {
 
     pub(super) fn close_usage(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.usage = None;
+        self.return_from_panel(w, cx);
+    }
+
+    pub(super) fn return_from_panel(&self, w: &mut Window, cx: &mut Context<Self>) {
         if self.chat_visible() && self.selected().is_some() {
             self.composer.update(cx, |s, cx| s.focus(w, cx));
         } else {

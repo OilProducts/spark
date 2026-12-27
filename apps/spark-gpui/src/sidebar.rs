@@ -215,7 +215,7 @@ impl Spark {
                         Button::new("add-project")
                             .ghost()
                             .xsmall()
-                            .disabled(!self.can_create())
+                            .disabled(!self.can_create() || self.adding.is_some())
                             .accessibility_label("Add project")
                             .label("Add project")
                             .on_click(cx.listener(|this, _, w, cx| this.add_project(w, cx))),

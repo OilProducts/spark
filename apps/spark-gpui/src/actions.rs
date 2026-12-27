@@ -239,7 +239,6 @@ impl Spark {
         self.leave_chat_tools();
         self.graph.open = false;
         self.inbox.open = false;
-        self.adding = false;
         self.auth = None;
         self.picker = None;
         self.target = Some(target);

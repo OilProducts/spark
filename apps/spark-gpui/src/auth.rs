@@ -188,7 +188,7 @@ impl Spark {
         {
             return;
         }
-        self.adding = false;
+        self.adding = None;
         self.auth = Some(SignIn::new(provider));
         self.picker_focus.focus(window, cx);
         self.auth_action(Action::Status, cx);

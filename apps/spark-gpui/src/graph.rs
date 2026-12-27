@@ -465,7 +465,7 @@ impl Spark {
         {
             return;
         }
-        self.adding = false;
+        self.adding = None;
         self.close_models(cx);
         self.overview.choosing = false;
         self.controls.close();
