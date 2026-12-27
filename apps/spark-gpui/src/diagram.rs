@@ -18,6 +18,7 @@ fn validated_source(source: &str) -> Option<&str> {
     if source.len() > 1024 || source.contains('&') || source.contains("%%") {
         return None;
     }
+    let source = source.trim_start();
     let sequence = match source.split_whitespace().next()? {
         "sequenceDiagram" => true,
         "graph" | "flowchart" => false,
@@ -138,7 +139,7 @@ pub(super) fn open(source: gpui::SharedString, window: &mut Window, cx: &mut App
         let Some(image) = &diagram else {
             return dialog
                 .title("Preview unavailable")
-                .child("Try a short Mermaid flowchart or sequence diagram.");
+                .child("This preview supports small flowcharts and sequence diagrams without custom styles, comments or subgraphs. You can still copy the source.");
         };
         let size = image.size(0);
         let width = px(size.width.0 as f32 / 2.);
@@ -172,15 +173,19 @@ mod tests {
     #[test]
     fn previews_small_mermaid_diagrams_only() {
         for source in [
-            "graph TD; A-->B",
-            "graph TD; A[Café]-->B",
-            "flowchart LR\nA[Path] --> B{Open?}\nB -->|Yes| C[North]\nB -->|No| D[East]",
-            "sequenceDiagram\nSam->>Kim: Ready?\nKim-->>Sam: Yes!",
+            "\n\ngraph TD; A[stop]-->B[Café]",
+            "flowchart LR\nA[stop] --> B{Open?}\nB -->|Yes| C[North]\nB -->|No| D[East]",
+            "sequenceDiagram\nSam->>Kim: stop\nKim-->>Sam: Yes!",
         ] {
             for dark in [true, false] {
                 let img = preview(source, dark).expect(source);
-                let pixels = img.as_bytes(0).unwrap().as_chunks::<4>().0;
-                assert!(pixels.iter().any(|p| p[3] == 255 && p != &pixels[0]));
+                // Reorder the same letters so only the label changes, not the layout.
+                let other = preview(&source.replace("stop", "post"), dark).unwrap();
+                assert_eq!(img.size(0), other.size(0));
+                assert!(
+                    img.as_bytes(0).unwrap() != other.as_bytes(0).unwrap(),
+                    "{source}"
+                );
             }
         }
         let tall = preview("graph TD; A-->B-->C-->D-->E-->F-->G-->H-->I", true).unwrap();
@@ -191,7 +196,7 @@ mod tests {
             "graph TD; A-->B; classDef default fill:red",
             "graph TD; A-->B; linkStyle 0 stroke-width:2",
             "graph TD; A-->B style A rx:2",
-            "graph TD; A:::emphasis-->B",
+            "graph TD; classDef emphasis fill:red; A:::emphasis --> B",
             "graph TD\nA[one\n- two\nthree]-->B",
             "sequenceDiagram\nA->>B: İstanbul",
             "graph TD\nsubgraph Route\nA-->B\nend",
