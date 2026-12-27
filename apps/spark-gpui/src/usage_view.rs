@@ -1,0 +1,365 @@
+//! Shared native and Wasm read-only local Usage, Chat status, and Bundled skills panels
+//! with Tab-accessible sections at 650×420+.
+
+use crate::ui::{ACCENT, MUTED, WARNING, card, heading, note, section};
+use crate::usage::{Limit, Plan, Provider, Usage};
+use gpui::{AnyElement, Role, SharedString, relative};
+use gpui_base::A11yDisabledExt as _;
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{h_flex, v_flex};
+
+use super::*;
+
+const ERROR: u32 = 0xffab99;
+const TRACK: u32 = 0x353944;
+const SKILLS_HINT: &str = "Ask the agent to use a skill by name in a normal message (for example, \"Use the verify skill to check this change\").";
+
+const BUNDLED_SKILLS: &[(&str, &str)] = &[
+    (
+        "audit-remediation",
+        "Triage and resolve findings from an audit in batches.",
+    ),
+    (
+        "bug-report",
+        "Reproduce a defect, fix the cause and check the repair.",
+    ),
+    (
+        "catch-up",
+        "Recover decisions and commitments after an interruption.",
+    ),
+    (
+        "coordinator",
+        "Direct other chats and check their work without editing files yourself.",
+    ),
+    ("council", "Compare independent judgments on a decision."),
+    (
+        "delegate",
+        "Give another conversation a specific contribution to own.",
+    ),
+    (
+        "pr-evidence",
+        "Capture and review screenshots, video and test results for a pull request.",
+    ),
+    (
+        "research-and-evaluation",
+        "Compare options and test the recommendation against evidence.",
+    ),
+    (
+        "software-change",
+        "Resolve a design question and deliver the change.",
+    ),
+    (
+        "software-delivery",
+        "Implement and verify an agreed change.",
+    ),
+    ("takeover", "Transfer responsibility between conversations."),
+    ("triage", "Sort incoming messages and requests by priority."),
+    ("verify", "Check a result before relying on it."),
+];
+
+fn meter_color(percent: f64) -> u32 {
+    if percent >= 90.0 {
+        ERROR
+    } else if percent >= 70.0 {
+        WARNING
+    } else {
+        ACCENT
+    }
+}
+
+fn limit_detail(limit: &Limit) -> String {
+    let pct = limit.used_percent.round() as u8;
+    match &limit.reset {
+        Some(reset) => format!("{pct}% used · reset {reset}"),
+        None => format!("{pct}% used"),
+    }
+}
+
+const REFRESHING_NOTE: &str = "Last reported · refreshing…";
+
+fn plan_message(plan: &Plan, refreshing: bool) -> Option<(u32, &'static str)> {
+    match plan {
+        Plan::Checking => Some((MUTED, "Checking plan limits…")),
+        Plan::Unavailable => Some((MUTED, "Plan limits unavailable.")),
+        Plan::Failed => Some((ERROR, "Could not check plan limits. Refresh to retry.")),
+        Plan::Reported(limits) if limits.is_empty() && refreshing => Some((
+            MUTED,
+            "No subscription plan limits reported. Last reported · refreshing…",
+        )),
+        Plan::Reported(limits) if limits.is_empty() => {
+            Some((MUTED, "No subscription plan limits reported."))
+        }
+        Plan::Reported(_) => None,
+    }
+}
+
+fn provider_status_a11y(name: &str, message: &str) -> String {
+    format!("{name} · {message}")
+}
+
+fn window_a11y(provider_name: &str, limit: &Limit, refreshing: bool) -> String {
+    if refreshing {
+        format!(
+            "{provider_name} · {}: {} · {REFRESHING_NOTE}",
+            limit.label,
+            limit_detail(limit)
+        )
+    } else {
+        format!("{provider_name} · {}: {}", limit.label, limit_detail(limit))
+    }
+}
+
+fn provider_card(ix: usize, provider: &Provider) -> AnyElement {
+    if let Some((color, message)) = plan_message(&provider.plan, provider.refreshing) {
+        return card()
+            .id(SharedString::from(format!("usage-provider:{ix}")))
+            .role(Role::Group)
+            .aria_label(provider_status_a11y(&provider.name, message))
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(rgb(ACCENT)))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(provider.name.clone()),
+            )
+            .child(note(color, message))
+            .a11y_disabled(false)
+            .into_any_element();
+    }
+
+    let Plan::Reported(limits) = &provider.plan else {
+        unreachable!();
+    };
+    let mut col = card();
+    if provider.refreshing {
+        col = col.child(note(MUTED, REFRESHING_NOTE));
+    }
+    for (win_ix, limit) in limits.iter().enumerate() {
+        // Focus each window row individually so Tab reveals every window at 650×420.
+        col = col.child(
+            v_flex()
+                .id(SharedString::from(format!("usage-win:{ix}:{win_ix}")))
+                .role(Role::Group)
+                .aria_label(window_a11y(&provider.name, limit, provider.refreshing))
+                .tab_index(0)
+                .rounded_md()
+                .p_1()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|s| s.border_color(rgb(ACCENT)))
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_xs()
+                                .whitespace_normal()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{} · {}", provider.name, limit.label)),
+                        )
+                        .child(note(MUTED, limit_detail(limit))),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(rgb(TRACK))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative((limit.used_percent / 100.0) as f32))
+                                .rounded_full()
+                                .bg(rgb(meter_color(limit.used_percent))),
+                        ),
+                )
+                .a11y_disabled(false),
+        );
+    }
+    col.into_any_element()
+}
+
+impl Spark {
+    pub(super) fn usage_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(usage) = self.usage.as_ref() else {
+            return div().into_any_element();
+        };
+        let title = match usage {
+            Usage::Limits { .. } => "Usage",
+            Usage::Status => "Chat status",
+            Usage::Skills => "Bundled skills",
+        };
+
+        let header = h_flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .when(self.showing_limits(), |row| {
+                        row.child(
+                            Button::new("usage-refresh")
+                                .ghost()
+                                .xsmall()
+                                .label("Refresh")
+                                .accessibility_label("Refresh usage")
+                                .disabled(self.disconnected)
+                                .on_click(cx.listener(|v, event: &gpui::ClickEvent, w, cx| {
+                                    if event.click_count() == 1 {
+                                        v.picker_focus.focus(w, cx);
+                                        v.refresh_usage(cx);
+                                    }
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("usage-close")
+                            .ghost()
+                            .xsmall()
+                            .label("Close")
+                            .accessibility_label(format!("Close {}", title.to_lowercase()))
+                            .on_click(cx.listener(|v, event: &gpui::ClickEvent, w, cx| {
+                                if event.click_count() == 1 {
+                                    v.close_usage(w, cx);
+                                }
+                            })),
+                    ),
+            );
+
+        let mut body = v_flex().w_full().gap_2p5();
+        match usage {
+            Usage::Limits { providers, .. } => {
+                for (title, lines) in self.usage_lines() {
+                    body = body.child(section(title, lines));
+                }
+                body = body.child(heading("Plan limits", MUTED));
+                for (ix, provider) in providers.iter().enumerate() {
+                    body = body.child(provider_card(ix, provider));
+                }
+            }
+            Usage::Status => {
+                for (title, lines) in self.status_lines(cx) {
+                    body = body.child(section(title, lines));
+                }
+            }
+            Usage::Skills => {
+                body = body.child(section("How to use", vec![SKILLS_HINT.to_owned()]));
+                for &(name, summary) in BUNDLED_SKILLS {
+                    body = body.child(section(name, vec![summary.to_owned()]));
+                }
+            }
+        }
+
+        v_flex()
+            .id(title)
+            .track_focus(&self.picker_focus)
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .p_3()
+            .gap_2p5()
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(body)
+                    .overflow_y_scrollbar()
+                    .id("usage-scroll"),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn displays_share_state_copy_window_resets_and_meter_tones() {
+        assert_eq!(meter_color(69.9), ACCENT);
+        assert_eq!(meter_color(70.0), WARNING);
+        assert_eq!(meter_color(90.0), ERROR);
+
+        let (_, checking) = plan_message(&Plan::Checking, false).unwrap();
+        assert_eq!(
+            provider_status_a11y("Codex", checking),
+            "Codex · Checking plan limits…"
+        );
+        let (_, unavailable) = plan_message(&Plan::Unavailable, false).unwrap();
+        assert_eq!(
+            provider_status_a11y("Claude Code", unavailable),
+            "Claude Code · Plan limits unavailable."
+        );
+        let (fail_color, failed) = plan_message(&Plan::Failed, false).unwrap();
+        assert_eq!(fail_color, ERROR);
+        assert_eq!(
+            provider_status_a11y("Codex", failed),
+            "Codex · Could not check plan limits. Refresh to retry."
+        );
+        let (_, empty) = plan_message(&Plan::Reported(Vec::new()), false).unwrap();
+        assert_eq!(
+            provider_status_a11y("Codex", empty),
+            "Codex · No subscription plan limits reported."
+        );
+        let (_, empty_refreshing) = plan_message(&Plan::Reported(Vec::new()), true).unwrap();
+        assert!(empty_refreshing.contains(REFRESHING_NOTE));
+
+        let with_reset = Limit {
+            label: "5-hour window".into(),
+            used_percent: 72.4,
+            reset: Some("2026-12-27 05:00:00 UTC".into()),
+        };
+        let without_reset = Limit {
+            label: "Weekly window".into(),
+            used_percent: 18.6,
+            reset: None,
+        };
+        assert_eq!(
+            window_a11y("Claude Code", &with_reset, false),
+            "Claude Code · 5-hour window: 72% used · reset 2026-12-27 05:00:00 UTC"
+        );
+        assert_eq!(
+            window_a11y("Claude Code", &without_reset, false),
+            "Claude Code · Weekly window: 19% used"
+        );
+        assert_eq!(
+            window_a11y("Claude Code", &without_reset, true),
+            "Claude Code · Weekly window: 19% used · Last reported · refreshing…"
+        );
+    }
+
+    #[test]
+    fn lists_all_bundled_skills_once() {
+        assert_eq!(BUNDLED_SKILLS.len(), 13);
+        let names: std::collections::BTreeSet<&str> =
+            BUNDLED_SKILLS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.len(), 13);
+        assert!(!names.contains("How to use"));
+        assert!(
+            BUNDLED_SKILLS
+                .iter()
+                .all(|(n, d)| !n.is_empty() && !d.is_empty())
+        );
+        assert!(SKILLS_HINT.contains("skill by name"));
+    }
+}

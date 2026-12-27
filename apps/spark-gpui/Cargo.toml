@@ -1,0 +1,46 @@
+[package]
+name = "spark-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep GPUI and its platform dependencies out of the shipping workspace.
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+spark-common = { path = "../../crates/spark-common" }
+anyhow = "1"
+gpui = "0.3.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+gpui-base = { version = "1.1.0", default-features = false }
+gpui-component = { version = "1.1.0", features = ["syntect"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["parsing"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+eventsource-stream = "0.2"
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4", "js"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+spark-agent-adapter = { path = "../../crates/spark-agent-adapter" }
+spark-http = { path = "../../crates/spark-http" }
+spark-storage = { path = "../../crates/spark-storage" }
+spark-server = { path = "../../crates/spark-server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Location", "File", "Storage"] }
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }

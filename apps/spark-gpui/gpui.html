@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spark · GPUI preview</title>
+<style>html, body { margin: 0; height: 100%; background: #1d1e24; color: white; }</style>
+<body>
+<script type="module">
+  import init, { launch } from './spark.js'
+  async function font(name) {
+    const response = await fetch(`./${name}.ttf`)
+    if (!response.ok) throw new Error(`Cannot load ${name}`)
+    return new Uint8Array(await response.arrayBuffer())
+  }
+  try {
+    const [, sans, bold, mono] = await Promise.all([init(), font('DejaVuSans'), font('DejaVuSans-Bold'), font('DejaVuSansMono')])
+    launch(sans, bold, mono)
+  } catch (error) {
+    document.body.textContent = String(error)
+    throw error
+  }
+</script>
+</body>
+</html>
