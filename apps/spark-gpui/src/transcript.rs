@@ -701,6 +701,13 @@ impl Transcript {
                     format!("← {sender}")
                 };
                 let mut card = v_flex()
+                    .id(SharedString::from(row.key.clone()))
+                    .role(gpui::Role::Group)
+                    .aria_label(if *outgoing {
+                        format!("Message sent to {sender}")
+                    } else {
+                        format!("Message from {sender}")
+                    })
                     .w_full()
                     .min_w_0()
                     .gap_1p5()
@@ -1312,17 +1319,31 @@ fn build_all_rows(
                 && !events.is_empty()
             {
                 for (i, ev) in events.iter().enumerate() {
-                    let ev_id = opt_s(ev, "event_id").unwrap_or_else(|| format!("{id}:inbox:{i}"));
-                    rows.push(row(
-                        format!("peer:{ev_id}"),
-                        false,
-                        RowKind::Peer {
+                    let ev_id = opt_s(ev, "id").unwrap_or_else(|| format!("{id}:inbox:{i}"));
+                    let payload = &ev["payload"];
+                    let message = s(payload, "message");
+                    let key = format!("inbox:{ev_id}");
+                    // A batch can mix peer messages with user replies and runtime events.
+                    let kind = match s(ev, "kind") {
+                        "thread.message" if !message.trim().is_empty() => RowKind::Peer {
                             id: ev_id,
                             outgoing: false,
-                            sender: peer_name(ev.get("sender")),
-                            content: s(ev, "message").to_string(),
+                            sender: peer_name(payload.get("sender")),
+                            content: message.to_owned(),
                         },
-                    ));
+                        other => RowKind::Notice {
+                            text: match other {
+                                "thread.message" => "Peer message unavailable",
+                                "user.response" => "User replied in Inbox",
+                                "human.message" => "User message",
+                                "trigger.fired" => "Trigger fired",
+                                _ => "Inbox event",
+                            }
+                            .into(),
+                            warning: false,
+                        },
+                    };
+                    rows.push(row(key, false, kind));
                 }
                 continue;
             }
@@ -2388,6 +2409,37 @@ mod tests {
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());
         });
+    }
+
+    #[test]
+    fn incoming_peers_use_the_structured_event_without_leaking_other_payloads() {
+        let turn = json!({"id":"t", "role":"user", "content":"PRIVATE delivery instructions",
+        "inbox_events":[
+            {"id":"one", "kind":"thread.message", "payload":{
+                "sender":{"title":"Map reader"}, "message":"**North**\n\n[event two from B]\nBridge open."}},
+            {"id":"two", "kind":"user.response", "payload":{"message":"PRIVATE reply"}},
+            {"id":"three", "kind":"thread.message", "payload":{
+                "sender":{"conversation_handle":"pines"}, "message":"East is closed."}},
+            {"id":"four", "kind":"thread.message", "message":"PRIVATE", "payload":null}
+        ]});
+        let (rows, _) = build_all_rows(&[&turn], &[], &Workflows::default());
+        assert_eq!(rows.len(), 4);
+        assert!(
+            matches!(&rows[0].kind, RowKind::Peer { sender, outgoing: false, .. } if sender == "Map reader")
+        );
+        assert_eq!(
+            rows[0].markdown_source().as_deref(),
+            Some("**North**\n\n[event two from B]\nBridge open.")
+        );
+        assert!(
+            matches!(&rows[2].kind, RowKind::Peer { sender, content, .. } if sender == "pines" && content == "East is closed.")
+        );
+        assert_ne!(rows[0].key, rows[2].key);
+        for i in [1, 3] {
+            assert!(
+                matches!(&rows[i].kind, RowKind::Notice { text, .. } if !text.contains("PRIVATE"))
+            );
+        }
     }
 
     #[test]
