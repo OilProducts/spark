@@ -1,4 +1,4 @@
-//! One recoverable manual ACP draft, independent of the selected chat.
+//! One recoverable agent settings draft, independent of the selected chat.
 use super::*;
 use spark_common::agent_settings::{
     AcpHarness, AcpPermissionPolicy, EnvTemplate, HIDDEN_ENV_VALUE, RESERVED_HARNESS_ENV,
@@ -33,6 +33,11 @@ pub(super) struct Variable {
     pub hidden: bool,
 }
 
+pub(super) enum Draft {
+    Acp(Editor),
+    Native(native_settings::Editor),
+}
+
 pub(super) struct Editor {
     revision: String,
     original: AcpHarness,
@@ -48,7 +53,12 @@ pub(super) struct Editor {
     pub scroll: gpui::ScrollHandle,
 }
 
-fn input(text: &str, masked: bool, w: &mut Window, cx: &mut Context<Spark>) -> Entity<InputState> {
+pub(super) fn input(
+    text: &str,
+    masked: bool,
+    w: &mut Window,
+    cx: &mut Context<Spark>,
+) -> Entity<InputState> {
     let field = cx.new(|cx| {
         InputState::new(w, cx)
             .masked(masked)
@@ -255,26 +265,49 @@ impl Spark {
             cx.notify();
             return;
         };
-        self.harness_editor = Some(Editor::new(agents.revision.clone(), id, h, w, cx));
+        self.harness_editor = Some(Draft::Acp(Editor::new(
+            agents.revision.clone(),
+            id,
+            h,
+            w,
+            cx,
+        )));
         p.notice = None;
         p.epoch += 1;
         self.picker_focus.focus(w, cx);
         cx.notify();
     }
 
-    pub(super) fn editor_registration(
-        &self,
-        cx: &App,
-    ) -> Result<(String, AcpHarness), &'static str> {
-        let ed = self.harness_editor.as_ref().ok_or("No open draft.")?;
+    pub(super) fn editor_change(&self, cx: &App) -> Result<harnesses::Change, &'static str> {
+        match self.harness_editor.as_ref().ok_or("No open draft.")? {
+            Draft::Native(ed) => ed
+                .change(self.editable_agents()?, cx)
+                .map(harnesses::Change::Native),
+            Draft::Acp(_) => self
+                .editor_registration(cx)
+                .map(|(id, h)| harnesses::Change::Registration(id, json!(h))),
+        }
+    }
+
+    fn editable_agents(&self) -> Result<&harnesses::Agents, &'static str> {
         let p = self.harnesses.as_ref().ok_or("Reopen Models & accounts.")?;
         if self.disconnected {
             return Err("Reconnect before saving.");
         }
         if self.sending || p.loading() {
-            return Err("Checking registration…");
+            return Err("Checking settings…");
         }
-        let agents = p.agents.as_ref().ok_or("Recheck before saving.")?;
+        p.agents.as_ref().ok_or("Recheck before saving.")
+    }
+
+    pub(super) fn editor_registration(
+        &self,
+        cx: &App,
+    ) -> Result<(String, AcpHarness), &'static str> {
+        let Some(Draft::Acp(ed)) = &self.harness_editor else {
+            return Err("No open draft.");
+        };
+        let agents = self.editable_agents()?;
         if agents.revision != ed.revision {
             return Err("Settings changed. Discard and reopen.");
         }
@@ -326,23 +359,31 @@ impl Spark {
         else {
             return;
         };
-        let Some(ed) = &mut self.harness_editor else {
+        if p.login {
+            return;
+        }
+        let Some(draft) = &mut self.harness_editor else {
             return;
         };
-        if ed.discard && !matches!(edit, Cancel | Discard) {
+        let discarding = match draft {
+            Draft::Acp(ed) => ed.discard,
+            Draft::Native(ed) => ed.discard,
+        };
+        if discarding && !matches!(edit, Cancel | Discard) {
             return;
         }
         let mut focus = None;
-        match edit {
-            Save => return self.confirm_harness(epoch, w, cx),
-            Recheck => return self.recheck_harnesses(epoch, w, cx),
-            Cancel if ed.discard || ed.dirty(cx) => ed.discard = !ed.discard,
-            Discard if !ed.discard => return,
-            Cancel | Discard => {
+        match (draft, edit) {
+            (_, Save) => return self.confirm_harness(epoch, w, cx),
+            (_, Recheck) => return self.recheck_harnesses(epoch, w, cx),
+            (Draft::Native(ed), Cancel) if discarding || ed.dirty(cx) => ed.discard = !discarding,
+            (Draft::Acp(ed), Cancel) if discarding || ed.dirty(cx) => ed.discard = !discarding,
+            (_, Discard) if !discarding => return,
+            (_, Cancel | Discard) => {
                 self.harness_editor = None;
                 p.notice = None;
             }
-            Template(ix) if ed.templates(cx) => {
+            (Draft::Acp(ed), Template(ix)) if ed.templates(cx) => {
                 let (id, name, arg) = PRESETS[ix];
                 for (field, value) in [(&ed.id, id), (&ed.name, name), (&ed.executable, id)] {
                     field.update(cx, |s, cx| s.set_value(value, w, cx));
@@ -350,20 +391,19 @@ impl Spark {
                 ed.args.update(cx, |s, cx| s.set_value(arg, w, cx));
                 focus = Some(ed.id.clone());
             }
-            Template(_) => return,
-            Policy(deny) => {
+            (Draft::Acp(ed), Policy(deny)) => {
                 ed.deny = deny;
                 ed.scroll.scroll_to_bottom();
                 cx.notify();
                 return;
             }
-            AddVariable => {
+            (Draft::Acp(ed), AddVariable) => {
                 let var = Variable::new(None, w, cx);
                 focus = Some(var.key.clone());
                 ed.env.push(var);
                 ed.scroll.scroll_to_item(ed.env.len());
             }
-            Replace(i) | Keep(i) => {
+            (Draft::Acp(ed), Replace(i) | Keep(i)) => {
                 let var = &mut ed.env[i];
                 var.hidden = matches!(edit, Keep(_));
                 if var.hidden {
@@ -374,9 +414,10 @@ impl Spark {
                     focus = Some(var.value.clone())
                 }
             }
-            Remove(i) => {
+            (Draft::Acp(ed), Remove(i)) => {
                 ed.env.remove(i);
             }
+            _ => return,
         }
         p.epoch += 1;
         if let Some(field) = focus {

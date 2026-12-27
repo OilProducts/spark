@@ -1,7 +1,7 @@
 //! Shared native and Wasm manual ACP harness registration and editor view.
 
 use crate::graph_view::{BORDER, MUTED, WARNING, note};
-use crate::harness_editor::{Edit, Editor, PRESETS};
+use crate::harness_editor::{Draft, Edit, Editor, PRESETS};
 use crate::harnesses_view::{ALLOW_NOTE, DENY_NOTE, action, scroll_box};
 use crate::triggers_view::{card, heading, section};
 use gpui::{AnyElement, Role};
@@ -34,16 +34,6 @@ fn env_labels(ix: usize) -> (String, String, String, String, String) {
     )
 }
 
-fn header_title(existing: bool, discard: bool) -> &'static str {
-    if discard {
-        "Discard changes?"
-    } else if existing {
-        "Edit ACP agent"
-    } else {
-        "Add ACP agent"
-    }
-}
-
 fn save_label(existing: bool, saving: bool) -> &'static str {
     match (saving, existing) {
         (true, true) => "Saving…",
@@ -56,13 +46,31 @@ fn save_label(existing: bool, saving: bool) -> &'static str {
 impl Spark {
     pub(super) fn harness_editor_panel(
         &self,
-        ed: &Editor,
+        draft: &Draft,
         epoch: u64,
         cx: &Context<Self>,
     ) -> AnyElement {
         let saving = self.sending;
-        let existing = ed.existing.is_some();
-        let result = self.editor_registration(cx);
+        let (discard, existing, title, scroll) = match draft {
+            Draft::Acp(ed) => (
+                ed.discard,
+                ed.existing.is_some(),
+                (if ed.existing.is_some() {
+                    "Edit ACP agent"
+                } else {
+                    "Add ACP agent"
+                })
+                .to_owned(),
+                &ed.scroll,
+            ),
+            Draft::Native(ed) => (
+                ed.discard,
+                true,
+                format!("{} settings", ed.provider.label()),
+                &ed.scroll,
+            ),
+        };
+        let result = self.editor_change(cx);
         let error = self.harnesses.as_ref().and_then(|p| p.notice);
         let notice = match (error, result.as_ref().err()) {
             (Some(warning), Some(blocker)) => Some(format!("{warning} {blocker}")),
@@ -83,9 +91,13 @@ impl Spark {
                 div()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(header_title(existing, ed.discard)),
+                    .child(if discard {
+                        "Discard changes?".to_owned()
+                    } else {
+                        title
+                    }),
             )
-            .when(!ed.discard, |row| {
+            .when(!discard, |row| {
                 row.child(action(
                     format!("harness-ed-recheck:{epoch}"),
                     "Recheck",
@@ -96,7 +108,7 @@ impl Spark {
                 ))
             });
 
-        let content = if ed.discard {
+        let content = if discard {
             v_flex()
                 .flex_1()
                 .min_h_0()
@@ -106,7 +118,7 @@ impl Spark {
                     format!("harness-ed-discard-scroll:{epoch}"),
                     v_flex().w_full().min_w_0().gap_2p5().child(section(
                         "Unsaved edits",
-                        vec!["Discard unsaved changes to this ACP agent?".into()],
+                        vec!["Discard these unsaved changes?".into()],
                     )),
                 ))
                 .child(
@@ -122,7 +134,7 @@ impl Spark {
                         .child(action(
                             format!("harness-ed-keep-editing:{epoch}"),
                             "Keep editing",
-                            "Keep editing ACP agent",
+                            "Keep editing",
                             false,
                             saving,
                             run(Edit::Cancel),
@@ -130,7 +142,7 @@ impl Spark {
                         .child(action(
                             format!("harness-ed-discard:{epoch}"),
                             "Discard changes",
-                            "Discard unsaved ACP agent changes",
+                            "Discard unsaved changes",
                             true,
                             saving,
                             run(Edit::Discard),
@@ -138,175 +150,10 @@ impl Spark {
                 )
                 .into_any_element()
         } else {
-            let mut body = v_flex().w_full().min_w_0().gap_2p5();
-            if ed.templates(cx) {
-                let mut row = h_flex().flex_wrap().w_full().min_w_0().gap_1();
-                for (ix, &(_, name, _)) in PRESETS.iter().enumerate() {
-                    row = row.child(action(
-                        format!("harness-ed-tpl:{epoch}:{ix}"),
-                        name,
-                        format!("Use {name} template"),
-                        false,
-                        saving,
-                        run(Edit::Template(ix)),
-                    ));
-                }
-                body = body.child(
-                    card()
-                        .child(heading("Start from a template", MUTED))
-                        .child(row),
-                );
-            }
-
-            if let Some(id) = ed.existing.as_ref() {
-                body = body.child(section(
-                    "Agent ID",
-                    vec![id.clone(), "This ID is permanent.".into()],
-                ));
-            } else {
-                body = body.child(
-                    card()
-                        .child(heading("ID", MUTED))
-                        .child(Input::new(&ed.id).aria_label("Agent ID. Start with a lowercase letter or digit. Up to 64 lowercase letters, digits, hyphens and underscores.").readonly(saving))
-                        .child(note(
-                            MUTED,
-                            "Lowercase letters, digits, '-' or '_'. Can't be changed later.",
-                        )),
-                );
-            }
-
-            let (args_a11y, args_note) = args_help(ed.json_args);
-            body = body
-                .child(
-                    card().child(heading("Name", MUTED)).child(
-                        Input::new(&ed.name)
-                            .aria_label("Agent name")
-                            .readonly(saving),
-                    ),
-                )
-                .child(
-                    card()
-                        .child(heading("Program", MUTED))
-                        .child(
-                            Input::new(&ed.executable)
-                                .aria_label(format!("Program path or command. {PROGRAM_WARNING}"))
-                                .readonly(saving),
-                        )
-                        .child(note(WARNING, PROGRAM_WARNING)),
-                )
-                .child(
-                    card()
-                        .child(heading("Arguments", MUTED))
-                        .child(
-                            Textarea::new(&ed.args)
-                                .aria_label(format!("{args_a11y}. Keep secrets in Environment."))
-                                .readonly(saving),
-                        )
-                        .child(note(MUTED, args_note)),
-                );
-
-            // Direct children 1..=env.len() let Add and Replace reveal the entire variable.
-            let mut fields = v_flex()
-                .id("editor-fields")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&ed.scroll)
-                .gap_2()
-                .child(
-                    body.flex_shrink_0()
-                        .child(heading("Environment", MUTED))
-                        .child(note(MUTED, ENV_NOTE)),
-                );
-            for (ix, var) in ed.env.iter().enumerate() {
-                let (key_a11y, val_a11y, replace_a11y, keep_a11y, remove_a11y) = env_labels(ix);
-                let mut buttons = h_flex().flex_wrap().items_center().gap_1();
-                if var.hidden {
-                    buttons = buttons.child(note(MUTED, "Value hidden")).child(action(
-                        format!("replace:{epoch}:{ix}"),
-                        "Replace",
-                        replace_a11y,
-                        false,
-                        saving,
-                        run(Edit::Replace(ix)),
-                    ));
-                } else if var.saved {
-                    buttons = buttons.child(action(
-                        format!("keep:{epoch}:{ix}"),
-                        "Keep saved",
-                        keep_a11y,
-                        false,
-                        saving,
-                        run(Edit::Keep(ix)),
-                    ));
-                }
-                fields = fields.child(
-                    card()
-                        .flex_shrink_0()
-                        .child(
-                            Input::new(&var.key)
-                                .aria_label(key_a11y)
-                                .readonly(saving || var.saved),
-                        )
-                        .when(!var.hidden, |r| {
-                            r.child(Input::new(&var.value).aria_label(val_a11y).readonly(saving))
-                        })
-                        .child(buttons.child(action(
-                            format!("remove:{epoch}:{ix}"),
-                            "Remove",
-                            remove_a11y,
-                            false,
-                            saving,
-                            run(Edit::Remove(ix)),
-                        ))),
-                );
-            }
-            fields = fields.child(action(
-                format!("harness-ed-env-add:{epoch}"),
-                "Add variable",
-                "Add environment variable",
-                false,
-                saving,
-                run(Edit::AddVariable),
-            ));
-
-            let policy_btn = |deny: bool, label: &'static str, detail: &'static str| {
-                let selected = ed.deny == deny;
-                action(
-                    format!(
-                        "harness-ed-policy-{}:{epoch}",
-                        if deny { "deny" } else { "allow" }
-                    ),
-                    if selected {
-                        format!("✓ {label}")
-                    } else {
-                        label.into()
-                    },
-                    format!(
-                        "{label}{}. {detail}",
-                        if selected { ", selected" } else { "" }
-                    ),
-                    selected,
-                    saving,
-                    run(Edit::Policy(deny)),
-                )
+            let fields = match draft {
+                Draft::Native(ed) => self.native_fields(ed, epoch, cx),
+                Draft::Acp(ed) => self.acp_fields(ed, epoch, cx),
             };
-
-            fields = fields.child(
-                card()
-                    .flex_shrink_0()
-                    .child(heading("Permission requests", MUTED))
-                    .child(note(
-                        if ed.deny { WARNING } else { MUTED },
-                        if ed.deny { DENY_NOTE } else { ALLOW_NOTE },
-                    ))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .child(policy_btn(false, "Allow (default)", ALLOW_NOTE))
-                            .child(policy_btn(true, "Deny", DENY_NOTE)),
-                    ),
-            );
 
             v_flex()
                 .flex_1()
@@ -319,7 +166,7 @@ impl Spark {
                         .flex_1()
                         .min_h_0()
                         .child(fields)
-                        .vertical_scrollbar(&ed.scroll),
+                        .vertical_scrollbar(scroll),
                 )
                 .child(
                     h_flex()
@@ -395,6 +242,181 @@ impl Spark {
             .child(header)
             .child(content)
             .into_any_element()
+    }
+    fn acp_fields(&self, ed: &Editor, epoch: u64, cx: &Context<Self>) -> AnyElement {
+        let saving = self.sending;
+        let run = |edit| cx.listener(move |v, _: &(), w, cx| v.edit_harness(epoch, edit, w, cx));
+        let mut body = v_flex().w_full().min_w_0().gap_2p5();
+        if ed.templates(cx) {
+            let mut row = h_flex().flex_wrap().w_full().min_w_0().gap_1();
+            for (ix, &(_, name, _)) in PRESETS.iter().enumerate() {
+                row = row.child(action(
+                    format!("harness-ed-tpl:{epoch}:{ix}"),
+                    name,
+                    format!("Use {name} template"),
+                    false,
+                    saving,
+                    run(Edit::Template(ix)),
+                ));
+            }
+            body = body.child(
+                card()
+                    .child(heading("Start from a template", MUTED))
+                    .child(row),
+            );
+        }
+
+        if let Some(id) = ed.existing.as_ref() {
+            body = body.child(section(
+                "Agent ID",
+                vec![id.clone(), "This ID is permanent.".into()],
+            ));
+        } else {
+            body = body.child(
+                    card()
+                        .child(heading("ID", MUTED))
+                        .child(Input::new(&ed.id).aria_label("Agent ID. Start with a lowercase letter or digit. Up to 64 lowercase letters, digits, hyphens and underscores.").readonly(saving))
+                        .child(note(
+                            MUTED,
+                            "Lowercase letters, digits, '-' or '_'. Can't be changed later.",
+                        )),
+                );
+        }
+
+        let (args_a11y, args_note) = args_help(ed.json_args);
+        body = body
+            .child(
+                card().child(heading("Name", MUTED)).child(
+                    Input::new(&ed.name)
+                        .aria_label("Agent name")
+                        .readonly(saving),
+                ),
+            )
+            .child(
+                card()
+                    .child(heading("Program", MUTED))
+                    .child(
+                        Input::new(&ed.executable)
+                            .aria_label(format!("Program path or command. {PROGRAM_WARNING}"))
+                            .readonly(saving),
+                    )
+                    .child(note(WARNING, PROGRAM_WARNING)),
+            )
+            .child(
+                card()
+                    .child(heading("Arguments", MUTED))
+                    .child(
+                        Textarea::new(&ed.args)
+                            .aria_label(format!("{args_a11y}. Keep secrets in Environment."))
+                            .readonly(saving),
+                    )
+                    .child(note(MUTED, args_note)),
+            );
+
+        // Direct children 1..=env.len() let Add and Replace reveal the entire variable.
+        let mut fields = v_flex()
+            .id("editor-fields")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&ed.scroll)
+            .gap_2()
+            .child(
+                body.flex_shrink_0()
+                    .child(heading("Environment", MUTED))
+                    .child(note(MUTED, ENV_NOTE)),
+            );
+        for (ix, var) in ed.env.iter().enumerate() {
+            let (key_a11y, val_a11y, replace_a11y, keep_a11y, remove_a11y) = env_labels(ix);
+            let mut buttons = h_flex().flex_wrap().items_center().gap_1();
+            if var.hidden {
+                buttons = buttons.child(note(MUTED, "Value hidden")).child(action(
+                    format!("replace:{epoch}:{ix}"),
+                    "Replace",
+                    replace_a11y,
+                    false,
+                    saving,
+                    run(Edit::Replace(ix)),
+                ));
+            } else if var.saved {
+                buttons = buttons.child(action(
+                    format!("keep:{epoch}:{ix}"),
+                    "Keep saved",
+                    keep_a11y,
+                    false,
+                    saving,
+                    run(Edit::Keep(ix)),
+                ));
+            }
+            fields = fields.child(
+                card()
+                    .flex_shrink_0()
+                    .child(
+                        Input::new(&var.key)
+                            .aria_label(key_a11y)
+                            .readonly(saving || var.saved),
+                    )
+                    .when(!var.hidden, |r| {
+                        r.child(Input::new(&var.value).aria_label(val_a11y).readonly(saving))
+                    })
+                    .child(buttons.child(action(
+                        format!("remove:{epoch}:{ix}"),
+                        "Remove",
+                        remove_a11y,
+                        false,
+                        saving,
+                        run(Edit::Remove(ix)),
+                    ))),
+            );
+        }
+        fields = fields.child(action(
+            format!("harness-ed-env-add:{epoch}"),
+            "Add variable",
+            "Add environment variable",
+            false,
+            saving,
+            run(Edit::AddVariable),
+        ));
+
+        let policy_btn = |deny: bool, label: &'static str, detail: &'static str| {
+            let selected = ed.deny == deny;
+            action(
+                format!(
+                    "harness-ed-policy-{}:{epoch}",
+                    if deny { "deny" } else { "allow" }
+                ),
+                if selected {
+                    format!("✓ {label}")
+                } else {
+                    label.into()
+                },
+                format!(
+                    "{label}{}. {detail}",
+                    if selected { ", selected" } else { "" }
+                ),
+                selected,
+                saving,
+                run(Edit::Policy(deny)),
+            )
+        };
+
+        fields = fields.child(
+            card()
+                .flex_shrink_0()
+                .child(heading("Permission requests", MUTED))
+                .child(note(
+                    if ed.deny { WARNING } else { MUTED },
+                    if ed.deny { DENY_NOTE } else { ALLOW_NOTE },
+                ))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .child(policy_btn(false, "Allow (default)", ALLOW_NOTE))
+                        .child(policy_btn(true, "Deny", DENY_NOTE)),
+                ),
+        );
+
+        fields.into_any_element()
     }
 }
 

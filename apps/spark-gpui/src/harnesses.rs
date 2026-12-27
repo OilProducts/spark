@@ -1,4 +1,4 @@
-//! Workspace discovery and revision-checked changes to individual ACP registrations.
+//! Workspace discovery and revision-checked changes to built-in and ACP agents.
 use super::*;
 use auth::{Action, Provider};
 use spark_common::agent_settings::{HIDDEN_ENV_VALUE, validate_harness_id};
@@ -56,6 +56,8 @@ impl Panel {
 #[derive(Deserialize, PartialEq)]
 pub(super) struct Agents {
     pub revision: String,
+    #[serde(skip)]
+    pub native: Option<native_settings::Settings>,
     pub acp_harnesses: BTreeMap<String, Value>,
     detected_acp_harnesses: Vec<Detected>,
 }
@@ -69,9 +71,35 @@ struct Detected {
     args: Vec<String>,
 }
 
+pub(super) enum Change {
+    Registration(String, Value),
+    Native(spark_common::agent_settings::SessionConfig),
+}
+
 impl Agents {
+    fn apply(&mut self, change: Change) -> Option<Value> {
+        match change {
+            Change::Registration(id, reg) => Some(self.change(&id, reg)),
+            Change::Native(config) => {
+                let native = self.native.as_mut()?;
+                native.stored = config;
+                Some(
+                    json!({"section":"agents","expected_revision":self.revision,"value":native.stored}),
+                )
+            }
+        }
+    }
+
+    fn matches_saved(&self, expected: &Self) -> bool {
+        self.acp_harnesses == expected.acp_harnesses
+            && self.native.as_ref().map(|s| &s.stored)
+                == expected.native.as_ref().map(|s| &s.stored)
+    }
+
     fn parse(mut data: Value) -> Option<Self> {
-        let view: Self = serde_json::from_value(data["agents"].take()).ok()?;
+        let native = native_settings::Settings::parse(&data["agents"]);
+        let mut view: Self = serde_json::from_value(data["agents"].take()).ok()?;
+        view.native = native;
         if view.revision.trim().is_empty()
             || view.acp_harnesses.iter().any(|(id, entry)| {
                 (validate_harness_id(id).is_err() && !entry["error"].is_string())
@@ -287,6 +315,7 @@ fn acp_status(provider: &Value, invalid: bool) -> &'static str {
 }
 
 const UNCONFIRMED: &str = "Change unconfirmed. Check before retrying.";
+const BUILTIN_SAVED: &str = "Settings saved. Restart the server to apply directory changes.";
 const SAVED: &str = "Registration change saved. Hidden values cannot be verified.";
 const CHANGED: &str = "Settings or detected programs changed. Review the list again.";
 
@@ -329,6 +358,8 @@ impl Spark {
         p.catalog = None;
         p.rows.clear();
         // Checking the write must never wait on a separate provider sign-in probe.
+        let builtin = p.receipt.is_some()
+            && matches!(self.harness_editor, Some(harness_editor::Draft::Native(_)));
         let accounts = p.receipt.as_ref().map(|_| p.accounts);
         let api = self.api.clone();
         p.read = Some(cx.spawn(async move |this, cx| {
@@ -346,6 +377,7 @@ impl Spark {
                 let Some(p) = &mut v.harnesses else { return };
                 p.read = None;
                 let receipt = p.receipt.take();
+
                 if receipt.is_some() {
                     v.sending = false;
                 }
@@ -364,17 +396,21 @@ impl Spark {
                     (None, None) => Some("Could not verify registrations. Recheck to try again."),
                     (_, Some(Err(msg))) => Some(msg),
                     (Some(now), Some(Ok(saved)))
-                        if now.revision == saved.revision
-                            && now.acp_harnesses == saved.acp_harnesses =>
+                        if now.revision == saved.revision && now.matches_saved(&saved) =>
                     {
                         v.harness_editor = None;
-                        Some(SAVED)
+                        Some(if builtin { BUILTIN_SAVED } else { SAVED })
                     }
                     (_, Some(Ok(_))) => Some(UNCONFIRMED),
-                    (_, None) if changed && p.notice == Some(SAVED) => None,
+                    (_, None) if changed && matches!(p.notice, Some(SAVED | BUILTIN_SAVED)) => None,
                     _ => p.notice,
                 };
-                v.check_harnesses(refresh, cx);
+                if builtin && p.agents.is_some() {
+                    // Refresh the new program's account after unlocking the window.
+                    v.load_harnesses(true, cx);
+                } else {
+                    v.check_harnesses(refresh, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -461,7 +497,7 @@ impl Spark {
 
     pub(super) fn confirm_harness(&mut self, epoch: u64, w: &mut Window, cx: &mut Context<Self>) {
         let edit = if self.harness_editor.is_some() {
-            let Ok(change) = self.editor_registration(cx) else {
+            let Ok(change) = self.editor_change(cx) else {
                 return;
             };
             Some(change)
@@ -498,8 +534,8 @@ impl Spark {
                         return None;
                     }
                     let mut expected = current.take()?;
-                    let patch = if let Some((id, registration)) = edit {
-                        expected.change(&id, json!(registration))
+                    let patch = if let Some(change) = edit {
+                        expected.apply(change)?
                     } else {
                         expected.patch(p.review.as_ref()?)?
                     };
@@ -512,9 +548,7 @@ impl Spark {
                     .await
                     .ok()
                     .and_then(Agents::parse)
-                    .filter(|a| {
-                        a.revision != expected.revision && a.acp_harnesses == expected.acp_harnesses
-                    })
+                    .filter(|a| a.revision != expected.revision && a.matches_saved(&expected))
                     .ok_or(UNCONFIRMED)
             } else {
                 Err(if current.is_none() {
@@ -582,6 +616,12 @@ mod tests {
     #[gpui::test]
     fn editing_preserves_hidden_keys_and_instruction_templates(cx: &mut gpui::TestAppContext) {
         use harness_editor::Edit;
+        fn acp(v: &Spark) -> &harness_editor::Editor {
+            let Some(harness_editor::Draft::Acp(ed)) = &v.harness_editor else {
+                panic!()
+            };
+            ed
+        }
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|w, cx| {
             let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
@@ -611,7 +651,7 @@ mod tests {
                 };
                 assert_eq!(v.editor_registration(cx).unwrap_err(), "No changes.");
                 edit(v, Edit::Replace(0), w, cx);
-                let field = v.harness_editor.as_ref().unwrap().env[0].value.clone();
+                let field = acp(v).env[0].value.clone();
                 assert!(
                     field.read(cx).presentation().is_masked() && field.read(cx).value().is_empty()
                 );
@@ -627,11 +667,11 @@ mod tests {
                 edit(v, Edit::Keep(0), w, cx);
                 assert_eq!(v.editor_registration(cx).unwrap_err(), "No changes.");
                 edit(v, Edit::Replace(0), w, cx);
-                let blank = &v.harness_editor.as_ref().unwrap().env[0].value;
+                let blank = &acp(v).env[0].value;
                 assert!(*blank != field && blank.read(cx).value().is_empty());
                 edit(v, Edit::Keep(0), w, cx);
                 edit(v, Edit::AddVariable, w, cx);
-                let key = v.harness_editor.as_ref().unwrap().env[1].key.clone();
+                let key = acp(v).env[1].key.clone();
                 for invalid in ["SPARK_HOME", "MAP", "A=B", ""] {
                     key.update(cx, |s, cx| s.set_value(invalid, w, cx));
                     assert!(v.editor_registration(cx).is_err());
@@ -651,9 +691,9 @@ mod tests {
                     .revision = "two".into();
                 assert!(v.editor_registration(cx).is_err());
                 edit(v, Edit::Cancel, w, cx);
-                assert!(v.harness_editor.as_ref().unwrap().discard);
+                assert!(acp(v).discard);
                 edit(v, Edit::Cancel, w, cx);
-                assert!(!v.harness_editor.as_ref().unwrap().discard);
+                assert!(!acp(v).discard);
             });
         });
     }
@@ -677,5 +717,140 @@ mod tests {
             acp_status(&json!({"setup_status":"unauthenticated"}), false),
             "Signed out"
         );
+    }
+
+    fn settings() -> Value {
+        let mut stored = json!(spark_common::agent_settings::SessionConfig::default());
+        stored["environment_inheritance"] = json!("inherit_none");
+        stored["native"]["agent_trace"] = json!(true);
+        stored["native"]["codex_seed_dir"] = json!("  keep  ");
+        stored["native"]["claude_binary"] = json!("saved-program");
+        let mut effective = stored.clone();
+        effective["native"]["claude_binary"] = json!("override-program");
+        effective["native"]["claude_permission_mode"] = json!("bypassPermissions");
+        effective["native"]["codex_jsonrpc_trace"] = json!(false);
+        effective["native"]["codex_seed_dir"] = Value::Null;
+        let mut sources = json!({});
+        for key in stored["native"].as_object().unwrap().keys() {
+            sources[format!("native.{key}")] = json!("stored");
+        }
+        sources["native.claude_binary"] = json!("environment: SPARK_CLAUDE_CODE_BIN");
+        json!({"agents":{"revision":"one","scope":"workspace","stored":stored,"effective":effective,
+            "sources":sources,"validation_errors":[],"active_startup":{"codex_runtime_root":null,
+            "codex_seed_dir":null,"claude_config_dir":null},"detected_acp_harnesses":[],
+            "acp_harnesses":{"codex":{"registration":{"name":"Forest"},"error":null}}}})
+    }
+
+    #[test]
+    fn builtins_refuse_incomplete_or_lossy_settings_and_wrong_receipts() {
+        let original = Agents::parse(settings()).unwrap();
+        assert!(original.native.is_some());
+        for (key, val) in [
+            ("claude_permission_mode", json!("newMode")),
+            ("codex_binary", json!("line\nbreak")),
+            ("extra", json!(true)),
+        ] {
+            let mut data = settings();
+            data["agents"]["stored"]["native"][key] = val;
+            let agents = Agents::parse(data).unwrap();
+            assert!(agents.native.is_none() && !agents.matches_saved(&original));
+            assert!(agents.review("codex").is_some());
+        }
+        let mut data = settings();
+        data["agents"]["stored"]["native"]
+            .as_object_mut()
+            .unwrap()
+            .remove("agent_trace");
+        assert!(Agents::parse(data).unwrap().native.is_none());
+        let mut data = settings();
+        data["agents"]["stored"]["native"]["agent_trace"] = json!(false);
+        assert!(!Agents::parse(data).unwrap().matches_saved(&original));
+    }
+
+    #[gpui::test]
+    fn builtin_edits_use_only_stored_values_and_preserve_unrelated_fields(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use harness_editor::{Draft, Edit};
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                let data = settings();
+                let patch = |v: &Spark, cx: &App| {
+                    let mut a = Agents::parse(settings()).unwrap();
+                    a.apply(v.editor_change(cx).unwrap()).unwrap()
+                };
+                v.harnesses = Some(Panel {
+                    agents: Agents::parse(data.clone()),
+                    ..Default::default()
+                });
+                v.disconnected = false;
+                v.open_native(0, Provider::Claude, w, cx);
+                let Some(Draft::Native(ed)) = &v.harness_editor else {
+                    panic!()
+                };
+                assert!(
+                    v.native_status(ed.fields[0].key)
+                        .contains("override-program")
+                );
+                assert_eq!(ed.choice, 0);
+                assert!(v.editor_change(cx).is_err());
+                let modes = [
+                    "default",
+                    "acceptEdits",
+                    "bypassPermissions",
+                    "plan",
+                    "dontAsk",
+                    "auto",
+                ];
+                for (ix, mode) in modes.into_iter().enumerate() {
+                    v.choose_native(1, ix + 1, cx);
+                    let mut expected = data["agents"]["stored"].clone();
+                    expected["native"]["claude_permission_mode"] = json!(mode);
+                    let wanted =
+                        json!({"section":"agents","expected_revision":"one","value":expected});
+                    assert_eq!(patch(v, cx), wanted);
+                }
+                v.choose_native(1, 0, cx);
+                assert!(v.editor_change(cx).is_err());
+                v.edit_harness(1, Edit::Cancel, w, cx);
+                v.open_native(2, Provider::Codex, w, cx);
+                let Some(Draft::Native(ed)) = &v.harness_editor else {
+                    panic!()
+                };
+                let seed = ed.fields[2].input.clone();
+                v.choose_native(3, 2, cx);
+                let mut expected = data["agents"]["stored"].clone();
+                expected["native"]["codex_jsonrpc_trace"] = json!(true);
+                assert_eq!(patch(v, cx)["value"], expected);
+                for invalid in ["  ", " path", "path "] {
+                    seed.update(cx, |s, cx| s.set_value(invalid, w, cx));
+                    assert!(v.editor_change(cx).is_err());
+                }
+                seed.update(cx, |s, cx| s.set_value("map paths", w, cx));
+                assert_eq!(
+                    patch(v, cx)["value"]["native"]["codex_seed_dir"],
+                    "map paths"
+                );
+                seed.update(cx, |s, cx| s.set_value("", w, cx));
+                expected["native"]["codex_seed_dir"] = Value::Null;
+                assert_eq!(patch(v, cx)["value"], expected);
+                v.harnesses
+                    .as_mut()
+                    .unwrap()
+                    .agents
+                    .as_mut()
+                    .unwrap()
+                    .revision = "two".into();
+                assert!(v.editor_change(cx).is_err());
+                v.edit_harness(3, Edit::Cancel, w, cx);
+                v.edit_harness(4, Edit::Cancel, w, cx);
+                let Some(Draft::Native(ed)) = &v.harness_editor else {
+                    panic!()
+                };
+                assert!(!ed.discard && ed.choice == 2);
+            });
+        });
     }
 }

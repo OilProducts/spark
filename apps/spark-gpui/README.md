@@ -14,6 +14,15 @@ The window starts Spark’s server on a private loopback port and stops it on cl
 
 **Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Overview → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. The last result can remain visible while a background check finishes.
 
+Choose **Settings** next to Codex or Claude Code to edit the stored workspace values. The labels show what the server currently uses, including environment overrides. **Save** can cause Spark to run the configured program immediately for discovery. Use only trusted executables. Clear Program to search PATH. Clear a directory to restore its default. Edited names cannot start or end with spaces.
+
+- Changes to the Codex runtime root, seed directory and Claude configuration directory take effect on the next server restart. The preview never restarts the server for you.
+- The Codex protocol log can contain private prompts, paths and outputs. **Unset** normally leaves logging off.
+- For Claude Code, **Unset** normally bypasses permission checks. **Default** explicitly selects the CLI’s default mode. Spark automatically allows ordinary tool requests from the CLI. Chat Plan mode takes precedence over this setting.
+- Save checks the revision and verifies the complete stored settings on readback. A conflict or unconfirmed save leaves your draft open. Use **Recheck** before trying again. If settings changed, discard and reopen to edit the latest values. Unsupported settings require repair on the server.
+
+### ACP agents
+
 - For a detected ACP agent, choose **Add**, review its ID and command, then choose **Add agent**. Only register programs you trust. The server runs the program to check it. **Allow** automatically grants permission once when offered, otherwise always. **Deny** refuses permission requests. Registration leaves **Workspace default** unchanged.
 - Choose **Add ACP** for manual setup. Start with a template or enter an ID, name and program. **Edit** keeps the registered ID fixed. Enter one argument per line. Existing blank or multiline arguments use a JSON string array so every argument survives. **Add agent** or **Save** applies the change. Spark can run the program on the server immediately.
 - Keep secrets out of arguments. In **Environment**, use **Replace** to enter a masked value, **Keep saved** to abandon it or **Remove** to drop the variable. Unchanged values and instruction templates stay on the server. Entries that cannot be edited losslessly need repair on the server.

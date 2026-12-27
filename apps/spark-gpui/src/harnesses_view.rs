@@ -330,6 +330,23 @@ impl Spark {
                             .justify_between()
                             .gap_2()
                             .child(info.a11y_disabled(false))
+                            .when(row.kind == Kind::Builtin, |r| {
+                                let provider = if row.id == "codex" {
+                                    auth::Provider::Codex
+                                } else {
+                                    auth::Provider::Claude
+                                };
+                                r.child(action(
+                                    format!("builtin:{epoch}:{ix}"),
+                                    "Settings",
+                                    format!("{} settings", provider.label()),
+                                    false,
+                                    disabled,
+                                    cx.listener(move |v, _: &(), w, cx| {
+                                        v.open_native(epoch, provider, w, cx)
+                                    }),
+                                ))
+                            })
                             .when(row.actionable() && row.kind == Kind::Registered, |r| {
                                 let target = row.id.clone();
                                 r.child(action(

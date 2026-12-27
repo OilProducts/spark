@@ -31,6 +31,8 @@ mod model_settings;
 mod models;
 #[cfg(not(target_family = "wasm"))]
 mod native;
+mod native_settings;
+mod native_settings_view;
 mod overview;
 mod overview_view;
 mod preferences;
@@ -227,7 +229,7 @@ struct Spark {
     controls: controls::Controls,
     acp_sign_in: Option<acp_sign_in::SignIn>,
     harnesses: Option<harnesses::Panel>,
-    harness_editor: Option<harness_editor::Editor>,
+    harness_editor: Option<harness_editor::Draft>,
     usage: Option<usage::Usage>,
     instructions_open: bool,
     instructions_epoch: u64,
