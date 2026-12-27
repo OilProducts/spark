@@ -75,7 +75,7 @@ impl ModelSettingsView {
     }
 
     // A delayed GET may itself predate a change already received over SSE.
-    fn matches_current(&self, fetched: &Self, live: Option<&Self>) -> bool {
+    pub(super) fn matches_current(&self, fetched: &Self, live: Option<&Self>) -> bool {
         self == fetched && live == Some(self)
     }
 
@@ -86,17 +86,15 @@ impl ModelSettingsView {
         cx: &mut gpui::AsyncWindowContext,
     ) -> Result<()> {
         let fetched = Self::read(request, false).await?;
-        let current = this.update(cx, |view, cx| {
+        let current = this.update(cx, |view, _| {
             self.matches_current(&fetched, view.chat_model.as_ref())
-                && match &view.picker {
-                    Some(p) => {
-                        !view.disconnected
-                            && view.settings_task.is_none()
-                            && view.model_list.is_none()
-                            && p.can_save(view.discovery.as_ref())
-                    }
-                    None => view.ready_to_send(cx),
-                }
+                && !view.disconnected
+                && view.settings_task.is_none()
+                && view.model_list.is_none()
+                && view
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.can_save(view.discovery.as_ref()))
         })?;
         ensure!(
             current,
@@ -358,7 +356,7 @@ mod tests {
         assert!(!shown.matches_current(&changed, Some(&shown)));
         assert!(!shown.matches_current(&shown, Some(&changed)));
         assert!(!shown.matches_current(&shown, None));
-        let (turn, _) = Draft::default().turn("/atlas", "Which trail?");
+        let (turn, _, _) = Draft::default().turn("/atlas", "Which trail?", None);
         assert_eq!(
             turn,
             json!({"project_path":"/atlas", "message":"Which trail?"})

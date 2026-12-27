@@ -116,6 +116,14 @@ Use **…** on a sidebar row without switching chats. Check the handle and proje
 
 GPUI rechecks the project path, registration or chat identity, and affected chats before deletion. The server has no atomic condition for a concurrent change between that check and the delete. Avoid managing the same target from another window at the same time.
 
+### Chat and Plan
+
+Choose **Chat** or **Plan** above the message in a local workspace chat. The checked mode persists. Switching keeps your draft and files. Plan asks the provider to plan before editing. Whether it can edit files depends on the provider. You can switch modes when the chat is idle. ACP harnesses must explicitly report Plan support. You can return to Chat if Plan becomes unavailable.
+
+Send `/plan` or `/chat` alone to change mode without starting a turn. Add a message or attach files to send one turn in that mode. For example, `/plan Compare the routes` sends “Compare the routes”. Use other commands separately. This preview only handles those two mode commands.
+
+If another client changes mode while you write, select the mode for your draft before sending. Mode-only changes check the chat settings revision and preserve inherited models. A concurrent turn can still start after the final check. If a send is unconfirmed, retry the same draft and mode in this window to reuse its turn ID. Check the chat before changing either.
+
 ### Model choices
 
 A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. The picker lists discovered models only. **Refresh** rechecks providers. Sending requires an available model and supported effort. Use the shipping client for advanced provider settings, custom IDs, summaries, service tiers and ACP session options. Check the warning before saving a change that would remove an incompatible option.
@@ -160,7 +168,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 ## Scope and checks
 
-Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals, unread tracking, drag ordering, linked environments and runs. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
+Use the shipping client for ACP registration, secret questions, unsupported requests, other approvals, unread tracking, drag ordering and linked environments. Math and Mermaid display as source. There is no installer or automatic switch to this preview.
 
 ```sh
 cd apps/spark-gpui

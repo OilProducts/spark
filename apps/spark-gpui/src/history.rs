@@ -22,6 +22,16 @@ pub struct Row {
     pub payload: Value,
 }
 
+impl Batch {
+    // Scoped reads can also include pinned turns.
+    pub fn conversation(self, id: &str) -> Option<Value> {
+        let mut rows = self.rows.into_iter().filter(|r| r.kind == "conversation");
+        let row = rows.next()?;
+        (!row.deleted && row.id == id && row.conversation_id == id && rows.next().is_none())
+            .then_some(row.payload)
+    }
+}
+
 struct Entry {
     revision: u64,
     position: u64,

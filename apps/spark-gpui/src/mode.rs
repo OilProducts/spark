@@ -1,0 +1,523 @@
+//! Persistent workspace chat mode. An explicit command with text or files is
+//! one turn, never a settings change followed by a second write.
+use super::*;
+
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Mode {
+    Chat,
+    Plan,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat",
+            Self::Plan => "Plan",
+        }
+    }
+}
+
+pub(super) struct Controls {
+    pub id: String,
+    pub revision: i64,
+    pub current: Mode,
+    pub can_chat: bool,
+    pub can_plan: bool,
+    pub hint: Option<&'static str>,
+}
+
+// Match the JS composer's trim and token boundaries, including the BOM.
+fn space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+fn command(text: &str) -> Result<(Option<Mode>, &str), &'static str> {
+    let text = text.trim_matches(space);
+    let (first, rest) = text.split_once(space).unwrap_or((text, ""));
+    let mode = match first {
+        "/plan" => Mode::Plan,
+        "/chat" => Mode::Chat,
+        _ => return Ok((None, text)),
+    };
+    let message = rest.trim_start_matches(space);
+    // Stripping a prefix must not activate another command. Keep in sync
+    // with frontend/src/features/projects/model/slashCommands.ts.
+    if matches!(
+        message.split(space).next().unwrap_or(""),
+        "/swarm"
+            | "/council"
+            | "/solo"
+            | "/research"
+            | "/review"
+            | "/verify"
+            | "/hillclimb"
+            | "/plan"
+            | "/chat"
+            | "/new"
+            | "/fork"
+            | "/handoff"
+            | "/recap"
+            | "/compact"
+            | "/rename"
+            | "/model"
+            | "/effort"
+            | "/instructions"
+            | "/context"
+            | "/usage"
+            | "/help"
+            | "/skills"
+            | "/agents"
+            | "/status"
+    ) {
+        return Err("Switch modes first, then send the other command separately.");
+    }
+    Ok((Some(mode), message))
+}
+
+impl Chat {
+    fn mode(&self) -> Option<(Mode, i64)> {
+        let rev = self.metadata.settings_revision?;
+        (self.local() && rev >= 0).then_some((self.metadata.chat_mode?, rev))
+    }
+
+    fn same_chat(&self, other: &Chat) -> bool {
+        self.project_path == other.project_path
+            && self.handle == other.handle
+            && self.created_at == other.created_at
+    }
+
+    // The acknowledgement and live stream can arrive in either order.
+    pub(super) fn keep_newer_mode(&mut self, other: &Chat) {
+        if self.same_chat(other)
+            && let Some((mode, rev)) = other.mode()
+            && self.metadata.settings_revision.is_some_and(|r| r < rev)
+        {
+            self.metadata.chat_mode = Some(mode);
+            self.metadata.settings_revision = Some(rev);
+        }
+    }
+}
+
+fn supports_plan(provider: &str, status: &Value) -> bool {
+    let state = status["capabilities"]["plan_mode"]["state"].as_str();
+    state != Some("unsupported") && (!provider.starts_with("acp:") || state == Some("supported"))
+}
+
+fn scoped_chat(batch: Batch, id: &str, generation: &str) -> Option<(Chat, ModelSettingsView)> {
+    if batch.generation != generation {
+        return None;
+    }
+    let mut payload = batch.conversation(id)?;
+    let settings = payload["settings"]["models"].take();
+    if settings["scope"] != "conversation" {
+        return None;
+    }
+    Some((
+        serde_json::from_value(payload).ok()?,
+        serde_json::from_value(settings).ok()?,
+    ))
+}
+
+impl Spark {
+    pub(super) fn track_draft_mode(&mut self, cx: &App) {
+        let Some(id) = &self.active else { return };
+        let Some(d) = self.drafts.get_mut(id) else {
+            return;
+        };
+        if !d.attachments.has_files()
+            && !d.attachments.pending()
+            && self
+                .composer
+                .read(cx)
+                .value()
+                .trim_matches(space)
+                .is_empty()
+        {
+            d.composed_in = None;
+        } else if d.composed_in.is_none() {
+            d.composed_in = self.chats.get(id).and_then(|c| c.metadata.chat_mode);
+        }
+    }
+
+    fn plan_supported(&self) -> bool {
+        let Some(choice) = self.chat_model.as_ref().and_then(|m| m.effective.as_ref()) else {
+            return false;
+        };
+        let Some(discovery) = &self.discovery else {
+            return false;
+        };
+        discovery.find(choice).is_some_and(|model| {
+            supports_plan(&model.provider, &discovery.providers[&model.provider])
+        })
+    }
+
+    fn mode_ready(&self, rev: i64) -> bool {
+        self.chat_visible()
+            && !self.disconnected
+            && self.history.loaded()
+            && self.overview.summaries
+            && self.settings_task.is_none()
+            && self.model_list.is_none()
+            && self
+                .chat_model
+                .as_ref()
+                .is_some_and(|m| m.revision == rev.to_string())
+    }
+
+    pub(super) fn mode_controls(&self, cx: &App) -> Option<Controls> {
+        let (id, c) = self.selected()?;
+        let (current, revision) = c.mode()?;
+        let d = self.drafts.get(id)?;
+        let changed = d.composed_in.is_some_and(|m| m != current);
+        let ready = self.mode_ready(revision);
+        let allowed = ready
+            && !self.sending
+            && !c.running
+            && !d.questions.is_pending()
+            && !d.attachments.pending();
+        let plan = self.model_ready() && self.plan_supported();
+        let text = self.composer.read(cx).value();
+        let hint = match command(&text) {
+            Err(error) => Some(error),
+            _ if !ready => Some("Checking settings…"),
+            _ if c.running => Some("Modes locked during a turn."),
+            Ok((None, _)) if changed => Some("Mode changed. Select a mode for this draft."),
+            _ if !plan && current == Mode::Plan => Some("Plan unavailable. Switch to Chat."),
+            _ if !plan => Some("Plan unavailable for this provider."),
+            _ => None,
+        };
+        Some(Controls {
+            id: id.to_owned(),
+            revision,
+            current,
+            can_chat: allowed && (current != Mode::Chat || changed),
+            can_plan: allowed && plan && (current != Mode::Plan || changed),
+            hint,
+        })
+    }
+
+    pub(super) fn ready_to_send(&self, cx: &App) -> bool {
+        let Some((id, c)) = self.selected() else {
+            return false;
+        };
+        let Some((current, revision)) = c.mode() else {
+            return false;
+        };
+        let Some(d) = self.drafts.get(id) else {
+            return false;
+        };
+        let text = self.composer.read(cx).value();
+        let Ok((mode, msg)) = command(&text) else {
+            return false;
+        };
+        if !self.mode_ready(revision)
+            || d.questions.is_pending()
+            || !d.attachments.can_send(text.trim_matches(space))
+            || (mode.is_some() && c.running)
+            || (mode.is_none() && d.composed_in.is_some_and(|m| m != current))
+        {
+            return false;
+        }
+        if mode == Some(Mode::Chat) && msg.is_empty() && !d.attachments.has_files() {
+            return true;
+        }
+        self.model_ready() && (mode.unwrap_or(current) == Mode::Chat || self.plan_supported())
+    }
+
+    pub(super) fn choose_mode(
+        &mut self,
+        id: &str,
+        revision: i64,
+        mode: Mode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(controls) = self.mode_controls(cx) else {
+            return;
+        };
+        if controls.id != id
+            || controls.revision != revision
+            || !match mode {
+                Mode::Chat => controls.can_chat,
+                Mode::Plan => controls.can_plan,
+            }
+        {
+            return;
+        }
+        self.dispatch(Some(mode), None, false, w, cx);
+    }
+
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_send(cx) {
+            return;
+        }
+        let (id, c) = self.selected().unwrap();
+        let d = &self.drafts[id];
+        let text = self.composer.read(cx).value();
+        let Ok((mode, message)) = command(&text) else {
+            return;
+        };
+        let turn = (!message.is_empty() || d.attachments.has_files())
+            .then(|| d.turn(&c.project_path, message, mode));
+        self.dispatch(mode, turn, true, window, cx);
+    }
+
+    fn dispatch(
+        &mut self,
+        mode: Option<Mode>,
+        turn: Option<(Value, String, Option<Mode>)>,
+        consume: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, c) = self.selected().unwrap();
+        let id = id.to_owned();
+        let original = c.mode().unwrap();
+        let path = c.project_path.clone();
+        let created = c.created_at.clone();
+        let handle = c.handle.clone();
+        let generation = self.history.generation.clone().unwrap();
+        let expected = self.chat_model.clone().unwrap();
+        // One scoped read checks identity, activity, mode and the effective
+        // model (including a changed inherited default).
+        let check = self.api.latest(&id, &path);
+        let request = if let Some((body, client, _)) = &turn {
+            let mut payload = body.clone();
+            payload["client_turn_id"] = json!(client);
+            self.api.post(&id, &["turns"], payload)
+        } else if let Some(mode) = mode {
+            self.api.chat_mode(&id, &path, original.1, mode)
+        } else {
+            return;
+        };
+        self.sending = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let identity =
+                |c: &Chat| c.handle == handle && c.project_path == path && c.created_at == created;
+            let same = |v: &Spark| {
+                v.active.as_ref() == Some(&id)
+                    && v.history.generation.as_ref() == Some(&generation)
+                    && v.chats.get(&id).is_some_and(identity)
+            };
+            let fresh = api::json(check)
+                .await
+                .ok()
+                .and_then(|data| serde_json::from_value(data).ok())
+                .and_then(|batch| scoped_chat(batch, &id, &generation));
+            let proceed = this
+                .update(cx, |v, cx| {
+                    let Some((row, settings)) = fresh else {
+                        return false;
+                    };
+                    if !same(v) || !identity(&row) || !v.mode_ready(original.1) {
+                        return false;
+                    }
+                    let live = &v.chats[&id];
+                    live.mode() == Some(original)
+                        && row.mode() == Some(original)
+                        && expected.matches_current(&settings, v.chat_model.as_ref())
+                        && (mode.is_none() || (!row.running && !live.running))
+                        && if consume {
+                            v.ready_to_send(cx)
+                        } else {
+                            !v.drafts[&id].questions.is_pending()
+                                && (mode == Some(Mode::Chat)
+                                    || v.model_ready() && v.plan_supported())
+                        }
+                })
+                .unwrap_or(false);
+            let result = if proceed {
+                let client = turn.as_ref().map(|t| t.1.as_str());
+                let result = api::json(request)
+                    .await
+                    .map_err(|e| failure(&e.to_string(), client.is_some()));
+                result.and_then(|mut ack| {
+                    let row = serde_json::from_value(ack["changes"].take())
+                        .ok()
+                        .and_then(|batch| scoped_chat(batch, &id, &generation))
+                        .map(|(chat, _)| chat)
+                        .filter(identity);
+                    if let Some(client) = client {
+                        // A replay can return the original acceptance without a current row.
+                        if ack["client_turn_id"].as_str() != Some(client) {
+                            return Err(UNCONFIRMED);
+                        }
+                    } else {
+                        let revision = ack["revision"].as_str().and_then(|r| r.parse::<i64>().ok());
+                        let saved = row.as_ref().and_then(Chat::mode);
+                        if !saved.is_some_and(|(m, r)| {
+                            Some(m) == mode && r >= original.1 && Some(r) == revision
+                        }) {
+                            return Err(UNKNOWN_MODE);
+                        }
+                    }
+                    Ok(row)
+                })
+            } else {
+                Err("Nothing sent. Reload and check this chat and its settings.")
+            };
+            let _ = this.update_in(cx, |v, w, cx| {
+                v.sending = false;
+                cx.notify();
+                if !same(v) {
+                    if v.selected().is_none()
+                        && !v.overview.open
+                        && let Some(next) = v.first_chat()
+                    {
+                        v.select(next, w, cx);
+                    }
+                    return;
+                }
+                let Some(draft) = v.drafts.get_mut(&id) else {
+                    return;
+                };
+                match result {
+                    Ok(row) => {
+                        let chat = v.chats.get_mut(&id).unwrap();
+                        if let Some(row) = row {
+                            chat.keep_newer_mode(&row);
+                        }
+                        if turn.is_some() {
+                            draft.retry = None;
+                            draft.attachments = Default::default();
+                        } else if chat.metadata.chat_mode != mode {
+                            v.error = Some("Mode changed again. Check the current mode.".into());
+                        }
+                        if consume {
+                            draft.composed_in = None;
+                            v.composer.update(cx, |s, cx| s.set_value("", w, cx));
+                        } else {
+                            draft.composed_in = mode;
+                            v.track_draft_mode(cx);
+                        }
+                        if v.chat_visible() {
+                            v.composer.update(cx, |s, cx| s.focus(w, cx));
+                        }
+                    }
+                    Err(msg) => {
+                        if proceed && turn.is_some() {
+                            draft.retry = turn;
+                        }
+                        v.error = Some(msg.into());
+                    }
+                }
+                if mode.is_some() || v.error.is_some() {
+                    v.load_settings(cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+const UNCONFIRMED: &str = "Send unconfirmed. Retry the unchanged draft to reuse its turn ID.";
+const UNKNOWN_MODE: &str = "Mode change unconfirmed. Check the saved mode before retrying.";
+
+fn failure(error: &str, turn: bool) -> &'static str {
+    match error.split_whitespace().next() {
+        Some("409") => "Conflict. Review the chat and settings before retrying.",
+        Some("400") if error.contains("Use PNG, JPEG, GIF or WebP.") => {
+            "Image rejected. Use PNG, JPEG, GIF or WebP."
+        }
+        Some("400" | "403" | "404" | "413" | "422") if turn => {
+            "Send rejected. Check the chat, message and files."
+        }
+        Some("400" | "403" | "404" | "422") => "Mode change rejected. Check the chat and provider.",
+        _ if turn => UNCONFIRMED,
+        _ => UNKNOWN_MODE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Mode::Plan;
+
+    #[test]
+    fn exact_commands_only_and_no_chaining() {
+        assert_eq!(command("\u{feff}/chat\t"), Ok((Some(Mode::Chat), "")));
+        assert_eq!(command(" /plan\n  A\n B  "), Ok((Some(Plan), "A\n B")));
+        assert_eq!(
+            command("/chat /review/notes.txt"),
+            Ok((Some(Mode::Chat), "/review/notes.txt"))
+        );
+        for ordinary in ["/planner", "/Plan", "/chat.md", "/plan/path", "/unknown"] {
+            assert_eq!(command(ordinary), Ok((None, ordinary)));
+        }
+        for nested in ["/plan /compact", "/chat\t/plan now", "/plan\n/review path"] {
+            assert!(command(nested).is_err());
+        }
+    }
+
+    #[test]
+    fn acp_must_opt_in() {
+        assert!(supports_plan("codex", &json!({})));
+        assert!(!supports_plan("acp:test", &json!({})));
+        let status = |state: &str| json!({"capabilities":{"plan_mode":{"state":state}}});
+        assert!(!supports_plan("claude-code", &status("unsupported")));
+        assert!(supports_plan("acp:test", &status("supported")));
+    }
+
+    #[test]
+    fn mode_writes_only_settings_and_never_rewinds_a_live_change() {
+        let mut c = Chat {
+            scope: "workspace".into(),
+            metadata: ChatMetadata {
+                revision: 23,
+                settings_revision: Some(6),
+                chat_mode: Some(Plan),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (_, revision) = c.mode().unwrap();
+        let req = Api::offline()
+            .chat_mode("east", "/atlas", revision, Mode::Chat)
+            .build()
+            .unwrap();
+        assert_eq!(req.method(), "PUT");
+        assert!(req.url().path().ends_with("/conversations/east/settings"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(req.body().unwrap().as_bytes().unwrap()).unwrap(),
+            json!({"project_path":"/atlas","expected_revision":"6","chat_mode":"chat"})
+        );
+        let mut older = Chat {
+            scope: "workspace".into(),
+            metadata: ChatMetadata {
+                revision: 22,
+                settings_revision: Some(2),
+                chat_mode: Some(Mode::Chat),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        c.keep_newer_mode(&older);
+        older.keep_newer_mode(&c);
+        assert_eq!(c.mode(), Some((Plan, 6)));
+        assert_eq!(older.mode(), c.mode());
+    }
+
+    #[test]
+    fn retry_matches_content_and_intended_mode() {
+        let mut d = Draft {
+            composed_in: Some(Mode::Chat),
+            ..Default::default()
+        };
+        let first = d.turn("/east", "Look", Some(Plan));
+        assert_eq!(
+            first.0,
+            json!({"message":"Look","project_path":"/east","chat_mode":"plan"})
+        );
+        d.retry = Some(first.clone());
+        assert_eq!(first, d.turn("/east", "Look", Some(Plan)));
+        assert_ne!(first.1, d.turn("/east", "Look", Some(Mode::Chat)).1);
+        assert_ne!(first.1, d.turn("/east", "Listen", Some(Plan)).1);
+        let plain = d.turn("/east", "Look", None);
+        d.retry = Some(plain.clone());
+        d.composed_in = Some(Plan);
+        assert_ne!(plain.1, d.turn("/east", "Look", None).1);
+    }
+}

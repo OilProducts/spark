@@ -64,15 +64,12 @@ impl Editor {
     }
 }
 
-// The scoped GET can include pinned turns in addition to the conversation itself.
 async fn read(api: &Api, id: &str, path: &str) -> Option<(String, Chat)> {
     let batch: Batch = serde_json::from_value(api::json(api.latest(id, path)).await.ok()?).ok()?;
-    let mut rows = batch.rows.into_iter().filter(|r| r.kind == "conversation");
-    let row = rows.next()?;
-    if row.deleted || row.id != id || row.conversation_id != id || rows.next().is_some() {
-        return None;
-    }
-    Some((batch.generation, serde_json::from_value(row.payload).ok()?))
+    Some((
+        batch.generation.clone(),
+        serde_json::from_value(batch.conversation(id)?).ok()?,
+    ))
 }
 
 impl Spark {

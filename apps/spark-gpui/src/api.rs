@@ -85,6 +85,20 @@ impl Api {
             .query(&[("project_path", project), ("limit", "1")])
     }
 
+    pub fn chat_mode(
+        &self,
+        id: &str,
+        path: &str,
+        revision: i64,
+        mode: crate::mode::Mode,
+    ) -> RequestBuilder {
+        let mut url = self.conversation(id);
+        url.path_segments_mut().unwrap().push("settings");
+        self.client.put(url).json(&serde_json::json!({
+            "project_path":path, "expected_revision":revision.to_string(), "chat_mode":mode
+        }))
+    }
+
     pub fn instructions(&self, id: &str, text: &str) -> RequestBuilder {
         let mut url = self.conversation(id);
         url.path_segments_mut().unwrap().push("instructions");

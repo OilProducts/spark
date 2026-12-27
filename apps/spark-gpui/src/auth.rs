@@ -352,7 +352,20 @@ mod tests {
                 // Use a loaded chat without running the network tasks.
                 view.live = None;
                 view.active = Some("chat".into());
-                view.chats.insert("chat".into(), Chat::default());
+                view.overview.summaries = true;
+                view.chats.insert(
+                    "chat".into(),
+                    Chat {
+                        scope: "workspace".into(),
+                        metadata: ChatMetadata {
+                            revision: 1,
+                            settings_revision: Some(0),
+                            chat_mode: Some(mode::Mode::Chat),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
                 view.drafts.entry("chat".into()).or_default();
                 let page = json!({
                     "generation": "1",
@@ -385,6 +398,22 @@ mod tests {
                 view.select("chat".into(), window, cx);
                 assert!(view.can_send(cx));
 
+                view.composer
+                    .update(cx, |s, cx| s.set_value(" \u{feff}\n", window, cx));
+                view.send(window, cx);
+                assert!(!view.can_send(cx) && !view.sending);
+                view.composer
+                    .update(cx, |s, cx| s.set_value("/plan", window, cx));
+                assert!(view.can_send(cx));
+                view.chats.get_mut("chat").unwrap().running = true;
+                assert!(!view.can_send(cx));
+                view.chats.get_mut("chat").unwrap().running = false;
+                view.composer
+                    .update(cx, |s, cx| s.set_value("Draft", window, cx));
+                view.drafts.get_mut("chat").unwrap().composed_in = Some(mode::Mode::Plan);
+                assert!(!view.can_send(cx));
+                assert!(view.mode_controls(cx).unwrap().can_chat);
+                view.drafts.get_mut("chat").unwrap().composed_in = Some(mode::Mode::Chat);
                 view.instructions_open = true;
                 view.send(window, cx);
                 assert!(!view.sending);
@@ -395,7 +424,6 @@ mod tests {
                 assert!(!view.sending);
                 view.close_usage(window, cx);
                 assert!(view.can_send(cx));
-                view.overview.summaries = true;
                 view.open_graph(Some(("chat".into(), String::new())), window, cx);
                 view.send(window, cx);
                 assert!(!view.sending);

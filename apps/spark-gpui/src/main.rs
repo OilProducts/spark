@@ -17,6 +17,8 @@ mod inbox_view;
 mod instructions;
 mod instructions_view;
 mod manage;
+mod mode;
+mod mode_view;
 mod model_settings;
 mod models;
 #[cfg(not(target_family = "wasm"))]
@@ -115,6 +117,8 @@ struct Project {
 
 #[derive(Default, Deserialize)]
 struct ChatMetadata {
+    chat_mode: Option<mode::Mode>,
+    settings_revision: Option<i64>,
     instructions: Option<String>,
     #[serde(default)]
     revision: i64,
@@ -143,26 +147,36 @@ struct Chat {
 
 #[derive(Default)]
 struct Draft {
+    composed_in: Option<mode::Mode>,
     instructions: Option<instructions::Editor>,
     attachments: attachments::Attachments,
     questions: questions::Questions,
     other_questions: HashMap<String, questions::Questions>,
     text: String,
     // A lost HTTP reply can follow a committed send. Reuse its ID on retry.
-    retry: Option<(Value, String)>,
+    retry: Option<(Value, String, Option<mode::Mode>)>,
 }
 
 impl Draft {
-    fn turn(&self, project: &str, message: &str) -> (Value, String) {
+    fn turn(
+        &self,
+        project: &str,
+        message: &str,
+        requested: Option<mode::Mode>,
+    ) -> (Value, String, Option<mode::Mode>) {
         let mut body = json!({"message":message, "project_path":project});
+        if let Some(requested) = requested {
+            body["chat_mode"] = json!(requested);
+        }
         self.attachments.add_to(&mut body);
+        let mode = requested.or(self.composed_in);
         let turn = self
             .retry
             .as_ref()
-            .filter(|(previous, _)| previous == &body)
-            .map(|(_, turn)| turn.clone())
+            .filter(|(previous, _, prior)| previous == &body && *prior == mode)
+            .map(|(_, turn, _)| turn.clone())
             .unwrap_or_else(|| format!("turn-{}", uuid::Uuid::new_v4().simple()));
-        (body, turn)
+        (body, turn, mode)
     }
 }
 
@@ -189,6 +203,7 @@ struct Spark {
     summary_revision: u64,
     auth: Option<auth::SignIn>,
     picker: Option<ModelPicker>,
+    mode_focus: gpui::FocusHandle,
     picker_focus: gpui::FocusHandle,
     workspace_model: Option<ModelSettingsView>,
     chat_model: Option<ModelSettingsView>,
@@ -224,7 +239,10 @@ impl Spark {
             window,
             |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.track_draft_mode(cx);
+                    cx.notify()
+                }
                 _ => {}
             },
         )
@@ -237,10 +255,15 @@ impl Spark {
             }
         })
         .detach();
-        // A live refresh can remove the focused limit or editor status.
+        // A live update can remove a focused mode button, limit or editor status.
         cx.on_focus_lost(window, |view, window, cx| {
-            if (view.usage.is_some() || view.instructions_open)
-                && window.focus_lost_restore_target(cx).as_ref() == Some(&view.picker_focus)
+            let target = window.focus_lost_restore_target(cx);
+            if target.as_ref() == Some(&view.mode_focus) {
+                view.mode_focus.focus(window, cx);
+                // GPUI suppresses refresh inside the focus-lost draw pass.
+                window.defer(cx, |window, _| window.refresh());
+            } else if (view.usage.is_some() || view.instructions_open)
+                && target.as_ref() == Some(&view.picker_focus)
             {
                 view.picker_focus.focus(window, cx);
             }
@@ -277,6 +300,7 @@ impl Spark {
             summary_revision: 0,
             auth: None,
             picker: None,
+            mode_focus: cx.focus_handle(),
             picker_focus: cx.focus_handle(),
             workspace_model: None,
             chat_model: None,
@@ -522,7 +546,10 @@ impl Spark {
                         self.chats.remove(&row.id);
                         self.drafts.remove(&row.id);
                     } else {
-                        let chat = serde_json::from_value(row.payload)?;
+                        let mut chat: Chat = serde_json::from_value(row.payload)?;
+                        if let Some(old) = self.chats.get(&row.id) {
+                            chat.keep_newer_mode(old);
+                        }
                         self.controls
                             .observe(&row.id, self.chats.get(&row.id), &chat);
                         self.sync_instructions(&row.id, &chat, &batch.generation, window, cx);
@@ -675,81 +702,6 @@ impl Spark {
             && self.target.is_none()
             && self.auth.is_none()
             && self.picker.is_none()
-    }
-
-    fn ready_to_send(&self, cx: &App) -> bool {
-        self.chat_visible()
-            && self.model_list.is_none()
-            && self.settings_task.is_none()
-            && self.model_ready()
-            && !self.disconnected
-            && self.history.loaded()
-            && self
-                .selected()
-                .and_then(|(id, _)| self.drafts.get(id))
-                .is_some_and(|draft| {
-                    !draft.questions.is_pending()
-                        && draft.attachments.can_send(&self.composer.read(cx).value())
-                })
-    }
-
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_send(cx) {
-            return;
-        }
-        let (id, chat) = self.selected().unwrap();
-        let id = id.to_owned();
-        let message = self.composer.read(cx).value().trim().to_owned();
-        let Some(draft) = self.drafts.get(&id) else {
-            return;
-        };
-        let (body, turn) = draft.turn(&chat.project_path, &message);
-        let mut payload = body.clone();
-        payload["client_turn_id"] = json!(turn);
-        // Explicit selectors on a turn would permanently pin an inheriting chat.
-        let settings = self.api.settings(Some((&id, &chat.project_path)));
-        let expected = self.chat_model.clone().unwrap();
-        let request = self.api.post(&id, &["turns"], payload);
-        self.sending = true;
-        self.error = None;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = async {
-                expected.check_current(settings, &this, cx).await?;
-                let ack = api::json(request).await?;
-                ensure!(ack["client_turn_id"] == turn, "Unconfirmed message");
-                Ok::<_, anyhow::Error>(())
-            }
-            .await;
-            let _ = this.update_in(cx, |view, window, cx| {
-                view.sending = false;
-                let Some(draft) = view.drafts.get_mut(&id) else {
-                    // The conversation was deleted while the send was in flight.
-                    if let Some(next) = view.first_chat() {
-                        view.select(next, window, cx);
-                    }
-                    cx.notify();
-                    return;
-                };
-                match result {
-                    Ok(()) => {
-                        draft.retry = None;
-                        draft.attachments = Default::default();
-                        view.composer.update(cx, |input, cx| {
-                            input.set_value("", window, cx);
-                            input.focus(window, cx);
-                        });
-                    }
-                    Err(error) => {
-                        draft.retry = Some((body, turn));
-                        view.error = Some(format!("Send not confirmed. {error}"));
-                        view.load_settings(cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn load_projects(&mut self, cx: &mut Context<Self>) {
@@ -1139,6 +1091,7 @@ impl Render for Spark {
                     .bg(rgb(0x26282f))
                     .border_1()
                     .border_color(rgb(0x424653))
+                    .child(self.mode_row(cx))
                     .child(self.file_rows(draft, cx))
                     .child(
                         Textarea::new(&self.composer)

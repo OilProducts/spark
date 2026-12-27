@@ -303,6 +303,13 @@ pub(super) struct Attachments {
 }
 
 impl Attachments {
+    pub fn has_files(&self) -> bool {
+        !self.files.is_empty()
+    }
+    pub fn pending(&self) -> bool {
+        self.operation.is_some()
+    }
+
     fn start(
         &mut self,
         id: String,
@@ -320,6 +327,7 @@ impl Attachments {
                         Ok(None) => {}
                         Err(err) => files.error = Some(err.to_string()),
                     }
+                    view.track_draft_mode(cx);
                     cx.notify();
                 }
             });
@@ -346,6 +354,7 @@ impl Spark {
             return;
         };
         let (id, project) = (id.to_owned(), chat.project_path.clone());
+        let mode = chat.metadata.chat_mode;
         let Some(draft) = self.drafts.get_mut(&id) else {
             return;
         };
@@ -380,6 +389,7 @@ impl Spark {
             let total: usize = files.files.iter().map(|a| a.size_bytes).sum();
             // Start the browser picker inside the click's user activation.
             let selection = pick(cx);
+            draft.composed_in = draft.composed_in.or(mode);
             files.start(
                 id.clone(),
                 async move {
@@ -684,19 +694,19 @@ mod tests {
             });
         }
         assert!(draft.attachments.can_send(""));
-        let first = draft.turn("/atlas", "");
+        let first = draft.turn("/atlas", "", None);
         assert_eq!(first.0["attachment_ids"], json!(["waypoints", "notes"]));
         draft.retry = Some(first.clone());
-        assert_eq!(draft.turn("/atlas", ""), first);
-        assert_ne!(draft.turn("/atlas", "Caption").1, first.1);
+        assert_eq!(draft.turn("/atlas", "", None), first);
+        assert_ne!(draft.turn("/atlas", "Caption", None).1, first.1);
         draft.attachments.files.remove(0);
-        let (changed, id) = draft.turn("/atlas", "");
+        let (changed, id, _) = draft.turn("/atlas", "", None);
         assert_ne!(id, first.1);
         assert_eq!(changed["attachment_ids"], json!(["notes"]));
         draft.attachments.files.clear();
         assert!(
             draft
-                .turn("/atlas", "Caption")
+                .turn("/atlas", "Caption", None)
                 .0
                 .get("attachment_ids")
                 .is_none()
