@@ -2523,7 +2523,7 @@ mod tests {
         let turns = [json!({"id":"a","role":"assistant","status":"streaming"})];
         let mut answer =
             json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"streaming"});
-        let literal = r"$5 and $10. `$$x$$` and $$\unknown{x}$$.";
+        let literal = r"$5 and $10. `$$x$$` and $$\unknown{x}$$. $$\colorbox{yellow}{x+1}$$";
         let block = r"$$
 \sum_{k=1}^{n} k = \frac{n(n+1)}{2}";
         answer["content"] = json!(format!("{literal}\n\n{block}"));
@@ -2535,13 +2535,15 @@ mod tests {
             let text = v.texts["msg:m"].state.read(app).rendered_text();
             assert!(
                 text.as_str()
-                    .contains(r"$5 and $10. $$x$$ and $$\unknown{x}$$.")
+                    .contains(r"$5 and $10. $$x$$ and $$\unknown{x}$$. $$\colorbox{yellow}{x+1}$$")
             );
         });
         answer["content"] = json!(format!("{literal}\n\n{block}\n$$"));
         set_owned(&t, &turns, std::slice::from_ref(&answer), false, &mut cx);
         cx.run_until_parked();
         assert!(tree(&mut cx).contains(r"Formula \\sum"));
+        cx.update(|_, app| gpui_component::Theme::global_mut(app).font_size = px(14.));
+        cx.simulate_scale_factor_change(1.25);
         answer["content"] = json!("For $$1$$ dot.");
         set_owned(&t, &turns, &[answer], false, &mut cx);
         cx.run_until_parked();
@@ -2553,6 +2555,32 @@ mod tests {
             let state = v.texts["msg:m"].state.read(app);
             assert_eq!(state.rendered_text().as_str().trim(), "For $$1$$ dot.");
         });
+    }
+
+    #[gpui::test]
+    fn math_respects_message_kind_and_visibility(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [
+            json!({"id":"u","role":"user","content":"$$x^2$$"}),
+            json!({"id":"a","role":"assistant","status":"complete"}),
+        ];
+        let segments = [
+            json!({"id":"r","turn_id":"a","kind":"reasoning","content":"**Area**\n$$y^2$$"}),
+            json!({"id":"p","turn_id":"a","kind":"peer_message","content":"$$z^2$$\n\n> $$\n> z^3\n> $$"}),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("$$x^2$$") && !tree.contains("Formula x^2"));
+        assert!(tree.contains("Formula z^2") && tree.contains("Formula z^3"));
+        assert!(!tree.contains("Formula y^2"));
+        t.update(&mut cx, |t, cx| t.set_show_thinking(true, false, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("Formula y^2")
+        );
     }
 
     #[gpui::test]

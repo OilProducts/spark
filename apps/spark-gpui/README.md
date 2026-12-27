@@ -286,7 +286,7 @@ This is a desktop-sized WebGL experiment. It requires local fonts for canvas tex
 
 Use the shipping client for unsupported requests, other approvals and linked environments. GPUI requires explicit boolean masking flags on ordinary questions and rejects ambiguous requests. It cannot recover missing or conflicting flags already normalized by the server. There is no installer or automatic switch to this preview.
 
-Replies, peer messages and expanded thinking can show inline math such as `$$x^2$$` and display equations between lines containing `$$`. Copy keeps the Markdown source. Prices, code and typed user messages stay literal. The preview uses [latex-rust](https://crates.io/crates/latex-rust) and bundled STIX fonts locally ([notices](latex-rust-notice.txt)). It leaves incomplete and unsupported formulas as source, including macro definitions, environments, explicit dimensions and expressions over 1,024 bytes or 16 by 10 em. Mermaid still displays as source.
+Replies, peer messages and expanded thinking can show inline math such as `$$x^2$$` and display equations between lines containing `$$`. Copy keeps the Markdown source. Prices, code and typed user messages stay literal. The preview uses [latex-rust](https://crates.io/crates/latex-rust) and bundled STIX fonts locally ([notices](latex-rust-notice.txt)). The preview supports common symbols, scripts, roots, fractions, sums and integrals. Incomplete or unsupported expressions use the existing source view. This includes macros, environments, stacked labels, color and size commands, and expressions beyond 12 parser levels, 1,024 bytes, 16 em wide or 10 em tall. Mermaid still displays as source.
 
 ```sh
 cd apps/spark-gpui
