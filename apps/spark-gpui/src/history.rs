@@ -273,14 +273,11 @@ impl History {
 
     // Deltas can precede the first committed row. Never let a duplicate, gap or
     // late chunk overwrite a completed answer. A full segment_text heals gaps.
-    pub fn delta(&mut self, event: &Value) -> bool {
-        let (Some(id), Some(turn), Some(sequence)) = (
-            event["segment_id"].as_str(),
-            event["turn_id"].as_str(),
-            event["stream_sequence"].as_u64(),
-        ) else {
-            return false;
-        };
+    // Return the changed row once it exists. Earlier frames stay in streams for merge.
+    pub fn delta(&mut self, event: &Value) -> Option<&Value> {
+        let id = event["segment_id"].as_str()?;
+        let turn = event["turn_id"].as_str()?;
+        let sequence = event["stream_sequence"].as_u64()?;
         let mut segment = self.segments.get_mut(id).map(|row| &mut row.payload);
         let previous = self.streams.get(id);
         if self
@@ -292,21 +289,14 @@ impl History {
                 .is_some_and(|s| s["turn_id"] != turn || !s["completed_at"].is_null() || settled(s))
             || previous.is_some_and(|s| sequence <= s.sequence)
         {
-            return false;
+            return None;
         }
         let text = match event["delta_kind"].as_str() {
-            Some("segment_text") => {
-                let Some(text) = event["text"].as_str() else {
-                    return false;
-                };
-                text.to_owned()
-            }
+            Some("segment_text") => event["text"].as_str()?.to_owned(),
             Some("segment_delta")
                 if previous.map(|s| s.sequence) == event["prev_stream_sequence"].as_u64() =>
             {
-                let Some(delta) = event["delta"].as_str() else {
-                    return false;
-                };
+                let delta = event["delta"].as_str()?;
                 let mut text = self.streams.remove(id).map(|s| s.text).unwrap_or_else(|| {
                     segment
                         .as_deref_mut()
@@ -317,17 +307,18 @@ impl History {
                 text.push_str(delta);
                 text
             }
-            _ => return false,
+            _ => return None,
         };
-        if let Some(segment) = segment {
-            *text_slot(segment) = Value::String(text.clone());
-        }
-        self.streams
-            .insert(id.to_owned(), Stream { sequence, text });
-        true
+        let stream = self
+            .streams
+            .entry(id.to_owned())
+            .insert_entry(Stream { sequence, text });
+        let segment = segment?;
+        *text_slot(segment) = Value::String(stream.get().text.clone());
+        Some(segment)
     }
 
-    // ponytail: sort the loaded pages. Cache order if large windows make token updates slow.
+    // ponytail: sort the loaded pages on committed changes.
     pub fn ordered_turns(&self) -> Vec<&Value> {
         let mut turns: Vec<_> = self
             .turns
@@ -523,30 +514,30 @@ mod tests {
         let mut history = open();
         let mut event = json!({"turn_id":"t", "segment_id":"s", "delta_kind":"segment_text",
             "stream_sequence":1, "text":"First part"});
-        assert!(history.delta(&event));
+        assert!(history.delta(&event).is_none());
         history
             .merge("chat", batch(json!([segment()])), false)
             .unwrap();
         assert_eq!(history.ordered().1[0]["content"], "First part");
         let chunk = json!({"turn_id":"t", "segment_id":"s", "delta_kind":"segment_delta",
             "stream_sequence":2, "prev_stream_sequence":1, "delta":" and second"});
-        assert!(history.delta(&chunk));
-        assert!(!history.delta(&chunk));
+        assert!(history.delta(&chunk).is_some());
+        assert!(history.delta(&chunk).is_none());
         assert_eq!(history.ordered().1[0]["content"], "First part and second");
         let mut gap = chunk;
         gap["stream_sequence"] = json!(4);
         gap["prev_stream_sequence"] = json!(3);
-        assert!(!history.delta(&gap));
+        assert!(history.delta(&gap).is_none());
         event["stream_sequence"] = json!(5);
         event["text"] = json!("Replayed");
-        assert!(history.delta(&event));
+        assert!(history.delta(&event).is_some());
         assert_eq!(history.ordered().1[0]["content"], "Replayed");
         let mut done = segment();
         done["payload"]["status"] = json!("complete");
         done["payload"]["content"] = json!("Final");
         done["revision"] = json!("10");
         history.merge("chat", batch(json!([done])), false).unwrap();
-        assert!(!history.delta(&event));
+        assert!(history.delta(&event).is_none());
         assert_eq!(history.ordered().1[0]["content"], "Final");
     }
 
@@ -571,8 +562,11 @@ mod tests {
             &json!({"conversation_id":"chat","turn_id":"a","active":true,
                 "stream_sequence":5,"elapsed_ms":12000}),
         );
-        assert!(h.delta(&json!({"turn_id":"t","segment_id":"s",
-            "delta_kind":"segment_text","stream_sequence":5,"text":"Streaming"})));
+        assert!(
+            h.delta(&json!({"turn_id":"t","segment_id":"s",
+            "delta_kind":"segment_text","stream_sequence":5,"text":"Streaming"}))
+                .is_some()
+        );
         let mut cache = HistoryCache::default();
         cache.put("chat".into(), id_of("bay", "db"), h);
 
@@ -583,14 +577,21 @@ mod tests {
         let mut h2 = open();
         h2.cursor_revision = Some(9);
         h2.merge("chat", batch(json!([segment()])), false).unwrap();
-        assert!(h2.delta(&json!({"turn_id":"t","segment_id":"s",
-            "delta_kind":"segment_text","stream_sequence":5,"text":"Before"})));
+        assert!(
+            h2.delta(&json!({"turn_id":"t","segment_id":"s",
+            "delta_kind":"segment_text","stream_sequence":5,"text":"Before"}))
+                .is_some()
+        );
         cache.put("chat".into(), id_of("bay", "db"), h2);
         let mut restored = cache.take("chat", &id_of("bay", "db")).unwrap();
         assert!(restored.thinking.elapsed.is_none());
         // Lower or equal stream_sequence segment_text replay is accepted after clear_transient.
-        assert!(restored.delta(&json!({"turn_id":"t","segment_id":"s",
-            "delta_kind":"segment_text","stream_sequence":2,"text":"Replayed"})));
+        assert!(
+            restored
+                .delta(&json!({"turn_id":"t","segment_id":"s",
+            "delta_kind":"segment_text","stream_sequence":2,"text":"Replayed"}))
+                .is_some()
+        );
         assert_eq!(restored.ordered().1[0]["content"], "Replayed");
 
         // 2. LRU eviction enforces MAX_CACHED_CHATS.
