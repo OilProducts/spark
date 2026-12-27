@@ -1991,7 +1991,6 @@ fn render_code_actions(
         .children(diagram.then(|| {
             let source = code.clone();
             Button::new("view-diagram")
-                .debug_selector(|| "view-diagram".into())
                 .ghost()
                 .xsmall()
                 .label("View diagram")
@@ -2575,25 +2574,43 @@ mod tests {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
         let turns = [json!({"id":"a","role":"assistant","status":"complete"})];
-        let answer = json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"complete",
+        let mut answer = json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"streaming",
             "content":"```mermaid\ngraph TD; A-->B\n```\n\n```rust\nfn main() {}\n```"});
-        set_owned(&t, &turns, &[answer], true, &mut cx);
-        cx.run_until_parked();
         let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        set_owned(&t, &turns, std::slice::from_ref(&answer), true, &mut cx);
+        cx.run_until_parked();
+        assert!(!tree(&mut cx).contains("View diagram"));
+        answer["status"] = json!("complete");
+        set_owned(&t, &turns, &[answer], false, &mut cx);
+        cx.run_until_parked();
         let initial = tree(&mut cx);
         assert_eq!(initial.matches("View diagram").count(), 1);
         assert!(!initial.contains("Mermaid diagram"));
-        let button = cx.debug_bounds("view-diagram").unwrap();
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
+        let enter = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|w, cx| w.focus_next(cx));
+        enter(&mut cx);
         let modal = tree(&mut cx);
         assert!(modal.contains("Mermaid diagram") && modal.contains("Image"));
+        assert!(modal.contains("graph TD; A-->B"));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(!tree(&mut cx).contains("Mermaid diagram"));
+        let peer = json!({"id":"p","turn_id":"a","kind":"peer_message",
+            "content":"```mermaid\ngraph TD; A-->\n```"});
+        set_owned(&t, &turns, &[peer], true, &mut cx);
+        cx.run_until_parked();
+        assert!(tree(&mut cx).contains("View diagram"));
         cx.update(|w, cx| crate::diagram::open("graph TD; A-->".into(), w, cx));
         cx.run_until_parked();
         assert!(tree(&mut cx).contains("Preview unavailable"));
+        enter(&mut cx);
+        assert!(!tree(&mut cx).contains("Preview unavailable"));
     }
 
     #[gpui::test]

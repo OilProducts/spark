@@ -7,40 +7,80 @@ use gpui_component::{
     ActiveTheme as _, WindowExt as _,
     dialog::{DialogClose, DialogFooter},
 };
-use mmdflux::{OutputFormat, RenderConfig, SvgThemeConfig};
+use mmdflux::{
+    OutputFormat, RenderConfig, SvgThemeConfig, builtins::default_registry, payload::Diagram,
+};
 use resvg::{tiny_skia, usvg};
 use std::sync::Arc;
 
-fn preview(source: &str, dark: bool) -> Option<RenderImage> {
-    // ponytail: keep synchronous layout small on Wasm. Exclude configuration,
-    // fan-out shorthand and graph formats other than the two supported here.
-    if source.len() > 1024
-        || source.split(['\n', ';']).count() > 32
-        || source.contains('&')
-        || source.contains("%%")
-        || !matches!(
-            source.trim().split_once(char::is_whitespace)?.0,
-            "graph" | "flowchart" | "sequenceDiagram"
-        )
-    {
+fn validated_source(source: &str) -> Option<&str> {
+    // Keep configuration and fan-out expansion out of the parser.
+    if source.len() > 1024 || source.contains('&') || source.contains("%%") {
         return None;
     }
-    // Missing STIX glyphs would leave a diagram with incomplete labels.
-    if !source.is_ascii() {
-        let font = latex_rust::MathFont::stix_two_text().ok()?;
-        if source
-            .chars()
-            .any(|c| !c.is_ascii() && font.glyph(c).is_err())
+    let sequence = match source.split_whitespace().next()? {
+        "sequenceDiagram" => true,
+        "graph" | "flowchart" => false,
+        _ => return None,
+    };
+    if !sequence {
+        // mmdflux 2.6.1 can backtrack recursively on subgraphs and silently
+        // discard lines it doesn't recognize, even inside a multiline label.
+        let lower = source.to_ascii_lowercase();
+        if lower.contains("subgraph")
+            || lower.lines().map(str::trim_start).any(|line| {
+                line.starts_with("acctitle")
+                    || line.starts_with("accdescr")
+                    || line.starts_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == ';'))
+            })
         {
             return None;
         }
     }
-    // The renderer can silently omit unsupported statements in permissive mode.
-    let status: serde_json::Value =
-        serde_json::from_str(&mmdflux::validate_diagram(source)).ok()?;
-    if status["valid"] != true || !status["diagnostics"].is_null() {
+    if !source.is_ascii() {
+        let font = latex_rust::MathFont::stix_two_text().ok()?;
+        for c in source.chars().filter(|c| !c.is_ascii()) {
+            // The sequence parser uses byte offsets from a lowercase copy.
+            if sequence && c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8() {
+                return None;
+            }
+            font.glyph(c).ok()?;
+        }
+    }
+    // ponytail: render_diagram reparses the same source. Check the model
+    // before layout, since a single statement can create many edges and
+    // user styles can supply raw SVG attributes.
+    let registry = default_registry();
+    let parser = registry.create(registry.detect(source)?)?;
+    if !parser.validation_warnings(source).is_empty() {
         return None;
     }
+    let supported = match parser.parse(source).ok()?.into_payload().ok()? {
+        Diagram::Flowchart(graph) => {
+            (1..=16).contains(&graph.nodes.len())
+                && graph.edges.len() <= 16
+                && graph.subgraphs.is_empty()
+                && graph
+                    .nodes
+                    .values()
+                    .all(|n| n.style.is_empty() && n.class_names.is_empty())
+                && graph
+                    .edges
+                    .iter()
+                    .all(|e| e.minlen <= 1 && e.style.is_empty())
+        }
+        Diagram::Sequence(seq) => {
+            (1..=8).contains(&seq.participants.len())
+                && seq.events.len() <= 16
+                && seq.participant_boxes.iter().all(|b| b.color.is_none())
+        }
+        _ => false,
+    };
+    supported.then_some(source)
+}
+
+fn preview(source: &str, dark: bool) -> Option<RenderImage> {
+    let source = validated_source(source)?;
     let config = RenderConfig {
         svg_theme: Some(SvgThemeConfig {
             name: Some(if dark { "github-dark" } else { "github-light" }.into()),
@@ -70,20 +110,20 @@ fn preview(source: &str, dark: bool) -> Option<RenderImage> {
         .fontdb_mut()
         .set_sans_serif_family(latex_rust::STIX_TWO_TEXT_NAME);
     let tree = usvg::Tree::from_str(&svg, &options).ok()?;
-    let size = tree.size().to_int_size();
-    if size.width() > 1200 || size.height() > 800 {
-        return None;
-    }
-    let (width, height) = (size.width() * 2, size.height() * 2);
+    // Fit the bitmap budget before allocating, preserving the aspect ratio.
+    let size = tree.size();
+    let scale = 2_f32.min(2400. / size.width()).min(1600. / size.height());
+    let size = size.scale_by(scale)?.to_int_size();
+    let (width, height) = (size.width(), size.height());
     let mut pixels = tiny_skia::Pixmap::new(width, height)?;
     resvg::render(
         &tree,
-        tiny_skia::Transform::from_scale(2., 2.),
+        tiny_skia::Transform::from_scale(scale, scale),
         &mut pixels.as_mut(),
     );
     // GPUI expects BGRA.
     for pixel in pixels.data_mut().as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
+        gpui::swap_rgba_pa_to_bgra(pixel);
     }
     let bitmap = image::RgbaImage::from_raw(width, height, pixels.take())?;
     Some(RenderImage::new([image::Frame::new(bitmap)]))
@@ -103,7 +143,6 @@ pub(super) fn open(source: gpui::SharedString, window: &mut Window, cx: &mut App
         let size = image.size(0);
         let width = px(size.width.0 as f32 / 2.);
         let height = px(size.height.0 as f32 / 2.);
-        let image = image.clone();
         dialog
             .title("Mermaid diagram")
             .width((width + px(60.)).max(px(360.)))
@@ -112,15 +151,17 @@ pub(super) fn open(source: gpui::SharedString, window: &mut Window, cx: &mut App
                     .id("mermaid")
                     .role(gpui::Role::Image)
                     .aria_label(source.clone())
+                    .flex()
                     .w_full()
-                    .h(height.min(window.viewport_size().height - px(160.)))
+                    .h(height.min((window.viewport_size().height - px(160.)).max(px(1.))))
                     .child(
                         img(ImageSource::Render(image.clone()))
                             .size_full()
+                            .min_h_0()
+                            .min_w_0()
                             .object_fit(ObjectFit::Contain),
                     ),
             )
-            .on_close(move |_, w, cx| cx.drop_image(image.clone(), Some(w)))
     });
 }
 
@@ -132,22 +173,33 @@ mod tests {
     fn previews_small_mermaid_diagrams_only() {
         for source in [
             "graph TD; A-->B",
+            "graph TD; A[Café]-->B",
             "flowchart LR\nA[Path] --> B{Open?}\nB -->|Yes| C[North]\nB -->|No| D[East]",
             "sequenceDiagram\nSam->>Kim: Ready?\nKim-->>Sam: Yes!",
         ] {
             for dark in [true, false] {
                 let img = preview(source, dark).expect(source);
-                assert!(
-                    img.as_bytes(0)
-                        .unwrap()
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .any(|pixel| pixel[3] > 0)
-                );
+                let pixels = img.as_bytes(0).unwrap().as_chunks::<4>().0;
+                assert!(pixels.iter().any(|p| p[3] == 255 && p != &pixels[0]));
             }
         }
+        let tall = preview("graph TD; A-->B-->C-->D-->E-->F-->G-->H-->I", true).unwrap();
+        assert_eq!(tall.size(0).height.0, 1600);
         for source in [
+            "graph TD; A-->B; style A rx:2",
+            "graph TD\nA-->B\nstyle A font-family:monospace",
+            "graph TD; A-->B; classDef default fill:red",
+            "graph TD; A-->B; linkStyle 0 stroke-width:2",
+            "graph TD; A-->B style A rx:2",
+            "graph TD; A:::emphasis-->B",
+            "graph TD\nA[one\n- two\nthree]-->B",
+            "sequenceDiagram\nA->>B: İstanbul",
+            "graph TD\nsubgraph Route\nA-->B\nend",
+            "graph LR; A------>B",
+            "graph LR; A-->B-->C-->D-->E-->F-->G-->H-->I-->J-->K-->L-->M-->N-->O-->P-->Q",
+            &format!("graph TD; A{}", "-->A".repeat(17)),
+            "sequenceDiagram\nA->>B:x\nC->>D:x\nE->>F:x\nG->>H:x\nI->>A:x",
+            &format!("sequenceDiagram\n{}", "A->>B:x\n".repeat(17)),
             "not a diagram",
             "graph TD",
             "sequenceDiagram",
@@ -157,7 +209,6 @@ mod tests {
             "sequenceDiagram\nthis is not a message",
             "%%{init: {}}%%\ngraph TD; A-->B",
             &format!("graph LR; A[{}]-->B", "a".repeat(1024)),
-            &format!("graph LR; {}", "A-->B; ".repeat(33)),
         ] {
             assert!(preview(source, true).is_none(), "{source}");
         }

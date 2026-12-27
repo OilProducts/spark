@@ -290,7 +290,7 @@ Replies, peer messages and expanded thinking can show inline math such as `$$x^2
 
 Use **View diagram** beside **Copy** on a `mermaid` code block in a completed reply or peer message. It opens a snapshot. Press Escape or choose **Close** to return to the source. Copy still copies the code. Rendering runs locally on request with [mmdflux](https://crates.io/crates/mmdflux) ([license](mmdflux-license.txt)), resvg and the bundled STIX Two Text font.
 
-The preview supports short flowcharts and sequence diagrams. It limits input to 1,024 bytes and 32 parts separated by newlines or semicolons, and artwork to 1,200 × 800 pixels before scaling. It excludes directives and comments beginning with `%%`, ampersands, labels with missing glyphs and diagrams with parser warnings. An unavailable preview leaves the source in place. Layout and styling can differ from the shipping client.
+The preview accepts up to 1,024 bytes. Use plain flowcharts with up to 16 nodes, 16 standard-length links and no subgraphs, or sequence diagrams with up to 8 participants and 16 events. Large drawings scale to fit. Custom styles, extended links, parser warnings, unsupported characters, `%%` or `&` can make the preview unavailable. Copy still works. Layout can differ from the shipping client, links are inert and labels can show Markdown and entity codes literally.
 
 ```sh
 cd apps/spark-gpui
