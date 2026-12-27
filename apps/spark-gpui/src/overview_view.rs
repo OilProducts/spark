@@ -74,7 +74,7 @@ impl Spark {
             .projects
             .iter()
             .find(|p| p.is_default && p.folder_exists)
-            .map(|p| p.project_path.clone());
+            .map(|p| (p.project_path.clone(), p.created_at.clone()));
 
         let header = v_flex()
             .flex_shrink_0()
@@ -122,16 +122,18 @@ impl Spark {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .when_some(home, |row, home_path| {
+                    .when_some(home, |row, (home_path, registered)| {
                         row.child(
                             Button::new("overview-new-home")
                                 .primary()
                                 .xsmall()
                                 .label("New chat in Home")
                                 .disabled(write_disabled)
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    v.overview.choosing = false;
-                                    v.new_chat(home_path.clone(), w, cx);
+                                .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
+                                    if e.click_count() == 1 && v.overview_visible() {
+                                        v.overview.choosing = false;
+                                        v.new_chat(home_path.clone(), &registered, w, cx);
+                                    }
                                 })),
                         )
                     })

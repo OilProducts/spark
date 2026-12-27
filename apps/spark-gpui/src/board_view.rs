@@ -278,6 +278,7 @@ impl Spark {
             let board = self.board.open;
             let selected = board && self.board.project_path == project.project_path;
             let path = project.project_path.clone();
+            let registered = project.created_at.clone();
             let action = if board {
                 "Select board project"
             } else {
@@ -302,12 +303,15 @@ impl Spark {
                             .child(div().text_sm().whitespace_normal().child(heading))
                             .child(note(if selected { 0x33353d } else { MUTED }, path.clone())),
                     )
-                    .on_click(cx.listener(move |v, _, w, cx| {
+                    .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
                         if board {
                             v.select_board_project(path.clone(), w, cx);
-                        } else if v.overview_visible() && v.overview.choosing {
+                        } else if event.click_count() == 1
+                            && v.overview_visible()
+                            && v.overview.choosing
+                        {
                             v.overview.choosing = false;
-                            v.new_chat(path.clone(), w, cx);
+                            v.new_chat(path.clone(), &registered, w, cx);
                         }
                     })),
             );

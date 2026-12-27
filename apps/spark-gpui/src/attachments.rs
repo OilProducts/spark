@@ -356,7 +356,24 @@ impl Spark {
             return;
         };
         let (id, project) = (id.to_owned(), chat.project_path.clone());
+        if !self.draft_available(chat) {
+            return;
+        }
+        let registration = chat.registration.clone();
         let mode = chat.metadata.chat_mode;
+        let this = cx.weak_entity();
+        let app = cx.to_async();
+        let check = async move |api: &Api, id: &str, project: &str| -> Result<()> {
+            if let Some(stamp) = registration {
+                api.check_project(project, &stamp).await?;
+                // A chooser may finish after navigation or a project replacement.
+                ensure!(
+                    this.read_with(&app, |v, _| v.blank_current(id, &stamp))?,
+                    "Draft project changed. Check the registration."
+                );
+            }
+            Ok(())
+        };
         let Some(draft) = self.drafts.get_mut(&id) else {
             return;
         };
@@ -370,12 +387,14 @@ impl Spark {
                 return;
             };
             let file = files.files.remove(index);
+            let api = self.api.clone();
             let request = self
                 .api
                 .attachment(reqwest::Method::DELETE, &id, &project, &file.id);
             files.start(
-                id,
+                id.clone(),
                 async move {
+                    check(&api, &id, &project).await?;
                     api::json(request).await.map_err(|err| {
                         anyhow::anyhow!(
                             "Removed from draft. Server cleanup failed for {}. {err}",
@@ -404,6 +423,7 @@ impl Spark {
                         total + size <= MAX_TOTAL,
                         "Files exceed the 50 MiB message limit."
                     );
+                    check(&api, &id, &project).await?;
                     let data = api::json(api.upload(&id, &project, &name, bytes))
                         .await
                         .map_err(|err| anyhow::anyhow!("Could not upload {name}. {err}"))?;
@@ -435,6 +455,10 @@ impl Spark {
             .accessibility_label("Attach a file")
             .disabled(
                 self.sending
+                    || draft
+                        .blank
+                        .as_ref()
+                        .is_some_and(|chat| !self.draft_available(chat))
                     || files.operation.is_some()
                     || files.error.is_some()
                     || files.files.len() >= MAX_FILES,
@@ -477,7 +501,14 @@ impl Spark {
                                 .small()
                                 .label("Remove")
                                 .accessibility_label(format!("Remove {}", file.filename))
-                                .disabled(self.sending || files.operation.is_some())
+                                .disabled(
+                                    self.sending
+                                        || files.operation.is_some()
+                                        || draft
+                                            .blank
+                                            .as_ref()
+                                            .is_some_and(|c| !self.draft_available(c)),
+                                )
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.change_files(Some(&key), cx)
                                 })),

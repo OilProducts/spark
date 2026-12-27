@@ -118,6 +118,15 @@ struct Project {
     folder_exists: bool,
 }
 
+impl Project {
+    fn matches(&self, path: &str, registered: &str) -> bool {
+        self.folder_exists
+            && !registered.is_empty()
+            && self.project_path == path
+            && self.created_at == registered
+    }
+}
+
 #[derive(Default, Deserialize)]
 struct ChatMetadata {
     #[serde(default)]
@@ -136,6 +145,9 @@ struct ChatMetadata {
 
 #[derive(Default, Deserialize)]
 struct Chat {
+    // Only the local placeholder in Draft has a project registration.
+    #[serde(skip)]
+    registration: Option<String>,
     #[serde(default)]
     scope: String,
     metadata: ChatMetadata,
@@ -152,6 +164,7 @@ struct Chat {
 
 #[derive(Default)]
 struct Draft {
+    blank: Option<Box<Chat>>,
     fork_notice: Option<&'static str>,
     composed_in: Option<mode::Mode>,
     instructions: Option<instructions::Editor>,
@@ -207,6 +220,7 @@ struct Spark {
     management: manage::Management,
     action_pending: bool,
     summary_revision: u64,
+    draft_number: usize,
     auth: Option<auth::SignIn>,
     picker: Option<ModelPicker>,
     mode_focus: gpui::FocusHandle,
@@ -313,6 +327,7 @@ impl Spark {
             management: Default::default(),
             action_pending: false,
             summary_revision: 0,
+            draft_number: 0,
             auth: None,
             picker: None,
             mode_focus: cx.focus_handle(),
@@ -379,10 +394,16 @@ impl Spark {
         }
         self.adding = false;
         if let Some(previous) = self.active.replace(id.clone())
-            && self.chats.contains_key(&previous)
+            && let Some(draft) = self.drafts.get_mut(&previous)
         {
-            self.drafts.entry(previous).or_default().text =
-                self.composer.read(cx).value().to_string();
+            draft.text = self.composer.read(cx).value().to_string();
+            if draft.blank.is_some()
+                && draft.text.is_empty()
+                && !draft.attachments.has_files()
+                && !draft.attachments.pending()
+            {
+                self.drafts.remove(&previous);
+            }
         }
         let text = std::mem::take(&mut self.drafts.entry(id).or_default().text);
         self.composer.update(cx, |input, cx| {
@@ -398,7 +419,32 @@ impl Spark {
 
     fn selected(&self) -> Option<(&str, &Chat)> {
         let id = self.active.as_deref()?;
-        Some((id, self.chats.get(id)?))
+        Some((
+            id,
+            self.chats
+                .get(id)
+                .or_else(|| self.drafts.get(id)?.blank.as_deref())?,
+        ))
+    }
+
+    fn draft_available(&self, chat: &Chat) -> bool {
+        chat.registration.as_ref().is_none_or(|stamp| {
+            !self.disconnected
+                && self.overview.summaries
+                && self.project_list.is_none()
+                && self.project_error.is_none()
+                && self
+                    .projects
+                    .iter()
+                    .any(|p| p.matches(&chat.project_path, stamp))
+        })
+    }
+
+    fn blank_current(&self, id: &str, stamp: &str) -> bool {
+        self.drafts
+            .get(id)
+            .and_then(|d| d.blank.as_deref())
+            .is_some_and(|c| c.registration.as_deref() == Some(stamp) && self.draft_available(c))
     }
 
     fn leave_chat_tools(&mut self) {
@@ -563,7 +609,14 @@ impl Spark {
                             self.controls.invalidate();
                         }
                         self.chats.remove(&row.id);
-                        self.drafts.remove(&row.id);
+                        if let Some(draft) = self.drafts.get_mut(&row.id)
+                            && let Some(blank) = &mut draft.blank
+                        {
+                            // Removing a project also deletes unlisted uploads.
+                            // Invalidate this ID, but keep the local text recoverable.
+                            blank.registration = Some(String::new());
+                            draft.attachments = Default::default();
+                        }
                     } else {
                         let mut chat: Chat = serde_json::from_value(row.payload)?;
                         if let Some(old) = self.chats.get(&row.id) {
@@ -572,11 +625,21 @@ impl Spark {
                         self.controls
                             .observe(&row.id, self.chats.get(&row.id), &chat);
                         self.sync_instructions(&row.id, &chat, &batch.generation, window, cx);
+                        if let Some(draft) = self.drafts.get_mut(&row.id)
+                            && let Some(blank) = &draft.blank
+                        {
+                            // Uploads alone have no saved chat and must not publish a handle.
+                            if !chat.local() || chat.project_path != blank.project_path {
+                                continue;
+                            }
+                            draft.blank = None;
+                        }
                         self.chats.insert(row.id, chat);
                     }
                 }
                 self.check_controls();
-                self.drafts.retain(|id, _| self.chats.contains_key(id));
+                self.drafts
+                    .retain(|id, d| d.blank.is_some() || self.chats.contains_key(id));
                 if self.active.is_some()
                     && self.selected().is_none()
                     && (self.chats.is_empty()
@@ -619,6 +682,16 @@ impl Spark {
                     }
                 } else {
                     let batch: Batch = serde_json::from_value(payload)?;
+                    // The scoped live stream starts with an empty window for a new ID.
+                    if reset
+                        && batch.rows.is_empty()
+                        && self.drafts.get(id).is_some_and(|d| d.blank.is_some())
+                    {
+                        self.history.generation = Some(batch.generation);
+                        self.show(true, cx);
+                        cx.notify();
+                        return Ok(());
+                    }
                     // Spark emits the window or tombstone before the summary frame.
                     // Let that frame select the next chat, even after the last one disappears.
                     if batch.rows.is_empty()
@@ -789,26 +862,36 @@ impl Spark {
             && self.project_error.is_none()
     }
 
-    fn new_chat(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_create()
-            || !self
-                .projects
-                .iter()
-                .any(|p| p.project_path == path && p.folder_exists)
-        {
+    fn new_chat(
+        &mut self,
+        path: String,
+        registered: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_create() || !self.projects.iter().any(|p| p.matches(&path, registered)) {
             return;
         }
-        self.leave_chat_tools();
-        self.graph.open = false;
+        let id = format!(
+            "conversation-{}-{}",
+            spark_common::project::slugify(&path),
+            uuid::Uuid::new_v4().simple()
+        );
+        self.draft_number += 1;
+        self.drafts.entry(id.clone()).or_default().blank = Some(Box::new(Chat {
+            title: format!("Draft {}", self.draft_number),
+            project_path: path,
+            registration: Some(registered.into()),
+            metadata: ChatMetadata {
+                settings_revision: Some(0),
+                chat_mode: Some(mode::Mode::Chat),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
         self.board.hide();
         self.inbox.open = false;
-        self.clear_management();
-        self.submit(
-            self.api.create(&path),
-            window,
-            cx,
-            move |view, data, window, cx| view.open_created(&path, None, data, window, cx),
-        );
+        self.select(id, window, cx);
     }
 
     fn open_created(
@@ -957,7 +1040,11 @@ impl Render for Spark {
                             .min_w_24()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(chat.title.clone()),
+                            .child(if chat.registration.is_some() {
+                                "New chat".into()
+                            } else {
+                                chat.title.clone()
+                            }),
                     )
                     .when(chat.running, |row| {
                         row.child(div().text_sm().text_color(accent).child("Working…"))
@@ -976,7 +1063,9 @@ impl Render for Spark {
                         row.when(chat.local(), |row| {
                             row.child(self.instructions_button(id, chat, cx))
                         })
-                        .child(self.graph_button(true, cx))
+                        .when(chat.registration.is_none(), |row| {
+                            row.child(self.graph_button(true, cx))
+                        })
                         .child(self.model_button(true, cx))
                         .child(self.auth_button(cx))
                     })
@@ -1105,8 +1194,9 @@ impl Render for Spark {
         } else if let Some(questions) = self.question_panel(window, cx) {
             panel = panel.child(self.transcript.clone()).child(questions);
         } else if let Some((id, _)) = self.selected()
-            && self.history.loaded()
             && let Some(draft) = self.drafts.get(id)
+            // Keep focus (and the Enter key-up) through /new's initial live window.
+            && (draft.blank.is_some() || self.history.loaded())
         {
             let epoch = self.slash.epoch;
             let completing = self.completion(cx).is_some();
@@ -1114,6 +1204,7 @@ impl Render for Spark {
                 ("Insert", "Enter to insert")
             } else {
                 match slash::parse(&self.composer.read(cx).value()) {
+                    Ok(slash::Intent::New) => ("New chat", "Enter to start a draft"),
                     Ok(slash::Intent::Fork) => ("Fork", "Enter to open a copy"),
                     Ok(slash::Intent::Rename(_)) => ("Rename", "Enter to set this title"),
                     Ok(slash::Intent::Local(_)) => ("Open", "Enter to open"),
@@ -1182,7 +1273,30 @@ impl Render for Spark {
                                 })),
                         ),
                 );
-            panel = panel.child(self.transcript.clone()).child(
+            if let Some(blank) = &draft.blank {
+                let name = format!("{} · {}", blank.title, blank.project_path);
+                panel = panel.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .id("blank-chat")
+                        .overflow_y_scroll()
+                        .px_6()
+                        .py_2()
+                        .child(graph_view::note(0xa6c4ff, name))
+                        .child(graph_view::note(
+                            0xa0a4b2,
+                            if blank.registration.as_deref() == Some("") {
+                                "Draft uploads removed. Copy your text into a new draft."
+                            } else {
+                                "Saved on your first message or chat settings change."
+                            },
+                        )),
+                );
+            } else {
+                panel = panel.child(self.transcript.clone());
+            }
+            panel = panel.child(
                 div()
                     .flex()
                     .flex_col()

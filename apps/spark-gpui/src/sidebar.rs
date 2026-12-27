@@ -135,6 +135,56 @@ impl Spark {
             .and_then(|id| self.chats.get(id))
             .map(|c| c.project_path.as_str());
         let inbox = self.inbox.label(self.disconnected);
+        // Drafts are local to this window, separate from saved chat counts and actions.
+        let mut drafts: Vec<_> = self
+            .drafts
+            .iter()
+            .filter_map(|(id, d)| Some((id, d.blank.as_deref()?)))
+            .collect();
+        drafts.sort_by_key(|(_, chat)| &chat.title);
+        let drafts = drafts.into_iter().map(|(id, chat)| {
+            let selected = active_id == Some(id);
+            let id = id.clone();
+            let label = self
+                .projects
+                .iter()
+                .find(|p| p.project_path == chat.project_path)
+                .map(project_label)
+                .unwrap_or("Unavailable");
+            let label = if self
+                .projects
+                .iter()
+                .any(|p| p.project_path != chat.project_path && project_label(p) == label)
+            {
+                let mut parts = chat.project_path.rsplit(['/', '\\']);
+                let _ = parts.next();
+                format!("{}/{label}", parts.next().unwrap_or_default())
+            } else {
+                label.to_owned()
+            };
+            Button::new(SharedString::from(format!("draft-{id}")))
+                .small()
+                .ghost()
+                .w_full()
+                .aria_selected(selected)
+                .when(selected, |b| b.bg(rgb(ACTIVE_BG)))
+                .justify_start()
+                .disabled(self.sending)
+                .accessibility_label(format!("Open {} in {}", chat.title, chat.project_path))
+                .child(div().truncate().child(format!("{} · {label}", chat.title)))
+                .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
+                    if e.click_count() == 1 && v.drafts.get(&id).is_some_and(|d| d.blank.is_some())
+                    {
+                        if v.board.open {
+                            v.close_board(w, cx);
+                        }
+                        if v.inbox.open {
+                            v.close_inbox(w, cx);
+                        }
+                        v.select(id.clone(), w, cx);
+                    }
+                }))
+        });
         let blocks: Vec<AnyElement> = order_projects(&self.projects)
             .into_iter()
             .map(|project| self.render_project(project, active_id, active_project, cx))
@@ -193,6 +243,7 @@ impl Spark {
                             .py_2(),
                         )
                     })
+                    .children(drafts)
                     .children(blocks),
             )
             .child(div().px_3().py_1().child(self.usage_button(cx)))
@@ -326,6 +377,7 @@ impl Spark {
     ) -> AnyElement {
         let path = project.project_path.clone();
         let new_path = path.clone();
+        let registered = project.created_at.clone();
         let accessible = if project.is_default {
             label.to_owned()
         } else {
@@ -400,8 +452,10 @@ impl Spark {
                         .disabled(!self.can_create())
                         .accessibility_label(format!("New chat in {accessible}"))
                         .label("+ New")
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.new_chat(new_path.clone(), w, cx);
+                        .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                            if e.click_count() == 1 {
+                                this.new_chat(new_path.clone(), &registered, w, cx);
+                            }
                         })),
                 )
             })
@@ -1099,6 +1153,7 @@ mod tests {
         (
             id.into(),
             Chat {
+                registration: None,
                 scope: "workspace".into(),
                 preview_role: None,
                 title: id.into(),

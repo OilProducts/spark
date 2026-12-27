@@ -264,7 +264,12 @@ impl Spark {
             || self.picker.is_some()
             || self.model_view(workspace).is_none()
             || self.settings_task.is_some()
-            || (!workspace && self.selected().is_some_and(|(_, c)| c.running))
+            || (!workspace
+                && self.selected().is_some_and(|(id, c)| {
+                    c.running
+                        || !self.draft_available(c)
+                        || c.registration.is_some() && self.drafts[id].attachments.pending()
+                }))
     }
 
     pub(super) fn open_models(
@@ -324,6 +329,7 @@ impl Spark {
         }
         let workspace = picker.workspace;
         let mut inherited = None;
+        let mut blank = None;
         let revision = &picker.original.revision;
         let request = if workspace {
             self.api.patch_settings(
@@ -333,6 +339,17 @@ impl Spark {
             let Some((id, c)) = self.selected() else {
                 return;
             };
+            if !self.draft_available(c) {
+                return;
+            }
+            if let Some(stamp) = &c.registration {
+                blank = Some((
+                    self.api.clone(),
+                    id.to_owned(),
+                    c.project_path.clone(),
+                    stamp.clone(),
+                ));
+            }
             // The chat revision alone cannot detect a newly inherited default.
             if picker.original.stored.is_none() {
                 inherited = Some((
@@ -347,8 +364,20 @@ impl Spark {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
+                if let Some((api, _, path, stamp)) = &blank {
+                    api.check_project(path, stamp).await?;
+                }
                 if let Some((expected, settings)) = inherited {
                     expected.check_current(settings, &this, cx).await?;
+                }
+                if let Some((_, id, _, stamp)) = &blank {
+                    ensure!(
+                        this.update(cx, |v, _| v.active.as_ref() == Some(id)
+                            && v.blank_current(id, stamp)
+                            && v.chat_model.as_ref().is_some_and(|m| m.revision == "0")
+                            && v.settings_task.is_none())?,
+                        "Draft changed."
+                    );
                 }
                 let ack = ModelSettingsView::read(request, workspace).await?;
                 ensure!(ack.stored == group, "Unexpected saved model");
@@ -365,7 +394,11 @@ impl Spark {
                     view.select(id, window, cx);
                 }
                 if let Err(error) = result {
-                    view.error = Some(format!("Model change not confirmed. {error}"));
+                    view.error = Some(if blank.is_some() {
+                        "Model change not confirmed. Check this draft and project.".into()
+                    } else {
+                        format!("Model change not confirmed. {error}")
+                    });
                 }
                 // Never apply the acknowledgement over newer live settings.
                 view.load_settings(cx);

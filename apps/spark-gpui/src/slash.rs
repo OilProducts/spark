@@ -38,7 +38,7 @@ const COMMANDS: &[Command] = &[
     command!("/hillclimb", " <goal>", "Score, improve and recheck work."),
     command!("/plan", " [message]", "Ask for a plan before edits."),
     command!("/chat", " [message]", "Return to Chat mode."),
-    command!("/new", "", "Use + New in the sidebar."),
+    command!("/new", "", "Start a new chat in this project."),
     command!("/fork", "", "Copy messages and settings, without files."),
     command!(
         "/handoff",
@@ -77,6 +77,7 @@ pub(super) enum Intent<'a> {
     Setting(&'static str, &'a str),
     Rename(&'a str),
     Fork,
+    New,
     Send(Option<Mode>, &'a str),
 }
 
@@ -119,7 +120,7 @@ pub(super) fn parse(text: &str) -> Result<Intent<'_>, &'static str> {
         "/model" | "/effort" if !arg.is_empty() => Ok(Setting(cmd.name, arg)),
         "/fork" => Ok(Fork),
         "/rename" => validate_title(arg).map(Rename),
-        "/new" => Err(cmd.description),
+        "/new" => Ok(New),
         "/help" | "/instructions" | "/agents" | "/usage" | "/context" | "/model" | "/skills"
         | "/status" => Ok(Local(cmd.name)),
         "/plan" | "/chat" => {
@@ -215,7 +216,7 @@ impl Spark {
             && self.chat_visible()
             && self.history.loaded()
             && self.selected().is_some_and(|(id, c)| {
-                c.local()
+                (c.local() || c.registration.is_some())
                     && self
                         .drafts
                         .get(id)
@@ -387,7 +388,6 @@ mod tests {
                 assert!(parse(&format!("{} extra", cmd.name)).is_err());
             }
         }
-        assert_eq!(parse("/new"), Err("Use + New in the sidebar."));
         for text in [
             "/status",
             "/skills",
@@ -467,6 +467,24 @@ mod tests {
         assert!(!valid_title(""));
         assert!(!valid_title("   "));
         assert!(valid_title("  Trail Notes  "));
+    }
+
+    #[test]
+    fn new_parses_bare_trimmed_only_and_keeps_lookalikes_and_mode_guards() {
+        assert_eq!(parse("/new"), Ok(New));
+        assert_eq!(parse(" \u{feff}/new\t "), Ok(New));
+        assert_eq!(parse("/new extra"), Err("/new"));
+        assert_eq!(parse("/new\nextra"), Err("/new"));
+
+        for text in ["/New", "/newest", "/new/chat", "ordinary /new"] {
+            assert_eq!(parse(text), Ok(Send(None, text)));
+        }
+        for text in ["/plan /new", "/chat /new"] {
+            assert_eq!(
+                parse(text),
+                Err("Switch modes first, then send the other command separately.")
+            );
+        }
     }
 
     #[gpui::test]

@@ -20,12 +20,16 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
 - **Sign in to Claude** starts the CLI, which may launch a browser on the server. If you use **Open sign-in page**, paste the returned code into the masked field and choose **Submit code**. Keep codes out of chat.
 - Wait for confirmation or choose **Check connection**. **Cancel sign-in** stops the pending attempt. **Close** or Escape dismisses the panel and discards any typed code. Reopen it to check an outstanding attempt. Spark and the provider CLI manage credentials. GPUI refreshes the model list and leaves your draft and model choices alone. Send the message yourself when ready.
 
-1. Select **New chat in Home** or **Add project** and enter the absolute path of an existing folder. Use **+ New** beside a project to start a chat there.
+1. Select **New chat in Home** or **Add project** and enter the absolute path of an existing folder. Use **+ New** beside a project to open a blank draft there. Check the path above the composer.
 2. Use **Workspace default** from Overview or the chat header to choose a model and an offered reasoning effort. **Save** applies the choice to all inheriting chats. **Clear default** removes it immediately. To override one chat, open **Choose model** or the model name beside **Attach**, select the model or effort, then **Save**. **Use workspace default** removes the entire chat override immediately. **Escape** cancels staged edits. Enter sends a message and Shift+Enter inserts a line. **Stop** requests an interruption.
 3. **Attach** opens the system or browser file picker. Choosing a file immediately uploads a draft copy to the connected Spark server. Check the filename, detected type and byte count. **Remove** drops the file from the draft and asks Spark to delete the unused copy. **Send** or Enter submits the files with or without text. Dismiss a failed upload before choosing a file again.
 4. Expand an agent count to see child conversations. **Needs you** marks input requests. Select or type each answer, then use **Submit answers**. An expired request can no longer resume work.
 5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. The live transcript shows the stored outcome. Keep credentials out of these forms.
 6. Switch chats or load older messages while replies stream. Message drafts and unsent nonsecret answers stay in memory per chat until exit. A changed or closed request discards its answers. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
+
+A new draft starts in Chat mode with inherited settings and no pinned instructions. Switch back using its numbered **Draft** button. Empty drafts disappear when you switch chats. Drafts with text or files stay in this window until you close it. Opening a draft creates no saved chat. Sending the first message or saving chat settings gives it a sidebar entry and handle. Uploads can reserve an unlisted server record. After removing the last file, choosing the already active mode can leave that record unlisted.
+
+GPUI rechecks the project registration before a draft write. If the folder was removed and registered again, copy your text to a new draft after checking the path. A replacement after the last check can still race the write because these endpoints take a path without a registration timestamp.
 
 Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. Linux needs a working desktop file chooser portal. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. Use the shipping client for drag and drop and clipboard attachments.
 
@@ -127,7 +131,7 @@ Type `/` at the start of a local workspace message or use the **/** button. Narr
 - `/rename <title>` sets a manual title, even when it matches the automatic title. Use one line of up to 160 characters. Draft files stay attached. Spark checks the title before and after saving. Another client can still rename the chat between checks.
 - `/fork` opens an independent copy in the same project. Wait for an idle chat and send or remove draft files first. Completed messages, saved instructions, mode and model settings carry over. Omission notices replace sent attachments. Neither command starts a turn.
 - A fork has no retry key. If confirmation is lost, check the sidebar for the copy. Clear the command before deliberately requesting another. The server checks the source version and idle state during creation. The response identifies only the copy, so the client cannot prove its origin if two identical forks race.
-- `/new` points to **+ New** and keeps the draft. Names are case-sensitive. Unknown names and paths such as `/review/notes.txt` are ordinary messages.
+- `/new` opens a blank draft in this project. Send or remove attached files first. Save the chat before renaming, forking, pinning instructions or opening its agent graph. Names are case-sensitive. Unknown names and paths such as `/review/notes.txt` are ordinary messages.
 
 ### Chat and Plan
 

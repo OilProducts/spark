@@ -188,9 +188,18 @@ fn token_lines(turns: &[&Value]) -> Vec<String> {
 
 impl Spark {
     pub(super) fn usage_lines(&self) -> Vec<(&'static str, Vec<String>)> {
-        let Some((id, _)) = self.selected() else {
+        let Some((id, selected)) = self.selected() else {
             return vec![("Selected chat", vec!["No chat selected.".into()])];
         };
+        if selected.registration.is_some() {
+            return vec![(
+                "Unsaved draft",
+                vec![
+                    format!("{} · {}", selected.title, selected.project_path),
+                    "No chat history yet.".into(),
+                ],
+            )];
+        }
         let mut chat = vec![graph_view::chat_full(id, &self.chats, &self.projects)];
         if self.disconnected || !self.history.loaded() {
             chat.push(
@@ -236,6 +245,9 @@ impl Spark {
         };
         if self.disconnected || !self.history.loaded() || !self.overview.summaries {
             return vec![("Selected chat", vec!["Chat status unavailable.".into()])];
+        }
+        if chat.registration.is_some() {
+            return rows;
         }
         let (pinned, dirty) = self.instructions_state(id, chat, cx);
         let mut details = vec![

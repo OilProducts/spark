@@ -266,10 +266,13 @@ impl Api {
             .json(&serde_json::json!({"project_path":path}))
     }
 
-    pub fn create(&self, path: &str) -> RequestBuilder {
-        self.client
-            .post(self.base.join("conversations").unwrap())
-            .json(&serde_json::json!({"project_path":path}))
+    pub async fn check_project(&self, path: &str, registered: &str) -> Result<()> {
+        let projects: Vec<crate::Project> = serde_json::from_value(json(self.projects()).await?)?;
+        ensure!(
+            projects.iter().any(|p| p.matches(path, registered)),
+            "The project registration changed."
+        );
+        Ok(())
     }
 
     pub fn usage(&self, harness: &str) -> RequestBuilder {

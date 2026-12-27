@@ -30,7 +30,8 @@ pub(super) struct Controls {
 impl Chat {
     fn mode(&self) -> Option<(Mode, i64)> {
         let rev = self.metadata.settings_revision?;
-        (self.local() && rev >= 0).then_some((self.metadata.chat_mode?, rev))
+        ((self.local() || self.registration.is_some()) && rev >= 0)
+            .then_some((self.metadata.chat_mode?, rev))
     }
 
     fn same_chat(&self, other: &Chat) -> bool {
@@ -74,6 +75,7 @@ fn scoped_chat(batch: Batch, id: &str, generation: &str) -> Option<(Chat, ModelS
 impl Spark {
     pub(super) fn track_draft_mode(&mut self, cx: &App) {
         let Some(id) = &self.active else { return };
+        let current = self.selected().and_then(|(_, c)| c.metadata.chat_mode);
         let Some(d) = self.drafts.get_mut(id) else {
             return;
         };
@@ -89,7 +91,7 @@ impl Spark {
         if empty && !d.attachments.has_files() && !d.attachments.pending() {
             d.composed_in = None;
         } else if d.composed_in.is_none() {
-            d.composed_in = self.chats.get(id).and_then(|c| c.metadata.chat_mode);
+            d.composed_in = current;
         }
     }
 
@@ -107,6 +109,9 @@ impl Spark {
 
     fn mode_ready(&self, rev: i64) -> bool {
         self.chat_visible()
+            && self
+                .selected()
+                .is_some_and(|(_, c)| self.draft_available(c))
             && !self.disconnected
             && self.history.loaded()
             && self.overview.summaries
@@ -136,7 +141,31 @@ impl Spark {
         chat: &Chat,
     ) -> Result<Intent<'a>, &'static str> {
         let intent = parse(text)?;
+        if !self.draft_available(chat) {
+            if !self.disconnected && (!self.overview.summaries || self.project_list.is_some()) {
+                return Err("Checking project…");
+            }
+            return Err("Check the project registration before saving this draft.");
+        }
         match intent {
+            Intent::New => {
+                if draft.attachments.has_files() || draft.attachments.pending() {
+                    return Err("Send or remove attached files before /new.");
+                }
+                if !self.can_create()
+                    || !self
+                        .projects
+                        .iter()
+                        .any(|p| p.matches(&chat.project_path, &p.created_at))
+                {
+                    return Err("Check the project before starting a new chat.");
+                }
+            }
+            Intent::Fork | Intent::Rename(_) | Intent::Local("/agents" | "/instructions")
+                if draft.blank.is_some() =>
+            {
+                return Err("Save this chat first with a message or settings change.");
+            }
             Intent::Send(None, "/compact") => {
                 if draft.attachments.has_files() || draft.attachments.pending() {
                     return Err("Send /compact without files.");
@@ -215,6 +244,7 @@ impl Spark {
             }
             Ok(Intent::Fork) => Some("Open a separate chat without files.".into()),
             Ok(Intent::Rename(_)) => Some("Sets a manual title for this chat.".into()),
+            Ok(Intent::New) => Some("Start a blank chat in this project.".into()),
             Ok(Intent::Local(_)) => None,
             Ok(Intent::Setting(name, arg)) => Some(match self.model_change(name, arg) {
                 Ok(group) => format!(
@@ -262,7 +292,7 @@ impl Spark {
         }
         let (mode, msg) = match self.intent(&text, d, c) {
             Ok(Intent::Send(mode, msg)) => (mode, msg),
-            Ok(Intent::Local(_) | Intent::Fork | Intent::Rename(_)) => return true,
+            Ok(Intent::New | Intent::Local(_) | Intent::Fork | Intent::Rename(_)) => return true,
             Ok(Intent::Setting(name, arg)) => return self.model_change(name, arg).is_ok(),
             Err(_) => return false,
         };
@@ -326,6 +356,16 @@ impl Spark {
     ) {
         let (id, c) = self.selected().unwrap();
         let (mode, turn, model) = match intent {
+            Intent::New => {
+                let path = c.project_path.clone();
+                let Some(p) = self.projects.iter().find(|p| p.project_path == path) else {
+                    return;
+                };
+                let registered = p.created_at.clone();
+                self.composer.update(cx, |s, cx| s.set_value("", w, cx));
+                self.track_draft_mode(cx);
+                return self.new_chat(path, &registered, w, cx);
+            }
             Intent::Fork => return self.chat_command(actions::Action::Fork, w, cx),
             Intent::Rename(title) => {
                 return self.chat_command(actions::Action::Rename(title.into()), w, cx);
@@ -348,6 +388,7 @@ impl Spark {
         let id = id.to_owned();
         let original = c.mode().unwrap();
         let path = c.project_path.clone();
+        let registration = c.registration.clone();
         let created = c.created_at.clone();
         let handle = c.handle.clone();
         let generation = self.history.generation.clone().unwrap();
@@ -373,31 +414,56 @@ impl Spark {
         self.error = None;
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
-            let identity =
-                |c: &Chat| c.handle == handle && c.project_path == path && c.created_at == created;
+            let identity = |c: &Chat| {
+                c.project_path == path
+                    && if registration.is_some() {
+                        c.local() || c.registration == registration
+                    } else {
+                        c.handle == handle && c.created_at == created
+                    }
+            };
             let same = |v: &Spark| {
                 v.active.as_ref() == Some(&id)
                     && v.history.generation.as_ref() == Some(&generation)
-                    && v.chats.get(&id).is_some_and(identity)
+                    && v.selected().is_some_and(|(_, c)| identity(c))
             };
             let read = || async {
                 let data = api::json(api.latest(&id, &path)).await.ok()?;
                 scoped_chat(serde_json::from_value(data).ok()?, &id, &generation)
             };
-            let fresh = read().await;
+            // A fresh ID has scoped settings but no saved conversation to read.
+            let fresh = if let Some(stamp) = &registration {
+                let settings = ModelSettingsView::read(api.settings(Some((&id, &path))), false)
+                    .await
+                    .ok();
+                if api.check_project(&path, stamp).await.is_ok() {
+                    settings
+                } else {
+                    None
+                }
+            } else {
+                read()
+                    .await
+                    .filter(|(row, _)| {
+                        identity(row)
+                            && row.mode() == Some(original)
+                            && (!needs_idle || !row.running)
+                    })
+                    .map(|(_, s)| s)
+            };
             let proceed = this
                 .update(cx, |v, cx| {
-                    let Some((row, settings)) = fresh else {
+                    let Some(settings) = fresh else {
                         return false;
                     };
-                    if !same(v) || !identity(&row) || !v.mode_ready(original.1) {
+                    if !same(v) || !v.mode_ready(original.1) {
                         return false;
                     }
-                    let live = &v.chats[&id];
-                    live.mode() == Some(original)
-                        && row.mode() == Some(original)
+                    let (_, live) = v.selected().unwrap();
+                    live.registration == registration
+                        && live.mode() == Some(original)
                         && expected.matches_current(&settings, v.chat_model.as_ref())
-                        && (!needs_idle || (!row.running && !live.running))
+                        && (!needs_idle || !live.running)
                         && if let Some(group) = &model {
                             let text = v.composer.read(cx).value();
                             let Ok(Intent::Setting(name, arg)) = parse(&text) else {
@@ -452,11 +518,30 @@ impl Spark {
                     let row = serde_json::from_value(ack["changes"].take())
                         .ok()
                         .and_then(|batch| scoped_chat(batch, &id, &generation))
-                        .map(|(chat, _)| chat)
-                        .filter(identity);
+                        .map(|(chat, _)| chat);
+                    // A first explicit /chat leaves the settings revision at zero.
+                    // Its receipt names the creation revision, or zero after an
+                    // upload already reserved the still-unlisted conversation.
+                    if registration.is_some() && client.is_none() && mode == Some(Mode::Chat) {
+                        return row
+                            .filter(|c| {
+                                c.project_path == path
+                                    && c.scope == "workspace"
+                                    && c.metadata.chat_mode == mode
+                                    && c.metadata.settings_revision == Some(0)
+                                    && c.metadata.revision >= 0
+                                    && ack["revision"].as_str().and_then(|r| r.parse().ok())
+                                        == Some(c.metadata.revision)
+                            })
+                            .map(|c| c.local().then_some(c))
+                            .ok_or(UNKNOWN_MODE);
+                    }
+                    let row = row.filter(identity);
                     if let Some(client) = client {
                         // A replay can return the original acceptance without a current row.
-                        if ack["client_turn_id"].as_str() != Some(client) {
+                        if ack["client_turn_id"].as_str() != Some(client)
+                            || (registration.is_some() && row.is_none())
+                        {
                             return Err(UNCONFIRMED);
                         }
                     } else {
@@ -483,12 +568,12 @@ impl Spark {
                     }
                     return;
                 }
-                let Some(draft) = v.drafts.get_mut(&id) else {
-                    return;
-                };
                 let result = result.and_then(|row| {
                     let (_, revision) = row.as_ref().and_then(Chat::mode).unwrap_or(original);
-                    let superseded = v.chats[&id].mode().is_none_or(|(_, r)| r > revision)
+                    let superseded = v
+                        .selected()
+                        .and_then(|(_, chat)| chat.mode())
+                        .is_none_or(|(_, r)| r > revision)
                         || v.chat_model
                             .as_ref()
                             .is_some_and(|m| m.revision.parse::<i64>().is_ok_and(|r| r > revision));
@@ -497,12 +582,22 @@ impl Spark {
                     }
                     Ok(row)
                 });
+                let Some(draft) = v.drafts.get_mut(&id) else {
+                    return;
+                };
                 match result {
                     Ok(row) => {
-                        let chat = v.chats.get_mut(&id).unwrap();
+                        // The write can beat its live summary. A newer summary wins.
                         if let Some(row) = row {
-                            chat.keep_newer_mode(&row);
+                            if draft.blank.take().is_some() {
+                                v.chats.insert(id.clone(), row);
+                            } else if let Some(chat) = v.chats.get_mut(&id) {
+                                chat.keep_newer_mode(&row);
+                            }
                         }
+                        let Some(chat) = v.chats.get(&id).or(draft.blank.as_deref()) else {
+                            return;
+                        };
                         if turn.is_some() {
                             draft.retry = None;
                             draft.attachments = Default::default();
@@ -526,7 +621,8 @@ impl Spark {
                         v.error = Some(msg.into());
                     }
                 }
-                if model.is_some() || mode.is_some() || v.error.is_some() {
+                if registration.is_some() || model.is_some() || mode.is_some() || v.error.is_some()
+                {
                     v.load_settings(cx);
                 }
             });
@@ -567,6 +663,85 @@ fn failure(error: &str, turn: bool) -> &'static str {
 mod tests {
     use super::*;
     use Mode::Plan;
+
+    #[gpui::test]
+    fn new_keeps_unlisted_drafts_separate_until_the_first_saved_summary(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.overview.summaries = true;
+                v.projects.push(Project {
+                    project_path: "/east".into(),
+                    created_at: "one".into(),
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                v.new_chat("/east".into(), "one", w, cx);
+                v.live = None;
+                let id = v.active.clone().unwrap();
+                assert!(id.starts_with("conversation-east-"));
+                let window = json!({
+                    "type":"conversation.window", "resource":{"id":id},
+                    "payload":{"generation":"1","rows":[]}
+                });
+                v.receive(window, w, cx).unwrap();
+                v.overview.summaries = true;
+                let (_, c) = v.selected().unwrap();
+                assert_eq!(c.mode(), Some((Mode::Chat, 0)));
+                assert!(c.handle.is_empty() && v.chats.is_empty() && v.history.loaded());
+                assert!(v.intent("/fork", &v.drafts[&id], c).is_err());
+                assert!(v.blank_current(&id, "one"));
+                v.composer.update(cx, |s, cx| s.set_value("Stay here", w, cx));
+                v.new_chat("/east".into(), "one", w, cx);
+                v.live = None;
+                assert_ne!(v.active.as_ref(), Some(&id));
+                assert_eq!(v.drafts[&id].text, "Stay here");
+                v.select(id.clone(), w, cx);
+                v.live = None;
+                v.overview.summaries = true;
+                assert_eq!(v.drafts.len(), 1);
+                assert_eq!(v.composer.read(cx).value(), "Stay here");
+                v.projects[0].created_at = "two".into();
+                assert!(!v.blank_current(&id, "one"));
+                v.projects[0].created_at = "one".into();
+                let change = |id: &str, rev, deleted| json!({
+                    "type":"conversations.changes",
+                    "payload":{"generation":"1","watermark":"9","rows":[{
+                        "id":id, "conversation_id":id,"kind":"conversation",
+                        "revision":"9", "deleted":deleted,
+                        "payload":{
+                            "title":"Trail", "scope":"workspace","project_path":"/east",
+                            "created_at":"now","updated_at":"now","handle":"blue-sky",
+                            "preview":"","running":false,"needs_attention":false,
+                            "metadata":{"revision":rev,"chat_mode":"plan","settings_revision":rev}
+                        }
+                    }]}
+                });
+                for rev in [0, 9, 9] {
+                    v.receive(change(&id, rev, false), w, cx).unwrap();
+                    assert_eq!(v.chats.len(), usize::from(rev > 0));
+                    assert_eq!(v.drafts[&id].blank.is_some(), rev == 0);
+                }
+                assert_eq!(v.selected().unwrap().1.mode(), Some((Plan, 9)));
+                assert_eq!(v.composer.read(cx).value(), "Stay here");
+
+                v.new_chat("/east".into(), "one", w, cx);
+                v.live = None;
+                v.overview.summaries = true;
+                let fresh = v.active.clone().unwrap();
+                v.composer.update(cx, |s, cx| s.set_value("Keep this caption", w, cx));
+                v.receive(change(&id, 10, true), w, cx).unwrap();
+                assert!(!v.drafts.contains_key(&id));
+                v.receive(change(&fresh, 11, true), w, cx).unwrap();
+                assert_eq!(v.active.as_ref(), Some(&fresh));
+                assert_eq!(v.composer.read(cx).value(), "Keep this caption");
+                assert!(!v.draft_available(v.selected().unwrap().1));
+            });
+        });
+    }
 
     #[test]
     fn exact_commands_only_and_no_chaining() {
