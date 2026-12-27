@@ -343,9 +343,11 @@ impl Transcript {
             .style(style)
             .markdown_extensions(
                 MarkdownExtensions::default()
-                    .parser_revision(1)
+                    .parser_revision(2)
                     .raw_html(false)
-                    .plugin(NoFetchImagePlugin),
+                    .plugin(NoFetchImagePlugin)
+                    .plugin(crate::math::Math::Inline)
+                    .plugin(crate::math::Math::Display),
             )
             .link(|link, _| safe_http_url(link.url.as_ref()).map(|u| link.clone().url(u)))
             .on_link_click(|url, _, _, cx| {
@@ -2512,6 +2514,73 @@ mod tests {
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn streamed_math_waits_for_fences_and_preserves_source(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant","status":"streaming"})];
+        let mut answer =
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"streaming"});
+        let literal = r"$5 and $10. `$$x$$` and $$\unknown{x}$$. $$\colorbox{yellow}{x+1}$$";
+        let block = r"$$
+\sum_{k=1}^{n} k = \frac{n(n+1)}{2}";
+        answer["content"] = json!(format!("{literal}\n\n{block}"));
+        set_owned(&t, &turns, std::slice::from_ref(&answer), true, &mut cx);
+        cx.run_until_parked();
+        let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(!tree(&mut cx).contains("Formula "));
+        t.read_with(&cx, |v, app| {
+            let text = v.texts["msg:m"].state.read(app).rendered_text();
+            assert!(
+                text.as_str()
+                    .contains(r"$5 and $10. $$x$$ and $$\unknown{x}$$. $$\colorbox{yellow}{x+1}$$")
+            );
+        });
+        answer["content"] = json!(format!("{literal}\n\n{block}\n$$"));
+        set_owned(&t, &turns, std::slice::from_ref(&answer), false, &mut cx);
+        cx.run_until_parked();
+        assert!(tree(&mut cx).contains(r"Formula \\sum"));
+        cx.update(|_, app| gpui_component::Theme::global_mut(app).font_size = px(14.));
+        cx.simulate_scale_factor_change(1.25);
+        answer["content"] = json!("For $$1$$ dot.");
+        set_owned(&t, &turns, &[answer], false, &mut cx);
+        cx.run_until_parked();
+        assert!(tree(&mut cx).contains("Formula 1"));
+        // A baseline outside the measured box substitutes plain text with the same label.
+        #[cfg(debug_assertions)]
+        assert!(cx.debug_bounds("math").is_some());
+        t.read_with(&cx, |v, app| {
+            let state = v.texts["msg:m"].state.read(app);
+            assert_eq!(state.rendered_text().as_str().trim(), "For $$1$$ dot.");
+        });
+    }
+
+    #[gpui::test]
+    fn math_respects_message_kind_and_visibility(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [
+            json!({"id":"u","role":"user","content":"$$x^2$$"}),
+            json!({"id":"a","role":"assistant","status":"complete"}),
+        ];
+        let segments = [
+            json!({"id":"r","turn_id":"a","kind":"reasoning","content":"**Area**\n$$y^2$$"}),
+            json!({"id":"p","turn_id":"a","kind":"peer_message","content":"$$z^2$$\n\n> $$\n> z^3\n> $$"}),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("$$x^2$$") && !tree.contains("Formula x^2"));
+        assert!(tree.contains("Formula z^2") && tree.contains("Formula z^3"));
+        assert!(!tree.contains("Formula y^2"));
+        t.update(&mut cx, |t, cx| t.set_show_thinking(true, false, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("Formula y^2")
+        );
     }
 
     #[gpui::test]
