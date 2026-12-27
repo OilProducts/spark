@@ -686,8 +686,41 @@ pub(super) mod web {
         export function dropped(limit) {
             return transfer ? Array.prototype.slice.call(transfer.files, 0, limit) : []
         }
-        export function listen(dispatch, paste, limit) {
+        export function listen(dispatch, paste, masked, limit) {
             const input = document.querySelector('textarea')
+            // Chromium exposes uncommitted IME text in GPUI's shared textarea
+            // even when the canvas shows dots. Compose in a masked input and
+            // deliver only the commit to the same, still-focused answer.
+            input.addEventListener('compositionstart', e => {
+                const owner = masked()
+                if (!owner) return
+                e.stopImmediatePropagation()
+                const field = document.createElement('input')
+                field.type = 'password'
+                field.autocomplete = 'off'
+                field.setAttribute('aria-label', 'Masked answer')
+                field.style.cssText = input.style.cssText
+                field.onblur = () => {
+                    field.value = ''
+                    field.remove()
+                }
+                field.addEventListener('compositionend', event => {
+                    if (document.activeElement !== field) return
+                    if (event.data) masked(owner, event.data)
+                    input.focus({preventScroll:true})
+                })
+                document.body.append(field)
+                field.focus({preventScroll:true})
+            }, true)
+            // Direct insertions can bypass both keydown and composition.
+            input.addEventListener('beforeinput', e => {
+                if (!e.cancelable || !e.data || !e.inputType.startsWith('insert')) return
+                const owner = masked()
+                if (!owner) return
+                e.preventDefault()
+                e.stopImmediatePropagation()
+                masked(owner, e.data)
+            }, true)
             // Let the browser deliver the paste event instead of requesting
             // clipboard-read permission through the editor's Paste action.
             input.addEventListener('keydown', e => {
@@ -729,13 +762,36 @@ pub(super) mod web {
         #[wasm_bindgen(js_name=chooseFiles)]
         fn choose_files(limit: usize) -> js_sys::Promise;
         pub(super) fn dropped(limit: usize) -> js_sys::Array;
-        fn listen(dispatch: JsValue, paste: JsValue, limit: usize);
+        fn listen(dispatch: JsValue, paste: JsValue, masked: JsValue, limit: usize);
     }
 
     // GPUI web suppresses navigation but does not forward file drags. Let GPUI
     // hit-test the composer. Only the synchronous drop handler reads real Files.
     pub(crate) fn watch(window: &Window, cx: &App, view: gpui::WeakEntity<Spark>) {
         use gpui::{FileDropEvent::*, PlatformInput::FileDrop};
+        let mut ime = window.to_async(cx);
+        let target = view.clone();
+        let masked = Closure::new(move |owner: Option<u64>, data: Option<String>| {
+            use gpui::EntityInputHandler;
+            ime.update(|w, cx| {
+                let field = target
+                    .read_with(cx, |v, cx| {
+                        let q = &v.drafts.get(v.active.as_ref()?)?.questions;
+                        let f = q.focused_input(w, cx)?;
+                        f.read(cx).presentation().is_masked().then(|| f.clone())
+                    })
+                    .ok()??;
+                let id = field.entity_id().as_u64();
+                if owner == Some(id)
+                    && let Some(text) = data
+                {
+                    field.update(cx, |s, cx| s.replace_text_in_range(None, &text, w, cx));
+                }
+                Some(id)
+            })
+            .ok()
+            .flatten()
+        });
         let mut composer = window.to_async(cx);
         let paste = Closure::new(move |files: JsValue| {
             composer
@@ -753,7 +809,9 @@ pub(super) mod web {
                                     || v.active
                                         .as_ref()
                                         .and_then(|id| v.drafts.get(id))
-                                        .is_some_and(|d| d.questions.text_focused(w, cx)));
+                                        .is_some_and(|d| {
+                                            d.questions.focused_input(w, cx).is_some()
+                                        }));
                         }
                         if !files.is_undefined() {
                             v.change_files(
@@ -788,7 +846,12 @@ pub(super) mod web {
                 }
             });
         });
-        listen(cb.into_js_value(), paste.into_js_value(), MAX_FILES + 1);
+        listen(
+            cb.into_js_value(),
+            paste.into_js_value(),
+            masked.into_js_value(),
+            MAX_FILES + 1,
+        );
     }
     pub(super) fn pick(_: &App) -> impl Future<Output = Result<Vec<Picked>>> + use<> {
         let choice = choose_files(MAX_FILES + 1);

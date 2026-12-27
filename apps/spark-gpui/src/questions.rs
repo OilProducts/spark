@@ -14,6 +14,7 @@ use super::*;
 use crate::ui::{MUTED, WARNING, action};
 
 const ERROR: u32 = 0xffab99;
+const MASK_NOTE: &str = "Masked on screen. The agent gets your answer. Spark can store it in plain text. Avoid passwords and keys.";
 
 #[derive(Default)]
 pub(super) struct Questions {
@@ -122,19 +123,36 @@ impl Questions {
         (self.request.get("form").is_none()
             && !questions.is_empty()
             && questions.iter().all(|q| {
-                public_question(q)
+                secret_flag(q).is_some()
                     && non_empty_str(q, "question").is_some()
                     && non_empty_str(q, "id").is_some_and(|id| ids.insert(id))
-                    && matches!(
-                        q["question_type"].as_str(),
-                        Some("MULTIPLE_CHOICE" | "FREEFORM")
-                    )
-                    && (free_text(q)
-                        || q["options"].as_array().is_some_and(|opts| {
-                            opts.iter().any(|o| non_empty_str(o, "label").is_some())
-                        }))
+                    && q.get("allow_other").is_none_or(Value::is_boolean)
+                    && match q["question_type"].as_str() {
+                        Some("FREEFORM") => q
+                            .get("options")
+                            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
+                        Some("MULTIPLE_CHOICE") => q["options"].as_array().is_some_and(|opts| {
+                            !opts.is_empty()
+                                && opts.iter().all(|o| non_empty_str(o, "label").is_some())
+                        }),
+                        _ => false,
+                    }
             }))
         .then_some(questions)
+    }
+
+    // set_value also clears the input’s undo history. A lost receipt does
+    // not mean the answer failed to reach the agent.
+    fn clear_masked(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let mut cleared = false;
+        for (i, field) in self.fields.iter().enumerate() {
+            if field.read(cx).presentation().is_masked() {
+                field.update(cx, |s, cx| s.set_value("", window, cx));
+                self.selected.remove(&i);
+                cleared = true;
+            }
+        }
+        cleared
     }
 
     fn answer(&self, i: usize, q: &Value, cx: &App) -> Option<String> {
@@ -160,17 +178,22 @@ impl Questions {
     }
 
     #[cfg(target_family = "wasm")]
-    pub(super) fn text_focused(&self, w: &Window, cx: &App) -> bool {
+    pub(super) fn focused_input(&self, w: &Window, cx: &App) -> Option<&Entity<InputState>> {
         use gpui::Focusable as _;
         self.fields
             .iter()
             .chain(self.form_inputs.values())
-            .any(|e| e.focus_handle(cx).is_focused(w))
+            .find(|e| e.focus_handle(cx).is_focused(w))
     }
 }
 
+fn secret_flag(q: &Value) -> Option<bool> {
+    let flag = q["is_secret"].as_bool()?;
+    q.get("isSecret").is_none_or(|v| v == flag).then_some(flag)
+}
+
 pub(super) fn public_question(q: &Value) -> bool {
-    q["is_secret"] == false && q.get("isSecret").is_none_or(|v| v == false)
+    secret_flag(q) == Some(false)
 }
 
 fn free_text(q: &Value) -> bool {
@@ -248,6 +271,7 @@ impl Spark {
             self.render_form_question(target, window, cx)?
         } else if let Some(qs) = pending.supported_legacy() {
             let count = qs.len();
+            let masked = qs.iter().any(|q| !public_question(q));
             while pending.fields.len() < count {
                 let i = pending.fields.len();
                 let placeholder = if pending.request["questions"][i]["options"]
@@ -258,7 +282,11 @@ impl Spark {
                 } else {
                     "Type your answer"
                 };
-                let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                let field = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .masked(!public_question(&pending.request["questions"][i]))
+                });
                 let owner = chat_id.clone();
                 cx.subscribe(&field, move |v, field, event, cx| {
                     if matches!(event, InputEvent::Change)
@@ -279,7 +307,10 @@ impl Spark {
                 answered += usize::from(pending.answer(i, q, cx).is_some());
                 let header = non_empty_str(q, "header").unwrap_or("Question");
                 let prompt = q["question"].as_str()?;
-                let title = format!("{}. {header}", i + 1);
+                let mut title = format!("{}. {header}", i + 1);
+                if !public_question(q) {
+                    title.push_str(" · Masked answer");
+                }
                 let mut block = v_flex()
                     .gap_1p5()
                     .flex_shrink_0()
@@ -367,6 +398,12 @@ impl Spark {
                     format!("{answered} of {count} answered")
                 }
             });
+            let height = window.viewport_size().height;
+            let mut max_body = (height * 0.43).min(px(380.));
+            if masked {
+                // Reserve room for the warning and a multi-line rejection at 650×420.
+                max_body = max_body.min((height - px(300.)).max(px(80.)));
+            }
             v_flex()
                 .mx_4()
                 .mb_3()
@@ -377,11 +414,23 @@ impl Spark {
                 .child(
                     div()
                         .min_h_0()
-                        .max_h((window.viewport_size().height * 0.43).min(px(380.)))
+                        .max_h(max_body)
                         .overflow_y_scrollbar()
                         .id(format!("questions-{chat_id}-{}", target.segment_id))
                         .child(body),
                 )
+                .when(masked, |panel| {
+                    panel.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(WARNING))
+                            .id("masked-answer-notice")
+                            .role(gpui::Role::Status)
+                            .aria_label(MASK_NOTE)
+                            .child(MASK_NOTE),
+                    )
+                })
                 .child(
                     h_flex()
                         .gap_2()
@@ -621,14 +670,25 @@ fn submit_reply(
     };
     body["project_path"] = json!(chat.project_path);
     let request = view.api.post(id, &path, body);
+    let pending = &mut view.drafts.get_mut(&target.chat_id).unwrap().questions;
+    pending.error = None;
+    let cleared = pending.clear_masked(window, cx);
     let target = target.clone();
     view.submit(request, window, cx, move |view, result| {
         // A live answer or expiry can win the race with the HTTP receipt.
         if target.pending(view).is_some() {
             let p = &mut view.drafts.get_mut(&target.chat_id).unwrap().questions;
             p.submitted = result.is_ok_and(|ack| target.acknowledged(&ack));
-            p.error = (!p.submitted)
-                .then(|| "Reply unconfirmed. Check this chat before trying again.".into());
+            if !p.submitted {
+                p.error = Some(
+                    if cleared {
+                        "Reply unconfirmed. Masked answers cleared. Check chat before retrying."
+                    } else {
+                        "Reply unconfirmed. Check this chat before trying again."
+                    }
+                    .into(),
+                );
+            }
         }
         Ok(())
     });
@@ -1268,17 +1328,74 @@ mod tests {
         assert!(pending.fields.is_empty());
     }
 
+    #[gpui::test]
+    fn mixed_request_masks_only_flagged_fields_and_clears_them_on_dispatch(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.active = Some("a".into());
+                v.history.generation = Some("db".into());
+                let segment = json!({"id":"one","request_user_input":{
+                    "status":"pending","request_id":"request","questions":[
+                        {"id":"path","is_secret":false,"question":"Where?","question_type":"FREEFORM"},
+                        {"id":"group","is_secret":true,"question":"Group?","question_type":"FREEFORM"},
+                        {"id":"day","is_secret":true,"question":"When?","question_type":"MULTIPLE_CHOICE",
+                         "options":[{"label":"Friday"}]}]}});
+                let draft = v.drafts.entry("a".into()).or_default();
+                draft.questions.sync(&[&segment]);
+                assert!(v.question_panel(w, cx).is_some());
+                let p = &mut v.drafts.get_mut("a").unwrap().questions;
+                assert!(!p.fields[0].read(cx).presentation().is_masked());
+                assert!(p.fields[1].read(cx).presentation().is_masked());
+                p.fields[0].update(cx, |s, cx| s.set_value("Lake", w, cx));
+                p.selected.insert(2, 0);
+                p.fields[1].update(cx, |s, cx| s.set_value("   ", w, cx));
+                assert_eq!(p.answers(cx), None);
+                p.fields[1].update(cx, |s, cx| s.set_value("  Blue  Team  ", w, cx));
+                let expected = json!({"path":"Lake","group":"Blue  Team","day":"Friday"});
+                assert_eq!(json!(p.answers(cx)), expected);
+                assert!(p.clear_masked(w, cx));
+                assert!(p.selected.is_empty() && p.fields[1].read(cx).value().is_empty());
+                assert_eq!(p.fields[0].read(cx).value().as_ref(), "Lake");
+                assert_eq!(p.answers(cx), None);
+            });
+        });
+    }
+
     #[test]
-    fn show_pending_only_and_never_guess_unsupported_forms_or_secret_replies() {
+    fn show_pending_only_with_unambiguous_flags_and_supported_shapes() {
         let mut q = Questions::default();
         let mut segment = json!({"request_user_input":{"status":"pending","request_id":"id",
             "questions":[{"id":"notes","question":"Notes?","question_type":"FREEFORM","is_secret":false}]}});
         q.sync(&[&segment]);
         assert_eq!(q.supported_legacy().map(<[Value]>::len), Some(1));
-        segment["request_user_input"]["questions"][0]["is_secret"] = json!(true);
+        let question = &mut segment["request_user_input"]["questions"][0];
+        question.as_object_mut().unwrap().remove("is_secret");
         q.sync(&[&segment]);
-        assert!(q.supported_legacy().is_none() && q.supported_form().is_none());
-        segment["request_user_input"]["questions"][0]["is_secret"] = json!(false);
+        assert!(q.supported_legacy().is_none());
+        segment["request_user_input"]["questions"][0]["is_secret"] = json!(true);
+        for invalid in [
+            json!({"is_secret":null}),
+            json!({"is_secret":"true"}),
+            json!({"isSecret":false}),
+            json!({"is_secret":false,"isSecret":true}),
+            json!({"isSecret":"true"}),
+            json!({"allow_other":1}),
+            json!({"question_type":"MULTIPLE_CHOICE","options":[]}),
+        ] {
+            let mut bad = segment.clone();
+            bad["request_user_input"]["questions"][0]
+                .as_object_mut()
+                .unwrap()
+                .extend(invalid.as_object().unwrap().clone());
+            q.sync(&[&bad]);
+            assert!(q.supported_legacy().is_none() && q.supported_form().is_none());
+        }
         for bad_form in [
             json!({}),
             json!({
@@ -1294,7 +1411,7 @@ mod tests {
         ] {
             segment["request_user_input"]["form"] = bad_form;
             q.sync(&[&segment]);
-            assert!(q.supported_form().is_none());
+            assert!(q.supported_legacy().is_none() && q.supported_form().is_none());
         }
         segment["request_user_input"]["status"] = json!("expired");
         q.sync(&[&segment]);
