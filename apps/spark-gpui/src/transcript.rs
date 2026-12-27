@@ -63,6 +63,8 @@ impl Transcript {
                 // ponytail: uniform height hint sizes the scrollbar before off-screen rows measure.
                 .with_uniform_item_height(px(64.))
         });
+        // Programmatic scrolling and late text measurements notify the scroller.
+        cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
         Self {
             scroller,
             epoch: 0,
@@ -775,7 +777,8 @@ impl Render for Transcript {
             ))
         });
 
-        let mut root = v_flex().flex_1().min_h_0().w_full().min_w_0();
+        // The cached view lays out its contents as a separate root.
+        let mut root = v_flex().flex_1().min_h_0().size_full().min_w_0();
         if self.has_thinking {
             // Another window can hide the row containing keyboard focus.
             if !self.show_thinking
@@ -1884,6 +1887,53 @@ mod tests {
             t.remeasure_row(2, cx);
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn chat_keeps_scrolling_and_accessible_actions_while_typing(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| crate::Spark::new(crate::Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.page = crate::BasePage::Chat;
+                v.active = Some("a".into());
+                v.chats.entry("a".into()).or_default();
+                v.drafts.entry("a".into()).or_default();
+                v.history.generation = Some("db".into());
+                v.composer.update(cx, |input, cx| input.focus(w, cx));
+                slot = Some((v.transcript.clone(), v.composer.clone()));
+            });
+            Root::new(app, w, cx)
+        });
+        let (transcript, composer) = slot.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let turns: Vec<_> = (0..40)
+            .map(|i| {
+                json!({"id":i.to_string(), "role":"user", "kind":"message",
+                "content":format!("Turn {i}"), "status":"complete"})
+            })
+            .collect();
+        set_owned(&transcript, &turns, &[], true, &mut cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("a b");
+        transcript.update(&mut cx, |t, cx| {
+            let list = t.scroller.read(cx);
+            assert!(list.is_following_tail() && list.logical_scroll_top().item_ix < 39);
+            assert!(!t.texts.contains_key("user:0"));
+            t.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx));
+        });
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, _| assert!(t.texts.contains_key("user:0")));
+
+        // A screen reader can connect after the window has already painted.
+        cx.simulate_accessibility_activation();
+        cx.simulate_keystrokes("c d");
+        cx.run_until_parked();
+        assert_eq!(composer.read_with(&cx, |input, _| input.value()), "abcd");
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("\"Copy\""));
     }
 
     #[gpui::test]
