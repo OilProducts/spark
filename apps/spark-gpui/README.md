@@ -35,7 +35,9 @@ The window and browser preview start on **Overview**. Return from the sidebar to
 
 **Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The **New** indicator tracks unseen Inbox activity for this session. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
-Trigger warnings are read-only. Use the shipping client to edit triggers, inspect invalid definitions or access linked environments.
+**Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
+
+Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. Raw errors, history messages, action payloads, poll URLs, headers and webhook credentials are omitted. Inspection is read-only. Use the shipping client for editing and linked environments.
 
 ### Local Agent graph
 

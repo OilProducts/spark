@@ -7,7 +7,6 @@ use std::collections::HashSet;
 
 use crate::attention::AttentionItem;
 use crate::board_view::{project_display, readable_utc};
-use crate::overview::TriggerIssue;
 use gpui::{AnyElement, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
@@ -51,11 +50,17 @@ impl Spark {
             .filter(|i| !self.inbox.snoozed.contains(i))
             .collect();
         let snoozed_count = all_attention.len() - active_attention.len();
-        let issues = &self.overview.issues;
+        let issues: Vec<_> = self
+            .triggers
+            .items
+            .iter()
+            .filter_map(|t| t.problem.map(|label| (t, label)))
+            .collect();
         let fresh = status.is_none()
             && self.chats.is_empty()
             && all_attention.is_empty()
-            && issues.is_empty();
+            && issues.is_empty()
+            && self.triggers.invalid.is_empty();
 
         let groups = self.network().groups;
         let running = running_chats(&self.chats);
@@ -94,6 +99,14 @@ impl Spark {
                                 if status.is_some() { WARNING } else { MUTED },
                                 status.unwrap_or("Across all projects"),
                             )),
+                    )
+                    .child(
+                        Button::new("overview-triggers")
+                            .ghost()
+                            .xsmall()
+                            .label("Triggers")
+                            .disabled(nav_disabled)
+                            .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
                     )
                     .child(self.graph_button(false, cx))
                     .child(
@@ -189,7 +202,7 @@ impl Spark {
         } else {
             body = body.child(self.render_needs_you(
                 &active_attention,
-                issues,
+                &issues,
                 snoozed_count,
                 status.is_some(),
                 nav_disabled || self.inbox.sending.is_some(),
@@ -244,13 +257,14 @@ impl Spark {
     fn render_needs_you(
         &self,
         active: &[&AttentionItem],
-        issues: &[TriggerIssue],
+        issues: &[(&triggers::Trigger, &str)],
         snoozed_count: usize,
         has_status: bool,
         nav_disabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let total = active.len() + issues.len();
+        let invalid = self.triggers.invalid.len();
+        let total = active.len() + issues.len() + usize::from(invalid > 0);
         let limit = if self.overview.expanded {
             total
         } else {
@@ -320,36 +334,46 @@ impl Spark {
             );
         }
 
-        for (ix, issue) in issues
-            .iter()
-            .take(limit.saturating_sub(active.len()))
-            .enumerate()
-        {
-            let project = project_display(&issue.project_path, &self.projects);
+        if invalid > 0 && active.len() < limit {
+            let label =
+                format!("Invalid or unreadable trigger definitions ({invalid}) · Inspect →");
             col = col.child(
-                v_flex()
-                    .id(SharedString::from(format!(
-                        "overview-trigger:{}:{ix}",
-                        issue.id
-                    )))
-                    .gap_1()
-                    .p_3()
-                    .rounded_xl()
-                    .bg(rgb(0x26282f))
-                    .border_1()
-                    .border_color(rgb(0x424653))
-                    .child(note(ERROR, format!("Trigger · {}", issue.label)))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .whitespace_normal()
-                            .child(issue.title.clone()),
+                card("overview-invalid".into())
+                    .disabled(nav_disabled)
+                    .accessibility_label(label.clone())
+                    .child(note(WARNING, label))
+                    .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
+            );
+        }
+        for (issue, problem) in issues
+            .iter()
+            .take(limit.saturating_sub(active.len() + usize::from(invalid > 0)))
+        {
+            let key = issue.key.clone();
+            let project = project_display(&key.0, &self.projects);
+            let label = format!("Trigger · {problem} · Inspect →");
+            let meta = format!("{project} · {}", key.1);
+            col = col.child(
+                card(format!("overview-trigger:{}:{}", key.0, key.1))
+                    .disabled(nav_disabled)
+                    .accessibility_label(format!("{label} · {} · {meta}", issue.title))
+                    .on_click(
+                        cx.listener(move |v, _, w, cx| v.open_triggers(Some(key.clone()), w, cx)),
                     )
-                    .when(!issue.detail.trim().is_empty(), |c| {
-                        c.child(note(MUTED, issue.detail.clone()))
-                    })
-                    .when(!project.is_empty(), |c| c.child(note(MUTED, project))),
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .child(note(ERROR, label))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .child(issue.title.clone()),
+                            )
+                            .child(note(MUTED, meta)),
+                    ),
             );
         }
 

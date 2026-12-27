@@ -153,6 +153,10 @@ impl Api {
             .get(self.base.join("conversation-requests").unwrap())
     }
 
+    pub fn trigger_issues(&self) -> RequestBuilder {
+        self.client.get(self.base.join("trigger-issues").unwrap())
+    }
+
     pub fn triggers(&self) -> RequestBuilder {
         self.client.get(self.base.join("triggers").unwrap())
     }

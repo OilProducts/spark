@@ -6661,6 +6661,7 @@ dependencies = [
  "eventsource-stream",
  "futures-util",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui_platform",
  "js-sys",

@@ -24,6 +24,8 @@ mod overview_view;
 mod questions;
 mod sidebar;
 mod transcript;
+mod triggers;
+mod triggers_view;
 
 use anyhow::{Result, ensure};
 use api::Api;
@@ -158,6 +160,7 @@ struct Spark {
     graph: graph::Graph,
     controls: controls::Controls,
     overview: overview::Overview,
+    triggers: triggers::Triggers,
     board: board::Board,
     projects: Vec<Project>,
     project_list: Option<Task<()>>,
@@ -225,6 +228,7 @@ impl Spark {
             inbox: Default::default(),
             graph: Default::default(),
             controls: Default::default(),
+            triggers: Default::default(),
             overview: overview::Overview {
                 open: true,
                 ..Default::default()
@@ -278,6 +282,7 @@ impl Spark {
         }
         if self.overview.open || self.graph.open {
             self.graph.open = false;
+            self.triggers.open = false;
             self.overview.open = false;
             self.overview.resume_board = false;
             self.adding = false;
@@ -321,8 +326,7 @@ impl Spark {
         self.disconnected = false;
         self.history = History::default();
         self.overview.summaries = false;
-        self.overview.trigger_status = Some("Checking triggers…");
-        self.overview.triggers = None;
+        self.triggers.reset_reads();
         self.project_list = None;
         self.inbox.read = None;
         self.graph.reset_feeds();
@@ -391,11 +395,11 @@ impl Spark {
             }
             Some("trigger.snapshot") => {
                 let mut payload = payload;
-                self.overview.apply_triggers(Ok(payload
+                self.triggers.apply(Ok(payload
                     .get_mut("triggers")
                     .map(Value::take)
                     .unwrap_or_default()));
-                cx.notify();
+                self.check_definitions(cx);
             }
             Some("trigger.upsert" | "trigger.delete") => self.refresh_triggers(cx),
             Some("resync_required") if frame["resource"]["kind"] == "trigger" => {
@@ -406,7 +410,8 @@ impl Spark {
                 self.refresh_triggers(cx);
             }
             Some("resync_required") if frame["resource"]["kind"] == "projects" => {
-                self.load_projects(cx)
+                self.load_projects(cx);
+                self.refresh_triggers(cx);
             }
             Some("harness.checked") => self.load_models(false, cx),
             Some("settings.changed") => {
@@ -1002,6 +1007,8 @@ impl Render for Spark {
             self.initial_focus();
             self.check_controls();
             panel = panel.child(self.graph_panel(cx));
+        } else if self.triggers.open {
+            panel = panel.child(self.triggers_panel(cx));
         } else if self.overview.open {
             panel = panel.child(self.overview_panel(cx));
         } else if let Some(questions) = self.question_panel(window, cx) {
