@@ -1251,8 +1251,11 @@ fn push_inbox(rows: &mut Vec<Row>, source: &Value, status: &str) -> bool {
         };
         rows.push(row(key, false, kind));
     }
-    // Keep raw delivery diagnostics off the inbox card.
-    if let Some(text) = message_delivery(status, None) {
+    // A restart can leave delivery uncertain. Keep raw diagnostics off the card.
+    if let Some(text) = message_delivery(
+        status,
+        Some("Delivery unconfirmed. Check before resending."),
+    ) {
         rows.push(row(
             format!("inbox-status:{id}"),
             false,
@@ -2471,6 +2474,14 @@ mod tests {
             );
         }
 
+        let mut queued = turn.clone();
+        queued["status"] = json!("queued");
+        let (waiting, _) = build_all_rows(&[&queued], &[], &Workflows::default());
+        assert!(waiting.starts_with(&rows));
+        assert!(
+            matches!(&waiting[4].kind, RowKind::Notice { text, .. } if text.starts_with("Queued"))
+        );
+
         // A batch arriving mid-turn is stored as a segment.
         let assistant = json!({"id":"a","role":"assistant"});
         let mut segment = json!({"id":"segment-user-message-t","turn_id":"a","kind":"user_message",
@@ -2492,7 +2503,8 @@ mod tests {
         segment["error"] = json!("PRIVATE payload");
         let failed = project(&segment);
         assert!(
-            matches!(&failed[4].kind, RowKind::Notice { text, warning: true } if !text.contains("PRIVATE"))
+            matches!(&failed[4].kind, RowKind::Notice { text, warning: true }
+                if text.starts_with("Delivery unconfirmed") && !text.contains("PRIVATE"))
         );
     }
 
