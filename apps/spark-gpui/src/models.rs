@@ -117,6 +117,13 @@ fn note_line(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 impl Spark {
+    fn cancel_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_models(cx);
+        if self.chat_visible() && self.selected().is_some() {
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+        }
+    }
+
     pub(super) fn model_panel(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
         let discovery = self.discovery.as_ref();
         let loading = self.model_list.is_some();
@@ -322,7 +329,7 @@ impl Spark {
                                 .small()
                                 .label("Cancel")
                                 .disabled(self.sending)
-                                .on_click(cx.listener(|view, _, _, cx| view.close_models(cx))),
+                                .on_click(cx.listener(|view, _, w, cx| view.cancel_models(w, cx))),
                         )
                         .child(
                             Button::new("model-save")
@@ -348,9 +355,9 @@ impl Spark {
             .bg(rgb(0x26282f))
             .border_1()
             .border_color(rgb(0x424653))
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape" && !view.sending {
-                    view.close_models(cx);
+                    view.cancel_models(w, cx);
                 }
             }))
             .child(body)

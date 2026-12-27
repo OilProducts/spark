@@ -1,0 +1,442 @@
+//! Completion only inserts text. Submission routes local commands before any turn.
+use super::*;
+use gpui::{KeyBinding, NoAction, ScrollHandle, Subscription};
+use mode::Mode;
+
+pub(super) struct Command {
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub description: &'static str,
+}
+
+// Match the order and argument conventions of slashCommands.ts.
+macro_rules! command {
+    ($name:literal, $arg:literal, $help:literal) => {
+        Command {
+            name: $name,
+            usage: concat!($name, $arg),
+            description: $help,
+        }
+    };
+}
+
+const COMMANDS: &[Command] = &[
+    command!(
+        "/swarm",
+        " <goal>",
+        "Split work among chats and check the result."
+    ),
+    command!("/council", " <question>", "Compare independent opinions."),
+    command!("/solo", " <task>", "Ask this agent to work alone."),
+    command!(
+        "/research",
+        " <question>",
+        "Investigate a question and cite evidence."
+    ),
+    command!("/review", " [target]", "Request an independent review."),
+    command!("/verify", " [claim]", "Check a result against the goal."),
+    command!("/hillclimb", " <goal>", "Score, improve and recheck work."),
+    command!("/plan", " [message]", "Ask for a plan before edits."),
+    command!("/chat", " [message]", "Return to Chat mode."),
+    command!("/new", "", "Use + New in the sidebar."),
+    command!("/fork", "", "Use … beside the chat, then Fork."),
+    command!(
+        "/handoff",
+        " [instructions]",
+        "Ask another chat to take over."
+    ),
+    command!("/recap", " [focus]", "Summarize progress and next steps."),
+    command!("/compact", "", "Create a checkpoint for future turns."),
+    command!("/rename", " <title>", "Use … beside the chat, then Rename."),
+    command!(
+        "/model",
+        " [name]",
+        "Open the model picker. Omit the name here."
+    ),
+    command!(
+        "/effort",
+        " <level>",
+        "Use the model picker to change effort."
+    ),
+    command!("/instructions", "", "Edit pinned instructions."),
+    command!("/context", "", "Check the context window in Usage."),
+    command!("/usage", "", "Inspect token counts and plan limits."),
+    command!("/help", "", "Browse all commands."),
+    command!("/skills", "", "Browse skills in the shipping client."),
+    command!("/agents", "", "Open the agent graph for this chat."),
+    command!(
+        "/status",
+        "",
+        "Inspect chat details in the shipping client."
+    ),
+];
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Intent<'a> {
+    Local(&'static str),
+    Send(Option<Mode>, &'a str),
+}
+
+// Match the JS composer's trim and token boundaries, including the BOM.
+pub(super) fn space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+pub(super) fn parse(text: &str) -> Result<Intent<'_>, &'static str> {
+    use Intent::*;
+    let text = text.trim_matches(space);
+    if text == "/" {
+        return Ok(Local("/help"));
+    }
+    let (first, rest) = text.split_once(space).unwrap_or((text, ""));
+    let Some(cmd) = COMMANDS.iter().find(|cmd| cmd.name == first) else {
+        return Ok(Send(None, text));
+    };
+    let arg = rest.trim_start_matches(space);
+    if arg.is_empty() && cmd.usage.contains('<') || !arg.is_empty() && cmd.usage == cmd.name {
+        return Err(cmd.usage);
+    }
+    match cmd.name {
+        "/model" if !arg.is_empty() => Err("Use /model without a name to choose a model."),
+        "/effort" => Err("Use /model to choose an effort."),
+        "/new" | "/fork" | "/rename" | "/skills" | "/status" => Err(cmd.description),
+        "/help" | "/instructions" | "/agents" | "/usage" | "/context" | "/model" => {
+            Ok(Local(cmd.name))
+        }
+        "/plan" | "/chat" => {
+            let nested = arg.split(space).next().unwrap_or("");
+            if COMMANDS.iter().any(|c| c.name == nested) {
+                return Err("Switch modes first, then send the other command separately.");
+            }
+            let mode = if first == "/plan" {
+                Mode::Plan
+            } else {
+                Mode::Chat
+            };
+            Ok(Send(Some(mode), arg))
+        }
+        // The server owns task instructions and compaction, including retries.
+        _ => Ok(Send(None, text)),
+    }
+}
+
+// Input actions run before raw key events. Keep normal editing bindings
+// (including Shift+Enter) everywhere outside these composer shortcuts.
+pub(super) fn bind_keys(cx: &mut App) {
+    let secondary = if cx.platform_info().is_mac() {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    cx.bind_keys(
+        ["enter", secondary].map(|key| KeyBinding::new(key, NoAction, Some("Composer > Input"))),
+    );
+    cx.bind_keys(
+        ["up", "down", "escape", "tab"]
+            .map(|key| KeyBinding::new(key, NoAction, Some("Suggestions > Input"))),
+    );
+}
+
+#[derive(Default)]
+pub(super) struct Picker {
+    enter: Option<Subscription>,
+    tab: Option<Subscription>,
+    pub epoch: u64,
+    pub open: bool,
+    pub index: usize,
+    pub scroll: ScrollHandle,
+}
+
+impl Picker {
+    // X11 repeats arrive as fresh presses. Suppress them until key-up,
+    // even if completion moved focus into a different chat or editor.
+    pub(super) fn hold(&mut self, key: &'static str, cx: &mut App) {
+        let guard = cx.intercept_keystrokes(move |e, w, cx| {
+            if e.keystroke.key == key {
+                w.prevent_default();
+                cx.stop_propagation();
+            }
+        });
+        if key == "enter" {
+            self.enter = Some(guard)
+        } else {
+            self.tab = Some(guard)
+        }
+    }
+
+    pub fn release(&mut self, key: &str) {
+        match key {
+            "enter" => self.enter = None,
+            "tab" => self.tab = None,
+            _ => {}
+        }
+    }
+
+    pub fn reset(&mut self, open: bool) {
+        self.epoch += 1;
+        self.open = open;
+        self.index = 0;
+        self.scroll.scroll_to_item(0);
+    }
+}
+
+impl Spark {
+    pub(super) fn slash_matches(&self, cx: &App) -> Vec<&'static Command> {
+        let text = self.composer.read(cx).value();
+        COMMANDS
+            .iter()
+            .filter(|c| text.starts_with('/') && c.name.starts_with(text.as_ref()))
+            .collect()
+    }
+
+    pub(super) fn slash_enabled(&self, cx: &App) -> bool {
+        let input = self.composer.read(cx);
+        !self.sending
+            && !self.action_pending
+            && self.chat_visible()
+            && self.history.loaded()
+            && self.selected().is_some_and(|(id, c)| {
+                c.local()
+                    && self
+                        .drafts
+                        .get(id)
+                        .is_some_and(|d| !d.questions.is_pending())
+            })
+            && !input.is_composing()
+            && (input.value().is_empty() || !self.slash_matches(cx).is_empty())
+    }
+
+    fn write_command(&mut self, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.slash.reset(text == "/");
+        self.composer.update(cx, |input, cx| {
+            let end = text.len();
+            input.set_value(text, w, cx);
+            input.set_selected_range(end..end, cx);
+            input.focus(w, cx);
+        });
+        self.track_draft_mode(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_slash(&mut self, epoch: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.slash.epoch != epoch || !self.slash_enabled(cx) {
+            return;
+        }
+        if self.composer.read(cx).value().is_empty() {
+            self.write_command("/".into(), w, cx);
+        } else {
+            self.slash.reset(!self.slash.open);
+            self.composer.update(cx, |s, cx| s.focus(w, cx));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn insert_slash(
+        &mut self,
+        epoch: u64,
+        cmd: &'static Command,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.slash.epoch == epoch
+            && self.slash.open
+            && self.slash_enabled(cx)
+            && self.slash_matches(cx).iter().any(|c| c.name == cmd.name)
+        {
+            let suffix = if cmd.usage == cmd.name { "" } else { " " };
+            self.write_command(format!("{}{suffix}", cmd.name), w, cx);
+        }
+    }
+
+    pub(super) fn completion(&self, cx: &App) -> Option<&'static Command> {
+        if !self.slash.open {
+            return None;
+        }
+        let cmd = *self.slash_matches(cx).get(self.slash.index)?;
+        (cmd.name != self.composer.read(cx).value().as_ref() || cmd.usage.contains('<'))
+            .then_some(cmd)
+    }
+
+    pub(super) fn composer_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = event.keystroke.modifiers;
+        if mods.shift || mods.alt || self.composer.read(cx).is_composing() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                if !event.is_held && self.slash.enter.is_none() {
+                    self.slash.hold("enter", cx);
+                    self.send(w, cx);
+                }
+            }
+            _ if mods.modified() => return,
+            "escape" if self.slash.open => self.slash.reset(false),
+            key @ ("up" | "down" | "tab") if self.slash.open => {
+                let options = self.slash_matches(cx);
+                let len = options.len();
+                let Some(cmd) = options.get(self.slash.index) else {
+                    return;
+                };
+                if key == "tab" {
+                    if !event.is_held && self.slash.tab.is_none() {
+                        self.slash.hold("tab", cx);
+                        self.insert_slash(self.slash.epoch, cmd, w, cx);
+                    }
+                } else {
+                    self.slash.index =
+                        (self.slash.index + if key == "up" { len - 1 } else { 1 }) % len;
+                    self.slash.scroll.scroll_to_item(self.slash.index);
+                }
+            }
+            _ => return,
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn run_shortcut(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if name == "/help" {
+            self.write_command("/".into(), w, cx);
+            return;
+        }
+        let Some((id, c)) = self.selected() else {
+            return;
+        };
+        match name {
+            "/instructions" => self.open_instructions(w, cx),
+            "/agents" => self.open_graph(Some((id.into(), c.project_path.clone())), w, cx),
+            "/usage" | "/context" => {
+                self.picker_focus.focus(w, cx);
+                self.refresh_usage(cx);
+            }
+            "/model" => self.open_models(false, w, cx),
+            _ => return,
+        }
+        if !self.chat_visible() {
+            self.composer.update(cx, |s, cx| s.set_value("", w, cx));
+            self.track_draft_mode(cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Intent::*;
+
+    #[test]
+    fn tasks_keep_the_original_text_and_local_commands_never_fall_through() {
+        for text in [
+            "/swarm map",
+            "/council\nwhich path?",
+            "/solo map",
+            "/research\ttrails",
+            "/review",
+            "/verify",
+            "/hillclimb improve",
+            "/handoff",
+            "/recap",
+            "/compact",
+            "/review/files",
+            "/Review",
+            "/reviewed",
+            "ordinary /usage",
+        ] {
+            assert_eq!(parse(text), Ok(Send(None, text)));
+        }
+        for cmd in COMMANDS {
+            assert!(parse(&format!("/chat {}", cmd.name)).is_err());
+            if cmd.usage.contains('<') {
+                assert!(parse(cmd.name).is_err());
+            }
+            if cmd.usage == cmd.name {
+                assert!(parse(&format!("{} extra", cmd.name)).is_err());
+            }
+        }
+        for text in [
+            "/new",
+            "/fork",
+            "/rename Trail",
+            "/skills",
+            "/status",
+            "/effort low",
+            "/model custom",
+        ] {
+            assert!(parse(text).is_err());
+        }
+        for text in [
+            "/usage",
+            "/instructions",
+            "/model",
+            "/agents",
+            "/context",
+            "/help",
+        ] {
+            assert_eq!(parse(text), Ok(Local(text)));
+        }
+        assert_eq!(parse("/"), Ok(Local("/help")));
+    }
+
+    #[gpui::test]
+    fn completion_and_newline_consume_repeats_until_key_up(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(bind_keys);
+        let mut view = None;
+        let window = cx.add_window(|w, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            spark.update(cx, |s, cx| {
+                s.live = None;
+                s.overview.open = false;
+                s.active = Some("chat".into());
+                s.chats.insert(
+                    "chat".into(),
+                    Chat {
+                        scope: "workspace".into(),
+                        metadata: ChatMetadata {
+                            revision: 1,
+                            settings_revision: Some(0),
+                            chat_mode: Some(Mode::Chat),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
+                s.drafts.entry("chat".into()).or_default();
+                s.history.generation = Some("1".into());
+                s.write_command("/he".into(), w, cx);
+                s.slash.reset(true);
+            });
+            view = Some(spark.clone());
+            Root::new(spark, w, cx)
+        });
+        let view = view.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let down = |key| gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let up = || gpui::KeyUpEvent {
+            keystroke: down("enter").keystroke,
+        };
+        let text =
+            |cx: &gpui::VisualTestContext| view.read_with(cx, |s, cx| s.composer.read(cx).value());
+        cx.simulate_event(down("enter"));
+        cx.simulate_event(down("enter"));
+        assert_eq!(text(&cx), "/help");
+        cx.simulate_event(up());
+        cx.simulate_event(down("shift-enter"));
+        cx.simulate_event(down("enter"));
+        assert_eq!(text(&cx), "/help\n");
+        cx.simulate_event(up());
+        cx.simulate_event(down("enter"));
+        assert_eq!(text(&cx), "/");
+    }
+}

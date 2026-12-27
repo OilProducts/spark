@@ -110,7 +110,7 @@ impl Spark {
             }))
     }
 
-    fn open_instructions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_instructions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active.clone() else {
             return;
         };

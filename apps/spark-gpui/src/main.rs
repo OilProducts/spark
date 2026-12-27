@@ -28,6 +28,8 @@ mod overview_view;
 mod questions;
 mod schedule;
 mod sidebar;
+mod slash;
+mod slash_view;
 mod transcript;
 mod trigger_editor;
 mod triggers;
@@ -74,6 +76,7 @@ pub fn launch(sans: Vec<u8>, bold: Vec<u8>, mono: Vec<u8>) {
 fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
     app.run(move |cx| {
         gpui_component::init(cx);
+        slash::bind_keys(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         if !fonts.is_empty() {
             cx.text_system()
@@ -215,6 +218,7 @@ struct Spark {
     chats: HashMap<String, Chat>,
     active: Option<String>,
     drafts: HashMap<String, Draft>,
+    slash: slash::Picker,
     composer: Entity<TextareaState>,
     transcript: Entity<Transcript>,
     sent_task: Option<Task<()>>,
@@ -238,10 +242,18 @@ impl Spark {
             &composer,
             window,
             |this, _, event, window, cx| match event {
+                // Shift can be released while Enter is still repeating.
+                InputEvent::PressEnter { shift: true, .. } => this.slash.hold("enter", cx),
                 InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                 InputEvent::Change => {
                     this.track_draft_mode(cx);
+                    this.slash
+                        .reset(!this.slash_matches(cx).is_empty() && this.slash_enabled(cx));
                     cx.notify()
+                }
+                InputEvent::Blur if this.slash.open => {
+                    this.slash.reset(false);
+                    cx.notify();
                 }
                 _ => {}
             },
@@ -313,6 +325,7 @@ impl Spark {
             )
             .into(),
             api,
+            slash: Default::default(),
             composer,
             chats: HashMap::new(),
             drafts: HashMap::new(),
@@ -392,6 +405,7 @@ impl Spark {
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
+        self.slash.reset(false);
         self.instructions_epoch += 1;
         self.error = None;
         self.disconnected = false;
@@ -898,6 +912,9 @@ impl Render for Spark {
         if !self.chat_visible() || self.disconnected {
             self.clear_sent(cx);
         }
+        if self.slash.open && !self.slash_enabled(cx) {
+            self.slash.reset(false);
+        }
         let sidebar = self.sidebar(cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
@@ -1080,57 +1097,92 @@ impl Render for Spark {
             && self.history.loaded()
             && let Some(draft) = self.drafts.get(id)
         {
-            panel = panel.child(self.transcript.clone());
-            panel = panel.child(
+            let epoch = self.slash.epoch;
+            let completing = self.completion(cx).is_some();
+            let (action, hint) = if completing {
+                ("Insert", "Enter to insert")
+            } else if matches!(
+                slash::parse(&self.composer.read(cx).value()),
+                Ok(slash::Intent::Local(_))
+            ) {
+                ("Open", "Enter to open")
+            } else {
+                ("Send", "Enter to send · Shift+Enter for newline")
+            };
+            let composer = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .mx_6()
+                .mb_5()
+                .p_3()
+                .rounded_xl()
+                .bg(rgb(0x26282f))
+                .border_1()
+                .border_color(rgb(0x424653))
+                .child(self.mode_row(cx))
+                .child(self.file_rows(draft, cx))
+                .child(
+                    div()
+                        .key_context(if self.slash.open {
+                            "Composer Suggestions"
+                        } else {
+                            "Composer"
+                        })
+                        .capture_key_down(cx.listener(Self::composer_key))
+                        .child(
+                            Textarea::new(&self.composer)
+                                .aria_label("Message Spark")
+                                .appearance(false)
+                                .bordered(false)
+                                .readonly(self.sending),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .mt_2()
+                        .gap_1()
+                        .child(self.attach_button(draft, cx))
+                        .child(self.slash_button(cx))
+                        .child(self.model_button(false, cx))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_center()
+                                .child(hint),
+                        )
+                        .child(
+                            Button::new("send")
+                                .primary()
+                                .label(action)
+                                .disabled(!completing && !self.can_send(cx))
+                                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                    if e.click_count() == 1 && epoch == this.slash.epoch {
+                                        this.send(w, cx)
+                                    }
+                                })),
+                        ),
+                );
+            panel = panel.child(self.transcript.clone()).child(
                 div()
                     .flex()
                     .flex_col()
-                    .flex_shrink_0()
-                    .mx_6()
-                    .mb_5()
-                    .p_3()
-                    .rounded_xl()
-                    .bg(rgb(0x26282f))
-                    .border_1()
-                    .border_color(rgb(0x424653))
-                    .child(self.mode_row(cx))
-                    .child(self.file_rows(draft, cx))
-                    .child(
-                        Textarea::new(&self.composer)
-                            .aria_label("Message Spark")
-                            .appearance(false)
-                            .bordered(false)
-                            .readonly(self.sending),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .mt_2()
-                            .gap_2()
-                            .child(self.attach_button(draft, cx))
-                            .child(self.model_button(false, cx))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_center()
-                                    .child("Enter to send   ·   Shift+Enter for a new line"),
-                            )
-                            .child(
-                                Button::new("send")
-                                    .primary()
-                                    .label("Send")
-                                    .disabled(!self.can_send(cx))
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.send(window, cx)),
-                                    ),
-                            ),
-                    ),
+                    .min_h_0()
+                    .when(self.slash.open, |area| {
+                        area.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.slash.reset(false);
+                            cx.notify();
+                        }))
+                        .child(self.slash_panel(cx))
+                    })
+                    .child(composer),
             );
         } else {
             let mut empty = div()
@@ -1151,6 +1203,11 @@ impl Render for Spark {
         div()
             .size_full()
             .flex()
+            .capture_key_up(
+                cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
+                    view.slash.release(&e.keystroke.key)
+                }),
+            )
             .text_color(rgb(0xeaeaf0))
             .bg(rgb(0x1d1e24))
             .child(sidebar)

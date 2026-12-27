@@ -53,7 +53,7 @@ Unreadable files and missing folders appear separately from problems with loaded
 
 Open **Usage** in the sidebar, even before starting a chat. Spark checks Codex, Claude Code and any registered Antigravity harness separately. Each bar shows the reported percentage used, with a UTC reset time when supplied. Use **Refresh** to check again. Changes to provider settings also refresh an open panel. There is no background usage polling.
 
-When the latest assistant turn reports context, the sidebar shows its window and any reported occupancy. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. No billing estimates or chat commands are involved.
+When the latest assistant turn reports context, the sidebar shows its window and any reported occupancy. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. Spark does not estimate costs.
 
 ### Local Board reply triggers
 
@@ -116,11 +116,20 @@ Use **…** on a sidebar row without switching chats. Check the handle and proje
 
 GPUI rechecks the project path, registration or chat identity, and affected chats before deletion. The server has no atomic condition for a concurrent change between that check and the delete. Avoid managing the same target from another window at the same time.
 
+### Slash commands
+
+Type `/` at the start of a local workspace message or use the **/** button. Narrow the list with a prefix like `/re`. Use ↑ or ↓ to choose, then Tab or click to insert. Enter completes a partial command. Press Enter again to run it once any required text is ready. Shift+Enter adds a line. Escape or a click outside dismisses the list and keeps the text.
+
+- `/help` opens the list. `/instructions`, `/agents`, `/context`, `/usage` and bare `/model` open existing panels without sending a turn. Attached files stay in the draft.
+- The [task commands](../../docs/chat-commands.md) `/swarm`, `/council`, `/solo`, `/research`, `/review`, `/verify`, `/hillclimb`, `/handoff` and `/recap` send the command as written. The server supplies the task instructions. Some tasks can recruit other chats and use their quotas.
+- Send `/compact` alone after a completed reply in an idle chat without files. It asks the model for a checkpoint. The transcript stays visible. Check the result in `/context`.
+- `/new`, `/fork`, `/rename`, `/effort`, `/model` with a name, `/skills` and `/status` show guidance and keep the draft. Names are case-sensitive. Unknown names and paths such as `/review/notes.txt` are ordinary messages.
+
 ### Chat and Plan
 
 Choose **Chat** or **Plan** above the message in a local workspace chat. The checked mode persists. Switching keeps your draft and files. Plan asks the provider to plan before editing. Whether it can edit files depends on the provider. You can switch modes when the chat is idle. ACP harnesses must explicitly report Plan support. You can return to Chat if Plan becomes unavailable.
 
-Send `/plan` or `/chat` alone to change mode without starting a turn. Add a message or attach files to send one turn in that mode. For example, `/plan Compare the routes` sends “Compare the routes”. Use other commands separately. This preview only handles those two mode commands.
+Send `/plan` or `/chat` alone to change mode without starting a turn. Add a message or attach files to send one turn in that mode. For example, `/plan Compare the routes` sends “Compare the routes”. Use other commands separately.
 
 If another client changes mode while you write, select the mode for your draft before sending. Mode-only changes check the chat settings revision and preserve inherited models. A concurrent turn can still start after the final check. If a send is unconfirmed, retry the same draft and mode in this window to reuse its turn ID. Check the chat before changing either.
 

@@ -447,7 +447,7 @@ impl Spark {
         let rows =
             div()
                 .id("draft-files")
-                .max_h(px(130.))
+                .max_h(px(if self.slash.open { 34. } else { 130. }))
                 .overflow_y_scroll()
                 .children(files.files.iter().map(|file| {
                     let key = file.id.clone();

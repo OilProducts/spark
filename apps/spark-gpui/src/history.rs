@@ -210,6 +210,12 @@ impl History {
         turns.into_iter().map(|(_, r)| &r.payload).collect()
     }
 
+    pub fn has_reply(&self) -> bool {
+        self.turns
+            .values()
+            .any(|t| t.payload["role"] == "assistant" && t.payload["status"] == "complete")
+    }
+
     pub fn latest_assistant(&self) -> Option<&Value> {
         self.turns
             .iter()

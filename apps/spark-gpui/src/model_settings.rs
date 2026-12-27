@@ -227,12 +227,6 @@ impl Spark {
                 }
             );
         }
-        let disabled = self.sending
-            || self.disconnected
-            || self.picker.is_some()
-            || settings.is_none()
-            || self.settings_task.is_some()
-            || (!workspace && self.selected().is_some_and(|(_, c)| c.running));
         Button::new(if workspace {
             "workspace-model"
         } else {
@@ -242,22 +236,40 @@ impl Spark {
         .ghost()
         .flex_initial()
         .min_w_24()
-        .disabled(disabled)
+        .disabled(self.models_locked(workspace))
         .accessibility_label(label.clone())
         .child(div().min_w_0().truncate().child(label))
-        .on_click(cx.listener(move |view, _, window, cx| {
-            if let Some(settings) = view.model_view(workspace) {
-                view.picker = Some(ModelPicker::new(workspace, settings));
-                if view.error.as_deref() == Some(REOPEN) {
-                    view.error = None;
-                }
-                view.picker_focus.focus(window, cx);
-                if workspace {
-                    view.discovery = None;
-                }
-                view.load_models(false, cx);
+        .on_click(cx.listener(move |view, _, window, cx| view.open_models(workspace, window, cx)))
+    }
+
+    pub(super) fn models_locked(&self, workspace: bool) -> bool {
+        self.sending
+            || self.disconnected
+            || self.picker.is_some()
+            || self.model_view(workspace).is_none()
+            || self.settings_task.is_some()
+            || (!workspace && self.selected().is_some_and(|(_, c)| c.running))
+    }
+
+    pub(super) fn open_models(
+        &mut self,
+        workspace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.models_locked(workspace)
+            && let Some(settings) = self.model_view(workspace)
+        {
+            self.picker = Some(ModelPicker::new(workspace, settings));
+            if self.error.as_deref() == Some(REOPEN) {
+                self.error = None;
             }
-        }))
+            self.picker_focus.focus(window, cx);
+            if workspace {
+                self.discovery = None;
+            }
+            self.load_models(false, cx);
+        }
     }
 
     pub(super) fn close_models(&mut self, cx: &mut Context<Self>) {

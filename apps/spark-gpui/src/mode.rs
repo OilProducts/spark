@@ -1,6 +1,7 @@
 //! Persistent workspace chat mode. An explicit command with text or files is
 //! one turn, never a settings change followed by a second write.
 use super::*;
+use slash::{Intent, parse, space};
 
 #[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -25,54 +26,6 @@ pub(super) struct Controls {
     pub can_chat: bool,
     pub can_plan: bool,
     pub hint: Option<&'static str>,
-}
-
-// Match the JS composer's trim and token boundaries, including the BOM.
-fn space(c: char) -> bool {
-    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
-}
-
-fn command(text: &str) -> Result<(Option<Mode>, &str), &'static str> {
-    let text = text.trim_matches(space);
-    let (first, rest) = text.split_once(space).unwrap_or((text, ""));
-    let mode = match first {
-        "/plan" => Mode::Plan,
-        "/chat" => Mode::Chat,
-        _ => return Ok((None, text)),
-    };
-    let message = rest.trim_start_matches(space);
-    // Stripping a prefix must not activate another command. Keep in sync
-    // with frontend/src/features/projects/model/slashCommands.ts.
-    if matches!(
-        message.split(space).next().unwrap_or(""),
-        "/swarm"
-            | "/council"
-            | "/solo"
-            | "/research"
-            | "/review"
-            | "/verify"
-            | "/hillclimb"
-            | "/plan"
-            | "/chat"
-            | "/new"
-            | "/fork"
-            | "/handoff"
-            | "/recap"
-            | "/compact"
-            | "/rename"
-            | "/model"
-            | "/effort"
-            | "/instructions"
-            | "/context"
-            | "/usage"
-            | "/help"
-            | "/skills"
-            | "/agents"
-            | "/status"
-    ) {
-        return Err("Switch modes first, then send the other command separately.");
-    }
-    Ok((Some(mode), message))
 }
 
 impl Chat {
@@ -165,6 +118,36 @@ impl Spark {
                 .is_some_and(|m| m.revision == rev.to_string())
     }
 
+    fn intent<'a>(
+        &self,
+        text: &'a str,
+        draft: &Draft,
+        chat: &Chat,
+    ) -> Result<Intent<'a>, &'static str> {
+        let intent = parse(text)?;
+        match intent {
+            Intent::Send(None, "/compact") => {
+                if draft.attachments.has_files() || draft.attachments.pending() {
+                    return Err("Send /compact without files.");
+                }
+                if chat.running {
+                    return Err("Wait for the turn to finish before /compact.");
+                }
+                if self.history.before.is_none() && !self.history.has_reply() {
+                    return Err("Wait for a completed reply before /compact.");
+                }
+            }
+            Intent::Local("/model") if self.models_locked(false) => {
+                return Err("Model picker unavailable. Wait for an idle chat and settings.");
+            }
+            Intent::Local("/instructions") if self.disconnected || !self.overview.summaries => {
+                return Err("Reconnect to edit instructions.");
+            }
+            _ => {}
+        }
+        Ok(intent)
+    }
+
     pub(super) fn mode_controls(&self, cx: &App) -> Option<Controls> {
         let (id, c) = self.selected()?;
         let (current, revision) = c.mode()?;
@@ -178,11 +161,14 @@ impl Spark {
             && !d.attachments.pending();
         let plan = self.model_ready() && self.plan_supported();
         let text = self.composer.read(cx).value();
-        let hint = match command(&text) {
+        let hint = match self.intent(&text, d, c) {
             Err(error) => Some(error),
+            Ok(Intent::Local(_)) => None,
             _ if !ready => Some("Checking settings…"),
             _ if c.running => Some("Modes locked during a turn."),
-            Ok((None, _)) if changed => Some("Mode changed. Select a mode for this draft."),
+            Ok(Intent::Send(None, _)) if changed => {
+                Some("Mode changed. Select a mode for this draft.")
+            }
             _ if !plan && current == Mode::Plan => Some("Plan unavailable. Switch to Chat."),
             _ if !plan => Some("Plan unavailable for this provider."),
             _ => None,
@@ -208,11 +194,20 @@ impl Spark {
             return false;
         };
         let text = self.composer.read(cx).value();
-        let Ok((mode, msg)) = command(&text) else {
+        if !self.chat_visible()
+            || !self.history.loaded()
+            || self.action_pending
+            || d.questions.is_pending()
+            || self.composer.read(cx).is_composing()
+        {
             return false;
+        }
+        let (mode, msg) = match self.intent(&text, d, c) {
+            Ok(Intent::Send(mode, msg)) => (mode, msg),
+            Ok(Intent::Local(_)) => return true,
+            Err(_) => return false,
         };
         if !self.mode_ready(revision)
-            || d.questions.is_pending()
             || !d.attachments.can_send(text.trim_matches(space))
             || (mode.is_some() && c.running)
             || (mode.is_none() && d.composed_in.is_some_and(|m| m != current))
@@ -249,14 +244,21 @@ impl Spark {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cmd) = self.completion(cx) {
+            self.insert_slash(self.slash.epoch, cmd, window, cx);
+            return;
+        }
         if !self.can_send(cx) {
             return;
         }
+        self.slash.reset(false);
         let (id, c) = self.selected().unwrap();
         let d = &self.drafts[id];
         let text = self.composer.read(cx).value();
-        let Ok((mode, message)) = command(&text) else {
-            return;
+        let (mode, message) = match parse(&text) {
+            Ok(Intent::Send(mode, message)) => (mode, message),
+            Ok(Intent::Local(name)) => return self.run_shortcut(name, window, cx),
+            Err(_) => return,
         };
         let turn = (!message.is_empty() || d.attachments.has_files())
             .then(|| d.turn(&c.project_path, message, mode));
@@ -282,6 +284,8 @@ impl Spark {
         // One scoped read checks identity, activity, mode and the effective
         // model (including a changed inherited default).
         let check = self.api.latest(&id, &path);
+        let needs_idle =
+            mode.is_some() || turn.as_ref().is_some_and(|t| t.0["message"] == "/compact");
         let request = if let Some((body, client, _)) = &turn {
             let mut payload = body.clone();
             payload["client_turn_id"] = json!(client);
@@ -319,7 +323,7 @@ impl Spark {
                     live.mode() == Some(original)
                         && row.mode() == Some(original)
                         && expected.matches_current(&settings, v.chat_model.as_ref())
-                        && (mode.is_none() || (!row.running && !live.running))
+                        && (!needs_idle || (!row.running && !live.running))
                         && if consume {
                             v.ready_to_send(cx)
                         } else {
@@ -438,17 +442,23 @@ mod tests {
 
     #[test]
     fn exact_commands_only_and_no_chaining() {
-        assert_eq!(command("\u{feff}/chat\t"), Ok((Some(Mode::Chat), "")));
-        assert_eq!(command(" /plan\n  A\n B  "), Ok((Some(Plan), "A\n B")));
         assert_eq!(
-            command("/chat /review/notes.txt"),
-            Ok((Some(Mode::Chat), "/review/notes.txt"))
+            parse("\u{feff}/chat\t"),
+            Ok(Intent::Send(Some(Mode::Chat), ""))
+        );
+        assert_eq!(
+            parse(" /plan\n  A\n B  "),
+            Ok(Intent::Send(Some(Plan), "A\n B"))
+        );
+        assert_eq!(
+            parse("/chat /review/notes.txt"),
+            Ok(Intent::Send(Some(Mode::Chat), "/review/notes.txt"))
         );
         for ordinary in ["/planner", "/Plan", "/chat.md", "/plan/path", "/unknown"] {
-            assert_eq!(command(ordinary), Ok((None, ordinary)));
+            assert_eq!(parse(ordinary), Ok(Intent::Send(None, ordinary)));
         }
         for nested in ["/plan /compact", "/chat\t/plan now", "/plan\n/review path"] {
-            assert!(command(nested).is_err());
+            assert!(parse(nested).is_err());
         }
     }
 
