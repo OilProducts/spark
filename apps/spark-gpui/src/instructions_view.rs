@@ -1,8 +1,8 @@
 //! Shared native and Wasm pinned chat instructions editor for local chats.
 
-use crate::graph_view::{ACCENT, MUTED, WARNING, chat_full, note};
+use crate::graph_view::chat_full;
 use crate::instructions::{Action, LIMIT};
-use crate::triggers_view::{card, heading, section};
+use crate::ui::{ACCENT, MUTED, WARNING, card, heading, note, section};
 use gpui::{AnyElement, Modifiers};
 use gpui_component::{h_flex, v_flex};
 

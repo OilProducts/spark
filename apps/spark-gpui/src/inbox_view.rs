@@ -3,23 +3,13 @@
 //! and provides per-request multiline human replies where Enter inserts a newline.
 
 use crate::attention::AttentionItem;
+use crate::ui::{ACCENT, MUTED, WARNING, note};
 use gpui::{AnyElement, SharedString};
 use gpui_component::{h_flex, scroll::ScrollableElement as _, v_flex};
 
 use super::*;
 
-const MUTED: u32 = 0xa0a4b2;
-const ACCENT: u32 = 0xa6c4ff;
-const WARNING: u32 = 0xf5b96b;
 const ERROR: u32 = 0xffab99;
-
-fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .text_xs()
-        .whitespace_normal()
-        .text_color(rgb(color))
-        .child(text.into())
-}
 
 impl Spark {
     pub(super) fn inbox_panel(&self, cx: &Context<Self>) -> AnyElement {

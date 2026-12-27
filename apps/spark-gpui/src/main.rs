@@ -25,6 +25,7 @@ mod history;
 mod inbox_view;
 mod instructions;
 mod instructions_view;
+mod keys;
 mod manage;
 mod mode;
 mod mode_view;
@@ -47,6 +48,7 @@ mod transcript;
 mod trigger_editor;
 mod triggers;
 mod triggers_view;
+mod ui;
 mod usage;
 mod usage_view;
 
@@ -317,6 +319,7 @@ struct Spark {
     chats: HashMap<String, Chat>,
     active: Option<String>,
     drafts: HashMap<String, Draft>,
+    keys: keys::HeldKeys,
     slash: slash::Picker,
     composer: Entity<TextareaState>,
     compact_caption: bool,
@@ -346,7 +349,7 @@ impl Spark {
             window,
             |this, _, event, window, cx| match event {
                 // Shift can be released while Enter is still repeating.
-                InputEvent::PressEnter { shift: true, .. } => this.slash.hold("enter", cx),
+                InputEvent::PressEnter { shift: true, .. } => this.keys.hold("enter", cx),
                 InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                 InputEvent::Change => {
                     this.track_draft_mode(cx);
@@ -363,7 +366,7 @@ impl Spark {
         )
         .detach();
         #[cfg(not(target_family = "wasm"))]
-        slash::guard_paste(window, cx);
+        keys::guard_paste(window, cx);
         let path =
             cx.new(|cx| InputState::new(window, cx).placeholder("Absolute project folder path"));
         cx.subscribe(&path, |this, _, event, cx| {
@@ -453,6 +456,7 @@ impl Spark {
             )
             .into(),
             api,
+            keys: Default::default(),
             slash: Default::default(),
             composer,
             compact_caption: false,
@@ -1734,9 +1738,9 @@ impl Render for Spark {
                                 .overflow_y_scroll()
                                 .px_6()
                                 .py_2()
-                                .child(graph_view::note(0xa6c4ff, name))
-                                .child(graph_view::note(
-                                    0xa0a4b2,
+                                .child(ui::note(ui::ACCENT, name))
+                                .child(ui::note(
+                                    ui::MUTED,
                                     if blank.registration.as_deref() == Some("") {
                                         "Draft uploads removed. Copy your text into a new draft."
                                     } else {
@@ -1796,14 +1800,12 @@ impl Render for Spark {
                         || k.contains("ModelPicker")
                         || k.contains("QuestionPanel")
                 }) {
-                    view.slash.hold(key, cx);
+                    view.keys.hold(key, cx);
                 }
             }))
-            .capture_key_up(
-                cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
-                    view.slash.release(&e.keystroke.key)
-                }),
-            )
+            .capture_key_up(cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
+                view.keys.release(&e.keystroke.key);
+            }))
             .text_color(rgb(0xeaeaf0))
             .bg(rgb(0x1d1e24))
             .child(sidebar)

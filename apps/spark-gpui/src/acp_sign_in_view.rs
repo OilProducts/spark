@@ -1,15 +1,12 @@
 //! Shared native and Wasm ACP sign-in panel for a registered signed-out agent.
 
 use crate::acp_sign_in::{Action, Phase, SignIn};
-use crate::graph_view::{BORDER, MUTED, WARNING, note};
-use crate::harnesses_view::{action, scroll_box};
-use crate::triggers_view::{card, heading, section};
+use crate::ui::{BORDER, MUTED, TEXT, WARNING, action, card, heading, note, scroll_box, section};
 use gpui::AnyElement;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const TEXT: u32 = 0xeaeaf0;
 const INTERACTIVE_NOTE: &str =
     "This agent may open a browser window to finish sign-in. Spark waits up to 3 minutes.";
 const TERMINAL_WARNING: &str = "POSIX shell only. Review private arguments and method values before use. Saved environment values are omitted. Spark does not run it.";

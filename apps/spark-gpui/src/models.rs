@@ -7,15 +7,13 @@ use gpui_component::{h_flex, v_flex};
 use spark_common::agent_settings::{HarnessIdentity, is_acp_harness_default_model};
 
 use super::*;
-use crate::harnesses_view::action;
+use crate::ui::{MUTED, WARNING, action};
 
 #[path = "model_list.rs"]
 mod model_list;
 #[path = "model_options.rs"]
 mod model_options;
 
-const MUTED: u32 = 0xa0a4b2;
-const WARNING: u32 = 0xf5b96b;
 const ERROR: u32 = 0xffab99;
 
 // Small, fast models for the first native provider available: Codex, then Claude Code.

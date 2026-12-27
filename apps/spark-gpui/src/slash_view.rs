@@ -1,7 +1,7 @@
 //! Shared native and Wasm slash command picker button and list for the local composer.
 
-use crate::graph_view::{ACCENT, BORDER, MUTED, SURFACE};
 use crate::slash::Command;
+use crate::ui::{ACCENT, BORDER, MUTED, SURFACE, TEXT};
 use gpui::{AnyElement, MouseButton, Role};
 use gpui_component::v_flex;
 
@@ -9,7 +9,6 @@ use super::*;
 
 const ACTIVE_BG: u32 = 0x2d3345;
 const HOVER_BG: u32 = 0x272a34;
-const TEXT: u32 = 0xeaeaf0;
 const HINT: &str = "↑ ↓ to choose · Tab to insert · Esc to close";
 
 fn active_index(index: usize, len: usize) -> usize {

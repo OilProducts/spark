@@ -1,9 +1,8 @@
 //! Shared native and Wasm manual ACP harness registration and editor view.
 
-use crate::graph_view::{BORDER, MUTED, WARNING, note};
 use crate::harness_editor::{Draft, Edit, Editor, PRESETS};
-use crate::harnesses_view::{ALLOW_NOTE, DENY_NOTE, action, scroll_box};
-use crate::triggers_view::{card, heading, section};
+use crate::harnesses_view::{ALLOW_NOTE, DENY_NOTE};
+use crate::ui::{BORDER, MUTED, WARNING, action, card, heading, note, scroll_box, section};
 use gpui::{AnyElement, Role};
 use gpui_component::{h_flex, scroll::ScrollableElement as _, v_flex};
 

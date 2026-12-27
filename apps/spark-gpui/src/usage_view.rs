@@ -1,8 +1,7 @@
 //! Shared native and Wasm read-only local Usage, Chat status, and Bundled skills panels
 //! with Tab-accessible sections at 650×420+.
 
-use crate::graph_view::{ACCENT, MUTED, WARNING, note};
-use crate::triggers_view::{card, heading, section};
+use crate::ui::{ACCENT, MUTED, WARNING, card, heading, note, section};
 use crate::usage::{Limit, Plan, Provider, Usage};
 use gpui::{AnyElement, Role, SharedString, relative};
 use gpui_base::A11yDisabledExt as _;

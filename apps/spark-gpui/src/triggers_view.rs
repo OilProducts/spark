@@ -1,46 +1,13 @@
 //! Shared trigger list, details and schedule navigation.
 use crate::board_view::project_display;
-use crate::graph_view::{ACCENT, BORDER, MUTED, SURFACE, WARNING, card_btn, chat_full, note};
+use crate::graph_view::chat_full;
 use crate::triggers::{Invalid, Trigger};
-use gpui::{AnyElement, Role, SharedString};
-use gpui_base::A11yDisabledExt as _;
+use crate::ui::{ACCENT, MUTED, WARNING, card, card_btn, heading, note, section};
+use gpui::AnyElement;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
-
-pub(super) fn heading(title: impl Into<SharedString>, color: u32) -> impl IntoElement {
-    div()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(color))
-        .child(title.into())
-}
-
-pub(super) fn card() -> gpui::Div {
-    v_flex()
-        .w_full()
-        .gap_1p5()
-        .p_3()
-        .rounded_xl()
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(rgb(BORDER))
-}
-
-// Plain text below the fold must also be reachable without a pointer.
-pub(super) fn section(title: &'static str, lines: Vec<String>) -> impl IntoElement {
-    card()
-        .id(title)
-        .role(Role::Group)
-        .aria_label(format!("{title} · {}", lines.join(" · ")))
-        .tab_index(0)
-        .focus_visible(|s| s.border_color(rgb(ACCENT)))
-        .child(heading(title, MUTED))
-        .children(lines.into_iter().map(|line| note(MUTED, line)))
-        // Use the same control root as GPUI buttons to reveal Tab focus in the scroll area.
-        .a11y_disabled(false)
-}
 
 fn status_badge(t: &Trigger) -> (u32, &'static str) {
     if let Some(problem) = t.problem {

@@ -7,36 +7,18 @@ use std::collections::HashSet;
 
 use crate::attention::AttentionItem;
 use crate::board_view::{project_display, readable_utc};
+use crate::ui::{ACCENT, MUTED, WARNING, card_btn, note};
 use gpui::{AnyElement, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const MUTED: u32 = 0xa0a4b2;
-const ACCENT: u32 = 0xa6c4ff;
-const WARNING: u32 = 0xf5b96b;
 const ERROR: u32 = 0xffab99;
 const NEEDS_YOU_LIMIT: usize = 3;
 
-fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .text_xs()
-        .whitespace_normal()
-        .text_color(rgb(color))
-        .child(text.into())
-}
-
 fn card(id: String) -> Button {
-    Button::new(SharedString::from(id))
-        .ghost()
-        .w_full()
-        .h_auto()
-        .p_3()
-        .rounded_xl()
-        .bg(rgb(0x26282f))
-        .border_1()
-        .border_color(rgb(0x424653))
+    card_btn(id, false)
 }
 
 impl Spark {

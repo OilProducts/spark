@@ -1,15 +1,12 @@
 //! Shared native and Wasm built-in agent, ACP environment, and diagnostics fields.
 
-use crate::graph_view::{MUTED, WARNING, note};
-use crate::harnesses_view::action;
 use crate::native_settings::{Editor, Setting, choices};
-use crate::triggers_view::{card, heading};
+use crate::ui::{MUTED, TEXT, WARNING, action, card, heading, note};
 use gpui::AnyElement;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const TEXT: u32 = 0xeaeaf0;
 const PROGRAM_NOTE: &str = "Blank uses PATH. Spark runs this program directly on the server. Use only trusted executables.";
 const PATH_NOTE: &str = "Blank restores the default. Changes require restarting Spark’s server.";
 const CODEX_LOG_NOTE: &str = "Logs can contain private prompts, paths and outputs.";

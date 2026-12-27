@@ -2,26 +2,16 @@
 
 use crate::actions::{Action, Target};
 use crate::sidebar::project_label;
-use gpui::{AnyElement, SharedString};
+use crate::ui::{MUTED, WARNING, note};
+use gpui::AnyElement;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
-
-const MUTED: u32 = 0xa0a4b2;
-const WARNING: u32 = 0xf5b96b;
 
 #[derive(Default)]
 pub(super) struct Management {
     rename: Option<Entity<InputState>>,
     pub(super) confirm: bool,
-}
-
-fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .text_xs()
-        .whitespace_normal()
-        .text_color(rgb(color))
-        .child(text.into())
 }
 
 impl Spark {

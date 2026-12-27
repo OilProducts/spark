@@ -522,7 +522,7 @@ impl Spark {
                         };
                         w.prevent_default();
                         cx.stop_propagation();
-                        this.slash
+                        this.keys
                             .block(if delta < 0 { "up" } else { "down" }, true, cx);
                         if let Some(to) = index.checked_add_signed(delta) {
                             this.reorder_projects(epoch, index, to, w.focused(cx), cx);

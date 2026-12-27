@@ -5,10 +5,8 @@
 use std::collections::HashSet;
 
 use crate::controls::Action;
-use crate::graph_view::{
-    ACCENT, BORDER, MUTED, SURFACE, WARNING, card_btn, chat_full, chat_meta, chat_name, note,
-    state_color,
-};
+use crate::graph_view::{chat_full, chat_meta, chat_name, state_color};
+use crate::ui::{ACCENT, BORDER, MUTED, SURFACE, WARNING, action, action_card, note};
 use gpui::{AnyElement, SharedString};
 use gpui_component::{h_flex, v_flex};
 
@@ -85,21 +83,21 @@ impl Spark {
                             .min_w_0()
                             .child(note(WARNING, notice.clone())),
                     )
-                    .child(
-                        Button::new("dismiss-control-notice")
-                            .ghost()
-                            .xsmall()
-                            .label("Dismiss")
-                            .accessibility_label(format!("Dismiss result. {notice} {results}"))
-                            .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
-                                if v.controls.epoch == epoch && event.click_count() == 1 {
-                                    v.controls.notice = None;
-                                    v.controls.results.clear();
-                                    v.picker_focus.focus(w, cx);
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                    .child(action(
+                        "dismiss-control-notice".into(),
+                        "Dismiss",
+                        format!("Dismiss result. {notice} {results}"),
+                        false,
+                        false,
+                        cx.listener(move |v, _: &(), w, cx| {
+                            if v.controls.epoch == epoch {
+                                v.controls.notice = None;
+                                v.controls.results.clear();
+                                v.picker_focus.focus(w, cx);
+                                cx.notify();
+                            }
+                        }),
+                    )),
             );
         }
         if !self.controls.results.is_empty() {
@@ -174,60 +172,49 @@ impl Spark {
             let paused = chat.metadata.inbox_paused;
             let chat_id = id.to_owned();
             let prefix = if checked { "[✓] " } else { "[ ] " };
+            let entity = cx.entity();
 
-            col = col.child(
-                card_btn(format!("graph-ctrl-chat:{id}"), checked)
-                    .p_2p5()
-                    .disabled(!ready)
-                    .accessibility_label(toggle_a11y(
-                        id,
-                        &self.chats,
-                        &self.projects,
-                        state,
-                        paused,
-                        checked,
-                    ))
-                    .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
-                        // The first click can replace a confirmation or action with this row.
-                        if event.click_count() > 1 {
-                            return;
-                        }
-                        if !event.is_keyboard() {
-                            v.picker_focus.focus(w, cx);
-                        }
-                        v.toggle_control(epoch, &chat_id, cx);
-                    }))
+            col = col.child(action_card(
+                format!("graph-ctrl-chat:{id}"),
+                toggle_a11y(id, &self.chats, &self.projects, state, paused, checked),
+                checked,
+                !ready,
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_0p5()
                     .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_0p5()
+                        h_flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .whitespace_normal()
+                                    .child(format!("{prefix}{}", chat_name(chat, id))),
+                            )
                             .child(
                                 h_flex()
                                     .flex_wrap()
-                                    .justify_between()
                                     .gap_1p5()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .whitespace_normal()
-                                            .child(format!("{prefix}{}", chat_name(chat, id))),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .flex_wrap()
-                                            .gap_1p5()
-                                            .child(note(state_color(state), state))
-                                            .when(paused, |r| {
-                                                r.child(note(WARNING, "Inbox paused"))
-                                            }),
-                                    ),
-                            )
-                            .child(note(MUTED, chat_meta(chat, id, &self.projects))),
-                    ),
-            );
+                                    .child(note(state_color(state), state))
+                                    .when(paused, |r| r.child(note(WARNING, "Inbox paused"))),
+                            ),
+                    )
+                    .child(note(MUTED, chat_meta(chat, id, &self.projects))),
+                move |keyboard, w, cx| {
+                    entity.update(cx, |v, cx| {
+                        // Keep keyboard Tab focus on the row; pointer/AT-SPI focus the panel.
+                        if !keyboard {
+                            v.picker_focus.focus(w, cx);
+                        }
+                        v.toggle_control(epoch, &chat_id, cx);
+                    });
+                },
+            ));
         }
         col.into_any_element()
     }
@@ -240,26 +227,25 @@ impl Spark {
         ready: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let button = |action, label: &'static str, description, count| {
-            Button::new(label)
-                .small()
-                .ghost()
-                .label(format!("{label} ({count})"))
-                .accessibility_label(format!(
+        let button = |control, label: &'static str, description, count| {
+            action(
+                label.into(),
+                format!("{label} ({count})"),
+                format!(
                     "{description} for {count} selected conversation{}. {}",
                     if count == 1 { "" } else { "s" },
-                    match action {
+                    match control {
                         Action::Pause => "New events queue. Current work continues.",
                         Action::Resume => "Queued work may start.",
                         _ => "Requires confirmation.",
                     }
-                ))
-                .disabled(!ready || count == 0)
-                .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
-                    if event.click_count() == 1 {
-                        v.control_action(epoch, action, w, cx);
-                    }
-                }))
+                ),
+                false,
+                !ready || count == 0,
+                cx.listener(move |v, _: &(), w, cx| {
+                    v.control_action(epoch, control, w, cx);
+                }),
+            )
         };
         h_flex()
             .flex_wrap()
@@ -352,31 +338,26 @@ impl Spark {
                     .flex_wrap()
                     .gap_2()
                     .pt_1()
-                    .child(
-                        Button::new("graph-ctrl-cancel")
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .accessibility_label("Cancel interrupt confirmation")
-                            .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
-                                if event.click_count() == 1 {
-                                    v.control_action(epoch, Action::Cancel, w, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("graph-ctrl-confirm")
-                            .danger()
-                            .small()
-                            .label("Confirm interrupt")
-                            .accessibility_label(confirm_a11y(working, &self.chats, &self.projects))
-                            .disabled(!ready || working.is_empty())
-                            .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
-                                if event.click_count() == 1 {
-                                    v.control_action(epoch, Action::Confirm, w, cx);
-                                }
-                            })),
-                    ),
+                    .child(action(
+                        "graph-ctrl-cancel".into(),
+                        "Cancel",
+                        "Cancel interrupt confirmation",
+                        false,
+                        false,
+                        cx.listener(move |v, _: &(), w, cx| {
+                            v.control_action(epoch, Action::Cancel, w, cx);
+                        }),
+                    ))
+                    .child(action(
+                        "graph-ctrl-confirm".into(),
+                        "Confirm interrupt",
+                        confirm_a11y(working, &self.chats, &self.projects),
+                        true,
+                        !ready || working.is_empty(),
+                        cx.listener(move |v, _: &(), w, cx| {
+                            v.control_action(epoch, Action::Confirm, w, cx);
+                        }),
+                    )),
             )
             .into_any_element()
     }

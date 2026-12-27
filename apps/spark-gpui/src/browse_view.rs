@@ -1,7 +1,6 @@
 //! Shared native and Wasm Add-project folder browser panel.
 
-use crate::graph_view::{ACCENT, BORDER, MUTED, WARNING, note};
-use crate::triggers_view::{card, heading, section};
+use crate::ui::{ACCENT, BORDER, MUTED, WARNING, card, heading, note, section};
 use gpui::{AnyElement, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
@@ -192,7 +191,7 @@ impl Spark {
                                 move |v, e: &gpui::KeyDownEvent, w, cx| {
                                     if e.keystroke.key == "enter" && !v.path.read(cx).is_composing()
                                     {
-                                        if !e.is_held && v.slash.first_enter(cx) {
+                                        if !e.is_held && v.keys.first_enter(cx) {
                                             v.browse_to(epoch, None, w, cx);
                                         }
                                         w.prevent_default();

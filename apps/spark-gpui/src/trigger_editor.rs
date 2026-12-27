@@ -1,9 +1,9 @@
 //! Project and chat choices, timing, private reminder and deletion review.
 use crate::board_view::project_display;
-use crate::graph_view::{ACCENT, MUTED, WARNING, card_btn, chat_full, chat_meta, chat_name, note};
+use crate::graph_view::{chat_full, chat_meta, chat_name};
 use crate::schedule::{Action, Editor, Kind, Page};
 use crate::sidebar::{order_projects, project_label};
-use crate::triggers_view::{card, heading};
+use crate::ui::{ACCENT, MUTED, WARNING, card, card_btn, heading, note};
 use gpui::AnyElement;
 use gpui_component::{h_flex, v_flex};
 

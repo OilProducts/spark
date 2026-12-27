@@ -1,7 +1,7 @@
 //! Shared native and Wasm draft attachment rows, status, and Attach trigger.
 
 use super::*;
-use crate::graph_view::{ACCENT, BORDER, MUTED};
+use crate::ui::{ACCENT, BORDER, MUTED};
 use gpui_component::scroll::ScrollableElement as _;
 
 fn remove_a11y(pos: usize, total: usize, file: &Attachment) -> String {

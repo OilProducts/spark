@@ -8,18 +8,14 @@ use std::collections::{BTreeSet, HashMap};
 use crate::board_view::{project_display, readable_utc};
 use crate::graph::{Connection, Message, Request};
 use crate::overview_view::chat_preview;
+use crate::ui::{ACCENT, BORDER, MUTED, SURFACE, WARNING, card_btn, note};
 use gpui::{AnyElement, PathBuilder, Point, SharedString, canvas, point};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-pub(super) const MUTED: u32 = 0xa0a4b2;
-pub(super) const ACCENT: u32 = 0xa6c4ff;
-pub(super) const WARNING: u32 = 0xf5b96b;
-pub(super) const SURFACE: u32 = 0x26282f;
 const CANVAS_BG: u32 = 0x1d1f25;
-pub(super) const BORDER: u32 = 0x424653;
 const EDGE_PEER: u32 = 0x7d8499;
 
 const NODE_W: f32 = 216.0;
@@ -67,16 +63,6 @@ struct GraphLayout {
     edges: Vec<RoutedEdge>,
 }
 
-pub(super) fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .min_w_0()
-        .max_w_full()
-        .text_xs()
-        .whitespace_normal()
-        .text_color(rgb(color))
-        .child(text.into())
-}
-
 fn line(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .w_full()
@@ -93,18 +79,6 @@ fn section_heading(title: String, color: u32) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(color))
         .child(title)
-}
-
-pub(super) fn card_btn(id: String, focused: bool) -> Button {
-    Button::new(SharedString::from(id))
-        .ghost()
-        .w_full()
-        .h_auto()
-        .p_3()
-        .rounded_xl()
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(rgb(if focused { ACCENT } else { BORDER }))
 }
 
 fn box_card(id: String) -> gpui::Stateful<gpui::Div> {

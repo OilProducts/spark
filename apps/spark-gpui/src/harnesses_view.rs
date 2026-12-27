@@ -1,19 +1,16 @@
 //! Shared native and Wasm Models & accounts view for local built-in,
 //! registered, and server-detected ACP agents.
 
-use std::rc::Rc;
-
-use crate::graph_view::{ACCENT, BORDER, MUTED, WARNING, note};
 use crate::harnesses::{Kind, Panel, Review, Row};
-use crate::triggers_view::{card, heading, section};
+use crate::ui::{
+    ACCENT, BORDER, MUTED, TEXT, WARNING, action, card, heading, note, scroll_box, section,
+};
 use gpui::{AnyElement, Role, SharedString};
 use gpui_base::A11yDisabledExt as _;
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const TEXT: u32 = 0xeaeaf0;
 pub(super) const ALLOW_NOTE: &str = "Allow once when offered, otherwise allow always.";
 pub(super) const DENY_NOTE: &str = "Refuse every permission request.";
 const REMOVE_WARNING: &str = "Saved settings for this registration will be deleted. Chats using it will stop working until it is added again.";
@@ -49,63 +46,6 @@ fn confirm_a11y(review: &Review) -> String {
     } else {
         format!("Confirm removing registered agent {who}")
     }
-}
-
-pub(super) fn action(
-    id: String,
-    label: impl Into<SharedString>,
-    a11y: impl Into<SharedString>,
-    selected: bool,
-    disabled: bool,
-    run: impl Fn(&(), &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let run = Rc::new(run);
-    let a11y_run = run.clone();
-    // Avoid AT-SPI click-through when rows scroll behind pinned controls.
-    gpui_base::Button::new(SharedString::from(id))
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .text_xs()
-        .border_color(rgb(if selected { ACCENT } else { BORDER }))
-        .when(selected, |b| b.bg(rgb(0x2a3244)))
-        // A selected policy or primary action already has an accent border.
-        .focus_visible(|b| {
-            b.bg(rgb(0xffdf9e))
-                .border_color(rgb(0xffffff))
-                .text_color(rgb(0x15181e))
-        })
-        .hover(|b| b.border_color(rgb(0xffffff)))
-        .accessibility_label(a11y.into())
-        .disabled(disabled)
-        .when(disabled, |b| b.text_color(rgb(MUTED)))
-        .when(!disabled, |b| {
-            b.cursor_pointer()
-                .text_color(rgb(if selected { ACCENT } else { TEXT }))
-                .on_click(move |e, w, cx| {
-                    if e.click_count() == 1 {
-                        run(&(), w, cx);
-                    }
-                })
-                .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
-                    a11y_run(&(), w, cx);
-                })
-        })
-        .max_w_full()
-        .child(div().min_w_0().whitespace_normal().child(label.into()))
-        .into_any_element()
-}
-
-pub(super) fn scroll_box(id: String, body: impl IntoElement) -> AnyElement {
-    div()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .child(body)
-        .overflow_y_scrollbar()
-        .id(SharedString::from(id))
-        .into_any_element()
 }
 
 impl Spark {

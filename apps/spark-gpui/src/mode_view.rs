@@ -1,7 +1,7 @@
 //! Shared native and Wasm Chat / Plan mode row for the local composer.
 
-use crate::graph_view::{ACCENT, BORDER, MUTED, WARNING};
 use crate::mode::{Controls, Mode};
+use crate::ui::{ACCENT, BORDER, MUTED, WARNING};
 use gpui::{AnyElement, Role};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::h_flex;

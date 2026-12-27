@@ -11,10 +11,8 @@ use serde_json::{Map, Number};
 use spark_common::forms::{FormReply, check_reply, check_schema};
 
 use super::*;
-use harnesses_view::action;
+use crate::ui::{MUTED, WARNING, action};
 
-const MUTED: u32 = 0xa0a4b2;
-const WARNING: u32 = 0xf5b96b;
 const ERROR: u32 = 0xffab99;
 
 #[derive(Default)]
