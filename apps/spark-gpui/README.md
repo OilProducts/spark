@@ -209,7 +209,11 @@ In an idle chat, type `/model <name>` to match an available model by ID, display
 
 The command stays in the draft if verification fails. Check the current selection before retrying. If the exact override is already saved, a retry confirms it without writing again. The server checks the chat revision. A workspace edit or new turn can still race the final client check.
 
-A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. **Refresh** rechecks providers. Search by model ID, name or provider in the chat, workspace default and utility pickers. Enter in search makes no selection. Choose a result, then **Save**. Escape discards changes.
+A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. **Refresh** rechecks providers. Search by model ID, name or provider in the chat, workspace default and utility pickers. Enter in search makes no selection. Choose a result, then **Save**. Escape discards staged settings.
+
+**Pin** and **Unpin** change only the local list. Selecting a listed model immediately records it in **Recent**, even if you cancel. The five most recent distinct choices are shared across these pickers. **Pinned** takes precedence. Search hides both sections and keeps the pin buttons. Only available choices in the current picker appear. Custom IDs never enter either list.
+
+The preview stores provider and model IDs in `SPARK_HOME/gpui-models.json` on desktop or `spark.gpui.models.v1` in this browser origin’s local storage. Desktop windows reload when opening or editing the list. Browser tabs also follow storage events. Writes reread the list under a file lock or Web Lock. If storage is malformed, blocked or cannot be locked, the picker warns and keeps further changes in this window until you restart or reload.
 
 For an available Codex or Claude Code provider, you can also choose a custom ID. Spark trims the ends and keeps case and internal spaces. Avoid leading dashes, invisible characters and the reserved harness default. The provider may reject an unlisted ID or a retained effort. Choose **Default** to clear the effort. Saved and inherited custom models use the provider’s Plan capability. Listed models require an offered effort, and ACP requires a listed choice or its offered harness default. Slash commands still match discovery only.
 
@@ -217,7 +221,7 @@ For an available Codex or Claude Code provider, you can also choose a custom ID.
 
 For an ACP chat or workspace model, choose session options by their exact IDs. **Harness default** removes that override. The harness controls legacy modes. Spark applies selections on the next turn and the harness can reject them if its options have changed.
 
-Unavailable values open with a warning. Clear or replace a newly staged option if **Refresh** withdraws it. Editing an unrelated setting on the same model preserves saved values, including unknown session controls. Review any removals before saving. Use the shipping client for pins and recent choices.
+Unavailable values open with a warning. Clear or replace a newly staged option if **Refresh** withdraws it. Editing an unrelated setting on the same model preserves saved values, including unknown session controls. Review any removals before saving.
 
 Spark checks the saved revision on writes. If someone changes the selection while the picker is open, reopen it and review the latest settings. The draft message and files stay in the chat. The client rechecks inherited choices before pinning and the current choice before sending. A concurrent edit between the final check and server execution can still affect a turn because the turn endpoint has no settings precondition.
 

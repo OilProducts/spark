@@ -420,6 +420,7 @@ impl Spark {
             })
             .detach();
             picker.search = Some(search);
+            self.favorites.reload(&self.api);
             self.picker = Some(picker);
             if self.error.as_deref() == Some(REOPEN)
                 || (scope == PickerScope::Utility

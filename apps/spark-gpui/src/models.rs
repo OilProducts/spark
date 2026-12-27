@@ -9,6 +9,8 @@ use spark_common::agent_settings::{HarnessIdentity, is_acp_harness_default_model
 use super::*;
 use crate::harnesses_view::action;
 
+#[path = "model_list.rs"]
+mod model_list;
 #[path = "model_options.rs"]
 mod model_options;
 
@@ -36,6 +38,8 @@ pub(super) struct ModelPicker {
     pub(super) original: ModelSettingsView,
     pub(super) draft: Option<ModelSettings>,
     pub(super) search: Option<Entity<InputState>>,
+    pub(super) scroll: gpui::ScrollHandle,
+    pub(super) reveal: std::cell::Cell<Option<(String, String)>>,
     custom: bool,
     more: Option<bool>,
 }
@@ -404,6 +408,8 @@ impl ModelPicker {
             original: view.clone(),
             draft: view.stored.clone(),
             search: None,
+            scroll: Default::default(),
+            reveal: Default::default(),
             custom: false,
             more: None,
         }
@@ -601,6 +607,35 @@ fn note_line(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 impl Spark {
+    // Only explicit actions on current catalog rows update local model history.
+    fn choose_listed(
+        &mut self,
+        scope: PickerScope,
+        provider: &str,
+        id: &str,
+        pin: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(picker), Some(disc)) = (&mut self.picker, &self.discovery) else {
+            return;
+        };
+        if self.sending
+            || self.disconnected
+            || self.settings_task.is_some()
+            || self.model_list.is_some()
+            || picker.scope != scope
+            || (scope == PickerScope::Utility && picker.draft.is_none())
+            || !available_models(scope, disc).any(|m| m.provider == provider && m.id == id)
+        {
+            return;
+        }
+        if pin.is_none() {
+            picker.select_model(provider, id, Some(disc));
+        }
+        self.remember_model((provider.into(), id.into()), pin, cx);
+        cx.notify();
+    }
+
     fn choose_option(&mut self, key: &OptionKey, value: Option<&str>, cx: &mut Context<Self>) {
         if !self.sending
             && self.model_list.is_none()
@@ -733,8 +768,6 @@ impl Spark {
                 .map(|s| s.read(cx).value().to_string())
                 .unwrap_or_default();
             let trimmed_query = raw_query.trim();
-            let query = trimmed_query.to_lowercase();
-            let filtering = !query.is_empty();
 
             if let Some(search) = &picker.search {
                 let esc_input = search.clone();
@@ -789,129 +822,18 @@ impl Spark {
                 );
             }
 
-            let mut list = v_flex().id("model-list").gap_2();
-
-            let providers: Vec<_> = discovery
-                .map(|disc| {
-                    let mut entries: Vec<_> = disc
-                        .providers
-                        .iter()
-                        .filter(|(id, _)| !utility || is_native_provider(id))
-                        .collect();
-                    entries.sort_unstable_by_key(|(id, _)| *id);
-                    entries
-                })
-                .unwrap_or_default();
-
-            let mut matched_models = 0usize;
-            if let Some(disc) = discovery.filter(|_| !providers.is_empty()) {
-                for (provider, status) in providers {
-                    let label = provider_label(discovery, provider);
-                    if status["status"] != "available" {
-                        if provider_matches_query(provider, &label, &query) {
-                            list = list.child(if status["status"] == "checking" {
-                                note_line(WARNING, format!("{label} · Checking…"))
-                            } else {
-                                note_line(ERROR, format!("{label} · Unavailable"))
-                            });
-                        }
-                        continue;
-                    }
-                    let mut group = h_flex().flex_wrap().gap_1p5();
-                    let mut count = 0usize;
-                    for model in disc.models.iter().filter(|m| {
-                        &m.provider == provider
-                            && is_eligible_model(picker.scope, m)
-                            && model_matches_query(&label, m, &query)
-                    }) {
-                        count += 1;
-                        matched_models += 1;
-                        let selected = matches_settings(picker.effective(), provider, &model.id);
-                        let caption = if selected && picker.is_inheriting() {
-                            format!("{} (default)", model.display)
-                        } else {
-                            model.display.clone()
-                        };
-                        let (prov, mid) = (provider.clone(), model.id.clone());
-                        group = group.child(action(
-                            format!("model-opt-{provider}-{mid}"),
-                            caption.clone(),
-                            format!("{label}: {caption}"),
-                            selected && !picker.is_inheriting(),
-                            busy,
-                            cx.listener(move |view, _, _, cx| {
-                                if let Some(p) = &mut view.picker {
-                                    p.select_model(&prov, &mid, view.discovery.as_ref());
-                                }
-                                cx.notify();
-                            }),
-                        ));
-                    }
-                    if count == 0 && filtering {
-                        continue;
-                    }
-                    list = list.child(v_flex().gap_1().child(note_line(MUTED, label)).child(
-                        if count == 0 && utility {
-                            note_line(MUTED, "No listed models.").into_any_element()
-                        } else {
-                            group.into_any_element()
-                        },
-                    ));
-                }
-            } else {
-                list = list.child(note_line(
-                    MUTED,
-                    if loading {
-                        "Checking available models…"
-                    } else if utility {
-                        "No Codex or Claude Code models reported. Use Refresh to check again."
-                    } else {
-                        "No models reported. Use Refresh to check again."
-                    },
-                ));
-            }
-
-            let custom_options = custom_candidates(picker.scope, discovery, trimmed_query);
-            if filtering {
-                let status = search_status(matched_models, custom_options.len());
+            if self.favorites.session_only {
+                let notice =
+                    "Local storage unavailable. Pins and recent models stay in this window only.";
                 body = body.child(
                     div()
-                        .id("model-search-status")
+                        .id("model-storage-notice")
                         .role(gpui::Role::Status)
-                        .aria_label(status.clone())
-                        .child(note_line(MUTED, status)),
+                        .aria_label(notice)
+                        .child(note_line(WARNING, notice)),
                 );
             }
-            if !custom_options.is_empty() {
-                let mut row = h_flex().flex_wrap().gap_1p5();
-                for (provider, mid) in custom_options {
-                    let label = provider_label(discovery, provider);
-                    let selected =
-                        picker.custom && matches_settings(picker.effective(), provider, &mid);
-                    let caption = format!("Use for {label}");
-                    let a11y = format!("Use unlisted custom model {mid} with {label}");
-                    row = row.child(action(
-                        format!("model-custom-{provider}-{mid}"),
-                        caption,
-                        a11y,
-                        selected,
-                        busy,
-                        cx.listener(move |view, _, _, cx| {
-                            if let Some(p) = &mut view.picker {
-                                p.select_custom_model(provider, &mid, view.discovery.as_ref());
-                            }
-                            cx.notify();
-                        }),
-                    ));
-                }
-                list = list.child(
-                    v_flex()
-                        .gap_1()
-                        .child(note_line(WARNING, "Custom model (unlisted)"))
-                        .child(row),
-                );
-            }
-            body = body.child(list);
+            body = body.child(self.listed_models(picker, trimmed_query, loading, busy, cx));
         }
 
         // Reasoning effort controls (only offered efforts, never invented; hidden for Utility Off or unsupported ACP).
@@ -1092,12 +1014,18 @@ fn is_native_provider(provider: &str) -> bool {
 }
 
 fn is_eligible_model(scope: PickerScope, model: &Model) -> bool {
-    if HarnessIdentity::is_acp(&model.provider) {
-        return scope != PickerScope::Utility;
-    }
-    is_native_provider(&model.provider)
-        && !model.id.trim().is_empty()
-        && !is_acp_harness_default_model(&model.id)
+    crate::favorites::valid(&model.provider, &model.id)
+        && (scope != PickerScope::Utility || is_native_provider(&model.provider))
+}
+
+fn available_models(scope: PickerScope, disc: &ModelDiscovery) -> impl Iterator<Item = &Model> {
+    disc.models.iter().filter(move |m| {
+        is_eligible_model(scope, m)
+            && disc
+                .providers
+                .get(&m.provider)
+                .is_some_and(|s| s["status"] == "available")
+    })
 }
 
 fn provider_matches_query(provider: &str, label: &str, query: &str) -> bool {
@@ -1114,14 +1042,8 @@ fn model_matches_query(label: &str, model: &Model, query: &str) -> bool {
 
 fn is_exact_listed_match(scope: PickerScope, disc: &ModelDiscovery, query: &str) -> bool {
     let lower = query.to_lowercase();
-    disc.models.iter().any(|m| {
-        is_eligible_model(scope, m)
-            && disc
-                .providers
-                .get(&m.provider)
-                .is_some_and(|s| s["status"] == "available")
-            && (m.id.to_lowercase() == lower || m.display.to_lowercase() == lower)
-    })
+    available_models(scope, disc)
+        .any(|m| m.id.to_lowercase() == lower || m.display.to_lowercase() == lower)
 }
 
 fn custom_candidates(
@@ -1415,7 +1337,7 @@ fn cleared_hidden_note(
 mod tests {
     use super::*;
 
-    fn sample_discovery() -> ModelDiscovery {
+    pub(super) fn sample_discovery() -> ModelDiscovery {
         let m = |provider: &str, id: &str, display: &str| Model {
             provider: provider.into(),
             id: id.into(),
@@ -1492,6 +1414,54 @@ mod tests {
             validation_errors: Vec::new(),
             source: source.into(),
         }
+    }
+
+    #[gpui::test]
+    fn only_current_list_actions_change_local_history(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                let scope = PickerScope::Workspace;
+                v.disconnected = false;
+                v.discovery = Some(sample_discovery());
+                let settings = view_of(None, None, "workspace");
+                v.picker = Some(ModelPicker::new(scope, &settings));
+                v.choose_listed(scope, "acp:plain", "", Some(true), cx);
+                assert!(v.favorites.session_only);
+                assert_eq!(v.favorites.pinned, [("acp:plain".into(), String::new())]);
+                assert!(v.favorites.recent.is_empty());
+                assert!(v.picker.as_ref().unwrap().draft.is_none());
+
+                v.choose_listed(scope, "codex", "gpt-5", None, cx);
+                assert_eq!(
+                    stored_model(v.picker.as_ref().unwrap().effective()),
+                    Some("gpt-5")
+                );
+                v.close_models(cx);
+                let mut utility = ModelPicker::new(PickerScope::Utility, &settings);
+                utility.draft = Some(ModelSettings::default());
+                v.picker = Some(utility);
+                let mut disc = sample_discovery();
+                disc.providers.get_mut("codex").unwrap()["status"] = json!("checking");
+                v.discovery = Some(disc);
+                for (s, p, id) in [
+                    (scope, "claude-code", "claude-sonnet"),
+                    (PickerScope::Utility, "acp:plain", ""),
+                    (PickerScope::Utility, "codex", "gpt-5-mini"),
+                    (PickerScope::Utility, "claude-code", "custom"),
+                ] {
+                    v.choose_listed(s, p, id, None, cx);
+                    v.choose_listed(s, p, id, Some(false), cx);
+                }
+                assert_eq!(v.favorites.recent, [("codex".into(), "gpt-5".into())]);
+                assert_eq!(v.favorites.pinned.len(), 1);
+                assert_eq!(
+                    v.picker.as_ref().unwrap().draft,
+                    Some(ModelSettings::default())
+                );
+            });
+        });
     }
 
     #[test]

@@ -1,0 +1,259 @@
+//! Only listed model identities belong in preview storage, never settings or search text.
+use super::{Api, Context, Spark};
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+use spark_common::agent_settings::{HarnessIdentity, is_acp_harness_default_model};
+
+const LIMIT: usize = 5;
+type Choice = (String, String);
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Favorites {
+    pub pinned: Vec<Choice>,
+    pub recent: Vec<Choice>,
+    #[serde(skip)]
+    pub session_only: bool,
+}
+
+pub(super) fn valid(provider: &str, id: &str) -> bool {
+    let acp = HarnessIdentity::is_acp(provider);
+    (matches!(provider, "codex" | "claude-code")
+        || (acp && provider.starts_with("acp:") && provider.trim() == provider))
+        && ((id.is_empty() && acp)
+            || (!id.trim().is_empty()
+                && !id.contains(char::is_control)
+                && !is_acp_harness_default_model(id)))
+}
+
+impl Spark {
+    fn apply_favorite(&mut self, item: Choice, pin: Option<bool>, locked: bool) {
+        if let Some(picker) = &self.picker {
+            picker.reveal.set(Some(item.clone()));
+        }
+        self.favorites.session_only |= !locked;
+        self.favorites.change(&self.api, item, pin);
+    }
+}
+
+impl Favorites {
+    pub fn reload(&mut self, api: &Api) {
+        if self.session_only {
+            return;
+        }
+        match load(api) {
+            Ok(None) => *self = Self::default(),
+            Ok(Some(data))
+                if data.recent.len() <= LIMIT
+                    && [&data.pinned, &data.recent].iter().all(|list| {
+                        let mut seen = std::collections::HashSet::new();
+                        list.iter()
+                            .all(|item| valid(&item.0, &item.1) && seen.insert(item))
+                    }) =>
+            {
+                *self = data
+            }
+            // Keep malformed or newer storage intact, including on later edits.
+            _ => self.session_only = true,
+        }
+    }
+
+    fn change(&mut self, api: &Api, item: Choice, pin: Option<bool>) {
+        // Apply the explicit Pin or Unpin action to the latest list under the lock.
+        self.reload(api);
+        if let Some(pin) = pin {
+            if self.pinned.contains(&item) == pin {
+                return;
+            }
+            if pin {
+                self.pinned.insert(0, item);
+            } else {
+                self.pinned.retain(|v| v != &item);
+            }
+        } else {
+            self.recent.retain(|v| v != &item);
+            self.recent.insert(0, item);
+            self.recent.truncate(LIMIT);
+        }
+        if !self.session_only && save(api, self).is_err() {
+            self.session_only = true;
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+const FILE: &str = "gpui-models.json";
+
+#[cfg(not(target_family = "wasm"))]
+fn load(api: &Api) -> Result<Option<Favorites>> {
+    Ok(spark_storage::read_json_optional(
+        api.home.as_ref().context("No profile")?.join(FILE),
+    )?)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn save(api: &Api, data: &Favorites) -> Result<()> {
+    spark_storage::write_atomic(
+        api.home.as_ref().context("No profile")?.join(FILE),
+        serde_json::to_vec(data)?,
+    )?;
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Spark {
+    pub(super) fn remember_model(
+        &mut self,
+        item: Choice,
+        pin: Option<bool>,
+        _: &mut Context<Self>,
+    ) {
+        // Lock a stable file, since write_atomic replaces the data file.
+        let guard = self.api.home.as_ref().and_then(|home| {
+            let file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(home.join("gpui-models.lock"))
+                .ok()?;
+            file.try_lock().ok()?;
+            Some(file)
+        });
+        self.apply_favorite(item, pin, guard.is_some());
+    }
+}
+
+#[cfg(target_family = "wasm")]
+use web::{load, save};
+
+#[cfg(target_family = "wasm")]
+pub(super) use web::watch;
+
+#[cfg(target_family = "wasm")]
+mod web {
+    use super::*;
+    use wasm_bindgen::prelude::*;
+
+    const KEY: &str = "spark.gpui.models.v1";
+
+    fn storage() -> Result<web_sys::Storage> {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .context("No storage")
+    }
+
+    pub(super) fn load(_: &Api) -> Result<Option<Favorites>> {
+        let raw = storage()?
+            .get_item(KEY)
+            .ok()
+            .context("Cannot read models")?;
+        Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+
+    pub(super) fn save(_: &Api, data: &Favorites) -> Result<()> {
+        storage()?
+            .set_item(KEY, &serde_json::to_string(data)?)
+            .ok()
+            .context("Cannot save models")
+    }
+
+    #[wasm_bindgen(inline_js = "
+        export function watchModels(key, reload) {
+            window.addEventListener('storage', e => {
+                if (e.key === key || e.key === null) reload()
+            })
+        }
+        export function editModels(key, apply) {
+            Promise.resolve().then(() => {
+                return navigator.locks.request(key, () => apply(true))
+            }).catch(() => apply(false))
+        }
+    ")]
+    extern "C" {
+        fn watchModels(key: &str, reload: JsValue);
+        fn editModels(key: &str, apply: JsValue);
+    }
+
+    pub(crate) fn watch(cx: &Context<Spark>) {
+        let view = cx.weak_entity();
+        let mut app = cx.to_async();
+        let cb = Closure::new(move || {
+            let _ = view.update(&mut app, |v, cx| {
+                if v.picker.is_some() {
+                    v.favorites.reload(&v.api);
+                    cx.notify();
+                }
+            });
+        });
+        watchModels(KEY, cb.into_js_value());
+    }
+
+    impl Spark {
+        pub(crate) fn remember_model(
+            &mut self,
+            item: Choice,
+            pin: Option<bool>,
+            cx: &mut Context<Self>,
+        ) {
+            let view = cx.weak_entity();
+            let mut app = cx.to_async();
+            editModels(
+                KEY,
+                Closure::once_into_js(move |locked: bool| {
+                    let _ = view.update(&mut app, |v, cx| {
+                        v.apply_favorite(item, pin, locked);
+                        cx.notify();
+                    });
+                }),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn stale_windows_preserve_other_choices_and_refuse_lossy_writes() {
+        let mut api = Api::offline();
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        api.home = Some(dir.clone());
+        let mut a = Favorites::default();
+        let mut b = Favorites::default();
+        let default = ("acp:codex".into(), String::new());
+        let model = |id: &str| ("codex".to_string(), id.to_string());
+
+        b.reload(&api);
+        a.change(&api, default.clone(), Some(true));
+        b.change(&api, model("A"), Some(true));
+        assert!(b.recent.is_empty());
+        a.change(&api, default.clone(), Some(true));
+        assert_eq!(a.pinned, [model("A"), default.clone()]);
+        for id in ["Z", "a", "A", "B", "C", "A", "D"] {
+            a.change(&api, model(id), None);
+        }
+        b.change(&api, model("A"), Some(false));
+        let data = load(&api).unwrap().unwrap();
+        assert_eq!(data.pinned, [default]);
+        assert_eq!(data.recent, ["D", "A", "C", "B", "a"].map(model));
+
+        for raw in [
+            r#"{"pinned":[],"recent":[],"new":true}"#,
+            r#"{"pinned":[["codex",""]],"recent":[]}"#,
+            r#"{"recent":[]}"#,
+            "bad",
+        ] {
+            fs::write(dir.join(FILE), raw).unwrap();
+            let mut window = Favorites::default();
+            window.change(&api, model("A"), Some(true));
+            assert!(window.session_only);
+            window.change(&api, model("B"), None);
+            assert_eq!(window.pinned, [model("A")]);
+            assert_eq!(window.recent, [model("B")]);
+            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), raw);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

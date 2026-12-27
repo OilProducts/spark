@@ -13,6 +13,7 @@ mod browse;
 mod browse_view;
 mod connect;
 mod controls;
+mod favorites;
 mod graph;
 mod graph_controls;
 mod graph_view;
@@ -223,6 +224,7 @@ impl Draft {
 
 struct Spark {
     reads: read_state::ReadState,
+    favorites: favorites::Favorites,
     preferences: preferences::State,
     sidebar: sidebar::SidebarState,
     inbox: attention::Inbox,
@@ -355,6 +357,7 @@ impl Spark {
             .detach();
         let mut this = Self {
             reads: Default::default(),
+            favorites: Default::default(),
             preferences: preferences::State::new(&api),
             sidebar: Default::default(),
             projects: Vec::new(),
@@ -422,6 +425,8 @@ impl Spark {
             cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         })
         .detach();
+        #[cfg(target_family = "wasm")]
+        favorites::watch(cx);
         this.connect(cx);
         this
     }
@@ -1320,10 +1325,17 @@ impl Render for Spark {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .py_4()
-                    .child(self.model_panel(picker, cx))
-                    .overflow_y_scrollbar()
-                    .id("choose-settings"),
+                    .relative()
+                    .child(
+                        div()
+                            .id("choose-settings")
+                            .size_full()
+                            .py_4()
+                            .overflow_y_scroll()
+                            .track_scroll(&picker.scroll)
+                            .child(self.model_panel(picker, cx)),
+                    )
+                    .vertical_scrollbar(&picker.scroll),
             );
         } else if self.graph.open {
             self.initial_focus();
