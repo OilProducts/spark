@@ -20,6 +20,8 @@ pub struct Row {
     pub kind: String,
     pub revision: String,
     position: Option<String>,
+    collection: Option<String>,
+    turn_id: Option<String>,
     pub deleted: bool,
     pub payload: Value,
 }
@@ -38,6 +40,19 @@ struct Entry {
     revision: u64,
     position: u64,
     payload: Value,
+}
+
+// An artifact ID is unique only within its collection and conversation.
+#[derive(Default)]
+pub(super) struct Workflows {
+    by_kind: HashMap<&'static str, HashMap<String, Entry>>,
+}
+
+impl Workflows {
+    pub(super) fn get(&self, kind: &str, id: &str, turn: &str) -> Option<&Value> {
+        let payload = &self.by_kind.get(kind)?.get(id)?.payload;
+        (payload["source_turn_id"] == turn).then_some(payload)
+    }
 }
 
 struct Stream {
@@ -62,6 +77,7 @@ pub struct History {
     pub before: Option<String>,
     turns: HashMap<String, Entry>,
     segments: HashMap<String, Entry>,
+    pub(super) workflows: Workflows,
     streams: HashMap<String, Stream>,
 }
 
@@ -152,7 +168,14 @@ impl History {
     }
 
     pub fn row_count(&self) -> usize {
-        self.turns.len() + self.segments.len()
+        self.turns.len()
+            + self.segments.len()
+            + self
+                .workflows
+                .by_kind
+                .values()
+                .map(HashMap::len)
+                .sum::<usize>()
     }
 
     pub fn has_file(&self, turn: &str, file: &crate::attachments::Attachment) -> bool {
@@ -189,6 +212,15 @@ impl History {
                 "conversation" if row.deleted => anyhow::bail!("Conversation deleted"),
                 "turn" => &mut self.turns,
                 "segment" => &mut self.segments,
+                "artifact" => {
+                    let kind = match row.collection.as_deref() {
+                        Some("flow_run_requests") => "flow_run_request",
+                        Some("flow_launches") => "flow_launch",
+                        Some("run_recoveries") => "run_recovery",
+                        _ => continue,
+                    };
+                    self.workflows.by_kind.entry(kind).or_default()
+                }
                 _ => continue,
             };
             // An older page may arrive after a live update or tombstone.
@@ -205,7 +237,18 @@ impl History {
                 row.payload
             };
             let mut position = 0;
-            if !row.deleted {
+            if row.kind == "artifact" {
+                // Keep the revision even for missing or inconsistent details.
+                if payload["id"] != row.id
+                    || payload["conversation_id"] != id
+                    || row
+                        .turn_id
+                        .as_deref()
+                        .is_none_or(|t| payload["source_turn_id"] != t)
+                {
+                    payload = Value::Null;
+                }
+            } else if !row.deleted {
                 ensure!(payload["id"] == row.id, "Unexpected transcript row");
                 if row.kind == "turn" {
                     position = row.position.context("Missing turn position")?.parse()?;

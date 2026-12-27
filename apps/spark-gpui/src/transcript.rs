@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::attachments::{Attachment, FileAction, FileEvent, Sent};
+use crate::history::Workflows;
 use crate::questions::{form_fields, prop_choices, public_question};
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
@@ -82,17 +83,18 @@ impl Transcript {
         }
     }
 
-    /// Updates the transcript from wire-format `turns` and `segments` payloads.
+    /// Projects ordered turns, their segments and linked workflow history.
     /// Pass `reset = true` on conversation switch; `reset = false` on live updates,
     /// streaming deltas, or prepended older pages.
     pub fn set(
         &mut self,
         turns: &[&Value],
         segments: &[&Value],
+        workflows: &Workflows,
         reset: bool,
         cx: &mut Context<Self>,
     ) {
-        let (all_rows, has_thinking) = build_all_rows(turns, segments);
+        let (all_rows, has_thinking) = build_all_rows(turns, segments, workflows);
         self.all_rows = all_rows;
         self.has_thinking = has_thinking;
         if reset {
@@ -1200,7 +1202,65 @@ fn row(key: String, indented: bool, kind: RowKind) -> Row {
     }
 }
 
-fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
+// Older chats may retain a workflow marker after its record has disappeared.
+fn workflow_notice(seg: &Value, workflows: &Workflows) -> Option<String> {
+    let kind = s(seg, "kind");
+    let label = match kind {
+        "flow_run_request" => "Workflow request",
+        "flow_launch" => "Workflow launch",
+        "run_recovery" => "Run recovery",
+        _ => return None,
+    };
+    let fallback = || Some(format!("Historical {}", label.to_ascii_lowercase()));
+    let id = seg["artifact_id"].as_str().filter(|id| !id.is_empty())?;
+    let Some(record) = workflows.get(kind, id, s(seg, "turn_id")) else {
+        return fallback();
+    };
+    let mut flow = opt_s(record, "flow_name");
+    let (title, fields): (_, &[&str]) = if kind == "run_recovery" {
+        let Some(run) = opt_s(record, "source_run_id") else {
+            return fallback();
+        };
+        let action = match s(record, "operation") {
+            "continue" => match opt_s(record, "start_node") {
+                Some(node) => format!("Continue {run} from {node}"),
+                None => format!("Continue {run}"),
+            },
+            "retry" => format!("Retry {run}"),
+            _ => return fallback(),
+        };
+        (action, &["result_run_id", "recovery_error"])
+    } else {
+        let Some(summary) = opt_s(record, "summary").or_else(|| flow.take()) else {
+            return fallback();
+        };
+        if kind == "flow_run_request" {
+            (summary, &["run_id", "review_message", "launch_error"])
+        } else {
+            (summary, &["run_id", "launch_error"])
+        }
+    };
+    let mut text = format!("{label} · {title}");
+    if let Some(status) = opt_s(record, "status") {
+        text.push_str(&format!(" ({})", status.replace('_', " ")));
+    }
+    let detail = flow
+        .into_iter()
+        .chain(fields.iter().filter_map(|key| opt_s(record, key)))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if !detail.is_empty() {
+        text.push('\n');
+        text.push_str(&detail);
+    }
+    Some(text)
+}
+
+fn build_all_rows(
+    turns: &[&Value],
+    segments: &[&Value],
+    workflows: &Workflows,
+) -> (Vec<Row>, bool) {
     let mut by_turn: HashMap<&str, Vec<&Value>> = HashMap::new();
     for &seg in segments {
         let tid = s(seg, "turn_id");
@@ -1298,8 +1358,13 @@ fn build_all_rows(turns: &[&Value], segments: &[&Value]) -> (Vec<Row>, bool) {
                 let sid = s(seg, "id").to_string();
                 let skind = s(seg, "kind");
                 // Even a malformed question must never reach a message or Copy action.
-                if skind == "request_user_input" || !seg["request_user_input"].is_null() {
-                    let (text, warning) = question_history_notice(seg);
+                let notice =
+                    if skind == "request_user_input" || !seg["request_user_input"].is_null() {
+                        Some(question_history_notice(seg))
+                    } else {
+                        workflow_notice(seg, workflows).map(|text| (text, false))
+                    };
+                if let Some((text, warning)) = notice {
                     rows.push(row(
                         format!("notice:{sid}"),
                         true,
@@ -1833,7 +1898,9 @@ mod tests {
         cx: &mut VisualTestContext,
     ) {
         let (tr, sr): (Vec<&Value>, Vec<&Value>) = (turns.iter().collect(), segs.iter().collect());
-        t.update(cx, |v, cx| v.set(&tr, &sr, reset, cx));
+        t.update(cx, |v, cx| {
+            v.set(&tr, &sr, &Workflows::default(), reset, cx)
+        });
     }
 
     fn mount(cx: &mut TestAppContext) -> (Entity<Transcript>, VisualTestContext) {
@@ -1865,12 +1932,18 @@ mod tests {
         let mut tool = json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{"id":"call","output":"old"}});
         let mut answer = json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"streaming","content":"Start"});
         transcript.update(&mut cx, |t, cx| {
-            t.set(&[&turn], &[&thinking, &tool, &answer], true, cx)
+            t.set(
+                &[&turn],
+                &[&thinking, &tool, &answer],
+                &Workflows::default(),
+                true,
+                cx,
+            )
         });
         cx.run_until_parked();
         let id = transcript.read_with(&cx, |t, _| t.texts["msg:m"].state.entity_id());
         let check = |t: &Transcript, segments: &[&Value]| {
-            let (rows, has_thinking) = build_all_rows(&[&turn], segments);
+            let (rows, has_thinking) = build_all_rows(&[&turn], segments, &Workflows::default());
             assert_eq!(t.has_thinking, has_thinking);
             assert!(t.all_rows == rows);
             assert!(t.rows == filter_visible_rows(&rows, t.show_thinking, false));
@@ -1911,7 +1984,13 @@ mod tests {
 
             thinking["content"] = json!(" ");
             assert!(!t.update_stream(&thinking, cx));
-            t.set(&[&turn], &[&thinking, &tool, &answer], false, cx);
+            t.set(
+                &[&turn],
+                &[&thinking, &tool, &answer],
+                &Workflows::default(),
+                false,
+                cx,
+            );
             check(t, &[&thinking, &tool, &answer]);
         });
     }
@@ -2136,7 +2215,7 @@ mod tests {
                 { "id": "", "filename": "broken.bin", "media_type": "application/octet-stream", "size_bytes": 10 }
             ]
         });
-        let (rows, _) = build_all_rows(&[&turn], &[]);
+        let (rows, _) = build_all_rows(&[&turn], &[], &Workflows::default());
         assert_eq!(rows.len(), 1);
         assert!(rows[0].markdown_source().is_none());
         let RowKind::User { attachments, .. } = &rows[0].kind else {
@@ -2291,12 +2370,12 @@ mod tests {
             assert!(!t.show_thinking && t.thinking_busy);
             let turn = json!({"id":"a","role":"assistant","status":"streaming"});
             let mut seg = json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":""});
-            t.set(&[&turn], &[&seg], true, cx);
+            t.set(&[&turn], &[&seg], &Workflows::default(), true, cx);
             assert!(!t.has_thinking && matches!(t.rows[0].kind, RowKind::ThinkingIndicator));
             t.set_live_thinking(Some((3,None)), cx);
             assert!(t.rows.is_empty());
             seg["content"]=json!("Checking routes.");
-            t.set(&[&turn], &[&seg], false, cx);
+            t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(t.has_thinking && t.rows.is_empty());
             t.set_show_thinking(true, false, cx);
             let _ = t.render_row(0, cx);
@@ -2306,9 +2385,94 @@ mod tests {
             t.set_live_thinking(None,cx);
             seg["content"]=json!(" ");
             seg["status"] = json!("complete");
-            t.set(&[&turn], &[&seg], false, cx);
+            t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());
         });
+    }
+
+    #[test]
+    fn workflow_notices_use_only_matching_history_and_respect_tombstones() {
+        let batch = |rows| serde_json::from_value(json!({"generation":"g", "rows":rows})).unwrap();
+        let artifact = |collection: &str, data: Value| {
+            let mut payload = json!({"id":"same", "conversation_id":"c", "source_turn_id":"a",
+                "flow_name":"map.dot", "launch_context":{"key":"PRIVATE"}});
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(data.as_object().unwrap().clone());
+            json!({"kind":"artifact", "collection":collection, "id":"same", "turn_id":"a",
+                "conversation_id":"c", "revision":"4", "deleted":false, "payload":payload})
+        };
+        let mut history = crate::history::History::default();
+        let request = artifact(
+            "flow_run_requests",
+            json!({"status":"pending","summary":"**Review**"}),
+        );
+        let launch = artifact(
+            "flow_launches",
+            json!({"status":"launched","summary":"Build","run_id":"forest"}),
+        );
+        let recovery = artifact(
+            "run_recoveries",
+            json!({"operation":"continue","source_run_id":"forest",
+            "start_node":"verify","status":"started","result_run_id":"ridge"}),
+        );
+        history.merge("c", batch(json!([
+            {"kind":"conversation","id":"c","conversation_id":"c","deleted":false,"revision":"4","payload":{}},
+            request, launch, recovery, artifact("event_log",json!({"summary":"PRIVATE"}))
+        ])), true).unwrap();
+        assert_eq!(history.row_count(), 3);
+
+        let turn = json!({"id":"a","role":"assistant","status":"complete"});
+        let segment = |kind: &str| json!({"id":kind,"turn_id":"a","kind":kind,"artifact_id":"same","content":"PRIVATE"});
+        let request_seg = segment("flow_run_request");
+        let launch_seg = segment("flow_launch");
+        let recovery_seg = segment("run_recovery");
+        let notices = |h: &crate::history::History| {
+            let (rows, _) = build_all_rows(
+                &[&turn],
+                &[&request_seg, &launch_seg, &recovery_seg],
+                &h.workflows,
+            );
+            rows.into_iter()
+                .map(|r| {
+                    assert!(r.markdown_source().is_none());
+                    let RowKind::Notice { text, .. } = r.kind else {
+                        panic!("expected a notice")
+                    };
+                    text
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = notices(&history);
+        assert_eq!(
+            first,
+            [
+                "Workflow request · **Review** (pending)\nmap.dot",
+                "Workflow launch · Build (launched)\nmap.dot · forest",
+                "Run recovery · Continue forest from verify (started)\nmap.dot · ridge"
+            ]
+        );
+
+        let mut changed = request.clone();
+        changed["revision"] = json!("5");
+        changed["payload"]["source_turn_id"] = json!("different");
+        let mut deleted = launch.clone();
+        deleted["revision"] = json!("5");
+        deleted["deleted"] = json!(true);
+        deleted["payload"] = Value::Null;
+        history
+            .merge("c", batch(json!([changed, deleted])), false)
+            .unwrap();
+        history
+            .merge("c", batch(json!([request, launch])), true)
+            .unwrap();
+        let later = notices(&history);
+        assert_eq!(
+            later[..2],
+            ["Historical workflow request", "Historical workflow launch"]
+        );
+        assert_eq!(later[2], first[2]);
     }
 
     #[test]

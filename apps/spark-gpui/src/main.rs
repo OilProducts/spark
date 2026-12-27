@@ -1475,8 +1475,9 @@ impl Spark {
                 &segments,
             );
         }
-        self.transcript
-            .update(cx, |view, cx| view.set(&turns, &segments, reset, cx));
+        self.transcript.update(cx, |view, cx| {
+            view.set(&turns, &segments, &self.history.workflows, reset, cx)
+        });
     }
 
     fn earlier(&mut self, cx: &mut Context<Self>) {
