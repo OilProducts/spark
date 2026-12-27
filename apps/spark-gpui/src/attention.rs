@@ -196,7 +196,7 @@ impl Spark {
         self.close_models(cx);
         self.adding = false;
         self.board.hide();
-        self.usage = None;
+        self.leave_chat_tools();
         self.graph.open = false;
         self.inbox.open = true;
         self.inbox.focus_reply = false;

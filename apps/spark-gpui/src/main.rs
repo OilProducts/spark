@@ -14,6 +14,8 @@ mod graph_controls;
 mod graph_view;
 mod history;
 mod inbox_view;
+mod instructions;
+mod instructions_view;
 mod manage;
 mod model_settings;
 mod models;
@@ -113,6 +115,7 @@ struct Project {
 
 #[derive(Default, Deserialize)]
 struct ChatMetadata {
+    instructions: Option<String>,
     #[serde(default)]
     revision: i64,
     #[serde(default)]
@@ -140,6 +143,7 @@ struct Chat {
 
 #[derive(Default)]
 struct Draft {
+    instructions: Option<instructions::Editor>,
     attachments: attachments::Attachments,
     questions: questions::Questions,
     other_questions: HashMap<String, questions::Questions>,
@@ -168,6 +172,8 @@ struct Spark {
     graph: graph::Graph,
     controls: controls::Controls,
     usage: Option<usage::Usage>,
+    instructions_open: bool,
+    instructions_epoch: u64,
     overview: overview::Overview,
     triggers: triggers::Triggers,
     schedule: schedule::Schedule,
@@ -231,9 +237,9 @@ impl Spark {
             }
         })
         .detach();
-        // A live refresh can remove the focused limit or its whole provider.
+        // A live refresh can remove the focused limit or editor status.
         cx.on_focus_lost(window, |view, window, cx| {
-            if view.usage.is_some()
+            if (view.usage.is_some() || view.instructions_open)
                 && window.focus_lost_restore_target(cx).as_ref() == Some(&view.picker_focus)
             {
                 view.picker_focus.focus(window, cx);
@@ -256,6 +262,8 @@ impl Spark {
             triggers: Default::default(),
             schedule: Default::default(),
             usage: None,
+            instructions_open: false,
+            instructions_epoch: 0,
             overview: overview::Overview {
                 open: true,
                 ..Default::default()
@@ -308,8 +316,8 @@ impl Spark {
         if self.sending {
             return;
         }
-        if self.overview.open || self.graph.open || self.usage.is_some() {
-            self.usage = None;
+        if self.overview.open || self.graph.open || self.usage.is_some() || self.instructions_open {
+            self.leave_chat_tools();
             self.graph.open = false;
             self.schedule.leave(cx);
             self.triggers.open = false;
@@ -351,7 +359,14 @@ impl Spark {
         Some((id, self.chats.get(id)?))
     }
 
+    fn leave_chat_tools(&mut self) {
+        self.usage = None;
+        self.instructions_open = false;
+        self.instructions_epoch += 1;
+    }
+
     fn connect(&mut self, cx: &mut Context<Self>) {
+        self.instructions_epoch += 1;
         self.error = None;
         self.disconnected = false;
         self.clear_sent(cx);
@@ -505,10 +520,12 @@ impl Spark {
                             self.controls.invalidate();
                         }
                         self.chats.remove(&row.id);
+                        self.drafts.remove(&row.id);
                     } else {
                         let chat = serde_json::from_value(row.payload)?;
                         self.controls
                             .observe(&row.id, self.chats.get(&row.id), &chat);
+                        self.sync_instructions(&row.id, &chat, &batch.generation, window, cx);
                         self.chats.insert(row.id, chat);
                     }
                 }
@@ -519,8 +536,10 @@ impl Spark {
                     && (self.chats.is_empty()
                         || self.overview.open
                         || self.graph.open
-                        || self.usage.is_some())
+                        || self.usage.is_some()
+                        || self.instructions_open)
                 {
+                    self.instructions_open = false;
                     self.active = None;
                     self.overview.open = true;
                     self.connect(cx);
@@ -646,6 +665,7 @@ impl Spark {
 
     fn chat_visible(&self) -> bool {
         self.usage.is_none()
+            && !self.instructions_open
             && !self.overview.open
             && !self.triggers.open
             && !self.graph.open
@@ -807,7 +827,7 @@ impl Spark {
         {
             return;
         }
-        self.usage = None;
+        self.leave_chat_tools();
         self.graph.open = false;
         self.board.hide();
         self.inbox.open = false;
@@ -865,7 +885,7 @@ impl Spark {
         if !self.can_create() {
             return;
         }
-        self.usage = None;
+        self.leave_chat_tools();
         self.graph.open = false;
         self.board.hide();
         self.inbox.open = false;
@@ -928,12 +948,13 @@ impl Render for Spark {
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         if self.usage.is_none()
+            && !self.instructions_open
             && !self.overview.open
             && !self.graph.open
             && !self.inbox.open
             && !self.board.open
             && self.target.is_none()
-            && let Some((_, chat)) = self.selected()
+            && let Some((id, chat)) = self.selected()
         {
             panel = panel.child(
                 div()
@@ -970,9 +991,12 @@ impl Render for Spark {
                             )
                     })
                     .when(self.auth.is_none(), |row| {
-                        row.child(self.graph_button(true, cx))
-                            .child(self.model_button(true, cx))
-                            .child(self.auth_button(cx))
+                        row.when(chat.local(), |row| {
+                            row.child(self.instructions_button(id, chat, cx))
+                        })
+                        .child(self.graph_button(true, cx))
+                        .child(self.model_button(true, cx))
+                        .child(self.auth_button(cx))
                     })
                     .when(self.history.before.is_some(), |row| {
                         row.child(
@@ -1090,6 +1114,8 @@ impl Render for Spark {
             panel = panel.child(self.graph_panel(cx));
         } else if self.triggers.open {
             panel = panel.child(self.triggers_panel(cx));
+        } else if self.instructions_open {
+            panel = panel.child(self.instructions_panel(cx));
         } else if self.usage.is_some() {
             panel = panel.child(self.usage_panel(cx));
         } else if self.overview.open {

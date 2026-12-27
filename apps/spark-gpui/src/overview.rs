@@ -70,7 +70,7 @@ impl Spark {
         if self.sending || self.action_pending {
             return;
         }
-        self.usage = None;
+        self.leave_chat_tools();
         if self.board.open {
             self.overview.resume_board = true;
             self.board.hide();

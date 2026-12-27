@@ -399,7 +399,7 @@ async fn verify_topic(api: &Api, path: &str, id: u64) -> Result<(String, u64), &
 }
 
 fn local(chat: &Chat, path: &str) -> bool {
-    chat.project_path == path && chat.scope == "workspace" && chat.metadata.revision > 0
+    chat.project_path == path && chat.local()
 }
 
 impl Spark {

@@ -33,6 +33,12 @@ Choose one file at a time, up to 10 per message, 20 MiB each and 50 MiB total. L
 
 **Save** writes the original bytes to a new file. Choose a fresh name even if the desktop dialog offers Replace. **Download** hands the file to the browser, which controls the final location and reports completion. Other formats, including HTML and SVG, are download-only. Switching chats cancels pending reads. A save already handed to the operating system or browser can finish.
 
+### Pinned chat instructions
+
+Open **Instructions** in a local workspace chat. Check the handle and project path, then enter guidance for future turns. Enter adds a line. **Save** or Ctrl/Cmd+Enter pins the text, up to 32 KiB of UTF-8 after trimming. **Clear** stages removal until **Clear & save**. **Revert** replaces your draft with the latest known saved text. **Done**, Escape and switching chats keep unsaved edits in memory for that chat.
+
+The editor checks the saved text before writing and reads it back afterward. A conflicting edit keeps your draft and blocks Save until you review it. Leaving cancels a pending check. A write already sent can finish, with no automatic retry. The server accepts no revision condition on this route, so another edit between the last check and the write can still be overwritten.
+
 ### Local Overview
 
 The window and browser preview start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.

@@ -85,6 +85,14 @@ impl Api {
             .query(&[("project_path", project), ("limit", "1")])
     }
 
+    pub fn instructions(&self, id: &str, text: &str) -> RequestBuilder {
+        let mut url = self.conversation(id);
+        url.path_segments_mut().unwrap().push("instructions");
+        self.client
+            .put(url)
+            .json(&serde_json::json!({"instructions":text}))
+    }
+
     pub fn interrupt(&self, id: &str, project: &str) -> RequestBuilder {
         self.post(
             id,

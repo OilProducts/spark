@@ -44,7 +44,7 @@ impl Spark {
             return;
         }
         self.board.hide();
-        self.usage = None;
+        self.leave_chat_tools();
         self.graph.open = false;
         self.inbox.open = false;
         self.adding = false;

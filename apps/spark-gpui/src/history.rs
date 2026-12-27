@@ -35,7 +35,7 @@ struct Stream {
 
 #[derive(Default)]
 pub struct History {
-    generation: Option<String>,
+    pub generation: Option<String>,
     pub before: Option<String>,
     turns: HashMap<String, Entry>,
     segments: HashMap<String, Entry>,

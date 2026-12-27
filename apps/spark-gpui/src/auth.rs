@@ -385,6 +385,11 @@ mod tests {
                 view.select("chat".into(), window, cx);
                 assert!(view.can_send(cx));
 
+                view.instructions_open = true;
+                view.send(window, cx);
+                assert!(!view.sending);
+                view.leave_chat_tools();
+                assert!(view.can_send(cx));
                 view.refresh_usage(cx);
                 view.send(window, cx);
                 assert!(!view.sending);

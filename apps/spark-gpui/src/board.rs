@@ -324,7 +324,7 @@ impl Spark {
             return;
         }
         self.clear_management();
-        self.usage = None;
+        self.leave_chat_tools();
         self.graph.open = false;
         self.inbox.open = false;
         self.auth = None;
