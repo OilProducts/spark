@@ -127,15 +127,7 @@ pub(super) fn section(title: &'static str, lines: Vec<String>) -> impl IntoEleme
 }
 
 pub(super) fn card_btn(id: String, focused: bool) -> Button {
-    Button::new(SharedString::from(id))
-        .ghost()
-        .w_full()
-        .h_auto()
-        .p_3()
-        .rounded_xl()
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(rgb(if focused { ACCENT } else { BORDER }))
+    dark().card_btn(id, focused)
 }
 
 pub(super) fn scroll_box(id: String, body: impl IntoElement) -> AnyElement {
@@ -172,6 +164,18 @@ pub(super) fn action_button(
 }
 
 impl Colors {
+    pub(super) fn card_btn(&self, id: String, focused: bool) -> Button {
+        Button::new(SharedString::from(id))
+            .ghost()
+            .w_full()
+            .h_auto()
+            .p_3()
+            .rounded_xl()
+            .bg(self.composer)
+            .border_1()
+            .border_color(if focused { self.accent } else { self.border })
+    }
+
     pub(super) fn card(&self) -> gpui::Div {
         v_flex()
             .w_full()
@@ -246,45 +250,53 @@ impl Colors {
             .max_w_full()
             .child(div().min_w_0().whitespace_normal().child(label.into()))
     }
-}
 
-pub(super) fn action_card(
-    id: String,
-    a11y: impl Into<SharedString>,
-    selected: bool,
-    disabled: bool,
-    child: impl IntoElement,
-    run: impl Fn(bool, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let run = Rc::new(run);
-    let a11y_run = run.clone();
-    // Avoid AT-SPI click-through or clipped coordinates on scrolled card rows.
-    gpui_base::Button::new(SharedString::from(id))
-        .w_full()
-        .p_2p5()
-        .rounded_xl()
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(rgb(if selected { ACCENT } else { BORDER }))
-        .focus_visible(|b| b.bg(rgb(0x2a3244)).border_color(rgb(0xffffff)))
-        .hover(|b| b.border_color(rgb(0xffffff)))
-        .accessibility_label(a11y.into())
-        .disabled(disabled)
-        .when(disabled, |b| b.text_color(rgb(MUTED)))
-        .when(!disabled, |b| {
-            b.cursor_pointer()
-                .text_color(rgb(TEXT))
-                .on_click(move |e, w, cx| {
-                    if e.click_count() == 1 {
-                        run(e.is_keyboard(), w, cx);
-                    }
-                })
-                .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
-                    a11y_run(false, w, cx);
-                })
-        })
-        .child(child)
-        .into_any_element()
+    pub(super) fn action_card(
+        &self,
+        id: String,
+        a11y: impl Into<SharedString>,
+        selected: bool,
+        disabled: bool,
+        child: impl IntoElement,
+        run: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let run = Rc::new(run);
+        let a11y_run = run.clone();
+        // Avoid AT-SPI click-through or clipped coordinates on scrolled card rows.
+        gpui_base::Button::new(SharedString::from(id))
+            .w_full()
+            .p_2p5()
+            .rounded_xl()
+            .bg(self.composer)
+            .border_1()
+            .border_color(if selected { self.accent } else { self.border })
+            // Keep focus inside the scroll clip and independent of selection and hover.
+            .focus_visible(|b| {
+                b.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), self.outline)
+                        .spread_radius(px(3.))
+                        .inset(),
+                ])
+            })
+            .hover(|b| b.bg(self.hover).border_color(self.outline))
+            .accessibility_label(a11y.into())
+            .disabled(disabled)
+            .when(disabled, |b| b.text_color(self.muted))
+            .when(!disabled, |b| {
+                b.cursor_pointer()
+                    .text_color(self.fg)
+                    .on_click(move |e, w, cx| {
+                        if e.click_count() == 1 {
+                            run(e.is_keyboard(), w, cx);
+                        }
+                    })
+                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                        a11y_run(false, w, cx);
+                    })
+            })
+            .child(child)
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -343,6 +355,8 @@ fn workspace_composer_and_panel_contrast_through_theme_changes(cx: &mut gpui::Te
                 check(bg, c.fg);
                 check(bg, c.muted);
                 check(bg, c.accent);
+                check(bg, c.warning);
+                check_contrast(bg, c.outline, 3.0);
             }
             check(c.primary, c.accent);
             check(c.primary, c.muted);
