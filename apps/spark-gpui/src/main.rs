@@ -848,6 +848,7 @@ impl Spark {
         self.summary_generation = None;
         self.overview.summaries = false;
         self.triggers.reset_reads();
+        self.board.close_inspection();
         self.schedule.reset_topic();
         self.project_list = None;
         self.inbox.read = None;

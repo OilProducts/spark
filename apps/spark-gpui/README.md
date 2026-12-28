@@ -180,7 +180,7 @@ Reopening the same board or topic can show its last page while refreshing. Posti
 
 Choose **Join shared board…** on the topic list. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
 
-The list loads only on request. Changing machines keeps a separate draft for each link and closes the list. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use the shipping client to manage machine links.
+The list loads only on request. Changing machines closes the list and keeps the text in the field, including a path you picked. Check that it identifies the intended project on the newly selected machine. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use the shipping client to manage machine links.
 
 **Leave shared board…** asks for confirmation and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
 

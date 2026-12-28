@@ -169,6 +169,7 @@ impl Spark {
                                     )),
                             )
                             .on_click(cx.listener(|v, _, _, cx| {
+                                v.board.close_inspection();
                                 v.board.choosing = !v.board.choosing;
                                 cx.notify();
                             })),
@@ -369,6 +370,9 @@ impl Spark {
                 WARNING,
                 "Switching boards disables follows. Recheck them before enabling them again.",
             ));
+        let machine = b
+            .selected_link()
+            .filter(|_| !b.loading && b.error.is_none());
         if let Some(join) = b.join() {
             if b.loading {
                 form = form.child(note(MUTED, "Checking linked machines…"));
@@ -406,9 +410,13 @@ impl Spark {
                     );
                 }
             }
+            let label = match machine {
+                Some(link) => format!("Host project on {} · {}", link.label, link.environment_id),
+                None => "Host project".into(),
+            };
             form = form
-                .child(note(MUTED, "Host project"))
-                .child(Input::new(&join.project).aria_label("Host project name, ID or path"));
+                .child(note(MUTED, label.clone()))
+                .child(Input::new(&join.project).aria_label(format!("{label} · name, ID or path")));
         }
         if b.writing_in(&b.project_path) || self.schedule.saving_board_in(&b.project_path) {
             form = form.child(note(
@@ -440,10 +448,7 @@ impl Spark {
                         ),
                 ),
         );
-        if !b.loading
-            && b.error.is_none()
-            && let Some(link) = b.selected_link()
-        {
+        if let Some(link) = machine {
             let label = match b.inspection {
                 Inspection::Closed => "Show projects",
                 Inspection::Loading => "Cancel lookup",
@@ -452,10 +457,12 @@ impl Spark {
             };
             form = form.child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         Button::new("board-show-projects")
                             .small()
+                            .aria_expanded(b.inspection.expanded())
                             .label(label)
                             .accessibility_label(format!("{label} on {}", link.environment_id))
                             .disabled(!self.can_share_board())
