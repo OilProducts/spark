@@ -1940,6 +1940,7 @@ impl Render for Spark {
             .as_ref()
             .filter(|_| visible != Panel::Overview))
         {
+            let error = gpui::SharedString::from(error.clone());
             panel =
                 panel.child(
                     div()
@@ -1955,7 +1956,10 @@ impl Render for Spark {
                                 .min_w_0()
                                 .whitespace_normal()
                                 .text_color(rgb(0xffab99))
-                                .child(error.clone()),
+                                .id("error-message")
+                                .role(gpui::Role::Status)
+                                .aria_label(error.clone())
+                                .child(error),
                         )
                         .child(Button::new("reload").small().label("Reload").on_click(
                             cx.listener(|view, _, _, cx| {
@@ -2152,19 +2156,23 @@ impl Render for Spark {
                             .child(self.file_target(composer, draft, cx)),
                     );
                 } else {
-                    let mut empty = div()
+                    let status = if self.disconnected {
+                        Some("Disconnected")
+                    } else {
+                        self.active.is_some().then_some("Loading conversation…")
+                    };
+                    let empty = div()
+                        .id("connection-status")
                         .flex()
                         .flex_col()
                         .flex_1()
                         .items_center()
                         .justify_center()
                         .gap_4()
-                        .text_color(muted);
-                    if self.disconnected {
-                        empty = empty.child("Disconnected");
-                    } else if self.active.is_some() {
-                        empty = empty.child("Loading conversation…");
-                    }
+                        .text_color(muted)
+                        .when_some(status, |el, text| {
+                            el.role(gpui::Role::Status).aria_label(text).child(text)
+                        });
                     panel = panel.child(empty);
                 }
             }
@@ -2265,6 +2273,15 @@ mod nav_tests {
                         v.select(id.into(), w, cx);
                     }
                     v.live = None;
+                })
+            });
+            cx.run_until_parked();
+            let loading = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert_eq!(loading.matches("\"Loading conversation…\"").count(), 1);
+            assert!(!loading.contains("Disconnected"));
+            assert!(!loading.contains("Missing turn position"));
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
                     let mut rows = vec![json!({
                         "kind":"conversation","id":id,"conversation_id":id,"revision":"1",
                         "deleted":false,"payload":{"project_path":"/east"}
@@ -2297,6 +2314,10 @@ mod nav_tests {
             cx.run_until_parked();
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             assert_eq!(tree.contains("\"Reload\""), fail);
+            assert!(!tree.contains("Loading conversation…"));
+            for message in ["Missing turn position", "Disconnected"] {
+                assert_eq!(tree.matches(message).count(), fail as usize, "{message}");
+            }
             assert_eq!(
                 tree.matches("\"Copy\"").count(),
                 if fail { 0 } else { turns }
