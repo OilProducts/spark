@@ -17,7 +17,7 @@ use std::sync::Arc;
 // warning. Admit only one plain relationship per line and check the edge count.
 fn relationship_count(source: &str, kind: &str) -> Option<usize> {
     let mut lines = source.lines().map(str::trim);
-    if lines.next()? != kind || source.to_ascii_lowercase().contains("subgraph") {
+    if lines.next()? != kind {
         return None;
     }
     let class = kind == "classDiagram";
@@ -219,8 +219,8 @@ mod tests {
             "\n\ngraph TD; A[stop]-->B[Café]",
             "flowchart LR\nA[stop] --> B{Open?}\nB -->|Yes| C[North]\nB -->|No| D[East]",
             "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Done : stop\n  Done --> [*]",
-            "stateDiagram\nIdle --> Done:stop",
-            "classDiagram\nVehicle <|-- Tram\nTram --> Station : stop",
+            "stateDiagram\nIdle --> Done:stop in subgraph",
+            "classDiagram\nGraph *-- Subgraph\nSubgraph --> Node : stop",
             "sequenceDiagram\nSam->>Kim: stop\nKim-->>Sam: Yes!",
         ] {
             for dark in [true, false] {
@@ -234,11 +234,11 @@ mod tests {
                 );
             }
         }
-        let association = preview("classDiagram\nTrain --> Car", true).unwrap();
-        for arrow in ["<|--", "--|>", "..>", "*--", "o--"] {
+        let mut arrows = std::collections::HashSet::new();
+        for arrow in ["-->", "<|--", "--|>", "..>", "*--", "o--"] {
             let diagram = preview(&format!("classDiagram\nTrain {arrow} Car"), true).unwrap();
             assert!(
-                diagram.as_bytes(0).unwrap() != association.as_bytes(0).unwrap(),
+                arrows.insert(diagram.as_bytes(0).unwrap().to_vec()),
                 "{arrow}"
             );
         }
@@ -264,6 +264,12 @@ mod tests {
             "stateDiagram\nIdle --> Done\nclick --> Done",
             "stateDiagram\nIdle --> Done\nIdle --> Done --> Idle",
             "stateDiagram\nIdle --> Done\nstyle Idle fill:red",
+            "stateDiagram\n[*] --> Idle\n__root_start --> Done",
+            "stateDiagram\nIdle <--> Done",
+            "stateDiagram\nIdle --> Done : stop; Done --> Idle",
+            "classDiagram\nsubgraph Route\nCar --> Road\nend",
+            "classDiagram\nnamespace Route {\nCar --> Road\n}",
+            "classDiagram\nCar <-- Road",
             "classDiagram Car --> Road\nRoad --> City",
             "classDiagram\nCar --> Road\nclass City",
             "classDiagram\nCar --> Road\ndirection --> City",

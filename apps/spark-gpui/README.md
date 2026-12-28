@@ -316,7 +316,7 @@ Use **View diagram** beside **Copy** on a `mermaid` code block in a completed re
 
 The preview accepts up to 1,024 bytes. Sequence diagrams can have up to 8 participants and 16 events. Flowcharts, class diagrams and state diagrams can have up to 16 nodes and 16 standard-length links, with no subgraphs.
 
-For `classDiagram`, `stateDiagram` or `stateDiagram-v2`, put the header on its own line. Use one relationship per line with spaces around the arrow and an optional plain label, as in `Trail <|-- LoopTrail` or `Open --> Closed : snow`. Names start with an ASCII letter and can include ASCII letters, digits and underscores. State transitions use `-->` and can start or end at `[*]`. Class relationships support `-->`, `<|--`, `--|>`, `..>`, `*--` and `o--`. Leave out declarations, members, notes and directives.
+For `classDiagram`, `stateDiagram` or `stateDiagram-v2`, put the header on its own line. Use one relationship per line with spaces around the arrow, as in `Trail <|-- LoopTrail` or `Open --> Closed : snow`. An optional label can use letters, digits, spaces and `_ - . , ! ?`. Names start with an ASCII letter and can include ASCII letters, digits and underscores. State transitions use `-->` and can start or end at `[*]`. Class relationships support `-->`, `<|--`, `--|>`, `..>`, `*--` and `o--`. Leave out declarations, members, notes and directives.
 
 Large drawings scale to fit. Custom styles, extended links, parser warnings, unsupported characters, `%%` or `&` can make the preview unavailable. Copy still works. Layout can differ from the shipping client, links are inert and labels can show Markdown and entity codes literally.
 
