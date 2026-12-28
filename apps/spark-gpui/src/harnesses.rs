@@ -76,7 +76,7 @@ impl Default for Panel {
 
 impl Panel {
     pub fn loading(&self) -> bool {
-        self.read.is_some() || self.agents.is_none()
+        self.read.is_some()
     }
 
     pub fn checking(&self) -> bool {
@@ -1052,6 +1052,7 @@ mod tests {
             ("/stored/native/claude_binary", json!("")),
             ("/stored/native/codex_seed_dir", Value::Null),
             ("/repair_defaults/native", json!({})),
+            ("/active_startup", json!({})),
             ("/effective", json!({})),
             ("/validation_errors", json!([])),
         ] {
@@ -1086,7 +1087,14 @@ mod tests {
             let mut expected = settings()["agents"]["stored"].take();
             expected["environment_inheritance"] = json!("inherit_all");
             expected["native"][key] = json!(false);
-            assert_eq!(json!(parse(data).unwrap().value), expected);
+            assert_eq!(json!(parse(data.clone()).unwrap().value), expected);
+
+            // An omitted policy must not become Core only if the server defaults to All.
+            data["agents"]["stored"]
+                .as_object_mut()
+                .unwrap()
+                .remove("environment_inheritance");
+            assert!(parse(data).is_none());
         }
     }
 
@@ -1150,6 +1158,8 @@ mod tests {
                 assert!(!receipt.matches_saved(&expected));
                 v.harnesses.as_mut().unwrap().agents.as_mut().unwrap().revision = "two".into();
                 assert_eq!(v.editor_change(cx).err(), Some("Cancel and reopen to review the latest settings."));
+                v.harnesses.as_mut().unwrap().agents = None;
+                assert_eq!(v.editor_change(cx).err(), Some("Recheck before saving."));
             });
         });
     }

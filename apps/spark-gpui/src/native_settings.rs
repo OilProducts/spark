@@ -73,6 +73,7 @@ impl Settings {
             (Setting::Trace, json!(false)),
         ] {
             let mut candidate = stored.clone();
+            // Save makes omitted inheritance explicit, so client and server defaults must agree.
             let mut defaults = json!(SessionConfig::default());
             let target = if setting == Setting::Environment {
                 if let Some(n) = stored.get("native") {

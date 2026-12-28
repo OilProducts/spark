@@ -59,7 +59,11 @@ Open **Overview → Models & accounts → Environment**. Choose how ACP programs
 
 **Agent trace** is a separate flag from the Codex protocol log. **Unset** defaults to off. **Off** and **On** store explicit choices. The server’s `SPARK_DEBUG_AGENT_TRACE` overrides the stored flag. This build resolves the flag but does not write an agent trace.
 
-**Save** checks the entire agents section. If it changed elsewhere, discard and reopen to edit the latest values. If the server can read the file and identify a repairable error, choose **Review repair** in Models & accounts. Check the one replacement and all retained choices. **Save repair** sets invalid inheritance to **Core only**, an invalid trace or protocol log flag to **Off**, or an invalid Claude permission mode to explicit **Default**. Programs, directories and ACP registrations stay as saved. Only save if you trust those programs. Discovery can run them immediately. Effective values and overrides cannot be checked until after saving. **Cancel** or Escape leaves without writing.
+**Save** checks the entire agents section. If it changed elsewhere, discard and reopen to edit the latest values.
+
+If **Review repair** appears in Models & accounts, check the proposed replacement and the retained choices. **Save repair** sets invalid inheritance to **Core only**, an invalid trace or protocol log flag to **Off**, or an invalid Claude permission mode to explicit **Default**. Programs, directories and ACP registrations stay as saved. **Cancel** or Escape leaves without writing.
+
+Discovery can run configured programs immediately. Check the program paths under `[agents.native]` and `[agents.acp_harnesses]` in the server’s `spark.toml`. Only save if you trust those programs. The review cannot show which overrides will apply. An unconfirmed repair may already be saved. Before retrying, check the stored settings and correct any invalid `SPARK_CLAUDE_CODE_PERMISSION_MODE` override on the server.
 
 For a type or inheritance error, the server must show at least one saved ACP registration. Otherwise an empty list could hide a malformed registration table that a save would erase. An unsupported Claude mode in an otherwise readable section can be repaired without registrations. For other cases, check the server’s `[agents]` section, registrations and environment overrides directly, then **Recheck**.
 
