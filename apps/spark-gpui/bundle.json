@@ -1,0 +1,9 @@
+{
+  "identifier": "dev.spark.gpui",
+  "productName": "Spark GPUI",
+  "mainBinaryName": "spark-gpui",
+  "bundle": {
+    "macOS": {"signingIdentity": "-"},
+    "windows": {"webviewInstallMode": {"type":"skip"}}
+  }
+}

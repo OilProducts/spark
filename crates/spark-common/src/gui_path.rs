@@ -27,9 +27,9 @@ const MAX_PROBE_STDOUT_BYTES: usize = 1024 * 1024;
 /// Hydrates the desktop process `PATH` from the user's interactive login shell
 /// plus standard Unix tool directories.
 ///
-/// Must be called at the very start of `spark_desktop::run()` before Tauri
-/// spawns runtime threads. On timeout, `probe_login_shell` may leave a detached
-/// pipe-reader thread running; that thread only reads the child's stdout pipe
+/// Call before the desktop app spawns runtime threads. On timeout,
+/// `probe_login_shell` may leave a detached pipe-reader thread running.
+/// That thread only reads the child's stdout pipe
 /// and never accesses process environment variables.
 #[cfg(unix)]
 pub fn hydrate_process_path() {
@@ -116,7 +116,7 @@ pub fn probe_login_shell(shell: &Path, timeout: Duration) -> Option<OsString> {
         "printf '__SPARK_PATH_START__%s__SPARK_PATH_END__' \"$PATH\""
     };
 
-    let mut child = spark_common::background_command(shell)
+    let mut child = crate::background_command(shell)
         .args(["-ilc", command])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

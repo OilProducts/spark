@@ -10,6 +10,8 @@ pub mod debug;
 pub mod error;
 pub mod events;
 pub mod forms;
+#[cfg(not(target_family = "wasm"))]
+pub mod gui_path;
 pub mod logging;
 pub mod paths;
 pub mod project;

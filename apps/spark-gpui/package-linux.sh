@@ -9,16 +9,19 @@ fi
 cd "$(dirname "$0")/../.."
 host=$(rustc --print host-tuple)
 target=${CARGO_TARGET_DIR:-target/gpui-native}
+profile=debug
+build=(cargo build --locked --target "$host" --target-dir "$target")
 features=()
 if [[ ${1-} == --desktop ]]; then
   [[ $host == x86_64-unknown-linux-gnu ]] || { echo "Desktop packages require Linux x64 (GNU)." >&2; exit 2; }
+  profile=release
+  build+=(--release)
   features=(--features desktop)
 fi
-build=(cargo build --locked --target "$host" --target-dir "$target")
 "${build[@]}" -p spark-cli --bin spark
 "${build[@]}" --manifest-path apps/spark-gpui/Cargo.toml --bin spark-gpui "${features[@]}"
 
-bin="$target/$host/debug"
+bin="$target/$host/$profile"
 archive="$target/spark-gpui-$host.tar.gz"
 folder=spark-gpui
 window=spark-gpui
