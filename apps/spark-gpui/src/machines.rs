@@ -7,7 +7,6 @@ use gpui::{AnyElement, Role};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::{h_flex, live_region::LiveRegion, v_flex};
 use std::rc::Rc;
-use ui::{ACCENT, MUTED, WARNING, action, card, note};
 
 struct Row {
     name: String,
@@ -275,22 +274,24 @@ impl Listing {
         projects: Option<&Projects>,
         cx: &Context<Spark>,
     ) -> impl IntoElement {
+        let colors = ui::colors(cx);
         let (status, color) = match &self.result {
-            Some(Ok(rows)) if self.read.is_some() => {
-                (format!("{} last shown · refreshing…", rows.len()), MUTED)
-            }
-            None => ("Loading…".into(), MUTED),
-            Some(Err(_)) if self.read.is_some() => ("Retrying…".into(), MUTED),
-            Some(Ok(rows)) if rows.is_empty() => (empty.into(), MUTED),
-            Some(Ok(rows)) => (rows.len().to_string(), ACCENT),
-            Some(Err(message)) => (message.to_string(), WARNING),
+            Some(Ok(rows)) if self.read.is_some() => (
+                format!("{} last shown · refreshing…", rows.len()),
+                colors.muted,
+            ),
+            None => ("Loading…".into(), colors.muted),
+            Some(Err(_)) if self.read.is_some() => ("Retrying…".into(), colors.muted),
+            Some(Ok(rows)) if rows.is_empty() => (empty.into(), colors.muted),
+            Some(Ok(rows)) => (rows.len().to_string(), colors.accent),
+            Some(Err(message)) => (message.to_string(), colors.warning),
         };
         let heading = format!("{title} · {status}");
-        let mut list = card().id(title).child(
+        let mut list = colors.card().id(title).child(
             LiveRegion::new("status", heading.clone())
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(color)),
+                .text_color(color),
         );
         if let Some(Ok(rows)) = &self.result
             && !rows.is_empty()
@@ -307,7 +308,7 @@ impl Listing {
                         .tab_index(0)
                         .border_1()
                         .border_color(gpui::transparent_black())
-                        .focus_visible(|s| s.border_color(rgb(ACCENT)))
+                        .focus_visible(|s| s.border_color(colors.accent))
                         .rounded_md()
                         .p_1()
                         .flex_wrap()
@@ -321,11 +322,11 @@ impl Listing {
                                 .whitespace_normal()
                                 .child(row.name.clone()),
                         )
-                        .child(note(MUTED, row.detail.clone()))
+                        .child(ui::colored_note(colors.muted, row.detail.clone()))
                         .when_some(row.target.clone(), |r, target| {
                             let r = r.when(matches!(target, Target::Link { .. }), |r| {
                                 let destination = target.clone();
-                                let r = r.child(action(
+                                let r = r.child(colors.action_button(
                                     format!("machine-switch-{i}"),
                                     "Read chats",
                                     format!(
@@ -342,24 +343,25 @@ impl Listing {
                                 let label = inspection.label();
                                 let close = inspection.expanded();
                                 r.child(
-                                    ui::action_button(
-                                        format!("machine-projects-{i}"),
-                                        label,
-                                        format!("{label} on {} · {}", row.name, row.detail),
-                                        false,
-                                        self.read.is_some(),
-                                        cx.listener(move |v, _, _, cx| {
-                                            v.machine_projects(&target, close, cx)
-                                        }),
-                                    )
-                                    .aria_expanded(close),
+                                    colors
+                                        .action_button(
+                                            format!("machine-projects-{i}"),
+                                            label,
+                                            format!("{label} on {} · {}", row.name, row.detail),
+                                            false,
+                                            self.read.is_some(),
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.machine_projects(&target, close, cx)
+                                            }),
+                                        )
+                                        .aria_expanded(close),
                                 )
                             });
                             let (label, action_name) = match target {
                                 Target::Grant(_) => ("Revoke…", "revocation"),
                                 Target::Link { .. } => ("Remove…", "removal"),
                             };
-                            r.child(action(
+                            r.child(colors.action_button(
                                 format!("review-{action_name}-{i}"),
                                 label,
                                 format!("Review {action_name} for {} · {}", row.name, row.detail),
@@ -372,19 +374,21 @@ impl Listing {
                 );
                 let (status, color) = match inspection {
                     Inspection::Closed => continue,
-                    Inspection::Loading => ("Loading projects…".into(), MUTED),
-                    Inspection::Failed(error) => (error.clone(), WARNING),
-                    Inspection::Paths(paths) if paths.is_empty() => {
-                        ("No registered projects on this machine.".into(), MUTED)
-                    }
-                    Inspection::Paths(paths) => {
-                        (format!("Registered projects · {}", paths.len()), ACCENT)
-                    }
+                    Inspection::Loading => ("Loading projects…".into(), colors.muted),
+                    Inspection::Failed(error) => (error.clone(), colors.warning),
+                    Inspection::Paths(paths) if paths.is_empty() => (
+                        "No registered projects on this machine.".into(),
+                        colors.muted,
+                    ),
+                    Inspection::Paths(paths) => (
+                        format!("Registered projects · {}", paths.len()),
+                        colors.accent,
+                    ),
                 };
                 list = list.child(
                     LiveRegion::new("projects-status", status)
                         .text_sm()
-                        .text_color(rgb(color)),
+                        .text_color(color),
                 );
                 if let Inspection::Paths(paths) = inspection {
                     for (index, path) in paths.iter().enumerate() {
@@ -396,7 +400,7 @@ impl Listing {
                                 .tab_index(0)
                                 .border_1()
                                 .border_color(gpui::transparent_black())
-                                .focus_visible(|s| s.border_color(rgb(ACCENT)))
+                                .focus_visible(|s| s.border_color(colors.accent))
                                 .px_2()
                                 .text_sm()
                                 .whitespace_normal()
@@ -411,7 +415,7 @@ impl Listing {
                 .role(Role::Group)
                 .aria_label(heading)
                 .tab_index(0)
-                .focus_visible(|s| s.border_color(rgb(ACCENT)));
+                .focus_visible(|s| s.border_color(colors.accent));
         }
         list.a11y_disabled(false)
     }
@@ -591,6 +595,7 @@ impl Spark {
     }
 
     pub(super) fn machines_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let panel = self.machines.as_ref().unwrap();
         let pending = matches!(self.machine_change, Some(Change::Pending(_)));
         let header = h_flex()
@@ -602,7 +607,7 @@ impl Spark {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Machines"),
             )
-            .child(action(
+            .child(colors.action_button(
                 "machines-refresh".into(),
                 "Refresh",
                 "Refresh machines",
@@ -613,7 +618,7 @@ impl Spark {
                     v.refresh_machines(cx);
                 }),
             ))
-            .child(action(
+            .child(colors.action_button(
                 "machines-close".into(),
                 "Close",
                 "Close machines",
@@ -638,7 +643,7 @@ impl Spark {
             let controls = h_flex()
                 .flex_wrap()
                 .gap_2()
-                .child(action(
+                .child(colors.action_button(
                     "cancel-change".into(),
                     "Cancel",
                     cancel,
@@ -646,7 +651,7 @@ impl Spark {
                     false,
                     cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
                 ))
-                .child(action(
+                .child(colors.action_button(
                     "confirm-change".into(),
                     verb,
                     format!("{verb} for {}", review.description),
@@ -654,9 +659,10 @@ impl Spark {
                     false,
                     cx.listener(move |v, _, w, cx| v.confirm_change(&review, w, cx)),
                 ));
-            card()
+            colors
+                .card()
                 .gap_3()
-                .child(LiveRegion::new("change-review", question).text_color(rgb(WARNING)))
+                .child(LiveRegion::new("change-review", question).text_color(colors.warning))
                 .child(LiveRegion::new("change-scope", scope).text_sm())
                 .child(controls)
         } else {
@@ -664,14 +670,14 @@ impl Spark {
                 .gap_3()
                 .when_some(self.machine_change.as_ref(), |body, status| {
                     let (text, color) = match status {
-                        Change::Pending(text) => (text, MUTED),
-                        Change::Confirmed(text) => (text, ACCENT),
-                        Change::Unconfirmed(text) => (text, WARNING),
+                        Change::Pending(text) => (text, colors.muted),
+                        Change::Confirmed(text) => (text, colors.accent),
+                        Change::Unconfirmed(text) => (text, colors.warning),
                     };
                     body.child(
                         LiveRegion::new("change-status", text.clone())
                             .text_sm()
-                            .text_color(rgb(color)),
+                            .text_color(color),
                     )
                 })
                 .when(!pending, |body| {
@@ -691,6 +697,8 @@ impl Spark {
         };
         v_flex()
             .id("machines")
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -704,7 +712,7 @@ impl Spark {
                     .flex_shrink_0()
                     .gap_1()
                     .child(header)
-                    .child(LiveRegion::new("machines-note", "Show projects asks one machine for its registered paths. Each pairing grants a separate permission.").text_xs().text_color(rgb(MUTED))),
+                    .child(LiveRegion::new("machines-note", "Show projects asks one machine for its registered paths. Each pairing grants a separate permission.").text_xs().text_color(colors.muted)),
             )
             .child(
                 div()
