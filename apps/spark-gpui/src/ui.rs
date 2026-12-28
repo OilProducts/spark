@@ -33,34 +33,62 @@ pub(super) struct Colors {
     pub selected: Hsla,
     pub hover: Hsla,
     pub drag: Hsla,
+    primary: Hsla,
+    focus: Hsla,
+    on_focus: Hsla,
+    outline: Hsla,
+}
+
+// Fixed-dark panels keep using the free helpers until their roots follow the theme.
+fn dark() -> Colors {
+    Colors {
+        workspace: rgb(WORKSPACE).into(),
+        divider: rgb(0x33353d).into(),
+        composer: rgb(SURFACE).into(),
+        fg: rgb(TEXT).into(),
+        border: rgb(BORDER).into(),
+        muted: rgb(MUTED).into(),
+        accent: rgb(ACCENT).into(),
+        on_accent: rgb(0x10131a).into(),
+        warning: rgb(WARNING).into(),
+        error: rgb(0xffab99).into(),
+        file: rgb(0x32353e).into(),
+        selected: rgb(0x2d3345).into(),
+        hover: rgb(0x272a34).into(),
+        drag: rgb(0x2d374b).into(),
+        primary: rgb(0x2a3244).into(),
+        focus: rgb(0xffdf9e).into(),
+        on_focus: rgb(0x15181e).into(),
+        outline: rgb(0xffffff).into(),
+    }
 }
 
 pub(super) fn colors(cx: &App) -> Colors {
     let theme = Theme::global(cx);
-    let color = |dark, light| {
-        if theme.is_dark() {
-            rgb(dark).into()
-        } else {
-            light
-        }
-    };
+    if theme.is_dark() {
+        return dark();
+    }
     Colors {
-        workspace: color(WORKSPACE, theme.background),
-        divider: color(0x33353d, theme.border),
-        composer: color(SURFACE, theme.background),
-        fg: color(TEXT, theme.foreground),
-        border: color(BORDER, theme.border),
+        workspace: theme.background,
+        divider: theme.border,
+        composer: theme.background,
+        fg: theme.foreground,
+        border: theme.border,
         // Theme muted text is too faint on tinted rows in light mode.
-        muted: color(MUTED, gpui_component::neutral_600()),
-        accent: color(ACCENT, gpui_component::blue_800()),
-        on_accent: color(0x10131a, theme.background),
-        warning: color(WARNING, gpui_component::amber_800()),
-        error: color(0xffab99, gpui_component::red_800()),
-        file: color(0x32353e, theme.muted),
-        selected: color(0x2d3345, gpui_component::blue_100()),
-        hover: color(0x272a34, theme.accent),
+        muted: gpui_component::neutral_600(),
+        accent: gpui_component::blue_800(),
+        on_accent: theme.background,
+        warning: gpui_component::amber_800(),
+        error: gpui_component::red_800(),
+        file: theme.muted,
+        selected: gpui_component::blue_100(),
+        hover: theme.accent,
         // The transparent text area still paints its own placeholder during a drag.
-        drag: color(0x2d374b, rgb(0xf7fbff).into()),
+        drag: rgb(0xf7fbff).into(),
+        primary: gpui_component::blue_100(),
+        focus: gpui_component::blue_800(),
+        on_focus: theme.background,
+        outline: theme.foreground,
     }
 }
 
@@ -79,36 +107,23 @@ pub(super) fn colored_note(color: Hsla, text: impl Into<SharedString>) -> impl I
 }
 
 pub(super) fn heading(title: impl Into<SharedString>, color: u32) -> impl IntoElement {
+    colored_heading(title, rgb(color).into())
+}
+
+pub(super) fn colored_heading(title: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
     div()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(color))
+        .text_color(color)
         .child(title.into())
 }
 
 pub(super) fn card() -> gpui::Div {
-    v_flex()
-        .w_full()
-        .gap_1p5()
-        .p_3()
-        .rounded_xl()
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(rgb(BORDER))
+    dark().card()
 }
 
-// Plain text below the fold must also be reachable without a pointer.
 pub(super) fn section(title: &'static str, lines: Vec<String>) -> impl IntoElement {
-    card()
-        .id(title)
-        .role(Role::Group)
-        .aria_label(format!("{title} · {}", lines.join(" · ")))
-        .tab_index(0)
-        .focus_visible(|s| s.border_color(rgb(ACCENT)))
-        .child(heading(title, MUTED))
-        .children(lines.into_iter().map(|line| note(MUTED, line)))
-        // Use the same control root as GPUI buttons to reveal Tab focus in the scroll area.
-        .a11y_disabled(false)
+    dark().section(title, lines)
 }
 
 pub(super) fn card_btn(id: String, focused: bool) -> Button {
@@ -153,41 +168,84 @@ pub(super) fn action_button(
     disabled: bool,
     run: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> gpui_base::Button {
-    let run = Rc::new(run);
-    let a11y_run = run.clone();
-    // Avoid AT-SPI click-through when rows scroll behind pinned controls.
-    gpui_base::Button::new(SharedString::from(id))
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .text_xs()
-        .border_color(rgb(if selected { ACCENT } else { BORDER }))
-        .when(selected, |b| b.bg(rgb(0x2a3244)))
-        // A selected policy or primary action already has an accent border.
-        .focus_visible(|b| {
-            b.bg(rgb(0xffdf9e))
-                .border_color(rgb(0xffffff))
-                .text_color(rgb(0x15181e))
-        })
-        .hover(|b| b.border_color(rgb(0xffffff)))
-        .accessibility_label(a11y.into())
-        .disabled(disabled)
-        .when(disabled, |b| b.text_color(rgb(MUTED)))
-        .when(!disabled, |b| {
-            b.cursor_pointer()
-                .text_color(rgb(if selected { ACCENT } else { TEXT }))
-                .on_click(move |e, w, cx| {
-                    if e.click_count() == 1 {
-                        run(&(), w, cx);
-                    }
-                })
-                .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
-                    a11y_run(&(), w, cx);
-                })
-        })
-        .max_w_full()
-        .child(div().min_w_0().whitespace_normal().child(label.into()))
+    dark().action_button(id, label, a11y, selected, disabled, run)
+}
+
+impl Colors {
+    pub(super) fn card(&self) -> gpui::Div {
+        v_flex()
+            .w_full()
+            .gap_1p5()
+            .p_3()
+            .rounded_xl()
+            .bg(self.composer)
+            .border_1()
+            .border_color(self.border)
+    }
+
+    // Plain text below the fold must also be reachable without a pointer.
+    pub(super) fn section(
+        &self,
+        title: &'static str,
+        lines: Vec<String>,
+    ) -> impl IntoElement + use<> {
+        self.card()
+            .id(title)
+            .role(Role::Group)
+            .aria_label(format!("{title} · {}", lines.join(" · ")))
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(self.accent))
+            .child(colored_heading(title, self.muted))
+            .children(lines.into_iter().map(|line| colored_note(self.muted, line)))
+            // Use the same control root as GPUI buttons to reveal Tab focus in the scroll area.
+            .a11y_disabled(false)
+    }
+
+    pub(super) fn action_button(
+        &self,
+        id: String,
+        label: impl Into<SharedString>,
+        a11y: impl Into<SharedString>,
+        selected: bool,
+        disabled: bool,
+        run: impl Fn(&(), &mut Window, &mut App) + 'static,
+    ) -> gpui_base::Button {
+        let run = Rc::new(run);
+        let a11y_run = run.clone();
+        // Avoid AT-SPI click-through when rows scroll behind pinned controls.
+        gpui_base::Button::new(SharedString::from(id))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .text_xs()
+            .border_color(if selected { self.accent } else { self.border })
+            .when(selected, |b| b.bg(self.primary))
+            // A selected policy or primary action already has an accent border.
+            .focus_visible(|b| {
+                b.bg(self.focus)
+                    .border_color(self.outline)
+                    .text_color(self.on_focus)
+            })
+            .hover(|b| b.border_color(self.outline))
+            .accessibility_label(a11y.into())
+            .disabled(disabled)
+            .when(disabled, |b| b.text_color(self.muted))
+            .when(!disabled, |b| {
+                b.cursor_pointer()
+                    .text_color(if selected { self.accent } else { self.fg })
+                    .on_click(move |e, w, cx| {
+                        if e.click_count() == 1 {
+                            run(&(), w, cx);
+                        }
+                    })
+                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                        a11y_run(&(), w, cx);
+                    })
+            })
+            .max_w_full()
+            .child(div().min_w_0().whitespace_normal().child(label.into()))
+    }
 }
 
 pub(super) fn action_card(
@@ -244,7 +302,7 @@ pub(super) fn luminance(color: Hsla) -> f32 {
 
 #[cfg(test)]
 #[gpui::test]
-fn workspace_and_composer_contrast_through_theme_changes(cx: &mut gpui::TestAppContext) {
+fn workspace_composer_and_panel_contrast_through_theme_changes(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
         configure_focus_rings(Theme::global_mut(cx));
@@ -286,6 +344,14 @@ fn workspace_and_composer_contrast_through_theme_changes(cx: &mut gpui::TestAppC
                 check(bg, c.muted);
                 check(bg, c.accent);
             }
+            check(c.primary, c.accent);
+            check(c.primary, c.muted);
+            check(c.focus, c.on_focus);
+            for bg in [c.workspace, c.composer, c.primary] {
+                check_contrast(bg, c.focus, 3.0);
+                check_contrast(bg, c.outline, 3.0);
+            }
+            check_contrast(c.composer, c.composer.blend(theme.ring.opacity(0.5)), 3.0);
             check(c.accent, c.on_accent);
             check(c.border, c.fg);
         }
