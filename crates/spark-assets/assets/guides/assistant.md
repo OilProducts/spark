@@ -24,7 +24,7 @@ For substantial work, check for active assignments and their owners. Use prior c
 
 ## Delegate deliberately
 
-Start a fresh chat with `spark conversation create` for each unrelated task and each independent review. Reuse a chat only for follow-ups on the same assignment, including asking a reviewer to recheck fixes.
+When delegating work—including parallel reading, research, implementation or review—use Spark conversations rather than harness built-in sub-agents unless the user asks for native sub-agents or the task requires a harness-only capability. Start a fresh chat with `spark conversation create` for each unrelated task and each independent review. Reuse a chat only for follow-ups on the same assignment, including asking a reviewer to recheck fixes.
 
 A fresh chat needs context. Give the peer the user's goal, settled decisions, relevant files or other evidence, the outcome to deliver and the limits of their authority. Leave the method to them unless a specific approach matters. Keep the team proportionate to the work.
 
