@@ -222,10 +222,12 @@ impl Spark {
             .as_ref()
             .and_then(|key| self.linked_drafts.0.get(key))
         else {
-            return ui::colored_note(
-                colors.muted,
+            return LiveRegion::new(
+                "remote-read-only",
                 "Read-only · Sending requires a workspace chat and compatible servers.",
             )
+            .text_xs()
+            .text_color(colors.muted)
             .into_any_element();
         };
         let input = draft.input.clone();
@@ -343,8 +345,10 @@ mod tests {
                 input.update(cx, |i, cx| i.set_value("Hello", w, cx));
                 let new = drafts.open(&target(Some("new")), &chat, w, cx).unwrap();
                 assert!(drafts.0[&new].input.read(cx).value().is_empty());
+                drafts.0.get_mut(&new).unwrap().pending = Some(Task::ready(()));
                 chat.generation = "other".into();
                 let other = drafts.open(&link, &chat, w, cx).unwrap();
+                assert!(drafts.0[&new].pending.is_some());
                 drafts.0[&other]
                     .input
                     .update(cx, |i, cx| i.set_value("Separate", w, cx));
@@ -367,13 +371,29 @@ mod tests {
                     assert_eq!(d.attempt("Hello"), "first");
                     assert_ne!(d.attempt("Changed"), "first");
                 }
-                d.finish(
-                    Ok(json!({"generation":"db","client_turn_id":"first"})),
-                    &key,
-                    "Hello",
-                    w,
-                    cx,
-                );
+                for (code, expected) in [
+                    (
+                        409,
+                        "Send rejected. Check the saved link, chat and message.",
+                    ),
+                    (503, mode::UNCONFIRMED),
+                ] {
+                    let error = api::HttpError {
+                        status: reqwest::StatusCode::from_u16(code).unwrap(),
+                        detail: "private error detail".into(),
+                    };
+                    d.finish(Err(error.into()), &key, "Hello", w, cx);
+                    assert_eq!(d.error, Some(expected));
+                    assert_eq!(d.attempt("Hello"), "first");
+                    assert_eq!(input.read(cx).value(), "Hello");
+                }
+                let ack = |id| Ok(json!({"generation":"db","client_turn_id":id}));
+                input.update(cx, |i, cx| i.set_value("Edited", w, cx));
+                d.finish(ack("first"), &key, "Hello", w, cx);
+                assert_eq!(input.read(cx).value(), "Edited");
+                assert!(d.retry.is_none());
+                d.retry = Some(("Edited".into(), "second".into()));
+                d.finish(ack("second"), &key, "Edited", w, cx);
                 assert!(input.read(cx).value().is_empty());
                 assert!(d.error.is_none() && d.retry.is_none());
                 assert_eq!(drafts.0[&other].input.read(cx).value(), "Separate");

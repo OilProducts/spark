@@ -56,7 +56,7 @@ Check the machine ID on the saved link, then choose **Open chats** to contact th
 
 In a **Live** workspace chat, type a plain text message and choose **Send** or press Enter. Shift+Enter adds a line. The linked machine runs the turn using its own account, model settings and permissions. Check the machine ID and chat before sending. If either server lacks support, the chat stays read-only.
 
-Drafts stay in this window with the original pairing and chat. You can switch away while sending. A rejected or unconfirmed message stays in its draft. For an unconfirmed send, check the chat first. Retrying the same text reuses its turn ID. Replacing the pairing or resetting the remote database starts a separate draft.
+Drafts stay in this window with the original pairing and chat. You can switch away while sending. A rejected or unconfirmed message stays in its draft. For an unconfirmed send, check the chat first. Retrying the unchanged draft reuses its turn ID. Clearing the draft and reopening the chat discards that ID. Replacing the pairing or resetting the remote database starts a separate draft.
 
 Messages cannot start with a slash. This view omits answers to requests, attachment actions, external links, full tool output requests and changes to preferences or read receipts. You can copy Mermaid source. Diagram previews are available only in local chats.
 

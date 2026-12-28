@@ -758,14 +758,24 @@ mod tests {
             view = Some(spark.clone());
             Root::new(spark, w, cx)
         });
-        window
-            .update(cx, |_, w, cx| {
-                view.unwrap().update(cx, |v, cx| check_feed(v, w, cx));
+        let view = view.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        let target = view.update(&mut cx, check_feed);
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Read-only · Sending requires a workspace chat"));
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.back_from_machines(w, cx);
+                assert!(v.reader_page(&target).is_none());
+                v.live = None;
+                v.machines = None;
             })
-            .unwrap();
+        });
     }
 
-    fn check_feed(v: &mut Spark, w: &mut Window, cx: &mut Context<Spark>) {
+    fn check_feed(v: &mut Spark, cx: &mut Context<Spark>) -> Rc<Target> {
         let target = Rc::new(
             links(json!({"environment_id":"here","links":[{
                 "environment_id":"west","label":"Studio","origin":"https://example.test",
@@ -862,6 +872,8 @@ mod tests {
         }
         chat.receive(valid, cx).unwrap();
         assert_eq!(chat.label, r"Ridge\u{a}route @hill · /Atlas");
+        // Keep this simulated stream open while the accessibility tree renders.
+        chat._live = Task::ready(());
         v.machines = Some(Machines::default());
         v.machines.as_mut().unwrap().reader = Some(Reader {
             target: target.clone(),
@@ -869,9 +881,7 @@ mod tests {
             page: Page::Transcript(chat),
         });
         assert!(v.reader_page(&Rc::new((*target).clone())).is_none());
-        v.back_from_machines(w, cx);
-        assert!(v.reader_page(&target).is_none());
-        v.live = None;
-        v.machines = None;
+        cx.notify();
+        target
     }
 }
