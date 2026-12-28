@@ -1903,7 +1903,7 @@ impl Render for Spark {
         }
         let sidebar = self.sidebar(window, cx).into_any_element();
 
-        // Unmigrated panels and questions still mix inherited text with fixed dark cards.
+        // Unmigrated panels still mix inherited text with fixed dark cards.
         let dark_body = |panel: gpui::Div| panel.bg(rgb(ui::WORKSPACE)).text_color(rgb(ui::TEXT));
         let mut panel = div()
             .when(!visible.is_chat(), dark_body)
@@ -2087,7 +2087,6 @@ impl Render for Spark {
                 }
                 if let Some(questions) = questions {
                     panel = panel.child(transcript).child(questions);
-                    panel = dark_body(panel);
                 } else if let Some((id, draft)) = self.composer_draft() {
                     let epoch = self.slash.epoch;
                     let completing = self.completion(cx).is_some();
