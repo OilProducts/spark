@@ -246,6 +246,7 @@ impl Spark {
         let changed = d.composed_in.is_some_and(|m| m != current);
         let ready = self.mode_ready(revision);
         let allowed = ready
+            && !self.dictating()
             && !self.chat_write_pending(id)
             && !self.chat_action_pending(id)
             && !c.running
@@ -300,6 +301,7 @@ impl Spark {
         };
         let text = self.composer.read(cx).value();
         if !self.chat_visible()
+            || self.dictating()
             || !self.history_ready()
             || d.questions.is_pending()
             || self.composer.read(cx).is_composing()

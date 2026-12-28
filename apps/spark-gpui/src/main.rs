@@ -14,6 +14,8 @@ mod browse_view;
 mod connect;
 mod controls;
 mod diagram;
+#[cfg(all(target_os = "linux", feature = "dictation"))]
+mod dictation;
 mod favorites;
 mod graph;
 mod graph_controls;
@@ -373,6 +375,8 @@ struct Spark {
     drafts: HashMap<String, Draft>,
     keys: keys::HeldKeys,
     slash: slash::Picker,
+    #[cfg(all(target_os = "linux", feature = "dictation"))]
+    dictation: dictation::State,
     composer: Entity<TextareaState>,
     compact_caption: bool,
     transcript: Entity<Transcript>,
@@ -470,6 +474,8 @@ impl Spark {
             .detach();
         cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
+        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        dictation::watch(window, cx);
         let mut this = Self {
             reads: Default::default(),
             favorites: Default::default(),
@@ -530,6 +536,8 @@ impl Spark {
             api,
             keys: Default::default(),
             slash: Default::default(),
+            #[cfg(all(target_os = "linux", feature = "dictation"))]
+            dictation: Default::default(),
             composer,
             compact_caption: false,
             chats: HashMap::new(),
@@ -997,6 +1005,8 @@ impl Spark {
 
     /// Reset only active-chat state while preserving valid window-wide state.
     fn reset_chat_state(&mut self, cx: &mut Context<Self>) {
+        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        self.dictation.leave_draft();
         self.chat_epoch += 1;
         self.slash.reset(false);
         self.instructions_epoch += 1;
@@ -1668,6 +1678,14 @@ impl Spark {
         cx.notify();
     }
 
+    fn dictating(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        return self.dictation.active();
+
+        #[cfg(not(all(target_os = "linux", feature = "dictation")))]
+        false
+    }
+
     fn can_send(&self, cx: &App) -> bool {
         self.active
             .as_deref()
@@ -2091,7 +2109,9 @@ impl Render for Spark {
                 } else if let Some((id, draft)) = self.composer_draft() {
                     let epoch = self.slash.epoch;
                     let completing = self.completion(cx).is_some();
-                    let (action, hint) = if draft.send.is_some() {
+                    let (action, hint) = if self.dictating() {
+                        ("Send", "Finish dictation before sending")
+                    } else if draft.send.is_some() {
                         ("Sending…", "Waiting for confirmation")
                     } else if completing {
                         ("Insert", "Enter to insert")
@@ -2120,7 +2140,13 @@ impl Render for Spark {
                         .border_1()
                         .border_color(colors.border)
                         .child(self.mode_row(cx))
-                        .child(self.file_rows(draft, short, cx))
+                        .child(self.file_rows(draft, short, cx));
+                    #[cfg(all(target_os = "linux", feature = "dictation"))]
+                    let composer = composer
+                        .capture_action(cx.listener(Self::dictation_ime_escape))
+                        .on_key_down(cx.listener(Self::dictation_escape))
+                        .child(self.dictation_row(cx));
+                    let composer = composer
                         .child(
                             div()
                                 .key_context(if self.slash.open {
@@ -2242,11 +2268,14 @@ impl Render for Spark {
                     "space" => "space",
                     _ => return,
                 };
-                if w.context_stack().iter().any(|k| {
-                    k.contains("Transcript")
-                        || k.contains("ModelPicker")
-                        || k.contains("QuestionPanel")
-                }) {
+                if (key == "enter" && view.dictating())
+                    || w.context_stack().iter().any(|k| {
+                        k.contains("Dictation")
+                            || k.contains("Transcript")
+                            || k.contains("ModelPicker")
+                            || k.contains("QuestionPanel")
+                    })
+                {
                     view.keys.hold(key, cx);
                 }
             }))
