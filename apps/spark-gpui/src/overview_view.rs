@@ -111,6 +111,7 @@ impl Spark {
                                 }
                             })),
                     )
+                    .child(self.runtime_button(cx))
                     .when_some(home, |row, (home_path, registered)| {
                         row.child(
                             Button::new("overview-new-home")
