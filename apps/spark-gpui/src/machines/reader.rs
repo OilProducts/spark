@@ -17,6 +17,7 @@ enum Page {
 
 struct Reading {
     selection: Rc<Selection>,
+    label: String,
     history: History,
     transcript: Entity<Transcript>,
     _live: Task<()>,
@@ -35,7 +36,7 @@ impl Reading {
         api: Api,
         cx: &mut Context<Spark>,
     ) -> Result<Box<Self>> {
-        selection.verify_page(&batch)?;
+        let label = selection.verified_label(&batch)?;
         let revision = batch.watermark.parse()?;
         let mut history = History::default();
         history.merge(&selection.id, batch, true)?;
@@ -43,6 +44,7 @@ impl Reading {
         let follow = selection.clone();
         let chat = Box::new(Self {
             selection,
+            label,
             history,
             transcript: cx.new(|cx| {
                 let mut view = Transcript::new(cx);
@@ -58,12 +60,7 @@ impl Reading {
                             let Some(Page::Transcript(chat)) = v.reader_page(&target) else {
                                 anyhow::bail!("Reader closed");
                             };
-                            let opening = !chat.caught_up;
-                            chat.receive(frame, cx)?;
-                            if opening {
-                                cx.notify();
-                            }
-                            Ok(())
+                            chat.receive(frame, cx)
                         })?
                     })
                     .await;
@@ -80,15 +77,15 @@ impl Reading {
     }
 
     fn prepend(&mut self, batch: Batch, cx: &mut App) -> Result<()> {
-        self.selection.verify_page(&batch)?;
-        // An earlier page can observe a newer watermark. Only the stream
-        // delivers all intervening changes and can advance the live cursor.
+        self.selection.verified_label(&batch)?;
+        // Earlier pages can race live changes. Only the stream updates
+        // the label and advances the live cursor after opening.
         self.history.merge(&self.selection.id, batch, true)?;
         self.show(false, cx);
         Ok(())
     }
 
-    fn receive(&mut self, mut frame: Value, cx: &mut App) -> Result<()> {
+    fn receive(&mut self, mut frame: Value, cx: &mut Context<Spark>) -> Result<()> {
         let sel = &self.selection;
         ensure!(
             frame["resource"]["kind"] == "conversation"
@@ -109,13 +106,23 @@ impl Reading {
                     let revision: u64 = row.revision.parse()?;
                     ensure!(revision > from && revision <= watermark);
                 }
-                if batch.rows.iter().any(|r| r.kind == "conversation") {
-                    sel.verify_page(&batch)?;
-                }
+                let label = if batch.rows.iter().any(|r| r.kind == "conversation") {
+                    Some(sel.verified_label(&batch)?)
+                } else {
+                    None
+                };
                 let changed = !batch.rows.is_empty();
                 self.history.merge(&sel.id, batch, false)?;
                 self.history.cursor_revision = Some(watermark);
+                let mut notify = !self.caught_up;
                 self.caught_up = true;
+                if let Some(label) = label {
+                    notify |= self.label != label;
+                    self.label = label;
+                }
+                if notify {
+                    cx.notify();
+                }
                 if changed {
                     self.show(false, cx);
                 }
@@ -156,8 +163,8 @@ struct Selection {
 }
 
 impl Selection {
-    fn label(&self) -> String {
-        format!("{} {}", visible(&self.chat.title), self.detail())
+    fn label(&self, title: &str) -> String {
+        format!("{} {}", visible(title), self.detail())
     }
 
     fn detail(&self) -> String {
@@ -168,7 +175,7 @@ impl Selection {
         )
     }
 
-    fn verify_page(&self, batch: &Batch) -> Result<()> {
+    fn verified_label(&self, batch: &Batch) -> Result<String> {
         let mut rows = batch.rows.iter().filter(|r| r.kind == "conversation");
         let row = rows.next().ok_or_else(|| anyhow::anyhow!("Missing chat"))?;
         ensure!(
@@ -181,7 +188,10 @@ impl Selection {
                 && row.payload["handle"] == self.chat.handle
                 && row.payload["created_at"] == self.chat.created_at
         );
-        Ok(())
+        let title = row.payload["title"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Missing chat title"))?;
+        Ok(self.label(title))
     }
 }
 
@@ -523,7 +533,7 @@ impl Spark {
                     list = list.child(
                         colors.action_card(
                             format!("remote-{i}"),
-                            format!("Read {}", chat.label()),
+                            format!("Read {}", chat.label(&chat.chat.title)),
                             false,
                             false,
                             v_flex()
@@ -539,7 +549,7 @@ impl Spark {
             }
             Page::Transcript(chat) => {
                 let Reading {
-                    selection: sel,
+                    label,
                     history,
                     transcript,
                     earlier,
@@ -556,7 +566,7 @@ impl Spark {
                             .gap_2()
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    LiveRegion::new("remote-title", sel.label())
+                                    LiveRegion::new("remote-title", label.clone())
                                         .text_sm()
                                         .truncate(),
                                 ),
@@ -700,7 +710,7 @@ mod tests {
             assert!(list(json!([invalid_row])).is_err(), "{field}");
         }
         let selected = list(json!([row])).unwrap().pop().unwrap();
-        let check = |data| selected.verify_page(&serde_json::from_value(data).unwrap());
+        let check = |data| selected.verified_label(&serde_json::from_value(data).unwrap());
         check(data.clone()).unwrap();
         for rows in [json!([]), json!([row, row])] {
             assert!(check(json!({"generation":"db","rows":rows})).is_err());
@@ -753,14 +763,17 @@ mod tests {
                 .unwrap()
         };
         let sel = chats(page("1", json!([row]))).unwrap().pop().unwrap();
+        let mut opening = row.clone();
+        opening["payload"]["title"] = json!("Trail map");
         let mut chat = Reading::open(
             sel,
-            page("1", json!([row])),
+            page("1", json!([opening])),
             target.clone(),
             Api::offline(),
             cx,
         )
         .unwrap();
+        assert_eq!(chat.label, "Trail map @hill · /Atlas");
         let changes = |start, end, rows| {
             json!({"type":"conversation.changes",
                     "resource":{"kind":"conversation","id":"a"},"project_path":"/Atlas",
@@ -800,11 +813,13 @@ mod tests {
             .unwrap();
         chat.receive(text.clone(), cx).unwrap();
         assert_eq!(chat.history.ordered_segments()[0]["content"], "Done");
+        assert_eq!(chat.label, "Trail map @hill · /Atlas");
         text["payload"]["conversation_id"] = json!("other");
         assert!(chat.receive(text, cx).is_err());
 
         let mut update = row;
         update["revision"] = json!("4");
+        update["payload"]["title"] = json!("Ridge\nroute");
         let valid = changes("3", "4", json!([update]));
         for (path, value) in [
             ("/resource/kind", json!("conversations")),
@@ -816,14 +831,17 @@ mod tests {
             ("/payload/watermark", json!("2")),
             ("/payload/rows/0/revision", json!("5")),
             ("/payload/rows/0/deleted", json!(true)),
+            ("/payload/rows/0/payload/title", Value::Null),
             ("/payload/rows/0/payload/handle", json!("replacement")),
         ] {
             let mut invalid = valid.clone();
             *invalid.pointer_mut(path).unwrap() = value;
             assert!(chat.receive(invalid, cx).is_err(), "{path}");
             assert_eq!(chat.history.cursor_revision, Some(3));
+            assert_eq!(chat.label, "Trail map @hill · /Atlas");
         }
         chat.receive(valid, cx).unwrap();
+        assert_eq!(chat.label, r"Ridge\u{a}route @hill · /Atlas");
         v.machines = Some(Machines::default());
         v.machines.as_mut().unwrap().reader = Some(Reader {
             target: target.clone(),
