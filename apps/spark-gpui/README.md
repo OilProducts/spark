@@ -74,6 +74,8 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
 
 To inspect a tool result, click its heading or use Tab or Shift+Tab to focus a visible heading and press Enter or Space. Repeat to collapse it. Each result opens independently. Use the pointer to scroll to other rows or read long output. A heading loses focus when its row leaves the rendered list.
 
+If a tool reports files, expand its result to see each change and any other paths it listed. Moves show both paths. Use the pointer to scroll long diffs. **Preview truncated** means the provider or adapter supplied a partial diff or only the file information. The preview shows recorded text and never opens the paths or applies the patch.
+
 When you open a truncated result, Spark keeps the preview visible while it loads the full output. Loading waits for the tool to finish and for the chat to sync. Closing the row or switching chats discards the full text. Reopen the row to retry a failed read, or use **Reload** first if disconnected. If the server no longer has the output, only the preview remains.
 
 Select a local sender or recipient on a peer message to open that chat. The handle helps distinguish chats with the same title. If the stored identity no longer matches, the current chat stays open. Messages from linked machines show **Remote** and the environment. Use the shipping app to open those chats.
