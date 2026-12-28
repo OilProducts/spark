@@ -444,9 +444,10 @@ impl Transcript {
         }
         .table(table)
         .code_block(code_block);
-        // Quotes and level-six headings otherwise pass muted text to inline code.
+        // Code in a quote or other muted container otherwise inherits low-contrast text.
         if !theme.is_dark() {
             style.inline_code.color = Some(theme.foreground);
+            style.code_block.text.color = Some(theme.foreground);
         }
         style
     }
@@ -2780,8 +2781,10 @@ mod tests {
                     );
                 };
                 check(theme.muted_foreground, text.card);
-                let inline = Transcript::markdown_style(theme).inline_code;
-                check(inline.color.unwrap_or(theme.muted_foreground), theme.accent);
+                let style = Transcript::markdown_style(theme);
+                let muted = theme.muted_foreground;
+                check(style.inline_code.color.unwrap_or(muted), theme.accent);
+                check(style.code_block.text.color.unwrap_or(muted), theme.muted);
                 for name in ["comment", "comment.doc", "attribute", "link_uri"] {
                     let style = theme.highlight_theme.style(name).unwrap();
                     check(style.color.unwrap(), theme.muted);
