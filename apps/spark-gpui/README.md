@@ -77,7 +77,7 @@ Choose **Return** to go back to local Machines. Escape closes the active panel f
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
-Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or schedules, pausing inbox delivery and replying to Inbox requests addressed to the user. You cannot switch to a third machine through a linked workspace.
+Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or schedules, joining or leaving a shared Board, pausing inbox delivery and replying to Inbox requests addressed to the user. You cannot switch to a third machine through a linked workspace.
 
 With older servers **Open workspace** can show a chat list instead. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
 
