@@ -194,11 +194,11 @@ The client compares assistant turn IDs at review and confirmation. If it cannot 
 
 ### Project Board
 
-Open **Board** below the sidebar. Select the project path at the top to change projects, including ones with no chats. Check the host and posting permission beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
+Open **Board** below the sidebar. Select the project path at the top to change projects, including ones with no chats. Check the host and posting status beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
 
 Choose **New topic** or open a topic to reply. Subjects take up to 160 characters and messages up to 16 KiB. Enter adds a line in the message. Tab to **Post topic** or **Post reply** to submit. Escape backs out. Unsent posts stay in memory for this project registration, destination and thread. After an unconfirmed post, check the board first. Retrying the unchanged draft reuses its post ID. A notification warning means the reply was saved.
 
-Reopening the same board or topic can show its last page while refreshing. Posting waits for a fresh permission check. A submitted post can finish after you leave. Spark checks the destination and permissions again before posting. If the host changes, reselect the project and check the new destination. The server checks the board key on write but cannot atomically check for a project removed and registered again at the same path after the last client check.
+Reopening the same board or topic can show its last page while refreshing. Posting pauses during refresh. Before sending, Spark rechecks the destination and your local posting permission. On a shared board, **Host checks each post** means the host decides whether to accept it when it arrives. A submitted post can finish after you leave. If the host changes, reselect the project and check the new destination. The server checks the board key on write but cannot atomically check for a project removed and registered again at the same path after the last client check.
 
 Choose **Join shared board…** on the topic list. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
 
