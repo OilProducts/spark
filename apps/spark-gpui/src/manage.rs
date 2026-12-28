@@ -2,9 +2,9 @@
 
 use crate::actions::{Action, Target};
 use crate::sidebar::project_label;
-use crate::ui::{MUTED, WARNING, note};
+use crate::ui::{colored_heading, colored_note as note};
 use gpui::AnyElement;
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{button::ButtonCustomVariant, h_flex, v_flex};
 
 use super::*;
 
@@ -19,6 +19,7 @@ impl Spark {
         let Some(target) = self.target.clone() else {
             return div().into_any_element();
         };
+        let colors = ui::colors(cx);
         let busy = self.target_busy(&target) || self.disconnected;
         let content = match &target {
             Target::Chat(id) => self.render_chat_panel(&target, id, busy, cx),
@@ -27,21 +28,14 @@ impl Spark {
 
         div()
             .id("management-panel")
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .p_6()
-            .child(
-                div()
-                    .max_w(px(520.))
-                    .p_5()
-                    .rounded_xl()
-                    .bg(rgb(0x26282f))
-                    .border_1()
-                    .border_color(rgb(0x424653))
-                    .child(content),
-            )
+            .child(colors.card().max_w(px(520.)).p_5().child(content))
             .into_any_element()
     }
 
@@ -82,12 +76,9 @@ impl Spark {
                 "“{}” @{} in {}. {warning}",
                 chat.title, chat.handle, chat.project_path
             );
-            col = col.child(note(WARNING, warning)).child(confirm_controls(
-                target.clone(),
-                description,
-                busy,
-                cx,
-            ));
+            col = col
+                .child(note(ui::colors(cx).warning, warning))
+                .child(confirm_controls(target.clone(), description, busy, cx));
         } else if let Some(input) = &self.management.rename {
             let can_save = !busy && valid_rename(&input.read(cx).value(), &chat.title);
             let save_target = target.clone();
@@ -102,15 +93,13 @@ impl Spark {
                         .flex_wrap()
                         .gap_2()
                         .child(
-                            Button::new("manage-save-rename")
+                            panel_button("manage-save-rename", !can_save, cx)
                                 .primary()
-                                .small()
                                 .label(if self.pending_actions.contains_key(target) {
                                     "Saving…"
                                 } else {
                                     "Save title"
                                 })
-                                .disabled(!can_save)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     let Some(input) = &view.management.rename else {
                                         return;
@@ -125,11 +114,9 @@ impl Spark {
                                 })),
                         )
                         .child(
-                            Button::new("manage-cancel-rename")
+                            panel_button("manage-cancel-rename", busy, cx)
                                 .ghost()
-                                .small()
                                 .label("Cancel")
-                                .disabled(busy)
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.management.rename = None;
                                     cx.notify();
@@ -139,16 +126,15 @@ impl Spark {
         } else {
             let initial = chat.title.clone();
             let fork_target = target.clone();
+            let fork_disabled = busy || chat.running || chat.needs_attention;
             col = col.child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
                     .pt_1()
                     .child(
-                        Button::new("manage-open-rename")
-                            .small()
+                        panel_button("manage-open-rename", busy, cx)
                             .label("Rename")
-                            .disabled(busy)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 let title = initial.clone();
                                 let input = cx.new(|cx| {
@@ -170,8 +156,7 @@ impl Spark {
                             })),
                     )
                     .child(
-                        Button::new("manage-fork-chat")
-                            .small()
+                        panel_button("manage-fork-chat", fork_disabled, cx)
                             .label(
                                 if matches!(self.pending_actions.get(target), Some(Action::Fork)) {
                                     "Forking…"
@@ -179,17 +164,14 @@ impl Spark {
                                     "Fork"
                                 },
                             )
-                            .disabled(busy || chat.running || chat.needs_attention)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.run_action(&fork_target, Action::Fork, window, cx);
                             })),
                     )
                     .child(
-                        Button::new("manage-delete-chat")
+                        panel_button("manage-delete-chat", busy, cx)
                             .ghost()
-                            .small()
                             .label("Delete…")
-                            .disabled(busy)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.management.rename = None;
                                 view.management.confirm = true;
@@ -238,12 +220,14 @@ impl Spark {
                 "Remove this project from Spark? This deletes its registration, {chat_text}, board topics and replies, and triggers. Its files, learned memory and working files will be kept."
             );
             let description = format!("“{label}” at {path}. {warning}");
-            col = col.child(note(WARNING, warning)).child(confirm_controls(
-                target.clone(),
-                description,
-                busy || self.project_writing(path),
-                cx,
-            ));
+            col = col
+                .child(note(ui::colors(cx).warning, warning))
+                .child(confirm_controls(
+                    target.clone(),
+                    description,
+                    busy || self.project_writing(path),
+                    cx,
+                ));
         } else {
             let next_favorite = !project.is_favorite;
             let pin_target = target.clone();
@@ -253,14 +237,12 @@ impl Spark {
                     .gap_2()
                     .pt_1()
                     .child(
-                        Button::new("manage-pin-project")
-                            .small()
+                        panel_button("manage-pin-project", busy, cx)
                             .label(if project.is_favorite {
                                 "Unpin project"
                             } else {
                                 "Pin project"
                             })
-                            .disabled(busy)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.run_action(
                                     &pin_target,
@@ -271,11 +253,9 @@ impl Spark {
                             })),
                     )
                     .child(
-                        Button::new("manage-remove-project")
+                        panel_button("manage-remove-project", busy, cx)
                             .ghost()
-                            .small()
                             .label("Remove project…")
-                            .disabled(busy)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.management.confirm = true;
                                 cx.notify();
@@ -287,12 +267,24 @@ impl Spark {
     }
 }
 
+fn panel_button(id: &'static str, disabled: bool, cx: &App) -> Button {
+    Button::new(id)
+        .small()
+        .disabled(disabled)
+        .when(disabled, |b| {
+            // The component otherwise halves the opacity of already muted labels.
+            let colors = ui::colors(cx);
+            b.bg(colors.file).text_color(colors.muted)
+        })
+}
+
 fn card_header(
     heading: &'static str,
     title: &str,
     subtitle: String,
     cx: &Context<Spark>,
 ) -> gpui::Div {
+    let colors = ui::colors(cx);
     v_flex()
         .gap_3()
         .child(
@@ -300,13 +292,7 @@ fn card_header(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(MUTED))
-                        .child(heading),
-                )
+                .child(colored_heading(heading, colors.muted))
                 .child(
                     Button::new("manage-close")
                         .ghost()
@@ -327,7 +313,7 @@ fn card_header(
                         .whitespace_normal()
                         .child(title.to_owned()),
                 )
-                .child(note(MUTED, subtitle)),
+                .child(note(colors.muted, subtitle)),
         )
 }
 
@@ -341,6 +327,7 @@ fn confirm_controls(
     busy: bool,
     cx: &Context<Spark>,
 ) -> impl IntoElement {
+    let danger = Theme::global(cx).danger;
     let (keep_label, confirm_label, busy_label) = match target {
         Target::Chat(_) => ("Keep chat", "Delete chat", "Deleting…"),
         Target::Project(..) => ("Keep project", "Remove project", "Removing…"),
@@ -350,22 +337,24 @@ fn confirm_controls(
         .gap_2()
         .pt_1()
         .child(
-            Button::new("manage-keep")
-                .small()
+            panel_button("manage-keep", busy, cx)
                 .label(keep_label)
-                .disabled(busy)
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.management.confirm = false;
                     cx.notify();
                 })),
         )
         .child(
-            Button::new("manage-confirm")
-                .danger()
-                .small()
+            panel_button("manage-confirm", busy, cx)
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(danger)
+                        .foreground(ui::colors(cx).error)
+                        .hover(danger.opacity(0.1))
+                        .active(danger.opacity(0.05)),
+                )
                 .label(if busy { busy_label } else { confirm_label })
                 .accessibility_label(format!("{confirm_label} {description}"))
-                .disabled(busy)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     let action = match target {
                         Target::Chat(_) => Action::Delete,
