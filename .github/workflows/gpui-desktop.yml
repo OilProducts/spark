@@ -58,6 +58,13 @@ jobs:
           "$HOME/spark/spark-desktop" --install
           grep -Fx 'Name=Spark GPUI' "$XDG_DATA_HOME/applications/spark-gpui.desktop"
           test -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/spark-gpui.png"
+          for display in "" ":9876"; do
+            status=0
+            DISPLAY="$display" WAYLAND_DISPLAY="" SPARK_API_BASE_URL=invalid \
+              timeout 10s "$HOME/spark/spark-desktop" 2>error.log || status=$?
+            test "$status" = 1
+            grep -F "Use a loopback address" error.log
+          done
           test ! -e "$HOME/.spark"
       - name: Check the Mac app and microphone permission
         if: runner.os == 'macOS'

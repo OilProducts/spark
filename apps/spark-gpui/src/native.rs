@@ -71,9 +71,20 @@ pub fn run() -> Result<()> {
             owner_shell(&env)?;
             return crate::desktop::install();
         }
+        #[cfg(not(target_os = "linux"))]
+        Some("--install") => anyhow::bail!("--install is only available on Linux"),
         _ => {}
     }
-    let (home, attach) = target(&env).inspect_err(startup_error)?;
+    let launch = target(&env);
+    #[cfg(target_os = "linux")]
+    if env.is_set("GPUI_HEADLESS")
+        || (env.get_var_os("DISPLAY").is_none() && env.get_var_os("WAYLAND_DISPLAY").is_none())
+    {
+        // A headless GPUI window would run indefinitely with no way to close it.
+        launch?;
+        anyhow::bail!("Spark GPUI needs an X11 or Wayland display");
+    }
+    let (home, attach) = launch.inspect_err(startup_error)?;
     #[cfg(feature = "desktop")]
     spark_common::gui_path::hydrate_process_path();
     let runtime = tokio::runtime::Runtime::new()?;
@@ -173,23 +184,45 @@ fn startup_error(error: &anyhow::Error) {
         }
     }
     let message = format!("Spark GPUI could not start. {error:#}");
-    gpui_platform::application().run(move |cx| {
-        cx.set_quit_mode(QuitMode::LastWindowClosed);
-        let bounds = Bounds::centered(None, size(px(500.), px(180.)), cx);
-        let window = cx.open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Spark GPUI".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|_| StartupError(message)),
-        );
-        open_window(window, cx);
-        cx.activate(true);
-    });
+    let app = gpui_platform::application();
+    // On Linux the initial connection panics for an unreachable display.
+    // Request it explicitly so the original startup error still reaches main.
+    #[cfg(target_os = "linux")]
+    let app = app.with_windowing(WindowingRequest::Headless);
+    app.with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            #[cfg(target_os = "linux")]
+            let display =
+                cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+            cx.spawn(async move |cx| {
+                #[cfg(target_os = "linux")]
+                if let Err(error) = display.await {
+                    eprintln!("Could not connect to display: {error:#}");
+                    return cx.update(|cx| cx.quit());
+                }
+                let bounds = cx.update(|cx| Bounds::centered(None, size(px(500.), px(180.)), cx));
+                let window = cx.open_window(
+                    WindowOptions {
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Spark GPUI".into()),
+                            ..Default::default()
+                        }),
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        app_id: Some("spark-gpui".into()),
+                        ..Default::default()
+                    },
+                    move |_, cx| cx.new(|_| StartupError(message)),
+                );
+                match window.await {
+                    Ok(_) => cx.update(|cx| cx.activate(true)),
+                    Err(error) => {
+                        eprintln!("Could not open startup error: {error:#}");
+                        cx.update(|cx| cx.quit());
+                    }
+                }
+            })
+            .detach();
+        });
 }
 
 #[cfg(test)]
@@ -227,7 +260,9 @@ mod tests {
             target(&[user(), ("SPARK_HOME".into(), "~/.spark".into())]),
         ] {
             if cfg!(feature = "desktop") {
-                assert_eq!(result.unwrap(), (PathBuf::from("/tmp/test/.spark"), None));
+                let expected =
+                    spark_common::paths::normalize_path_with_env("~/.spark", &[user()]).unwrap();
+                assert_eq!(result.unwrap(), (expected, None));
             } else {
                 assert!(result.is_err());
             }
