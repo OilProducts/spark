@@ -141,28 +141,6 @@ pub(super) fn scroll_box(id: String, body: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn action(
-    id: String,
-    label: impl Into<SharedString>,
-    a11y: impl Into<SharedString>,
-    selected: bool,
-    disabled: bool,
-    run: impl Fn(&(), &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    action_button(id, label, a11y, selected, disabled, run).into_any_element()
-}
-
-pub(super) fn action_button(
-    id: String,
-    label: impl Into<SharedString>,
-    a11y: impl Into<SharedString>,
-    selected: bool,
-    disabled: bool,
-    run: impl Fn(&(), &mut Window, &mut App) + 'static,
-) -> gpui_base::Button {
-    dark().action_button(id, label, a11y, selected, disabled, run)
-}
-
 impl Colors {
     pub(super) fn panel_button(&self, id: &'static str, disabled: bool) -> Button {
         // The component otherwise halves the opacity of already muted labels.

@@ -99,11 +99,12 @@ impl Spark {
         disabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let c = ui::colors(cx);
         let open = more_options_open(picker.more, &controls);
         let has_unavailable = unavailable_count(&controls) > 0;
         let (toggle_caption, toggle_a11y) = toggle_copy(&controls, open);
 
-        let toggle = action(
+        let toggle = c.action_button(
             "model-more-options".into(),
             toggle_caption,
             toggle_a11y,
@@ -122,7 +123,7 @@ impl Spark {
             .gap_2()
             .pt_2()
             .border_t_1()
-            .border_color(rgb(0x3a3e4a))
+            .border_color(c.border)
             .child(h_flex().flex_wrap().child(toggle));
 
         if open {
@@ -132,7 +133,7 @@ impl Spark {
             for control in controls {
                 if matches!(control.key, OptionKey::Session(_)) && !shown_session_note {
                     shown_session_note = true;
-                    content = content.child(note_line(MUTED, SESSION_NOTE));
+                    content = content.child(note_line(c.muted, SESSION_NOTE));
                 }
 
                 let mut row = h_flex().flex_wrap().gap_1p5();
@@ -144,7 +145,7 @@ impl Spark {
                     let selected = control.selected.as_deref() == id;
                     let key = control.key.clone();
                     let value = id.map(str::to_owned);
-                    row = row.child(action(
+                    row = row.child(c.action_button(
                         option_button_id(&key, id),
                         if selected {
                             format!("✓ {display}")
@@ -166,20 +167,20 @@ impl Spark {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
+                            .text_color(c.muted)
                             .whitespace_normal()
                             .child(control.label.clone()),
                     )
                     .child(row);
 
                 if let Some(saved) = unavailable_value(&control) {
-                    block = block.child(note_line(WARNING, unavailable_warning(&control, saved)));
+                    block = block.child(note_line(c.warning, unavailable_warning(&control, saved)));
                 }
                 content = content.child(block);
             }
 
             if !modes.is_empty() {
-                content = content.child(note_line(MUTED, legacy_modes_note(&modes)));
+                content = content.child(note_line(c.muted, legacy_modes_note(&modes)));
             }
 
             section = section.child(content);

@@ -2,19 +2,16 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use gpui::{AnyElement, SharedString};
+use gpui::{AnyElement, Hsla, SharedString};
 use gpui_component::{h_flex, v_flex};
 use spark_common::agent_settings::{HarnessIdentity, is_acp_harness_default_model};
 
 use super::*;
-use crate::ui::{MUTED, WARNING, action};
 
 #[path = "model_list.rs"]
 mod model_list;
 #[path = "model_options.rs"]
 mod model_options;
-
-const ERROR: u32 = 0xffab99;
 
 // Small, fast models for the first native provider available: Codex, then Claude Code.
 const UTILITY_DEFAULTS: [(&str, &str); 2] = [
@@ -604,15 +601,15 @@ impl ModelPicker {
     }
 }
 
-fn note_line(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
+fn note_line(color: Hsla, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .text_xs()
         .whitespace_normal()
-        .text_color(rgb(color))
+        .text_color(color)
         .child(text.into())
 }
 
-fn model_status(id: &'static str, color: u32, text: impl Into<SharedString>) -> impl IntoElement {
+fn model_status(id: &'static str, color: Hsla, text: impl Into<SharedString>) -> impl IntoElement {
     let text = text.into();
     div()
         .id(id)
@@ -671,6 +668,7 @@ impl Spark {
         stale: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let c = ui::colors(cx);
         let discovery = self.discovery.as_ref();
         let loading = self.model_list.is_some();
         let busy = self.model_saving() || self.disconnected;
@@ -706,7 +704,7 @@ impl Spark {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(scope_title),
                     )
-                    .child(action(
+                    .child(c.action_button(
                         "model-refresh".into(),
                         if loading { "Checking…" } else { "Refresh" },
                         "Refresh available models",
@@ -716,9 +714,9 @@ impl Spark {
                     )),
             )
             .when(utility, |b| {
-                b.child(note_line(WARNING, UTILITY_PRIVACY_NOTE))
+                b.child(note_line(c.warning, UTILITY_PRIVACY_NOTE))
             })
-            .child(model_status("model-summary", MUTED, summary));
+            .child(model_status("model-summary", c.muted, summary));
 
         if utility {
             let enabled = picker.draft.is_some();
@@ -740,7 +738,7 @@ impl Spark {
                 } else {
                     label.to_owned()
                 };
-                row = row.child(action(
+                row = row.child(c.action_button(
                     id.into(),
                     title,
                     a11y,
@@ -760,11 +758,11 @@ impl Spark {
         if picker.draft == picker.original.stored && !picker.original.validation_errors.is_empty() {
             body = body.child(model_status(
                 "model-warning",
-                ERROR,
+                c.error,
                 "Spark can’t use the saved model right now. Choose another or check its provider.",
             ));
         } else if let Some(warn) = selection_warning(picker, discovery, eff_meta) {
-            body = body.child(model_status("model-warning", WARNING, warn));
+            body = body.child(model_status("model-warning", c.warning, warn));
         }
         // Search, provider/model list, and deliberate custom native entry (hidden while Utility is Off).
         if !utility || picker.draft.is_some() {
@@ -810,7 +808,7 @@ impl Spark {
                                 ),
                         )
                         .when(!raw_query.is_empty(), |row| {
-                            row.child(action(
+                            row.child(c.action_button(
                                 "model-search-clear".into(),
                                 "Clear",
                                 "Clear model search",
@@ -831,7 +829,7 @@ impl Spark {
             if self.favorites.session_only {
                 let notice =
                     "Local storage unavailable. Pins and recent models stay in this window only.";
-                body = body.child(model_status("model-storage-notice", WARNING, notice));
+                body = body.child(model_status("model-storage-notice", c.warning, notice));
             }
             body = body.child(self.listed_models(
                 picker,
@@ -871,7 +869,7 @@ impl Spark {
                     .map(|e| format_effort(e, &effort_names))
                     .unwrap_or_else(|| default_caption.clone());
                 let value = effort.cloned();
-                effort_row = effort_row.child(action(
+                effort_row = effort_row.child(c.action_button(
                     format!("model-effort-{value:?}"),
                     caption.clone(),
                     format!("Reasoning effort: {caption}"),
@@ -894,7 +892,7 @@ impl Spark {
                     "not offered by this model"
                 };
                 effort_row = effort_row.child(note_line(
-                    WARNING,
+                    c.warning,
                     format!(
                         "Current: {} ({reason})",
                         format_effort(saved, &effort_names)
@@ -907,13 +905,13 @@ impl Spark {
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(MUTED))
+                        .text_color(c.muted)
                         .child("Reasoning effort"),
                 )
                 .child(effort_row);
             if eff_meta.is_some_and(|m| m.reasoning_unverified) {
                 effort_block = effort_block.child(note_line(
-                    MUTED,
+                    c.muted,
                     "Reasoning support for this provider is unverified.",
                 ));
             }
@@ -934,13 +932,14 @@ impl Spark {
         if picker.draft != picker.original.stored
             && let Some(cleared) = cleared_hidden_note(picker.base(), picker.draft.as_ref())
         {
-            body = body.child(note_line(WARNING, cleared));
+            body = body.child(note_line(c.warning, cleared));
         }
 
         body
     }
 
     pub(super) fn model_panel(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
+        let c = ui::colors(cx);
         let busy = self.model_busy(picker.scope) || self.disconnected;
         let utility = picker.scope == PickerScope::Utility;
         let stale = utility
@@ -974,12 +973,12 @@ impl Spark {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
-                .child(model_status("model-summary", WARNING, note))
+                .child(model_status("model-summary", c.warning, note))
         } else {
             self.model_choices(picker, stale, cx)
         };
         if stale {
-            body = body.child(model_status("model-stale", ERROR, UTILITY_STALE_NOTE));
+            body = body.child(model_status("model-stale", c.error, UTILITY_STALE_NOTE));
         }
 
         // Explicit actions: optional Reset (Chat/Workspace), Cancel, Save.
@@ -999,7 +998,7 @@ impl Spark {
         };
         let actions = h_flex()
             .gap_2()
-            .child(action(
+            .child(c.action_button(
                 "model-cancel".into(),
                 if self.model_saving() {
                     "Close"
@@ -1017,7 +1016,7 @@ impl Spark {
                 false,
                 cx.listener(|view, _, w, cx| view.cancel_models(w, cx)),
             ))
-            .child(action(
+            .child(c.action_button(
                 "model-save".into(),
                 if self.model_saving() {
                     "Saving…"
@@ -1040,7 +1039,7 @@ impl Spark {
                 .pt_1()
                 .justify_end()
                 .when_some(reset_label, |row, label| {
-                    row.justify_between().child(action(
+                    row.justify_between().child(c.action_button(
                         "model-reset".into(),
                         label,
                         label,
@@ -1061,9 +1060,9 @@ impl Spark {
             .mb_3()
             .p_4()
             .rounded_xl()
-            .bg(rgb(0x26282f))
+            .bg(c.composer)
             .border_1()
-            .border_color(rgb(0x424653))
+            .border_color(c.border)
             .on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, _, cx| {
                 // GPUI Web maps the browser's default Enter line break back
                 // to an extra press and release, including on key repeat.
