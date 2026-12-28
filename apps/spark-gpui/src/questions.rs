@@ -341,12 +341,7 @@ impl Spark {
                     };
                     let detail = non_empty_str(opt, "description").unwrap_or_default();
                     if !detail.is_empty() {
-                        details.push(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted)
-                                .child(format!("{label} — {detail}")),
-                        );
+                        details.push(format!("{label} — {detail}"));
                     }
                     // Free-text prompts can carry option descriptions as hints.
                     if q["question_type"] != "MULTIPLE_CHOICE" {
@@ -383,19 +378,30 @@ impl Spark {
                     block = block.child(options);
                 }
                 if free_text(q) {
-                    let purpose = if q["question_type"] == "MULTIPLE_CHOICE" {
-                        "Other answer"
+                    let label = if q["question_type"] == "MULTIPLE_CHOICE" {
+                        format!("{title}. {prompt} · Other answer")
                     } else {
-                        "Answer"
+                        let mut label = format!("{title}. {prompt} · Answer");
+                        for hint in &details {
+                            label.push_str(". ");
+                            label.push_str(hint);
+                        }
+                        label
                     };
                     block = block.child(
                         Input::new(&pending.fields[i])
                             .small()
-                            .aria_label(format!("{title}. {prompt} · {purpose}"))
+                            .aria_label(label)
                             .readonly(disabled),
                     );
                 }
-                body = body.child(block.children(details));
+                body = body.child(
+                    block.children(
+                        details
+                            .into_iter()
+                            .map(|hint| div().text_xs().text_color(c.muted).child(hint)),
+                    ),
+                );
             }
             let ready = answered == count;
             let status = pending.error.clone().unwrap_or_else(|| {

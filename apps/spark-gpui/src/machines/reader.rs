@@ -659,6 +659,7 @@ impl Spark {
         if panel.opening_peer.is_some() {
             return Some(
                 h_flex()
+                    .track_focus(&self.picker_focus)
                     .gap_3()
                     .p_3()
                     .child(colors.action_button(
@@ -731,7 +732,6 @@ impl Spark {
                     v_flex()
                         .id("remote-workspace")
                         .size_full()
-                        .on_key_down(cx.listener(Self::handle_panel_escape))
                         .child(
                             header
                                 .px_3()
@@ -836,7 +836,6 @@ impl Spark {
             v_flex()
                 .id("machine-reader")
                 .track_focus(&self.picker_focus)
-                .on_key_down(cx.listener(Self::handle_panel_escape))
                 .size_full()
                 .gap_3()
                 .p_4()

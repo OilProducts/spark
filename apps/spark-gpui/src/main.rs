@@ -2052,6 +2052,9 @@ impl Render for Spark {
             .size_full()
             .flex()
             .capture_action(keys::escape_composition)
+            // Handle Escape across the entire workspace, including the sidebar
+            // and the link lookup. A nested workspace gets the first chance.
+            .on_key_down(cx.listener(Self::handle_panel_escape))
             // Focus can move while Enter or Space is held. Only the
             // original press may arm a click or reach the composer.
             .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
@@ -2438,12 +2441,7 @@ impl Render for Spark {
                 }
             }
         }
-        // The sidebar can have focus while a panel is open. Give the active
-        // workspace the first chance to handle Escape before returning home.
-        frame
-            .on_key_down(cx.listener(Self::handle_panel_escape))
-            .child(sidebar)
-            .child(panel)
+        frame.child(sidebar).child(panel)
     }
 }
 
