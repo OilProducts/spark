@@ -3,7 +3,8 @@
 use crate::graph_view::chat_full;
 use crate::instructions::{Action, LIMIT};
 use crate::ui::{Colors, colored_heading, colored_note};
-use gpui::{AnyElement, Hsla, Modifiers};
+use gpui::{AnyElement, Focusable, Hsla, Modifiers};
+use gpui_base::InteractiveElementExt as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
@@ -60,7 +61,11 @@ fn save_label(busy: bool, will_clear: bool) -> &'static str {
 }
 
 impl Spark {
-    pub(super) fn instructions_panel(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn instructions_panel(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some((id, ed)) = self.instructions_editor() else {
             return div().into_any_element();
         };
@@ -110,7 +115,32 @@ impl Spark {
             .notice
             .unwrap_or("Applies to future turns here. Enter adds a line. Ctrl/Cmd+Enter saves.");
         let context = c.section("Target chat", vec![chat.clone(), notice.to_owned()]);
+        let scroll = window
+            .use_state(cx, |_, _| gpui::ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let reveal = scroll.clone();
+        let input = ed.input.clone();
+        let last = window.use_state(cx, |_, _| std::cell::Cell::new(None));
         let editor_card = c.card()
+            .on_children_prepainted(move |children, window, cx| {
+                // Follow focus and layout changes, including wrapping and auto-grow.
+                // The third panel item is this card. Its unscrolled bounds stay
+                // stable even when a fractional wheel offset snaps to a pixel.
+                // ponytail: if even the field is taller than the panel, scroll to read its end.
+                let viewport = reveal.bounds();
+                let target = input.focus_handle(cx).is_focused(window)
+                    .then(|| (viewport, reveal.bounds_for_item(2), input.read(cx).cursor()));
+                if last.read(cx).replace(target) != target && target.is_some() {
+                    // Scroll at most past the heading, leaving the gap above the field.
+                    let y = (reveal.offset().y + viewport.top() - children[0].bottom())
+                        .clamp(-reveal.max_offset().y, px(0.));
+                    if y != reveal.offset().y {
+                        reveal.set_offset(gpui::point(px(0.), y));
+                        window.request_animation_frame();
+                    }
+                }
+            })
             .flex_shrink_0()
             .child(colored_heading("Instructions", c.muted))
             .child(
@@ -167,14 +197,15 @@ impl Spark {
                     ),
             );
 
-        v_flex()
+        let panel = v_flex()
             .id("instructions-panel")
+            .overflow_y_scroll()
+            .lock_scroll_axis()
+            .track_scroll(&scroll)
             .bg(c.workspace)
             .text_color(c.fg)
             .track_focus(&self.picker_focus)
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
+            .size_full()
             .p_3()
             .gap_2p5()
             .capture_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, w, cx| {
@@ -191,13 +222,24 @@ impl Spark {
             .child(header)
             .child(
                 div()
-                    .min_h_0()
+                    .h_auto()
+                    // ponytail: cap long paths at a third of the window to leave room
+                    // for the editor, but always fit the usual two-line notice.
+                    .flex_shrink_0()
+                    .max_h((window.viewport_size().height * 0.32).max(px(128.)))
                     .min_w_0()
-                    .id("instructions-scroll")
-                    .overflow_y_scroll()
-                    .child(context),
+                    .child(context)
+                    .overflow_y_scrollbar()
+                    .id("instructions-scroll"),
             )
-            .child(editor_card)
+            .child(editor_card);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(panel)
+            .vertical_scrollbar(&scroll)
             .into_any_element()
     }
 }
@@ -205,6 +247,79 @@ impl Spark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn tab_reveals_target_and_actions_in_a_short_editor(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _sub = cx.update(|cx| {
+            cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
+        });
+        let mut input = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                let chat = v.chats.entry("a".into()).or_default();
+                chat.scope = "workspace".into();
+                chat.metadata.revision = 1;
+                v.select("a".into(), w, cx);
+                v.live = None;
+                v.history.generation = Some("one".into());
+                v.overview.summaries = true;
+                v.open_instructions(w, cx);
+                input = Some(v.instructions_editor().unwrap().1.input.clone());
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_input("One\nTwo\nThree\nFour\nFive\nSix");
+        cx.simulate_window_resize(window.into(), size(px(650.), px(234.)));
+        cx.update(|w, cx| _ = w.draw(cx));
+        let panel = rx
+            .try_iter()
+            .find(|s| s.bounds().contains(&gpui::point(px(400.), px(230.))))
+            .unwrap();
+        let visible = |index| {
+            let mut item = panel.bounds_for_item(index).unwrap();
+            item.origin += panel.offset();
+            assert!(item.size.height > px(0.));
+            assert_eq!(item.intersect(&panel.bounds()), item);
+        };
+        visible(2); // Textarea and actions after resize
+        cx.simulate_keystrokes("shift-tab");
+        visible(1); // Target chat
+        cx.simulate_keystrokes("shift-tab"); // Done
+        assert!(-panel.offset().y <= px(16.)); // Done sits inside the header padding.
+        cx.simulate_keystrokes("tab tab");
+        let input = input.unwrap();
+        cx.update(|w, cx| assert!(input.focus_handle(cx).is_focused(w)));
+        // Scroll back to the header, then wheel over the default target.
+        let wheel = |cx: &mut gpui::VisualTestContext, dy| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(300.), px(90.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+                ..Default::default()
+            });
+        };
+        wheel(&mut cx, 300.);
+        assert_eq!(panel.offset().y, px(0.));
+        wheel(&mut cx, -20.25);
+        assert_eq!(panel.offset().y, px(-20.25)); // Fractional wheel deltas must not re-center the field.
+        wheel(&mut cx, -300.);
+        visible(2);
+        wheel(&mut cx, 300.);
+        cx.simulate_keystrokes("tab tab tab"); // Clear, Revert, Save
+        assert!(panel.max_offset().y + panel.offset().y <= px(25.));
+
+        // Wrapped actions below the textarea must not push its first line offscreen.
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab ctrl-home");
+        cx.simulate_window_resize(window.into(), size(px(480.), px(190.)));
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+            let field = input.read(cx).input_bounds();
+            assert_eq!(field.intersect(&panel.bounds()), field);
+        });
+    }
 
     #[test]
     fn shortcuts_handle_escape_and_ctrl_or_cmd_enter_without_blocking_plain_enter() {
