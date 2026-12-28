@@ -8,8 +8,8 @@ use gpui_component::text::{
     markdown_ast,
 };
 use latex_rust::{
-    Dim, FracStyle, MathFont, MathNode, MathStyle, ParseOptions, SpaceKind, SvgImage, SvgOptions,
-    TextItem, layout, parse_with_options, render_svg_with_metrics,
+    Dim, EnvRow, EqNumber, FracStyle, MathFont, MathNode, MathStyle, MatrixStyle, ParseOptions,
+    SpaceKind, SvgImage, SvgOptions, TextItem, layout, parse_with_options, render_svg_with_metrics,
 };
 use std::sync::OnceLock;
 
@@ -36,6 +36,19 @@ fn supported(node: &MathNode) -> bool {
             .iter()
             .all(|part| !matches!(part, TextItem::Nested(..) | TextItem::Math(_))),
         Row(items) => items.iter().all(supported),
+        Matrix(style, _, rows) => {
+            let Some(EnvRow::Cells { cells, .. }) = rows.first() else {
+                return false;
+            };
+            let columns = cells.len();
+            rows.len() <= 4
+                && (1..=4).contains(&columns)
+                && (*style != MatrixStyle::Aligned || columns == 2)
+                && rows.iter().all(|row| matches!(row,
+                    EnvRow::Cells { cells, number: EqNumber::Default, labels }
+                        if labels.is_empty() && cells.len() == columns && cells.iter().all(supported)
+                ))
+        }
         Accent(body, _) | Delimited(_, body, _) | Classed(_, body) => supported(body),
         Fraction(FracStyle::Genfrac { .. }, ..) => false,
         Fraction(_, a, b) | Superscript(a, b) | Subscript(a, b) => supported(a) && supported(b),
@@ -59,7 +72,8 @@ fn typeset(value: &str, style: MathStyle) -> Option<SvgImage> {
             r"\renewcommand",
             r"\providecommand",
             r"\DeclareMathOperator",
-            r"\begin",
+            r"\multicolumn",
+            r"\cline",
             r"\rule",
             r"\raisebox",
             r"\genfrac",
@@ -73,6 +87,18 @@ fn typeset(value: &str, style: MathStyle) -> Option<SvgImage> {
         ]
         .iter()
         .any(|command| value.contains(command))
+    {
+        return None;
+    }
+    // alignat allocates its requested columns during parsing. Allow just one
+    // fixed-form environment: aligned lays out right-hand cells repeatedly.
+    // Optional row spacing would otherwise render as literal bracketed math.
+    if let Some((_, env)) = value.split_once(r"\begin")
+        && (env.contains(r"\begin")
+            || env.contains('[')
+            || !["{matrix}", "{pmatrix}", "{bmatrix}", "{aligned}"]
+                .iter()
+                .any(|name| env.starts_with(name)))
     {
         return None;
     }
@@ -208,10 +234,40 @@ mod tests {
     }
 
     #[test]
+    fn small_matrices_and_aligned_equations_render() {
+        for source in [
+            r"\begin{matrix}1&2&3&4\\5&6&7&8\\9&0&1&2\\3&4&5&6\end{matrix}",
+            r"A = \begin{bmatrix}1&2\\3&4\end{bmatrix}",
+            r"\begin{pmatrix}\frac{1}{2}\\x^2\end{pmatrix}",
+            r"\begin{aligned}x+y &= 5 \\ x-y &= 1\end{aligned}",
+        ] {
+            for style in [MathStyle::Display, MathStyle::Text] {
+                assert!(typeset(source, style).is_some(), "{source}");
+            }
+        }
+    }
+
+    #[test]
     fn unsupported_math_stays_as_source() {
         for source in [
             r"\newcommand{\n}{x}\n",
             r"\begin{alignat}{3} a & b \end{alignat}",
+            r"\begin{array}{cc}1&2\end{array}",
+            r"\begin{matrix}\end{matrix}",
+            r"\begin{bmatrix}1&2\\3",
+            r"\begin{matrix}1\end{matrix}+\begin{matrix}2\end{matrix}",
+            r"\begin{pmatrix}1&2\end{bmatrix}",
+            r"\begin{matrix}1&2&3&4&5\end{matrix}",
+            r"\begin{matrix}1\\2\\3\\4\\5\end{matrix}",
+            r"\begin{matrix}1&2\\3\end{matrix}",
+            r"\begin{matrix}1\\[2pt]2\end{matrix}",
+            r"\begin{matrix}1\\\hline 2\end{matrix}",
+            r"\begin{matrix}1&\overset{x}{2}\end{matrix}",
+            r"\begin{matrix}\rule{1pt}{1pt}\end{matrix}",
+            r"\begin{aligned}x&=1&y&=2\end{aligned}",
+            r"\begin{aligned}x&=1\tag{1}\end{aligned}",
+            r"\begin{aligned}x&=1\label{x}\end{aligned}",
+            r"\begin{aligned}x&=\begin{pmatrix}1\\2\end{pmatrix}\end{aligned}",
             r"\rule{12pt}{2pt}",
             r"\href{https://example.invalid}{link}",
             r"\overset{x}{a}",
