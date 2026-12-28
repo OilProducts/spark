@@ -372,6 +372,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_scrolls_short_sign_in_panel_both_ways(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _sub = cx.update(|cx| {
+            cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
+        });
+        let viewport = size(px(650.), px(190.));
+        let window = cx.open_window(viewport, |w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                let mut auth = SignIn::new(Provider::Claude);
+                auth.apply(Ok(json!({
+                    "status":"pending", "login_url":"https://example.test/", "message":"Retry"
+                })));
+                v.auth = Some(auth);
+                v.picker_focus.focus(w, cx);
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let panel = rx
+            .try_iter()
+            .find(|s| s.bounds().contains(&gpui::point(px(390.), px(60.))))
+            .expect("sign-in scroll area");
+        assert!(panel.bounds().bottom() <= viewport.height);
+
+        cx.simulate_keystrokes("tab tab tab tab tab"); // Masked input
+        let input_y = panel.offset().y;
+        cx.simulate_keystrokes("tab tab"); // Cancel, Check again
+        let actions_y = panel.offset().y;
+        assert!(actions_y < input_y);
+        for _ in 0..6 {
+            cx.simulate_keystrokes("shift-tab");
+        }
+        assert!(panel.offset().y > actions_y);
+    }
+
+    #[gpui::test]
     fn pending_sign_in_masks_codes_and_blocks_composer_submission(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|window, cx| {
