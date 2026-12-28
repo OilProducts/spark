@@ -173,6 +173,35 @@ async fn check_link(api: &Api, target: &Target, link: &Link) -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn inspect_projects(
+    api: &Api,
+    link: &Link,
+    verify: impl AsyncFn() -> Result<()>,
+) -> Result<Vec<String>> {
+    verify().await?;
+    let data = api::json(
+        api.link_projects(&link.environment_id)?
+            .header("Cache-Control", "no-cache"),
+    )
+    .await
+    .map_err(|e| {
+        // Peer error bodies can contain private details.
+        let status = api::http_error(&e).map(|e| e.status.as_u16());
+        e.context(match status {
+            Some(401 | 403) => {
+                "Access denied. Check the link in Spark Settings and pair again if needed."
+            }
+            Some(503) => {
+                "Host projects unavailable. Check that Spark is running on the other machine."
+            }
+            _ => "Could not load host projects. Check the machine link.",
+        })
+    });
+    // The server may have repaired the link during the lookup.
+    verify().await?;
+    project_paths(data?)
+}
+
 fn project_paths(data: Value) -> Result<Vec<String>> {
     let rows = data
         .as_array()
@@ -196,6 +225,15 @@ pub(super) enum Inspection {
 }
 
 impl Inspection {
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::Closed => "Show projects",
+            Self::Loading => "Cancel lookup",
+            Self::Paths(_) => "Hide projects",
+            Self::Failed(_) => "Retry lookup",
+        }
+    }
+
     pub(super) fn expanded(&self) -> bool {
         matches!(self, Self::Loading | Self::Paths(_))
     }
@@ -863,24 +901,7 @@ impl Spark {
         let epoch = b.epoch;
         b.inspection = Inspection::Loading;
         b.read = Some(cx.spawn(async move |this, cx| {
-            let result: Result<_> = async {
-                check_link(&api, &target, &link).await?;
-                let data = api::json(api.link_projects(&link.environment_id)?)
-                    .await
-                    .map_err(|e| {
-                        // Peer error bodies can contain private details.
-                        let status = api::http_error(&e).map(|e| e.status.as_u16());
-                        e.context(match status {
-                            Some(401 | 403) => "Access denied. Check the link in Spark Settings and pair again if needed.",
-                            Some(503) => "Host projects unavailable. Check that Spark is running on the other machine.",
-                            _ => "Could not load host projects. Check the machine link.",
-                        })
-                    })?;
-                // The server may have repaired the link during the lookup.
-                check_link(&api, &target, &link).await?;
-                project_paths(data)
-            }
-            .await;
+            let result = inspect_projects(&api, &link, || check_link(&api, &target, &link)).await;
             let _ = this.update(cx, |v, cx| {
                 let b = &mut v.board;
                 if b.epoch == epoch && b.selected_link() == Some(&link) {

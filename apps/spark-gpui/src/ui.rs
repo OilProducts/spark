@@ -91,6 +91,17 @@ pub(super) fn action(
     disabled: bool,
     run: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    action_button(id, label, a11y, selected, disabled, run).into_any_element()
+}
+
+pub(super) fn action_button(
+    id: String,
+    label: impl Into<SharedString>,
+    a11y: impl Into<SharedString>,
+    selected: bool,
+    disabled: bool,
+    run: impl Fn(&(), &mut Window, &mut App) + 'static,
+) -> gpui_base::Button {
     let run = Rc::new(run);
     let a11y_run = run.clone();
     // Avoid AT-SPI click-through when rows scroll behind pinned controls.
@@ -126,7 +137,6 @@ pub(super) fn action(
         })
         .max_w_full()
         .child(div().min_w_0().whitespace_normal().child(label.into()))
-        .into_any_element()
 }
 
 pub(super) fn action_card(

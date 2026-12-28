@@ -449,12 +449,7 @@ impl Spark {
                 ),
         );
         if let Some(link) = machine {
-            let label = match b.inspection {
-                Inspection::Closed => "Show projects",
-                Inspection::Loading => "Cancel lookup",
-                Inspection::Paths(_) => "Hide projects",
-                Inspection::Failed(_) => "Retry lookup",
-            };
+            let label = b.inspection.label();
             form = form.child(
                 h_flex()
                     .flex_wrap()
