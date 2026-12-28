@@ -788,13 +788,18 @@ impl Transcript {
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .child(gpui::text!(file.label.clone()));
+                        // ponytail: lay out each reported patch on expansion. Page it if large diffs stall the view.
                         if !file.diff.is_empty() {
+                            let diff = gpui::StyledText::new(file.diff.clone())
+                                .with_highlights(diff_highlights(&file.diff, theme));
                             item = item.child(
                                 block()
                                     .id("diff")
                                     .max_h(px(240.))
                                     .overflow_scroll()
-                                    .child(tool_diff(&file.diff, theme)),
+                                    .role(gpui::Role::Label)
+                                    .aria_value(file.diff.clone())
+                                    .child(diff),
                             );
                         }
                         col = col.child(item);
@@ -2025,10 +2030,13 @@ fn tool_files(tool: &Value) -> Vec<ToolFile> {
 
 // Providers also send bare hunks and partial patches. Color the literal text
 // like the shipping DiffBlock, without requiring a complete unified diff.
-fn tool_diff(diff: &SharedString, theme: &gpui_component::Theme) -> gpui::InteractiveText {
+fn diff_highlights(
+    diff: &str,
+    theme: &gpui_component::ThemeColor,
+) -> impl Iterator<Item = (std::ops::Range<usize>, gpui::HighlightStyle)> {
     let mut in_hunk = !diff.lines().any(|line| line.starts_with("@@"));
     let mut offset = 0;
-    let highlights = diff.split_inclusive('\n').filter_map(|line| {
+    diff.split_inclusive('\n').filter_map(move |line| {
         let start = offset;
         offset += line.len();
         if line.starts_with("diff ") {
@@ -2047,11 +2055,7 @@ fn tool_diff(diff: &SharedString, theme: &gpui_component::Theme) -> gpui::Intera
             return None;
         };
         Some((start..offset, color.into()))
-    });
-    gpui::InteractiveText::new(
-        "patch",
-        gpui::StyledText::new(diff.clone()).with_highlights(highlights),
-    )
+    })
 }
 
 // Keep visual and spoken headings short. Expansion exposes the full text.
@@ -2358,6 +2362,32 @@ mod tests {
         check(&mut cx, true, false);
     }
 
+    #[test]
+    fn patch_colors_distinguish_headers_and_edits() {
+        let theme = gpui_component::ThemeColor::dark();
+        let muted = theme.muted_foreground;
+        let colors = |diff: &'static str| {
+            diff_highlights(diff, &theme)
+                .map(|(range, style)| (&diff[range], style.color.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            colors("-旧\n+new"),
+            [("-旧\n", theme.danger), ("+new", theme.success)]
+        );
+        assert_eq!(
+            colors("--- file\n@@\n same\n---旧\n+new\ndiff next\n+++ file"),
+            [
+                ("--- file\n", muted),
+                ("@@\n", muted),
+                ("---旧\n", theme.danger),
+                ("+new\n", theme.success),
+                ("diff next\n", muted),
+                ("+++ file", muted)
+            ]
+        );
+    }
+
     #[gpui::test]
     fn expanded_tools_show_reported_files_and_literal_patches(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
@@ -2398,6 +2428,7 @@ mod tests {
         tool["tool_call"] = json!({"title":"Read maps","file_paths":["east.md","south.md"]});
         set_owned(&t, &turns, &[tool], false, &mut cx);
         let updated = tree(&mut cx);
+        assert!(updated.contains("Collapse Read maps, east.md"));
         assert!(has_label(&updated, "east.md") && has_label(&updated, "south.md"));
         assert!(!updated.contains("new.md"));
     }
