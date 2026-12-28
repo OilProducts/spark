@@ -177,6 +177,11 @@ impl Spark {
                     return Err("Check the project before starting a new chat.");
                 }
             }
+            Intent::Fork | Intent::Rename(_) | Intent::Local("/instructions")
+                if self.api.remote.is_some() =>
+            {
+                return Err("Open Spark on that machine to use this command.");
+            }
             Intent::Fork | Intent::Rename(_) | Intent::Local("/agents" | "/instructions")
                 if draft.blank.is_some() =>
             {
@@ -437,7 +442,18 @@ impl Spark {
         let request = if let Some((body, client, _)) = &turn {
             let mut payload = body.clone();
             payload["client_turn_id"] = json!(client);
-            self.api.post(&id, &["turns"], payload)
+            if let Some(remote) = &api.remote
+                && registration.is_none()
+            {
+                payload["workspace"] = json!(true);
+                payload["environment_id"] = json!(remote.machine);
+                payload["generation"] = json!(remote.generation);
+                payload["handle"] = json!(handle);
+                payload["created_at"] = json!(created);
+                api.post(&id, &["turns", "existing"], payload)
+            } else {
+                api.post(&id, &["turns"], payload)
+            }
         } else if let Some(group) = &model {
             self.patch_chat_model(&id, &path, &expected.revision, Some(group))
         } else if let Some(mode) = mode {
@@ -578,6 +594,7 @@ impl Spark {
                     if let Some(client) = client {
                         // A replay can return the original acceptance without a current row.
                         if ack["client_turn_id"].as_str() != Some(client)
+                            || (api.remote.is_some() && ack["generation"] != generation)
                             || (registration.is_some() && row.is_none())
                         {
                             return Err(UNCONFIRMED);

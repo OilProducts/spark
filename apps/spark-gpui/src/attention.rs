@@ -71,7 +71,7 @@ impl AttentionItem {
 
 #[derive(Default)]
 pub(super) struct Inbox {
-    pub focus_reply: bool,
+    pub focus_request: Option<String>,
     pub items: Option<Vec<AttentionItem>>,
     pub failure: Option<String>,
     pub notice: Option<String>,
@@ -189,7 +189,7 @@ impl Spark {
             self.leave_overlays(cx);
             self.overlay = Some(Overlay::Inbox);
         }
-        self.inbox.focus_reply = false;
+        self.inbox.focus_request = None;
         self.picker_focus.focus(window, cx);
         self.refresh_inbox(cx);
     }
@@ -241,7 +241,8 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.inbox.sending.contains(&item.id)
+        if self.api.remote.is_some()
+            || self.inbox.sending.contains(&item.id)
             || !self.inbox.contains(item)
             || item.kind != "user_request"
         {

@@ -129,14 +129,16 @@ impl Spark {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(
-                        Button::new("overview-machines")
-                            .xsmall()
-                            .label("Machines")
-                            .disabled(self.disconnected)
-                            .when(self.disconnected, |b| b.text_color(colors.muted))
-                            .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
-                    )
+                    .when(self.api.remote.is_none(), |row| {
+                        row.child(
+                            Button::new("overview-machines")
+                                .xsmall()
+                                .label("Machines")
+                                .disabled(self.disconnected)
+                                .when(self.disconnected, |b| b.text_color(colors.muted))
+                                .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
+                        )
+                    })
                     .child(
                         Button::new("overview-harnesses")
                             .xsmall()
@@ -252,7 +254,7 @@ impl Spark {
             }
         }
 
-        if !self.overview.choosing {
+        if !self.overview.choosing && self.api.remote.is_none() {
             let mut row = h_flex()
                 .flex_shrink_0()
                 .flex_wrap()
@@ -358,7 +360,9 @@ impl Spark {
             let title = item.display_title();
             let meta = item.metadata();
             let ask = item.ask().to_owned();
-            let action = if is_req {
+            let action = if is_req && self.api.remote.is_some() {
+                "View in Inbox →"
+            } else if is_req {
                 "Reply in Inbox →"
             } else {
                 "Answer in chat →"

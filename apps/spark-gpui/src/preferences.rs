@@ -83,7 +83,9 @@ impl State {
 
     pub fn new(api: &Api) -> Self {
         Self {
-            client: identity(api),
+            client: api.remote.is_none().then(|| identity(api)).flatten(),
+            // A paired view uses the unset default. Home waits for saved preferences.
+            show: api.remote.is_some(),
             ..Default::default()
         }
     }
@@ -153,8 +155,9 @@ impl Spark {
             return;
         }
         let Some(client) = self.preferences.client.clone() else {
-            self.preferences.notice =
-                Some("No preview identity. Thinking is local. Order and appearance unavailable.");
+            self.preferences.notice = self.api.remote.is_none().then_some(
+                "No preview identity. Thinking is local. Order and appearance unavailable.",
+            );
             self.sync_thinking(cx);
             return;
         };

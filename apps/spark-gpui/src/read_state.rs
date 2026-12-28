@@ -71,9 +71,9 @@ impl ReadState {
         if self.generation == generation {
             return;
         }
-        let loaded = load(api);
-        self.session_only = loaded.is_err();
-        if let Ok(Some(state)) = loaded
+        let loaded = api.remote.is_none().then(|| load(api));
+        self.session_only = !matches!(loaded, Some(Ok(_)));
+        if let Some(Ok(Some(state))) = loaded
             && state.generation == generation
         {
             *self = state;

@@ -30,8 +30,10 @@ impl Spark {
         let removing = has_project && self.removing_project(&self.board.project_path);
         let show_chooser = self.board.choosing || !has_project;
         let project_text = project_display(&self.board.project_path, &self.projects);
+        let remote = self.api.remote.as_ref().map(|r| r.machine.as_str());
         let host_text = host_summary(
             self.board.access.as_ref(),
+            remote,
             self.board.error.is_some() || self.disconnected,
             loading,
         );
@@ -104,7 +106,10 @@ impl Spark {
                                 },
                             )
                             .when(
-                                !show_chooser && page == Page::List && self.board.access.is_some(),
+                                remote.is_none()
+                                    && !show_chooser
+                                    && page == Page::List
+                                    && self.board.access.is_some(),
                                 |row| {
                                     let leave = self
                                         .board
@@ -924,11 +929,19 @@ pub(super) fn project_display(path: &str, projects: &[Project]) -> String {
     }
 }
 
-fn host_summary(access: Option<&Access>, stale: bool, refreshing: bool) -> Option<String> {
+fn host_summary(
+    access: Option<&Access>,
+    remote: Option<&str>,
+    stale: bool,
+    refreshing: bool,
+) -> Option<String> {
     let access = access?;
     let host = match &access.binding {
         Some(host) => format!("Hosted by {} · {}", host.environment_id, host.project_path),
-        None => "This machine".into(),
+        None => match remote {
+            Some(id) => format!("Hosted by {}", id.escape_default()),
+            None => "This machine".into(),
+        },
     };
     if stale {
         return Some(format!("{host} (last known) · Posting paused"));
@@ -968,6 +981,75 @@ pub(super) fn readable_utc(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_paired_workspace_can_post_but_cannot_manage_board_membership(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.open_window(size(px(1100.), px(780.)), |w, cx| {
+            let link = serde_json::from_value(serde_json::json!({
+                "environment_id": "pine", "label": "Studio", "origin": "https://studio.example",
+                "created_at": "first", "link_revision": "revision"
+            }))
+            .unwrap();
+            let api = Api::offline().workspace(&link, "db".into()).unwrap();
+            let app = cx.new(|cx| Spark::new(api, w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.projects.push(Project {
+                    project_path: "/Atlas".into(),
+                    created_at: "first".into(),
+                    ..Project::default()
+                });
+                v.open_board(w, cx);
+                v.board.cancel_read();
+                v.board.access = Some(Access {
+                    board_key: "pine:/Atlas".into(),
+                    binding: None,
+                    can_post: true,
+                });
+            });
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("New board topic"));
+        assert!(!tree.contains("Join shared board"));
+
+        // Dismiss the composition, not the editor.
+        let app = slot.unwrap();
+        let subject = cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                v.board_page(Page::New, v.board.epoch, w, cx);
+                v.board_editor(w, cx).unwrap().subject.unwrap()
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            subject.update(cx, |s, cx| {
+                use gpui::EntityInputHandler as _;
+                s.replace_and_mark_text_in_range(None, "漢", None, w, cx)
+            })
+        });
+        assert!(subject.read_with(&cx, |s, _| s.is_composing()));
+        for expected in [Page::New, Page::List] {
+            cx.update(|w, cx| {
+                assert!(w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx));
+                app.update(cx, |v, _| {
+                    assert_eq!(v.board.page, expected);
+                    v.board.cancel_read();
+                });
+                assert!(!subject.read(cx).is_composing());
+                assert_eq!(subject.read(cx).value(), "漢");
+            });
+            cx.run_until_parked();
+        }
+    }
 
     #[gpui::test]
     fn tab_reveals_scrolled_board_actions(cx: &mut gpui::TestAppContext) {
@@ -1022,12 +1104,12 @@ mod tests {
             can_post: true,
         };
         assert_eq!(
-            host_summary(Some(&shared), false, false).unwrap(),
+            host_summary(Some(&shared), None, false, false).unwrap(),
             "Hosted by pine · /maps · Host checks each post"
         );
         shared.can_post = false;
         assert_eq!(
-            host_summary(Some(&shared), false, false).unwrap(),
+            host_summary(Some(&shared), None, false, false).unwrap(),
             "Hosted by pine · /maps · Read-only"
         );
     }
@@ -1065,15 +1147,19 @@ mod tests {
             can_post: true,
         };
         assert_eq!(
-            host_summary(Some(&local), false, false).unwrap(),
+            host_summary(Some(&local), Some("east"), false, false).unwrap(),
+            "Hosted by east · Can post"
+        );
+        assert_eq!(
+            host_summary(Some(&local), None, false, false).unwrap(),
             "This machine · Can post"
         );
         assert_eq!(
-            host_summary(Some(&local), false, true).unwrap(),
+            host_summary(Some(&local), None, false, true).unwrap(),
             "This machine · Refreshing… · Posting paused"
         );
         assert_eq!(
-            host_summary(Some(&local), true, false).unwrap(),
+            host_summary(Some(&local), None, true, false).unwrap(),
             "This machine (last known) · Posting paused"
         );
         assert_eq!(display_author("user"), "User");

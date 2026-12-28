@@ -349,7 +349,14 @@ impl Spark {
                     .vertical_scrollbar(&self.sidebar.scroll),
             )
             .when(self.reads.session_only, |col| {
-                col.child(tag("Read status lasts this session", colors.warning).px_3())
+                col.child(
+                    if self.api.remote.is_some() {
+                        tag("Read status stays in this window", colors.muted)
+                    } else {
+                        tag("Read status lasts this session", colors.warning)
+                    }
+                    .px_3(),
+                )
             })
             .when_some(self.preferences.notice, |col, notice| {
                 col.child(
@@ -786,6 +793,7 @@ fn render_search_bar(
                 return;
             }
             w.prevent_default();
+            cx.stop_propagation();
             if !esc_input.read(cx).value().is_empty() {
                 esc_input.update(cx, |s, cx| s.set_value("", w, cx));
             } else {

@@ -23,9 +23,7 @@ impl Spark {
             .partition(|item| !self.inbox.snoozed.contains(*item));
 
         // An Overview shortcut can target a request far down the list.
-        if self.inbox.focus_reply
-            && let Some(id) = &self.inbox.replying
-        {
+        if let Some(id) = &self.inbox.focus_request {
             active.sort_by_key(|i| i.kind != "user_request" || i.id != *id);
         }
         let heading = if !active.is_empty() {
@@ -131,11 +129,14 @@ impl Spark {
             .p_6()
             .gap_3()
             .child(header)
-            .child(list.overflow_y_scrollbar().id(if self.inbox.focus_reply {
-                "inbox-target"
-            } else {
-                "inbox-list"
-            }))
+            .child(
+                list.overflow_y_scrollbar()
+                    .id(if self.inbox.focus_request.is_some() {
+                        "inbox-target"
+                    } else {
+                        "inbox-list"
+                    }),
+            )
             .into_any_element()
     }
 
@@ -157,7 +158,9 @@ impl Spark {
         let a11y = format!("{title} · {meta} ({}) · {ask}", item.id);
 
         let mut actions = h_flex().flex_wrap().gap_2();
-        if is_request && !is_replying {
+        if is_request && self.api.remote.is_some() {
+            actions = actions.child(colored_note(colors.muted, "Reply on that machine."));
+        } else if is_request && !is_replying {
             let reply_item = item.clone();
             actions = actions.child(
                 Button::new(SharedString::from(format!("inbox-reply:{key}")))

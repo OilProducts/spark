@@ -38,6 +38,7 @@ impl Spark {
 
 impl Favorites {
     pub fn reload(&mut self, api: &Api) {
+        self.session_only |= api.remote.is_some();
         if self.session_only {
             return;
         }
@@ -194,6 +195,11 @@ mod web {
             pin: Option<bool>,
             cx: &mut Context<Self>,
         ) {
+            if self.api.remote.is_some() {
+                self.apply_favorite(item, pin, false);
+                cx.notify();
+                return;
+            }
             let view = cx.weak_entity();
             let mut app = cx.to_async();
             editModels(

@@ -1,4 +1,4 @@
-//! One saved machine, with live updates only for the selected chat.
+//! One saved machine. Older servers retain the chat reader.
 use super::*;
 use api::LinkedRead;
 mod reply;
@@ -10,7 +10,14 @@ pub(super) struct Reader {
     page: Page,
 }
 
+enum Access {
+    ReadOnly,
+    Text,
+    Workspace(Api),
+}
+
 enum Page {
+    Workspace(Entity<Spark>),
     Checking { _read: Task<()>, chat: bool },
     Failed(String),
     Chats(Vec<Rc<Selection>>),
@@ -296,12 +303,13 @@ impl Target {
         message
     }
 
-    async fn snapshot(&self, api: &Api, read: LinkedRead<'_>) -> Result<(Batch, bool)> {
+    async fn snapshot(&self, api: &Api, read: LinkedRead<'_>) -> Result<(Batch, Access)> {
         let Target::Link { server, link } = self else {
             anyhow::bail!("Choose a saved link.")
         };
         self.verify(api).await?;
-        check_descriptor(&get(api.environment()).await?, server)?;
+        let home = get(api.environment()).await?;
+        check_descriptor(&home, server)?;
         let remote = get(api.linked_read(link, LinkedRead::Environment)?).await?;
         check_descriptor(&remote, &link.environment_id)?;
         let request = api
@@ -315,9 +323,26 @@ impl Target {
                 "Unexpected chat. Retry to reload the list."
             );
         }
-        let batch =
+        let batch: Batch =
             serde_json::from_value(data).map_err(|_| anyhow::anyhow!("Invalid chat snapshot."))?;
-        Ok((batch, remote["existing_chat_turns"] == true))
+        let access = if matches!(read, LinkedRead::Chats)
+            && home["linked_workspace"] == true
+            && remote["linked_workspace"] == true
+            && link
+                .link_revision
+                .as_ref()
+                .is_some_and(|r| !r.trim().is_empty())
+        {
+            Access::Workspace(
+                api.workspace(link, batch.generation.clone())
+                    .map_err(|_| anyhow::anyhow!("Invalid remote workspace."))?,
+            )
+        } else if remote["existing_chat_turns"] == true {
+            Access::Text
+        } else {
+            Access::ReadOnly
+        };
+        Ok((batch, access))
     }
 }
 
@@ -343,14 +368,46 @@ impl Spark {
         let identity = format!("ID {} · {}", link.environment_id.escape_default(), row.name);
         panel.projects = None;
         panel.invite = None;
-        // Suspend local updates until Return. Already submitted writes keep their owner.
+        self.suspend(cx);
+        self.read_machine(target.clone(), identity, None, w, cx);
+    }
+
+    pub(crate) fn mounted_workspace(&self) -> Option<&Entity<Spark>> {
+        match &self.machines.as_ref()?.reader.as_ref()?.page {
+            Page::Workspace(peer) => Some(peer),
+            _ => None,
+        }
+    }
+
+    pub(super) fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.suspended = true;
         self.live = None;
         self.live_epoch += 1;
         // An outstanding Earlier page can still merge, without starting tool reads.
         self.history_syncing = self.history.loaded();
         self.history.clear_transient();
         self.sync_progress(cx);
-        self.read_machine(target.clone(), identity, None, w, cx);
+        if self.api.remote.is_some() {
+            self.keys = Default::default();
+            self.auth = None;
+            self.clear_sent(cx);
+        }
+    }
+
+    pub(super) fn resume_workspace(&mut self, cx: &mut Context<Self>) {
+        self.suspended = false;
+        if self.disconnected {
+            return self.connect(cx);
+        }
+        // Resume in place so a long transcript keeps all its loaded pages.
+        let cursor = self
+            .resumable_history()
+            .map(|(_, identity, revision)| (identity.generation, revision));
+        if cursor.is_none() {
+            self.reset_chat_state(cx);
+        }
+        self.open_live(cursor, cx);
+        cx.notify();
     }
 
     fn read_machine(
@@ -389,10 +446,24 @@ impl Spark {
                 };
                 reader.page = match result {
                     Err(error) => Page::Failed(error.to_string()),
-                    Ok((batch, can_send)) => match selection {
+                    Ok((_, Access::Workspace(api))) => {
+                        let key = api.remote.clone().unwrap();
+                        let peer = v
+                            .workspaces
+                            .entry(key)
+                            .or_insert_with(|| cx.new(|cx| Spark::new(api, w, cx)));
+                        peer.update(cx, |peer, cx| {
+                            if peer.suspended {
+                                peer.resume_workspace(cx);
+                            }
+                            peer.picker_focus.focus(w, cx);
+                        });
+                        Page::Workspace(peer.clone())
+                    }
+                    Ok((batch, access)) => match selection {
                         Some(sel) => Reading::open(sel, batch, request, api, cx)
                             .map(|mut chat| {
-                                if can_send {
+                                if matches!(access, Access::Text) {
                                     chat.destination = v.linked_drafts.open(
                                         &reader.target,
                                         &chat.selection,
@@ -495,6 +566,7 @@ impl Spark {
         let status = match &reader.page {
             Page::Transcript(chat) if chat.caught_up => "Live",
             Page::Transcript(_) => "Connecting…",
+            Page::Workspace(_) => "Workspace",
             Page::Chats(_) => "Snapshot",
             _ => "Chats",
         };
@@ -523,6 +595,23 @@ impl Spark {
                 ),
             );
         let body = match &reader.page {
+            Page::Workspace(peer) => {
+                return Some(
+                    v_flex()
+                        .id("remote-workspace")
+                        .size_full()
+                        .on_key_down(cx.listener(Self::handle_panel_escape))
+                        .child(
+                            header
+                                .px_3()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(colors.divider),
+                        )
+                        .child(div().flex_1().min_h_0().w_full().child(peer.clone()))
+                        .into_any_element(),
+                );
+            }
             Page::Checking { chat, .. } => {
                 if *chat {
                     header = header.child(list_button("chats", "Chats", "Back to chats"));
@@ -697,6 +786,100 @@ mod tests {
                 assert!(api.linked_read(&link, read).is_err());
             }
         }
+    }
+
+    #[test]
+    fn workspace_requests_stay_on_the_selected_pairing() {
+        let home = Api::offline();
+        let mut link: board::Link = serde_json::from_value(json!({
+            "environment_id":"west/lab","label":"Studio","origin":"https://example.test",
+            "created_at":"2026-01-31T09:05:12Z"
+        }))
+        .unwrap();
+        assert!(home.workspace(&link, "db".into()).is_err());
+        link.link_revision = Some("first".into());
+        let api = home.workspace(&link, "db".into()).unwrap();
+        assert!(api.home.is_none() && api.sharing.is_none());
+        for (build, path) in [
+            (api.live(None, None, None), "live/events"),
+            (
+                api.upload("a", "/Atlas", "proof.txt", vec![1]),
+                "conversations/a/attachments",
+            ),
+            (
+                api.post("a", &["turns", "existing"], json!({})),
+                "conversations/a/turns/existing",
+            ),
+            (api.patch_settings(json!({})), "settings"),
+        ] {
+            let request = build.build().unwrap();
+            assert_eq!(request.headers()["x-spark-link-revision"], "first");
+            assert_eq!(
+                request.url().as_str().split('?').next().unwrap(),
+                format!(
+                    "http://127.0.0.1:0/environments/links/west%2Flab/proxy/workspace/api/{path}"
+                )
+            );
+        }
+        assert!(api.sharing_status().build().is_err());
+        assert!(api.create_invite("Studio").build().is_err());
+        assert!(api.linked_read(&link, LinkedRead::Chats).is_err());
+        assert!(api.link_projects("third").is_err());
+        assert!(
+            !home
+                .projects()
+                .build()
+                .unwrap()
+                .headers()
+                .contains_key("x-spark-link-revision")
+        );
+        let key =
+            |link: &crate::board::Link, db: &str| home.workspace(link, db.into()).unwrap().remote;
+        link.origin = "https://moved.test".into();
+        assert!(api.remote == key(&link, "db"));
+        assert!(api.remote != key(&link, "reset"));
+        link.link_revision = Some("second".into());
+        assert!(api.remote != key(&link, "db"));
+    }
+
+    #[gpui::test]
+    fn remote_resume_rejects_a_replaced_draft_target(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let link = serde_json::from_value(json!({
+                "environment_id":"west","label":"Studio","origin":"https://example.test",
+                "created_at":"2026-01-31T09:05:12Z","link_revision":"first"
+            }))
+            .unwrap();
+            let api = Api::offline().workspace(&link, "db".into()).unwrap();
+            let peer = cx.new(|cx| Spark::new(api, w, cx));
+            peer.update(cx, |v, cx| {
+                let snapshot = |generation: &str, row: Value| {
+                    json!({
+                        "type":"conversations.snapshot",
+                        "payload":{"generation":generation,"watermark":"1","rows":[row]}
+                    })
+                };
+                v.receive(snapshot("db", summary()), w, cx).unwrap();
+                assert!(v.reads.session_only);
+                v.open_machines(w, cx);
+                assert!(v.machines.is_none());
+                v.select("a".into(), w, cx);
+                v.composer
+                    .update(cx, |input, cx| input.set_value("For the studio", w, cx));
+                v.suspend(cx);
+                v.open_live(None, cx);
+                assert!(v.live.is_none() && !v.chat_visible());
+                v.resume_workspace(cx);
+                assert!(v.live.is_some() && v.chat_visible());
+                let mut other = summary();
+                other["payload"]["created_at"] = json!("later");
+                assert!(v.receive(snapshot("db", other), w, cx).is_err());
+                assert!(v.receive(snapshot("other", summary()), w, cx).is_err());
+                assert_eq!(v.chats["a"].created_at, "today");
+                assert_eq!(v.composer.read(cx).value().as_ref(), "For the studio");
+            });
+        });
     }
 
     #[test]

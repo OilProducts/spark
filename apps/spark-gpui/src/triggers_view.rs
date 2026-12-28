@@ -130,7 +130,8 @@ impl Spark {
                     .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
             );
         }
-        if !editing
+        if self.api.remote.is_none()
+            && !editing
             && (!has_selected
                 || self
                     .triggers
@@ -153,7 +154,7 @@ impl Spark {
                     )),
             );
         }
-        if !editing && !has_selected {
+        if self.api.remote.is_none() && !editing && !has_selected {
             header = header.child(
                 colors
                     .panel_button("new-board-reply", status.is_some())

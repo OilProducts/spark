@@ -237,18 +237,6 @@ impl Spark {
             .min_w_0()
             .p_3()
             .gap_2p5()
-            // Capture unmodified Escape only so text fields keep normal keys.
-            .capture_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, w, cx| {
-                if !v.harness_saving()
-                    && !e.is_held
-                    && e.keystroke.key == "escape"
-                    && !e.keystroke.modifiers.modified()
-                {
-                    w.prevent_default();
-                    cx.stop_propagation();
-                    v.edit_harness(epoch, Edit::Cancel, w, cx);
-                }
-            }))
             .child(header)
             .child(content)
             .into_any_element()
