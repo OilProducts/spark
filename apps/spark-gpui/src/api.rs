@@ -99,7 +99,8 @@ impl Api {
             remote: None,
             home: None,
             sharing: None,
-            client: Client::new(),
+            // Let tests build requests, but fail before any I/O on this HTTP origin.
+            client: Client::builder().https_only(true).build().unwrap(),
             base: Url::parse("http://127.0.0.1:0/").unwrap(),
         }
     }
@@ -323,6 +324,32 @@ impl Api {
             .unwrap()
             .extend([machine, "proxy", "workspace", "api", ""]);
         Ok(url)
+    }
+
+    pub fn linked_update(
+        &self,
+        link: &crate::board::Link,
+        install: Option<(&str, bool)>,
+    ) -> Result<RequestBuilder> {
+        let revision = link
+            .link_revision
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .context("Missing pairing")?;
+        let url = self
+            .linked_base(&link.environment_id)?
+            .join("../../environment/desktop-update")?;
+        let mut body = match install {
+            None => serde_json::json!({"action": "check"}),
+            Some((version, force)) => serde_json::json!({
+                "action": "install", "expected_version": version, "force_with_active_work": force,
+            }),
+        };
+        body["environment_id"] = Value::from(link.environment_id.clone());
+        Ok(self
+            .request(Method::POST, url)
+            .header("X-Spark-Link-Revision", revision)
+            .json(&body))
     }
 
     pub fn linked_turn(

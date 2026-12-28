@@ -239,7 +239,7 @@ fn chats(batch: Batch) -> Result<Vec<Rc<Selection>>> {
     Ok(chats)
 }
 
-fn check_descriptor(data: &Value, expected: &str) -> Result<()> {
+pub(super) fn check_descriptor(data: &Value, expected: &str) -> Result<()> {
     ensure!(
         data["environment_id"] == expected && data["display_name"].is_string(),
         "Could not confirm machine identity. Return and check the saved link."
@@ -928,6 +928,7 @@ mod tests {
         }))
         .unwrap();
         assert!(home.workspace(&link, "db".into()).is_err());
+        assert!(home.linked_update(&link, None).is_err());
         link.link_revision = Some("first".into());
         let api = home.workspace(&link, "db".into()).unwrap();
         assert!(api.home.is_none() && api.sharing.is_none());
@@ -956,6 +957,21 @@ mod tests {
         assert!(api.create_invite("Studio").build().is_err());
         assert!(api.linked_read(&link, LinkedRead::Chats).is_err());
         assert!(api.link_projects("third").is_err());
+        assert!(api.linked_update(&link, None).is_err());
+        let request = home
+            .linked_update(&link, Some(("1.2.3", false)))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.url().path(),
+            "/environments/links/west%2Flab/proxy/environment/desktop-update"
+        );
+        assert_eq!(request.headers()["x-spark-link-revision"], "first");
+        assert_eq!(
+            serde_json::from_slice::<Value>(request.body().unwrap().as_bytes().unwrap()).unwrap(),
+            json!({"environment_id":"west/lab", "action":"install", "expected_version":"1.2.3", "force_with_active_work":false})
+        );
         assert!(
             !home
                 .projects()

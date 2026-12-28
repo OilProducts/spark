@@ -47,6 +47,23 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 - For Claude Code, **Unset** normally bypasses permission checks. **Default** explicitly selects the CLI’s default mode. Spark automatically allows ordinary tool requests from the CLI. Chat Plan mode takes precedence over this setting.
 - Save checks the revision and verifies the complete stored settings on readback. A conflict or unconfirmed save leaves your draft open. Use **Recheck** before trying again. If settings changed, discard and reopen to edit the latest values. Unsupported settings require repair on the server.
 
+### Install and update a Linux desktop preview
+
+For an updatable debug build on x86-64 GNU/Linux, run `./apps/spark-gpui/package-linux.sh --desktop` at the repository root. Extract the printed archive into an empty directory. In an owner shell with `SPARK_API_BASE_URL` unset, run the following from that directory.
+
+```sh
+./spark/spark-desktop --install
+SPARK_HOME="$HOME/.spark-gpui-dev" "${XDG_DATA_HOME:-$HOME/.local/share}/spark-gpui/spark/current/spark-desktop"
+```
+
+The preview keeps its versions, CLI and launcher files under the separate `spark-gpui` directory. Use the command above to start it. The desktop and CLI report the workspace version with `--version`.
+
+In **Overview → Machines**, choose **Check this desktop for updates**. Local updates require an installed preview running its own server. To enable them, build with `SPARK_GPUI_UPDATE_URL` pointing at an HTTPS release manifest and `SPARK_GPUI_UPDATE_PUBKEY` set to a dedicated base64-encoded Minisign public key file. Use a separate feed and key for GPUI. There is no default feed. Use the Spark release format with a newer `version`, a `platforms.linux-x86_64-tar` entry and the matching signed version in the signature’s trusted comment. Debug builds also accept HTTP test fixtures on 127.0.0.1.
+
+On either client, choose **Check for updates** beside a saved link to check a directly paired desktop that supports updates. The home server must support linked workspaces. The paired desktop uses its own updater. This preview does not accept remote update commands.
+
+Check the machine and versions before choosing **Install and restart**. Save drafts first. If Spark reports active sessions, cancel or explicitly confirm interruption. A paired restart can disconnect the request. Spark checks the installed version for up to 90 seconds without repeating the install. If the result is uncertain, check that machine before trying again.
+
 ### Offline dictation on Linux
 
 Add `--features dictation` to the native command above. Linux builds with this feature need ALSA development headers and sherpa-onnx 2.0.4. Its build script can download native libraries even with Cargo offline. To use local libraries, set `SHERPA_ONNX_LIB_DIR` to the verified static bundle’s `lib` directory before building. See the [desktop checksums](../spark-desktop/prepare-sherpa.sh).

@@ -32,6 +32,9 @@ uuid = { version = "1", features = ["v4", "js"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
+flate2 = { version = "1", optional = true }
+minisign-verify = { version = "0.2.5", optional = true }
+semver = { version = "1", optional = true }
 bzip2 = { version = "0.4", optional = true }
 cpal = { version = "0.17.3", optional = true }
 sha2 = { version = "0.10", optional = true }
@@ -40,6 +43,10 @@ tar = { version = "0.4", optional = true }
 tempfile = { version = "3.10", optional = true }
 
 [features]
+desktop = [
+    "dep:flate2", "dep:minisign-verify", "dep:semver", "dep:tar", "dep:tempfile",
+    "reqwest/rustls-tls",
+]
 dictation = [
     "dep:bzip2", "dep:cpal", "dep:sha2", "dep:sherpa-onnx", "dep:tar", "dep:tempfile",
     "reqwest/blocking", "reqwest/rustls-tls",

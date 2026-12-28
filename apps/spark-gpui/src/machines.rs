@@ -2,6 +2,7 @@
 mod invite;
 mod reader;
 mod sharing;
+mod update;
 pub(crate) use reader::LinkedDrafts;
 
 use super::*;
@@ -197,6 +198,7 @@ struct Projects {
 }
 
 enum Review {
+    Update(update::Offer),
     Remove(Removal),
     Connect(invite::Invite),
     Sharing { server: String, enable: bool },
@@ -387,6 +389,17 @@ impl Listing {
                                         v.switch_machine(&destination, w, cx)
                                     }),
                                 ));
+                                let r = r.when(matches!(&target, Target::Link { link, .. } if link.link_revision.as_deref().is_some_and(|s| !s.trim().is_empty())), |r| {
+                                    let target = target.clone();
+                                    r.child(colors.action_button(
+                                        format!("machine-update-{i}"),
+                                        "Check for updates",
+                                        format!("Check for desktop updates on {} · {}", row.name, row.detail),
+                                        false,
+                                        self.read.is_some(),
+                                        cx.listener(move |v, _, w, cx| v.check_desktop(update::Desktop::Paired(target.clone()), w, cx)),
+                                    ))
+                                });
                                 let target = target.clone();
                                 let label = inspection.label();
                                 let close = inspection.expanded();
@@ -610,6 +623,7 @@ impl Spark {
             *panel = Machines::default();
         }
         self.machine_change = Some(Change::Pending(match review.as_ref() {
+            Review::Update(offer) => offer.pending(),
             Review::Sharing { enable, .. } => if *enable {
                 "Starting sharing…"
             } else {
@@ -627,8 +641,13 @@ impl Spark {
         }));
         self.picker_focus.focus(w, cx);
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(w, async move |this, cx| {
             let outcome = match review.as_ref() {
+                Review::Update(offer) => {
+                    let outcome = offer.apply(&api, cx.background_executor()).await;
+                    let _ = this.update_in(cx, |v, w, cx| v.finish_update(outcome, w, cx));
+                    return;
+                }
                 Review::Remove(removal) => removal.submit(&api).await,
                 Review::Connect(invite) => invite.submit(&api).await,
                 Review::Sharing { server, enable } => sharing::change(&api, server, *enable).await,
@@ -746,6 +765,7 @@ impl Spark {
             ));
         let body = if let Some(review) = panel.review.clone() {
             let (verb, cancel, scope, question) = match review.as_ref() {
+                Review::Update(offer) => offer.review(),
                 Review::Sharing {
                     server,
                     enable: true,
@@ -842,6 +862,26 @@ impl Spark {
                     if let Some(sharing) = &panel.sharing {
                         return body.child(sharing.render(cx));
                     }
+                    #[cfg(all(target_os = "linux", feature = "desktop"))]
+                    let body =
+                        body.when(self.api.sharing.is_some() && desktop::installed(), |body| {
+                            body.child(colors.action_button(
+                                "local-update".into(),
+                                format!(
+                                    "Check this desktop for updates · {}",
+                                    spark_http::SPARK_VERSION
+                                ),
+                                format!(
+                                    "Check this desktop for updates · {}",
+                                    spark_http::SPARK_VERSION
+                                ),
+                                false,
+                                self.disconnected,
+                                cx.listener(|v, _, w, cx| {
+                                    v.check_desktop(update::Desktop::Here, w, cx)
+                                }),
+                            ))
+                        });
                     body.when_some(panel.links.server_lines(), |body, lines| {
                         body.child(colors.section("This server", lines))
                     })
