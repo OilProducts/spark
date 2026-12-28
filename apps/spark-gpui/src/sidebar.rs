@@ -1911,13 +1911,16 @@ mod tests {
                 let colors = sidebar_colors(theme);
                 assert_eq!(luminance(colors.bg) < 0.5, mode.is_dark());
                 assert_ne!(colors.active, colors.bg);
+                let ring = theme.ring.opacity(0.5);
                 for bg in [colors.bg, colors.active, theme.accent] {
                     for (ink, minimum) in [
                         (colors.fg, 4.5),
                         (colors.muted, 4.5),
                         (colors.accent, 4.5),
                         (colors.warning, 4.5),
-                        (bg.blend(theme.ring.opacity(0.5)), 3.0),
+                        // Row rings blend with the sidebar, menu rings with the row.
+                        (colors.bg.blend(ring), 3.0),
+                        (bg.blend(ring), 3.0),
                     ] {
                         let (a, b) = (luminance(bg), luminance(ink));
                         let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);

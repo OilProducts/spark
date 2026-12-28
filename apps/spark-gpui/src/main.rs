@@ -102,7 +102,8 @@ pub fn launch(sans: Vec<u8>, bold: Vec<u8>, mono: Vec<u8>) {
 }
 
 fn configure_focus_rings(theme: &mut Theme) {
-    // Theme::change reloads the mode's config. GPUI paints the outer band at 50% opacity.
+    // Theme::change reloads these configs. gpui-component paints the band at 50% opacity.
+    // ponytail: a future ThemeRegistry reload would replace both configs.
     for config in [&mut theme.light_theme, &mut theme.dark_theme] {
         let colors = &mut std::rc::Rc::make_mut(config).colors;
         colors.ring = colors.foreground.clone();
