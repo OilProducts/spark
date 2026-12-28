@@ -331,7 +331,17 @@ pub struct EnvironmentLink {
 impl EnvironmentLink {
     /// Identifies a saved pairing without exposing the secret or its bearer lookup hash.
     pub fn revision(&self, local_id: &str, token: &str) -> String {
-        hash(&serde_json::json!(["spark-link", local_id, self, token]).to_string())
+        // A verified address repair keeps the same pin. Unpinned links depend on the origin.
+        let origin = self.cert_sha256.is_none().then_some(&self.origin);
+        let pairing = serde_json::json!([
+            "spark-link",
+            local_id,
+            self.environment_id,
+            self.cert_sha256,
+            origin,
+            token
+        ]);
+        hash(&pairing.to_string())
     }
 }
 
