@@ -7,22 +7,18 @@ use std::collections::HashSet;
 
 use crate::attention::AttentionItem;
 use crate::board_view::{project_display, readable_utc};
-use crate::ui::{ACCENT, MUTED, WARNING, card_btn, note};
+use crate::ui::colored_note as note;
 use gpui::{AnyElement, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const ERROR: u32 = 0xffab99;
 const NEEDS_YOU_LIMIT: usize = 3;
-
-fn card(id: String) -> Button {
-    card_btn(id, false)
-}
 
 impl Spark {
     pub(super) fn overview_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let write_disabled = !self.can_create();
         let status = self.overview_status();
         let all_attention = self.inbox.items.as_deref().unwrap_or_default();
@@ -77,7 +73,11 @@ impl Spark {
                                     .child("Overview"),
                             )
                             .child(note(
-                                if status.is_some() { WARNING } else { MUTED },
+                                if status.is_some() {
+                                    colors.warning
+                                } else {
+                                    colors.muted
+                                },
                                 status.unwrap_or("Across all projects"),
                             )),
                     )
@@ -106,6 +106,7 @@ impl Spark {
                             .xsmall()
                             .label("Machines")
                             .disabled(self.disconnected)
+                            .when(self.disconnected, |b| b.text_color(colors.muted))
                             .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
                     )
                     .child(
@@ -127,6 +128,7 @@ impl Spark {
                                 .xsmall()
                                 .label("New chat in Home")
                                 .disabled(write_disabled)
+                                .when(write_disabled, |b| b.text_color(colors.fg))
                                 .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                                     if e.click_count() == 1 && v.overview_visible() {
                                         v.overview.choosing = false;
@@ -145,6 +147,7 @@ impl Spark {
                                 "▸ New chat in…"
                             })
                             .disabled(write_disabled)
+                            .when(write_disabled, |b| b.text_color(colors.muted))
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.picker_focus.focus(w, cx);
                                 v.overview.choosing = !v.overview.choosing;
@@ -157,6 +160,7 @@ impl Spark {
                             .xsmall()
                             .label("Add project")
                             .disabled(write_disabled)
+                            .when(write_disabled, |b| b.text_color(colors.muted))
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.overview.choosing = false;
                                 v.add_project(w, cx);
@@ -187,9 +191,9 @@ impl Spark {
                     .p_4()
                     .child(gpui::img(self.icon.clone()).size_10())
                     .rounded_xl()
-                    .bg(rgb(0x26282f))
+                    .bg(colors.composer)
                     .border_1()
-                    .border_color(rgb(0x424653))
+                    .border_color(colors.border)
                     .child(
                         div()
                             .text_base()
@@ -197,7 +201,7 @@ impl Spark {
                             .child("New to Spark?"),
                     )
                     .child(note(
-                        MUTED,
+                        colors.muted,
                         "Choose Home to start a chat, or add a project folder.",
                     )),
             );
@@ -222,6 +226,8 @@ impl Spark {
 
         v_flex()
             .id("overview-panel")
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -246,6 +252,7 @@ impl Spark {
 
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let invalid = self.triggers.invalid.len();
         let total = active.len() + issues.len() + usize::from(invalid > 0);
         let limit = if self.overview.expanded {
@@ -257,7 +264,11 @@ impl Spark {
             div()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if total > 0 { WARNING } else { MUTED }))
+                .text_color(if total > 0 {
+                    colors.warning
+                } else {
+                    colors.muted
+                })
                 .child(if total > 0 {
                     format!("Needs you ({total})")
                 } else {
@@ -268,7 +279,7 @@ impl Spark {
         if total == 0 {
             if !has_status {
                 col = col.child(note(
-                    MUTED,
+                    colors.muted,
                     if snoozed_count > 0 {
                         format!(
                             "Nothing active is waiting on you · {snoozed_count} snoozed in Inbox."
@@ -294,7 +305,8 @@ impl Spark {
             let a11y = format!("{action} {title} · {meta} ({}) · {ask}", item.id);
             let open_item = (*item).clone();
             col = col.child(
-                card(format!("overview-need:{}", item.key(ix)))
+                colors
+                    .card_btn(format!("overview-need:{}", item.key(ix)), false)
                     .accessibility_label(a11y)
                     .on_click(cx.listener(move |v, _, w, cx| v.overview_item(&open_item, w, cx)))
                     .child(
@@ -307,11 +319,18 @@ impl Spark {
                                     .flex_wrap()
                                     .justify_between()
                                     .gap_2()
-                                    .child(note(if is_req { ACCENT } else { WARNING }, title))
-                                    .child(note(ACCENT, action)),
+                                    .child(note(
+                                        if is_req {
+                                            colors.accent
+                                        } else {
+                                            colors.warning
+                                        },
+                                        title,
+                                    ))
+                                    .child(note(colors.accent, action)),
                             )
                             .child(div().text_sm().whitespace_normal().child(ask))
-                            .when(!meta.is_empty(), |c| c.child(note(MUTED, meta))),
+                            .when(!meta.is_empty(), |c| c.child(note(colors.muted, meta))),
                     ),
             );
         }
@@ -320,9 +339,10 @@ impl Spark {
             let label =
                 format!("Invalid or unreadable trigger definitions ({invalid}) · Inspect →");
             col = col.child(
-                card("overview-invalid".into())
+                colors
+                    .card_btn("overview-invalid".into(), false)
                     .accessibility_label(label.clone())
-                    .child(note(WARNING, label))
+                    .child(note(colors.warning, label))
                     .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
             );
         }
@@ -335,7 +355,8 @@ impl Spark {
             let label = format!("Trigger · {problem} · Inspect →");
             let meta = format!("{project} · {}", key.1);
             col = col.child(
-                card(format!("overview-trigger:{}:{}", key.0, key.1))
+                colors
+                    .card_btn(format!("overview-trigger:{}:{}", key.0, key.1), false)
                     .accessibility_label(format!("{label} · {} · {meta}", issue.title))
                     .on_click(
                         cx.listener(move |v, _, w, cx| v.open_triggers(Some(key.clone()), w, cx)),
@@ -345,14 +366,14 @@ impl Spark {
                             .w_full()
                             .min_w_0()
                             .gap_1()
-                            .child(note(ERROR, label))
+                            .child(note(colors.error, label))
                             .child(
                                 div()
                                     .text_sm()
                                     .whitespace_normal()
                                     .child(issue.title.clone()),
                             )
-                            .child(note(MUTED, meta)),
+                            .child(note(colors.muted, meta)),
                     ),
             );
         }
@@ -379,15 +400,20 @@ impl Spark {
         }
 
         if !has_status && snoozed_count > 0 {
-            col = col.child(note(MUTED, format!("{snoozed_count} snoozed in Inbox.")));
+            col = col.child(note(
+                colors.muted,
+                format!("{snoozed_count} snoozed in Inbox."),
+            ));
         }
         col.into_any_element()
     }
 
     fn collaborations(&self, groups: &[graph::Group], cx: &Context<Self>) -> AnyElement {
-        let mut col = v_flex()
-            .gap_2()
-            .child(note(ACCENT, format!("Collaborations ({})", groups.len())));
+        let colors = ui::colors(cx);
+        let mut col = v_flex().gap_2().child(note(
+            colors.accent,
+            format!("Collaborations ({})", groups.len()),
+        ));
         let disabled = self.disconnected || !self.overview.summaries;
         for g in groups.iter().take(if self.graph.all_groups {
             groups.len()
@@ -425,7 +451,8 @@ impl Spark {
                 h_flex()
                     .gap_1()
                     .child(
-                        card(format!("group:{id}"))
+                        colors
+                            .card_btn(format!("group:{id}"), false)
                             .flex_1()
                             .min_w_0()
                             .aria_expanded(expanded)
@@ -443,7 +470,7 @@ impl Spark {
                                         "{} {title}",
                                         if expanded { "▾" } else { "▸" }
                                     )))
-                                    .child(note(MUTED, summary)),
+                                    .child(note(colors.muted, summary)),
                             ),
                     )
                     .child(
@@ -453,6 +480,7 @@ impl Spark {
                             .label("View graph")
                             .accessibility_label(format!("Agent graph for {title} · {}", focus.1))
                             .disabled(disabled)
+                            .when(disabled, |b| b.text_color(colors.muted))
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 v.open_graph(Some(focus.clone()), w, cx)
                             })),
@@ -461,7 +489,7 @@ impl Spark {
             if expanded {
                 for r in &g.detail.requests {
                     col = col.child(note(
-                        WARNING,
+                        colors.warning,
                         format!(
                             "@{} → @{} · {}",
                             self.chats[&r.requester].handle,
@@ -491,8 +519,15 @@ impl Spark {
                                 v_flex()
                                     .w_full()
                                     .min_w_0()
-                                    .child(note(ACCENT, label))
-                                    .child(note(MUTED, path.clone())),
+                                    .child(note(
+                                        if disabled {
+                                            colors.muted
+                                        } else {
+                                            colors.accent
+                                        },
+                                        label,
+                                    ))
+                                    .child(note(colors.muted, path.clone())),
                             )
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 v.overview_chat(id.clone(), path.clone(), w, cx)
@@ -529,11 +564,16 @@ impl Spark {
 
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let mut col = v_flex().gap_2().child(
             div()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if is_running { ACCENT } else { MUTED }))
+                .text_color(if is_running {
+                    colors.accent
+                } else {
+                    colors.muted
+                })
                 .child(format!("{title} ({})", chats.len())),
         );
 
@@ -564,36 +604,40 @@ impl Spark {
             let path = chat.project_path.clone();
 
             col = col.child(
-                card(format!(
-                    "overview-{}:{id}",
-                    if is_running { "run" } else { "recent" }
-                ))
-                .accessibility_label(format!("{action} {} · {meta}", chat.title))
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    v.overview_chat(chat_id.clone(), path.clone(), w, cx);
-                }))
-                .child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .whitespace_normal()
-                                        .child(chat.title.clone()),
-                                )
-                                .child(note(ACCENT, action)),
-                        )
-                        .when_some(preview, |c, text| c.child(note(MUTED, text)))
-                        .when(!meta.is_empty(), |c| c.child(note(MUTED, meta))),
-                ),
+                colors
+                    .card_btn(
+                        format!(
+                            "overview-{}:{id}",
+                            if is_running { "run" } else { "recent" }
+                        ),
+                        false,
+                    )
+                    .accessibility_label(format!("{action} {} · {meta}", chat.title))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.overview_chat(chat_id.clone(), path.clone(), w, cx);
+                    }))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .whitespace_normal()
+                                            .child(chat.title.clone()),
+                                    )
+                                    .child(note(colors.accent, action)),
+                            )
+                            .when_some(preview, |c, text| c.child(note(colors.muted, text)))
+                            .when(!meta.is_empty(), |c| c.child(note(colors.muted, meta))),
+                    ),
             );
         }
         col.into_any_element()
