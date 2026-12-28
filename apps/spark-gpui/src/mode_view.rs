@@ -76,14 +76,13 @@ impl Spark {
             } else {
                 mode.label().into()
             })
-            .accessibility_label(button_a11y(mode, &controls))
-            .disabled(!enabled)
             .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
                 if event.click_count() == 1 {
                     v.choose_mode(&id, rev, mode, w, cx);
                 }
             }));
-            if selected { btn.primary() } else { btn.ghost() }.into_any_element()
+            let btn = if selected { btn.primary() } else { btn.ghost() };
+            ui::chat_button(btn, button_a11y(mode, &controls), !enabled)
         };
 
         let locked = !controls.can_chat && !controls.can_plan;

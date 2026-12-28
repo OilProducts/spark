@@ -77,3 +77,70 @@ export function sync(view, env, project, id, applied) {
     foreign = false
     last = now
 }
+
+// One keyboard path. The canvas platform listens only on its IME textarea.
+// Focus follows GPUI and an accessibility click uses the same Enter binding.
+const input = () => document.querySelector('textarea')
+const focusInput = () => input().focus({ preventScroll: true })
+
+export function mount(button, focus) {
+    const node = document.createElement(button ? 'button' : 'div')
+    node.tabIndex = -1
+    if (!button) node.setAttribute('role', 'group')
+    for (const type of ['keydown', 'keyup']) {
+        node.addEventListener(type, event => {
+            if (!input().dispatchEvent(new KeyboardEvent(type, event))) event.preventDefault()
+        })
+    }
+    if (button) node.onclick = () => {
+        if (!node.isConnected || node.disabled || !focus()) return
+        for (const type of ['keydown','keyup']) {
+            input().dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', cancelable: true }))
+        }
+    }
+    document.getElementById('controls').append(node)
+    return node
+}
+
+export function unmount(node) {
+    if (document.activeElement === node) focusInput()
+    node.remove()
+}
+
+export function describe(node, label, disabled, focused, row) {
+    // GPUI lays out a list following the tail from the bottom up.
+    if (row != null && node.dataset.row !== String(row)) {
+        node.dataset.row = row
+        const parent = document.getElementById('messages')
+        const next = Array.from(parent.children).find(n => Number(n.dataset.row) > row)
+        parent.insertBefore(node, next || null)
+    }
+    if (node.textContent !== label) {
+        node.textContent = label
+        if (node.tagName === 'DIV') node.setAttribute('aria-label', label)
+    }
+    if (disabled && document.activeElement === node) focusInput()
+    if (node.disabled !== disabled) node.disabled = disabled
+    if (focused && !disabled && document.activeElement !== node) node.focus({ preventScroll: true })
+    if (!focused && document.activeElement === node) focusInput()
+}
+
+export function editor(label, empty, dialog) {
+    const access = document.getElementById('access')
+    if (access.inert !== dialog) access.inert = dialog
+    const field = input()
+    if (document.activeElement?.tagName === 'CANVAS') focusInput()
+    const changed = field.getAttribute('aria-label') !== (label || 'Spark')
+    if (changed) {
+        field.setAttribute('aria-label', label || 'Spark')
+    }
+    // Programmatic draft replacement doesn't trigger GPUI's mirror update.
+    if (label && (changed || empty !== !field.value)) {
+        queueMicrotask(() => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Unidentified' })))
+    }
+}
+
+export function announce(text) {
+    const status = document.getElementById('reply')
+    if (status.textContent !== (text || '')) status.textContent = text || ''
+}

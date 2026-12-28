@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::attachments::{Attachment, FileAction, FileEvent, Sent};
 use crate::history::Workflows;
 use crate::questions::{form_fields, prop_choices, public_question};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
     Hsla, ImageSource, InteractiveElement as _, IntoElement, ListAlignment, ObjectFit, Overflow,
@@ -106,6 +107,7 @@ pub struct Transcript {
     show_thinking: bool,
     thinking_busy: bool,
     thinking_focus: gpui::FocusHandle,
+    reading: Option<(String, gpui::FocusHandle)>,
     live_thinking: Option<(u64, Option<u64>)>,
     texts: HashMap<String, CachedText>,
     expanded_tools: HashMap<String, Option<ToolRead>>,
@@ -138,6 +140,7 @@ impl Transcript {
             show_thinking: false,
             thinking_busy: true,
             thinking_focus: cx.focus_handle(),
+            reading: None,
             live_thinking: None,
             texts: HashMap::new(),
             expanded_tools: HashMap::new(),
@@ -164,6 +167,7 @@ impl Transcript {
             if let Some(old_img) = self.sent.take().and_then(|s| s.image) {
                 cx.drop_image(old_img, None);
             }
+            self.reading = None;
             self.texts.clear();
             self.close_tools();
             self.collapsed_thinking.clear();
@@ -491,6 +495,44 @@ impl Transcript {
             })
     }
 
+    // Only mounted rows have tab stops. Scroll and give the destination a
+    // handle in the same frame so keyboard navigation crosses that boundary.
+    fn read_row(
+        &mut self,
+        ix: usize,
+        e: &gpui::KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if e.keystroke.modifiers.modified() || ix >= self.rows.len() {
+            return;
+        }
+        let last = self.rows.len() - 1;
+        let next = match e.keystroke.key.as_str() {
+            "up" => ix.saturating_sub(1),
+            "down" => (ix + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.scroller.update(cx, |s, cx| s.scroll_to_item(next, cx));
+        let focus = cx.focus_handle().tab_stop(true);
+        focus.focus(w, cx);
+        self.reading = Some((self.rows[next].key.clone(), focus));
+        cx.notify();
+    }
+
+    fn reply(&self) -> Option<String> {
+        let row = self.rows.last()?;
+        match &row.kind {
+            RowKind::Assistant { status, .. } if status == "complete" || status == "failed" => {
+                Some(row.reading_text(false))
+            }
+            _ => None,
+        }
+    }
+
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
@@ -508,6 +550,11 @@ impl Transcript {
         let theme = cx.theme();
         let colors = transcript_colors(theme);
 
+        let focus = self
+            .reading
+            .as_ref()
+            .filter(|(key, _)| *key == row.key)
+            .map(|(_, f)| f);
         let body: AnyElement = match &row.kind {
             RowKind::User {
                 id,
@@ -761,9 +808,10 @@ impl Transcript {
                 };
                 let accessible_toggle = toggle(id.clone());
                 let header = gpui_base::Button::new("toggle")
+                    .when_some(focus, |button, f| button.track_focus(f))
                     .debug_selector(|| "tool-toggle".into())
                     .on_any_mouse_down(|_, w, _| w.prevent_default())
-                    .accessibility_label(label)
+                    .accessibility_label(label.clone())
                     .items_start()
                     .aria_expanded(expanded)
                     .focus_visible(|s| s.border_color(theme.primary))
@@ -806,6 +854,16 @@ impl Transcript {
                             .child(command),
                     )
                     .children(badge.map(|(label, color)| div().text_color(color).child(label)));
+                #[cfg(target_family = "wasm")]
+                let header = crate::browser::Control {
+                    item: header,
+                    label: label.into(),
+                    disabled: false,
+                    button: true,
+                    row: Some(ix),
+                    reading: focus.cloned(),
+                    track: gpui_base::Button::track_focus,
+                };
                 let mut col = v_flex()
                     .id(SharedString::from(row.key.clone()))
                     .w_full()
@@ -1059,6 +1117,30 @@ impl Transcript {
         } else {
             body
         };
+        let mut wrapper = wrapper
+            .id(format!("row-{}", row.key))
+            .on_key_down(cx.listener(move |this, e, w, cx| this.read_row(ix, e, w, cx)));
+        if !matches!(row.kind, RowKind::Tool { .. }) {
+            let text = row.reading_text(collapsed);
+            wrapper = wrapper
+                .tab_index(0)
+                .when_some(focus, |row, f| row.track_focus(f))
+                .role(gpui::Role::Group)
+                .aria_label(text.clone())
+                .on_any_mouse_down(|_, w, _| w.prevent_default())
+                .focus_visible(|s| s.border_l_2().border_color(theme.primary));
+            #[cfg(target_family = "wasm")]
+            return crate::browser::Control {
+                item: wrapper.child(content_el),
+                label: text.into(),
+                disabled: false,
+                button: false,
+                row: Some(ix),
+                reading: focus.cloned(),
+                track: gpui::InteractiveElement::track_focus,
+            }
+            .into_any_element();
+        }
         wrapper.child(content_el).into_any_element()
     }
 }
@@ -1139,6 +1221,18 @@ impl Render for Transcript {
             );
         }
         root = root.child(scroller);
+        #[cfg(target_family = "wasm")]
+        crate::browser::announce(self.reply().as_deref());
+        if window.is_a11y_active()
+            && let Some(text) = self.reply()
+        {
+            root = root.child(
+                LiveRegion::new("reply", text)
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            );
+        }
         if let Some((elapsed, tokens)) = self.live_thinking {
             root = root.child(
                 div()
@@ -1423,6 +1517,58 @@ enum RowKind {
 }
 
 impl Row {
+    fn reading_text(&self, collapsed: bool) -> String {
+        match &self.kind {
+            RowKind::User {
+                content,
+                attachments,
+                status,
+                error,
+                ..
+            } => {
+                let mut text = format!("You · {content}");
+                for a in attachments {
+                    text.push_str(&format!(" · {}", attachment_label(a, 0, false)));
+                }
+                if let Some(note) = message_delivery(status, error.as_deref()) {
+                    text.push_str(&format!(" · {note}"));
+                }
+                text
+            }
+            RowKind::Assistant {
+                content,
+                status,
+                error,
+                ..
+            } => {
+                let mut text = format!("Spark · {content}");
+                if status == "failed" && content.trim().is_empty() {
+                    return format!("Spark · {}", error.as_deref().unwrap_or("Response failed."));
+                }
+                if status == "failed"
+                    && let Some(e) = error.as_deref().filter(|e| *e != content)
+                {
+                    text.push_str(&format!(" · {e}"));
+                }
+                text
+            }
+            RowKind::Thinking { details, .. } if collapsed => summary_parts(details).0.into(),
+            RowKind::Thinking { details, .. } => details.clone(),
+            RowKind::ThinkingIndicator => "Thinking…".into(),
+            RowKind::Notice { text, .. } => text.clone(),
+            RowKind::Peer {
+                sender,
+                content,
+                outgoing,
+                ..
+            } => {
+                let direction = if *outgoing { "To" } else { "From" };
+                format!("{direction} {sender} · {content}")
+            }
+            RowKind::Tool { title, .. } => title.clone(),
+        }
+    }
+
     fn sync_text(&self, texts: &mut HashMap<String, CachedText>, cx: &mut Context<Transcript>) {
         // Unseen rows keep their latest content without starting a parser.
         if let Some(cached) = texts.get(&self.key) {
@@ -2220,7 +2366,8 @@ impl gpui::RenderOnce for ToolScroll {
         let primary = cx.theme().primary;
         // List rows render during prepaint, inside the transcript’s clip above the composer.
         let available = window.content_mask().bounds.size.height;
-        self.block
+        let panel = self
+            .block
             .max_h(self.height.min(available))
             .on_children_prepainted(move |_, w, _| {
                 // Layout knows which boxes actually need a tab stop, even
@@ -2233,7 +2380,7 @@ impl gpui::RenderOnce for ToolScroll {
             .overflow_scroll()
             .track_scroll(&scroll)
             .role(gpui::Role::Label)
-            .aria_value(self.value)
+            .aria_value(self.value.clone())
             .tab_index(0)
             .tab_stop(tab_stop)
             .focus_visible(move |s| s.border_color(primary))
@@ -2264,7 +2411,18 @@ impl gpui::RenderOnce for ToolScroll {
                 cx.stop_propagation();
             })
             // Registers the box with gpui-base so Tab scrolls it into view.
-            .a11y_disabled(false)
+            .a11y_disabled(false);
+        #[cfg(target_family = "wasm")]
+        let panel = crate::browser::Control {
+            item: panel,
+            label: self.value,
+            disabled: false,
+            button: false,
+            row: None,
+            reading: None,
+            track: gpui::InteractiveElement::track_focus,
+        };
+        panel
     }
 }
 
@@ -2390,15 +2548,15 @@ fn escape_user_typed_markdown(input: &str) -> String {
 }
 
 fn copy_button(id: impl Into<SharedString>, text: String, muted: gpui::Hsla) -> AnyElement {
-    Button::new(id.into())
+    let button = Button::new(id.into())
         .ghost()
         .xsmall()
         .text_color(muted)
         .label("Copy")
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        })
-        .into_any_element()
+        });
+    crate::ui::chat_button(button, "Copy", false)
 }
 
 /// Intercepts all Markdown images before `gpui-base` creates an `ImageNode`,
@@ -2702,6 +2860,45 @@ mod tests {
         check(&mut cx, true, true);
         press(&mut cx, "enter");
         check(&mut cx, true, false);
+    }
+
+    #[gpui::test]
+    fn read_and_open_offscreen_rows_without_a_pointer(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let mut turns = vec![json!({"id":"first","role":"assistant","status":"complete"})];
+        turns.extend((1..50).map(|i| {
+            json!({"id":i.to_string(), "role":"user","kind":"message",
+            "status":"complete","content":format!("Turn {i}")})
+        }));
+        let tools = [
+            json!({"id":"s","turn_id":"first","kind":"tool_call","tool_call":{
+            "title":"Check route","output":"North"}}),
+        ];
+        set_owned(&t, &turns, &tools, true, &mut cx);
+        let tree = |cx: &mut VisualTestContext| -> Value {
+            cx.run_until_parked();
+            serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap()
+        };
+        let focused = |cx: &mut VisualTestContext| {
+            let tree = tree(cx);
+            tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["label"].clone()
+        };
+        assert!(!tree(&mut cx).to_string().contains("Check route"));
+        cx.update(|w, cx| w.focus_next(cx));
+        cx.simulate_keystrokes("home");
+        assert_eq!(focused(&mut cx), "Expand Check route");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert!(tree(&mut cx).to_string().contains("North"));
+        cx.simulate_keystrokes("down");
+        assert_eq!(focused(&mut cx), "You · Turn 1");
+        cx.simulate_keystrokes("end");
+        assert_eq!(focused(&mut cx), "You · Turn 49");
+        cx.simulate_keystrokes("up");
+        assert_eq!(focused(&mut cx), "You · Turn 48");
     }
 
     #[gpui::test]
@@ -3720,7 +3917,10 @@ mod tests {
             });
             cx.run_until_parked();
         };
-        cx.update(|w, cx| w.focus_next(cx));
+        cx.update(|w, cx| {
+            w.focus_next(cx); // Message
+            w.focus_next(cx); // View diagram
+        });
         enter(&mut cx);
         let modal = tree(&mut cx);
         assert!(modal.contains("Mermaid diagram") && modal.contains("Image"));

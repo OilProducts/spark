@@ -639,7 +639,10 @@ impl Spark {
             })
             .detach();
             #[cfg(target_family = "wasm")]
-            favorites::watch(cx);
+            {
+                this.picker_focus.focus(window, cx);
+                favorites::watch(cx);
+            }
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             this.watch_updates(window, cx);
         }
@@ -786,6 +789,15 @@ impl Spark {
         if self.chat_visible() {
             self.return_from_panel(window, cx);
         }
+    }
+
+    fn message_label(&self) -> String {
+        let machine = self.api.remote.as_ref().map_or("local", |r| &r.machine);
+        let title = self
+            .selected()
+            .filter(|(_, c)| c.registration.is_none())
+            .map_or("New chat", |(_, c)| c.title.as_str());
+        format!("Message Spark · {title} · {machine}")
     }
 
     fn selected(&self) -> Option<(&str, &Chat)> {
@@ -2106,6 +2118,19 @@ fn narrow_browser(window: &Window) -> bool {
 impl Render for Spark {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = ui::colors(cx);
+        #[cfg(target_family = "wasm")]
+        if self.mounted_workspace().is_none() {
+            use gpui::Focusable;
+            let edit = self.chat_visible() && self.composer.focus_handle(cx).is_focused(window);
+            browser::editor(
+                edit.then(|| self.message_label()).as_deref(),
+                edit && self.composer.read(cx).value().is_empty(),
+                window.has_active_dialog(cx),
+            );
+            if !self.chat_visible() || self.sidebar.open {
+                browser::announce(None);
+            }
+        }
         let frame = div()
             .size_full()
             .flex()
@@ -2155,13 +2180,14 @@ impl Render for Spark {
         }
         let narrow = narrow_browser(window);
         let frame = if narrow {
+            let label = if self.sidebar.open {
+                "Close menu"
+            } else {
+                "Menu"
+            };
             let menu = Button::new("navigation")
                 .ghost()
-                .label(if self.sidebar.open {
-                    "Close menu"
-                } else {
-                    "Menu"
-                })
+                .label(label)
                 .on_click(cx.listener(|view, _, w, cx| {
                     view.sidebar.open = !view.sidebar.open;
                     if view.sidebar.open {
@@ -2171,6 +2197,7 @@ impl Render for Spark {
                         view.return_from_panel(w, cx);
                     }
                 }));
+            let menu = ui::chat_button(menu, label, false);
             let frame = frame
                 .flex_col()
                 .child(div().flex().flex_shrink_0().px_2().py_1().child(menu));
@@ -2240,12 +2267,10 @@ impl Render for Spark {
                     )
                     .when(chat.running, |row| {
                         row.child(div().text_sm().text_color(colors.accent).child("Working…"))
-                            .child(
+                            .child(ui::chat_button(
                                 Button::new(("interrupt", self.chat_epoch))
                                     .small()
                                     .label("Stop")
-                                    .accessibility_label("Interrupt this turn")
-                                    .disabled(!self.can_interrupt())
                                     .on_click(cx.listener(
                                         move |view, e: &gpui::ClickEvent, _, cx| {
                                             if e.click_count() == 1
@@ -2257,7 +2282,9 @@ impl Render for Spark {
                                             }
                                         },
                                     )),
-                            )
+                                "Interrupt this turn",
+                                !self.can_interrupt(),
+                            ))
                     })
                     .when(self.auth.is_none(), |row| {
                         row.when(chat.local() && self.api.remote.is_none(), |row| {
@@ -2270,17 +2297,14 @@ impl Render for Spark {
                         .child(self.auth_button(cx))
                     })
                     .when(self.history.before.is_some(), |row| {
-                        row.child(
+                        row.child(ui::chat_button(
                             Button::new("older")
                                 .small()
                                 .label("Load earlier")
-                                .disabled(
-                                    self.older.is_some()
-                                        || self.disconnected
-                                        || self.history_syncing,
-                                )
                                 .on_click(cx.listener(|view, _, _, cx| view.earlier(cx))),
-                        )
+                            "Load earlier",
+                            self.older.is_some() || self.disconnected || self.history_syncing,
+                        ))
                     }),
             );
         }
@@ -2443,7 +2467,7 @@ impl Render for Spark {
                                 .capture_key_down(cx.listener(Self::composer_key))
                                 .child(
                                     Textarea::new(&self.composer)
-                                        .aria_label("Message Spark")
+                                        .aria_label(self.message_label())
                                         .appearance(false)
                                         .bordered(false)
                                         .readonly(draft.send.is_some() || self.deleting_chat(id)),
@@ -2469,20 +2493,17 @@ impl Render for Spark {
                                         .text_center()
                                         .child(hint),
                                 )
-                                .child(
-                                    Button::new("send")
-                                        .primary()
-                                        .label(action)
-                                        .disabled(!completing && !self.can_send(cx))
-                                        .on_click(cx.listener(
-                                            move |this, e: &gpui::ClickEvent, w, cx| {
-                                                if e.click_count() == 1 && epoch == this.slash.epoch
-                                                {
-                                                    this.send(w, cx)
-                                                }
-                                            },
-                                        )),
-                                ),
+                                .child(ui::chat_button(
+                                    Button::new("send").primary().label(action).on_click(
+                                        cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                            if e.click_count() == 1 && epoch == this.slash.epoch {
+                                                this.send(w, cx)
+                                            }
+                                        }),
+                                    ),
+                                    action,
+                                    !completing && !self.can_send(cx),
+                                )),
                         );
                     if let Some(blank) = &draft.blank {
                         let name = format!("{} · {}", blank.title, blank.project_path);

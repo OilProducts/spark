@@ -168,3 +168,86 @@ impl Spark {
         true
     }
 }
+
+// GPUI web paints a canvas and doesn't install the native AccessKit callbacks.
+// Keep the browser nodes exactly as long as the corresponding GPUI elements.
+#[wasm_bindgen(module = "/src/browser.mjs")]
+extern "C" {
+    fn mount(button: bool, focus: JsValue) -> JsValue;
+    fn unmount(node: &JsValue);
+    fn describe(node: &JsValue, label: &str, disabled: bool, focused: bool, row: Option<usize>);
+    pub(super) fn editor(label: Option<&str>, empty: bool, dialog: bool);
+    pub(super) fn announce(text: Option<&str>);
+}
+
+struct Node {
+    element: JsValue,
+    focus: gpui::FocusHandle,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        unmount(&self.element);
+    }
+}
+
+#[derive(IntoElement)]
+pub(super) struct Control<B: InteractiveElement + IntoElement + 'static> {
+    pub item: B,
+    pub label: gpui::SharedString,
+    pub disabled: bool,
+    pub button: bool,
+    pub row: Option<usize>,
+    pub reading: Option<gpui::FocusHandle>,
+    pub track: fn(B, &gpui::FocusHandle) -> B,
+}
+
+impl<B: InteractiveElement + IntoElement + 'static> RenderOnce for Control<B> {
+    fn render(mut self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self
+            .item
+            .interactivity()
+            .element_id
+            .clone()
+            .expect("named control");
+        let state = w.use_keyed_state(id, cx, |w, cx: &mut Context<Node>| {
+            let mut app = w.to_async(cx);
+            let weak = cx.weak_entity();
+            let focus = Closure::<dyn FnMut() -> bool>::new(move || {
+                app.update(|w, cx| {
+                    if w.has_active_dialog(cx) {
+                        return false;
+                    }
+                    let Some(node) = weak.upgrade() else {
+                        return false;
+                    };
+                    let handle = node.read(cx).focus.clone();
+                    if !handle.is_rendered(w) {
+                        return false;
+                    }
+                    handle.focus(w, cx);
+                    true
+                })
+                .unwrap_or(false)
+            });
+            Node {
+                element: mount(self.button, focus.into_js_value()),
+                focus: cx.focus_handle().tab_stop(true),
+            }
+        });
+        if let Some(focus) = self.reading
+            && focus != state.read(cx).focus
+        {
+            state.update(cx, |node, _| node.focus = focus);
+        }
+        let node = state.read(cx);
+        describe(
+            &node.element,
+            &self.label,
+            self.disabled,
+            node.focus.is_focused(w),
+            self.row,
+        );
+        (self.track)(self.item, &node.focus)
+    }
+}

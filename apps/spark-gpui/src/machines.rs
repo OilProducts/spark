@@ -381,11 +381,10 @@ impl Listing {
                         .when_some(row.target.clone(), |r, target| {
                             let r = r.when(matches!(target, Target::Link { .. }), |r| {
                                 let destination = target.clone();
-                                let r = r.child(colors.action_button(
+                                let r = r.child(colors.workspace_button(
                                     format!("machine-switch-{i}"),
                                     "Open workspace",
                                     format!("Open workspace on {} · {}", row.name, row.detail),
-                                    false,
                                     self.read.is_some(),
                                     cx.listener(move |v, _, w, cx| {
                                         v.switch_machine(&destination, w, cx)

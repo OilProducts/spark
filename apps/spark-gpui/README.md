@@ -186,7 +186,9 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
 5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. Keep credentials out of these forms.
 6. Switch chats or load older messages while replies stream. Unsent drafts stay in memory per chat and request. A changed or closed request discards its unsent draft. The transcript shows stored answers and form decisions, including after reopening. An expired request can retain an answer even though it can no longer resume work. GPUI hides masked answers in history and never uses the raw question summary for display or copying. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
 
-To inspect a tool result, click its heading or use Tab or Shift+Tab to focus a visible heading and press Enter or Space. Repeat to collapse it. Each result opens independently. Use the pointer to reach other rows. Focus is lost when a row leaves the rendered list.
+To read a conversation, use Tab or Shift+Tab to focus a visible message or tool heading. Up and Down move between entries, including those outside the window. Home and End go to the first and last loaded entries. Choose **Load earlier** to reach older history. If your screen reader handles the arrow keys, switch to focus mode. If you scroll the focused row out of view with the pointer, Tab to a visible entry again.
+
+To inspect a tool result, click its heading or focus it and press Enter or Space. Repeat to collapse it. Each result opens independently.
 
 Expand a **Subagent** heading to read its recorded activity below the result. Each indented entry names the subagent that produced it. Open nested calls the same way. **Show thinking** applies here too. Only activity with a matching subagent in the loaded turn appears. Closing a subagent also closes the tools inside it.
 
@@ -420,7 +422,9 @@ Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close
 
 Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. Settings opens Models & accounts. Links only act on the current machine. Switch explicitly in Machines to work on a paired desktop. A reload starts at home.
 
-The browser uses WebGL and downloads a large Wasm file on each page load, including reloads. Software WebGL worked in headless Chromium. Browser accessibility, hardware graphics and physical phone input still need validation.
+The browser uses WebGL and downloads a large Wasm file on each page load, including reloads. Software WebGL worked in Chromium. Hardware graphics and physical phone input still need validation.
+
+In Chromium, screen readers can use the chat list, open a paired workspace from Overview → Machines, enter and send a message, and read replies and tool results. The browser exposes the rows currently rendered by GPUI. Use the transcript keys above to bring other rows into view. Replies may include Markdown punctuation. The browser text field mirrors only part of a long draft around the cursor. Other panels, including Settings and question forms, still lack full screen reader support.
 
 Keep all three DejaVu files. GPUI can use fonts available to the browser for many Chinese, Japanese and Korean characters missing from DejaVu. No extra preview asset is needed. To check, paste `café 漢字 🌳` into a new draft. If `漢字` appears as boxes, try a browser with access to a local CJK font such as Noto Sans CJK. GPUI skips browser fallback for some characters, including `〇` and fullwidth Latin letters, so they can still appear as boxes. Spacing varies by browser and font.
 
