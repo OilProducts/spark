@@ -13,6 +13,8 @@ mod browse;
 mod browse_view;
 mod connect;
 mod controls;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+mod desktop;
 mod diagram;
 #[cfg(all(target_os = "linux", feature = "dictation"))]
 mod dictation;

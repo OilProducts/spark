@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use spark_common::paths::{Environment, ProcessEnvironment, normalize_path_with_env};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
-fn target(env: &impl Environment) -> Result<(PathBuf, Option<SocketAddr>)> {
+fn owner_shell(env: &impl Environment) -> Result<()> {
     // Mirror spark-cli's refusal to borrow owner authority in agent sessions.
     for key in [
         "SPARK_API_TOKEN",
@@ -19,6 +19,11 @@ fn target(env: &impl Environment) -> Result<(PathBuf, Option<SocketAddr>)> {
             "Start Spark GPUI from an owner shell without {key}"
         );
     }
+    Ok(())
+}
+
+fn target(env: &impl Environment) -> Result<(PathBuf, Option<SocketAddr>)> {
+    owner_shell(env)?;
     let attach = if env.is_set("SPARK_API_BASE_URL") {
         Some(
             env.get_var("SPARK_API_BASE_URL")
@@ -46,11 +51,27 @@ fn target(env: &impl Environment) -> Result<(PathBuf, Option<SocketAddr>)> {
 
 pub fn run() -> Result<()> {
     let env = ProcessEnvironment;
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|s| s.to_str())
+    {
+        Some("--version") => {
+            println!("spark-desktop {}", spark_http::SPARK_VERSION);
+            return Ok(());
+        }
+        Some("--install") => {
+            owner_shell(&env)?;
+            return crate::desktop::install();
+        }
+        _ => {}
+    }
     let (home, attach) = target(&env)?;
     let runtime = tokio::runtime::Runtime::new()?;
     // GPUI polls its own tasks inside one long-lived block_on poll. A shared Tokio
     // budget would stall every UI read after enough switches or file chunks.
-    let result = runtime.block_on(tokio::task::unconstrained(async {
+    let result: Result<()> = runtime.block_on(tokio::task::unconstrained(async {
         if let Some(addr) = attach {
             crate::run(
                 gpui_platform::application(),
@@ -96,7 +117,13 @@ pub fn run() -> Result<()> {
         Ok(())
     }));
     runtime.shutdown_timeout(Duration::from_secs(3));
-    result
+    result?;
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    if let Some(path) = crate::desktop::RESTART.get() {
+        use std::os::unix::process::CommandExt;
+        return Err(std::process::Command::new(path).exec().into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

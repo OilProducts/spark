@@ -619,7 +619,7 @@ pub(crate) async fn environment_descriptor(State(state): State<HttpAppState>) ->
         "display_name": display_name,
         "protocol_version": PROTOCOL_VERSION,
         "ui_api_version": UI_API_VERSION,
-        "spark_version": env!("CARGO_PKG_VERSION"),
+        "spark_version": crate::SPARK_VERSION,
     }))
     .into_response();
     response.headers_mut().insert(
