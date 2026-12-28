@@ -269,21 +269,21 @@ impl Spark {
         if !pending.is_pending() {
             return None;
         }
+        // Switching chats usually focuses the composer, which this panel replaces.
+        use gpui::Focusable as _;
+        if window.focused(cx).is_none() || self.composer.focus_handle(cx).is_focused(window) {
+            self.picker_focus.focus(window, cx);
+        }
         let Some(request_id) = non_empty_str(&pending.request, "request_id")
             .filter(|_| pending.answer_path().is_some())
         else {
-            return Some(unsupported());
+            return Some(unsupported(&self.picker_focus));
         };
         let target = QuestionTarget {
             chat_id: chat_id.clone(),
             segment_id: pending.segment_id.clone(),
             request_id: request_id.to_owned(),
         };
-        // Switching chats usually focuses the composer, which this panel replaces.
-        use gpui::Focusable as _;
-        if window.focused(cx).is_none() || self.composer.focus_handle(cx).is_focused(window) {
-            self.picker_focus.focus(window, cx);
-        }
         let panel = if pending.form_ready || pending.supported_form().is_some() {
             self.render_form_question(target, window, cx)?
         } else if let Some(qs) = pending.supported_legacy() {
@@ -483,7 +483,7 @@ impl Spark {
                 )
                 .into_any_element()
         } else {
-            return Some(unsupported());
+            return Some(unsupported(&self.picker_focus));
         };
         Some(
             div()
@@ -655,10 +655,11 @@ fn edit_form(
     cx.notify();
 }
 
-fn unsupported() -> AnyElement {
+fn unsupported(focus: &gpui::FocusHandle) -> AnyElement {
     let msg = "Open this request in the regular Spark client.";
     div()
         .id("unsupported-question")
+        .child(div().track_focus(focus))
         .role(gpui::Role::Status)
         .aria_label(msg)
         .p_4()
@@ -1397,6 +1398,59 @@ mod tests {
         pending.sync(&[&seg]);
         assert!(pending.supported_legacy().is_none());
         assert!(pending.fields.is_empty());
+    }
+
+    #[gpui::test]
+    fn losing_a_question_keeps_tab_in_the_chat_without_typing_into_the_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Focusable as _;
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.page = BasePage::Chat;
+                v.active = Some("a".into());
+                v.chats.entry("a".into()).or_default();
+                v.history.generation = Some("db".into());
+                v.drafts.entry("a".into()).or_default().questions.sync(&[&json!({
+                    "id":"one","request_user_input":{"status":"pending","request_id":"request",
+                    "questions":[{"id":"q","question":"Where?","is_secret":true,"question_type":"FREEFORM"}]}
+                })]);
+                v.composer.update(cx, |s, cx| s.set_value("draft", w, cx));
+                v.return_from_panel(w, cx);
+            });
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let v = app.read(cx);
+            assert!(v.picker_focus.is_focused(w));
+            v.drafts["a"].questions.fields[0]
+                .focus_handle(cx)
+                .focus(w, cx);
+        });
+        cx.run_until_parked();
+        app.update(&mut cx, |v, cx| {
+            v.disconnected = true;
+            v.error = Some("Live connection closed".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("x");
+        for key in ["tab", "shift-tab"] {
+            cx.update(|w, cx| {
+                assert_eq!(app.read(cx).composer.read(cx).value(), "draft");
+                assert!(w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+                assert!(w.focused(cx).unwrap().is_rendered(w));
+            });
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

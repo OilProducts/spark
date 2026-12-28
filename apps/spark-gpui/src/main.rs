@@ -280,10 +280,6 @@ impl Panel {
     fn keeps_chat_header(self) -> bool {
         matches!(self, Self::Chat | Self::Auth | Self::ModelPicker)
     }
-
-    fn restores_picker_focus(self) -> bool {
-        self != Self::Chat
-    }
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -423,18 +419,15 @@ impl Spark {
             }
         })
         .detach();
-        // A live update can remove a focused mode button, limit or editor status.
+        // A live update can remove the entire focused subtree. Keep Tab inside
+        // GPUI's Root without forwarding further typing into a different input.
         cx.on_focus_lost(window, |view, window, cx| {
             let target = window.focus_lost_restore_target(cx);
             if target.as_ref() == Some(&view.mode_focus) {
                 view.mode_focus.focus(window, cx);
                 // GPUI suppresses refresh inside the focus-lost draw pass.
                 window.defer(cx, |window, _| window.refresh());
-            } else if (view.visible_panel().restores_picker_focus()
-                && target.as_ref() == Some(&view.picker_focus))
-                // A reset can unmount the entire focused chat body.
-                || (view.chat_visible() && !view.history.loaded() && view.picker_focus.is_rendered(window))
-            {
+            } else if view.picker_focus.is_rendered(window) {
                 view.picker_focus.focus(window, cx);
             }
         })
@@ -2066,7 +2059,13 @@ impl Render for Spark {
                         .min_w_0(),
                     window,
                 );
-                if let Some(questions) = self.question_panel(window, cx) {
+                let questions = self.question_panel(window, cx);
+                // The question panel tracks this handle itself. Otherwise use an
+                // empty sibling so clicking the transcript doesn't move focus.
+                if questions.is_none() {
+                    panel = panel.child(div().track_focus(&self.picker_focus));
+                }
+                if let Some(questions) = questions {
                     panel = panel.child(transcript).child(questions);
                 } else if let Some((id, draft)) = self.composer_draft() {
                     let epoch = self.slash.epoch;
@@ -2207,8 +2206,6 @@ impl Render for Spark {
                             el.role(gpui::Role::Status).aria_label(text).child(text)
                         });
                     panel = panel.child(empty);
-                    // Keep Tab inside GPUI's Root while the composer is absent, including on web.
-                    panel = panel.child(div().track_focus(&self.picker_focus));
                 }
             }
         }
