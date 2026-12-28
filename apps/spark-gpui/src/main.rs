@@ -900,6 +900,7 @@ impl Spark {
         self.invalidate_usage(None);
         self.settings_task = None;
         self.workspace_model = None;
+        self.workspace_settings_failed = false;
         self.overview.server_settings.clear();
         self.utility_model = None;
         self.discovery = None;
