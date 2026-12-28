@@ -3434,6 +3434,7 @@ mod tls_proxy_pinning_contracts {
             json!({"chat_mode": "plan"}),
             json!({"attachment_ids": []}),
             json!({"chat_mode": null}),
+            json!({"attachment_ids": null}),
             json!({"workspace": false, "message": "/example"}),
             json!({"workspace": true, "model": "other"}),
             json!({"workspace": true, "provider": "codex"}),
@@ -3540,6 +3541,10 @@ mod tls_proxy_pinning_contracts {
         compact["workspace"] = json!(true);
         compact["client_turn_id"] = json!("client-3");
         compact["message"] = json!("/compact");
+        assert_eq!(
+            post("absent", &revision, &compact).await.status(),
+            StatusCode::NOT_FOUND
+        );
         assert_eq!(
             post(chat, &revision, &compact).await.status(),
             StatusCode::OK

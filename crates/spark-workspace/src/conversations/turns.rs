@@ -234,6 +234,11 @@ impl WorkspaceConversationService {
 
         let repository = self.repository();
         let head = repository.read_head(conversation_id, None)?;
+        if head.is_none() && matches!(mode, TurnStart::Existing { .. }) {
+            return Err(WorkspaceError::NotFound(
+                "The selected chat no longer exists.".into(),
+            ));
+        }
         if compact
             && head.as_ref().is_none_or(|head| {
                 head["completed_replies"] == 0 && head["turns"].as_array().is_none_or(Vec::is_empty)
@@ -245,11 +250,6 @@ impl WorkspaceConversationService {
         }
         let mut snapshot = match head {
             Some(snapshot) => snapshot,
-            None if matches!(mode, TurnStart::Existing { .. }) => {
-                return Err(WorkspaceError::NotFound(
-                    "The selected chat no longer exists.".into(),
-                ));
-            }
             None => self.new_chat_snapshot(conversation_id, &project_path)?,
         };
         let actual_project_path =
