@@ -318,7 +318,7 @@ Close any window hosting that development home first. Sign in at `http://127.0.0
 
 This is a desktop-sized WebGL experiment. It requires local fonts for canvas text and a large Wasm download. In headless Chromium here, software WebGPU produced a blank canvas and WebGL worked. Browser accessibility, mobile input and hardware GPU coverage still need validation.
 
-Keep all three DejaVu files. For missing Chinese, Japanese and Korean characters, GPUI can also draw some horizontal text using fonts available to the browser. To check, paste `café 漢字 🌳` into a new draft. If `漢字` appears as boxes, try a browser with access to a local CJK font such as Noto Sans CJK. No extra preview asset is needed. Coverage and spacing depend on the browser and its fonts.
+Keep all three DejaVu files. GPUI can use fonts available to the browser for many Chinese, Japanese and Korean characters missing from DejaVu. No extra preview asset is needed. To check, paste `café 漢字 🌳` into a new draft. If `漢字` appears as boxes, try a browser with access to a local CJK font such as Noto Sans CJK. GPUI skips browser fallback for some characters, including `〇` and fullwidth Latin letters, so they can still appear as boxes. Spacing varies by browser and font.
 
 To check IME input in a disposable preview, start composing a word and click **+ New** before committing. Type in the new draft. Only the new text should appear there. Return to the first draft and check that the word appears once.
 
