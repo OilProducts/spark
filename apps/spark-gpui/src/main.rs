@@ -2095,7 +2095,7 @@ impl Render for Spark {
                 panel = panel
                     .bg(colors.workspace)
                     .text_color(colors.fg)
-                    .child(div().mt_4().child(self.connect_panel(window, cx)));
+                    .child(self.connect_panel(window, cx));
             }
             Panel::ModelPicker => {
                 if let Some(picker) = &self.picker {
