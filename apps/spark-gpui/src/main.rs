@@ -101,6 +101,15 @@ pub fn launch(sans: Vec<u8>, bold: Vec<u8>, mono: Vec<u8>) {
     );
 }
 
+fn configure_focus_rings(theme: &mut Theme) {
+    // Theme::change reloads these configs. gpui-component paints the band at 50% opacity.
+    // ponytail: a future ThemeRegistry reload would replace both configs.
+    for config in [&mut theme.light_theme, &mut theme.dark_theme] {
+        let colors = &mut std::rc::Rc::make_mut(config).colors;
+        colors.ring = colors.foreground.clone();
+    }
+}
+
 fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
     app.run(move |cx| {
         gpui_component::init(cx);
@@ -110,6 +119,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
             gpui::NoAction,
             Some("BrowsePath > Input"),
         )]);
+        configure_focus_rings(Theme::global_mut(cx));
         Theme::change(ThemeMode::Dark, None, cx);
         if !fonts.is_empty() {
             cx.text_system()
