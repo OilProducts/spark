@@ -620,6 +620,8 @@ impl Board {
 impl Spark {
     pub(super) fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel_is(Panel::Board) {
+            self.sidebar.open = false;
+            self.return_from_panel(window, cx);
             return;
         }
         let resume = self.overview.resume_board && self.board.registered_in(&self.projects);

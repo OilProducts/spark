@@ -403,28 +403,22 @@ Native requests use the owner token from that home with proxies and redirects di
 
 ## Try the same views in a browser
 
-Install the `wasm32-unknown-unknown` Rust target, wasm-bindgen CLI 0.2.131 (matching this lockfile) and DejaVu Sans and DejaVu Sans Mono fonts. This example stages a separate UI directory using Ubuntu's font locations. The regular browser remains at the root.
+Install the `wasm32-unknown-unknown` Rust target, wasm-bindgen CLI 0.2.131 and the DejaVu Sans and Sans Mono fonts. Set `DEJAVU_DIR` if the fonts are outside `/usr/share/fonts/truetype/dejavu`. From the repository root, with frontend dependencies installed, build a separate UI directory and serve it on loopback. Close any window hosting that development home first.
 
 ```sh
 npm --prefix frontend run build
-cd apps/spark-gpui
-cargo build --locked --release --target wasm32-unknown-unknown
-ui=$(mktemp -d)
-cp -R ../../frontend/dist/. "$ui/"
-out="$ui/assets/gpui"
-mkdir "$out"
-wasm-bindgen --target web --out-dir "$out" --out-name spark \
-  target/wasm32-unknown-unknown/release/spark-gpui.wasm
-cp gpui.html /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
-  /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf "$out/"
-cd ../..
-SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --bin spark-server -- \
-  serve --host 127.0.0.1 --port 8048 --ui-dir "$ui"
+ui=$(apps/spark-gpui/package-web.sh) &&
+  SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --bin spark-server -- \
+    serve --host 127.0.0.1 --port 8048 --ui-dir "$ui"
 ```
 
-Close any window hosting that development home first. Sign in at `http://127.0.0.1:8048/` with the private token from `target/gpui-home/runtime/owner.token`, then open `/assets/gpui/gpui.html` in the same browser. It uses the existing same-origin session cookie. Use a fresh browser profile or clear the cache between builds because the server marks assets immutable.
+Open [Spark GPUI](http://127.0.0.1:8048/assets/spark-gpui/index.html). The regular client stays at `/`. Both use the same session. If prompted, sign in with the private token from `target/gpui-home/runtime/owner.token` or open the server's one-time local link and reload GPUI.
 
-This is a desktop-sized WebGL experiment. It requires local fonts for canvas text and a large Wasm download. In headless Chromium here, software WebGPU produced a blank canvas and WebGL worked. Browser accessibility, mobile input and hardware GPU coverage still need validation.
+Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close menu** or Escape. Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
+
+Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. Settings opens Models & accounts. Links only act on the current machine. Switch explicitly in Machines to work on a paired desktop. A reload starts at home.
+
+The browser uses WebGL and downloads a large Wasm file. Software WebGL worked in headless Chromium. Browser accessibility, hardware graphics and physical phone input still need validation.
 
 Keep all three DejaVu files. GPUI can use fonts available to the browser for many Chinese, Japanese and Korean characters missing from DejaVu. No extra preview asset is needed. To check, paste `café 漢字 🌳` into a new draft. If `漢字` appears as boxes, try a browser with access to a local CJK font such as Noto Sans CJK. GPUI skips browser fallback for some characters, including `〇` and fullwidth Latin letters, so they can still appear as boxes. Spacing varies by browser and font.
 
@@ -461,4 +455,5 @@ cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+node --test browser.test.mjs
 ```

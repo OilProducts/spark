@@ -229,6 +229,8 @@ async fn ui_is_gzipped_on_request_and_only_hashed_bundles_are_cached_for_good() 
         "let x = 1;\n".repeat(100),
     )
     .expect("js");
+    fs::create_dir(ui_root.join("assets/spark-gpui")).unwrap();
+    fs::write(ui_root.join("assets/spark-gpui/spark_bg.wasm"), b"wasm").unwrap();
     fs::write(ui_root.join("assets/spark-app-icon.png"), b"icon").expect("icon");
     let mut settings = settings(temp.path());
     settings.ui_dir = Some(ui_root);
@@ -262,6 +264,13 @@ async fn ui_is_gzipped_on_request_and_only_hashed_bundles_are_cached_for_good() 
     assert_eq!(
         headers("/").await,
         (Some("gzip".to_string()), Some("no-cache".to_string()))
+    );
+    assert_eq!(
+        headers("/assets/spark-gpui/spark_bg.wasm")
+            .await
+            .1
+            .as_deref(),
+        Some("no-cache")
     );
     assert_eq!(
         headers("/assets/spark-app-icon.png").await.1,

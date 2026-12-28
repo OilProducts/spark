@@ -15,6 +15,8 @@ mod board;
 mod board_view;
 mod browse;
 mod browse_view;
+#[cfg(target_family = "wasm")]
+mod browser;
 mod connect;
 mod controls;
 #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
@@ -641,6 +643,8 @@ impl Spark {
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             this.watch_updates(window, cx);
         }
+        #[cfg(target_family = "wasm")]
+        browser::observe(this.api.remote.is_none(), window, cx);
         this.connect(cx);
         this
     }
@@ -704,6 +708,7 @@ impl Spark {
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let from_menu = std::mem::take(&mut self.sidebar.open);
         self.peer_on_resume = None;
         let switching = self.active.as_ref() != Some(&id);
         let keep_overlay = matches!(self.overlay, Some(Overlay::Board | Overlay::Inbox));
@@ -728,6 +733,9 @@ impl Spark {
             }
         }
         if !switching {
+            if from_menu {
+                self.return_from_panel(window, cx);
+            }
             return;
         }
         if self.model_scope() != self.chat_or_draft(&id).map(|c| c.project_path.clone()) {
@@ -874,6 +882,7 @@ impl Spark {
     /// or confirmation while preserving the underlying base page (including the
     /// Triggers inspector), drafts, board state, and an active ACP sign-in.
     fn leave_overlays(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.open = false;
         self.peer_on_resume = None;
         self.adding = None;
         self.harnesses = None;
@@ -959,6 +968,11 @@ impl Spark {
             return;
         }
         let handled = match self.visible_panel() {
+            _ if self.sidebar.open => {
+                self.sidebar.open = false;
+                self.return_from_panel(window, cx);
+                true
+            }
             Panel::Browse => {
                 self.cancel_browse(self.adding.as_ref().unwrap().epoch, window, cx);
                 true
@@ -2066,6 +2080,10 @@ fn sync_active_questions(
     }
 }
 
+fn narrow_browser(window: &Window) -> bool {
+    cfg!(target_family = "wasm") && window.viewport_size().width < px(1024.)
+}
+
 impl Render for Spark {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = ui::colors(cx);
@@ -2116,6 +2134,37 @@ impl Render for Spark {
         if self.slash.open && !self.slash_enabled(cx) {
             self.slash.reset(false);
         }
+        let narrow = narrow_browser(window);
+        let frame = if narrow {
+            let menu = Button::new("navigation")
+                .ghost()
+                .label(if self.sidebar.open {
+                    "Close menu"
+                } else {
+                    "Menu"
+                })
+                .on_click(cx.listener(|view, _, w, cx| {
+                    view.sidebar.open = !view.sidebar.open;
+                    if view.sidebar.open {
+                        view.picker_focus.focus(w, cx);
+                        cx.notify();
+                    } else {
+                        view.return_from_panel(w, cx);
+                    }
+                }));
+            let frame = frame
+                .flex_col()
+                .child(div().flex().flex_shrink_0().px_2().py_1().child(menu));
+            if self.sidebar.open {
+                return frame
+                    .track_focus(&self.picker_focus)
+                    .child(self.sidebar(window, cx));
+            }
+            frame
+        } else {
+            self.sidebar.open = false;
+            frame
+        };
         let short = window.viewport_size().height < px(590.);
         let compact = short
             && self
@@ -2132,8 +2181,8 @@ impl Render for Spark {
         if window.is_visible() && (cfg!(target_family = "wasm") || window.is_window_active()) {
             self.mark_visible();
         }
-        let sidebar = self.sidebar(window, cx).into_any_element();
 
+        let frame = frame.when(!narrow, |frame| frame.child(self.sidebar(window, cx)));
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
         if let Some(banner) = self.update_banner(cx) {
@@ -2345,8 +2394,13 @@ impl Render for Spark {
                         .flex()
                         .flex_col()
                         .flex_shrink_0()
-                        .mx_6()
-                        .mb_5()
+                        .map(|col| {
+                            if narrow {
+                                col.mx_2().mb_2()
+                            } else {
+                                col.mx_6().mb_5()
+                            }
+                        })
                         .p_3()
                         .rounded_xl()
                         .bg(colors.composer)
@@ -2470,7 +2524,7 @@ impl Render for Spark {
                 }
             }
         }
-        frame.child(sidebar).child(panel)
+        frame.child(panel)
     }
 }
 

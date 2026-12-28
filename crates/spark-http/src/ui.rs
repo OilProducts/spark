@@ -51,8 +51,10 @@ pub(crate) async fn serve_asset(
         Ok(Some(resource)) => {
             let content_type = content_type_for_asset(resource.logical_path());
             // Vite puts a content hash in every bundle name, so a name never changes content.
-            // The icon is copied from frontend/public under a fixed name and must be rechecked.
-            let cache = if resource.logical_path() == "assets/spark-app-icon.png" {
+            // The icon and optional GPUI files have fixed names and must be rechecked.
+            let cache = if resource.logical_path() == "assets/spark-app-icon.png"
+                || resource.logical_path().starts_with("assets/spark-gpui/")
+            {
                 "no-cache"
             } else {
                 "public, max-age=31536000, immutable"

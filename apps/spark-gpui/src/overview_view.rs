@@ -89,11 +89,12 @@ impl Spark {
             .child(
                 h_flex()
                     .justify_between()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         v_flex()
                             .flex_1()
-                            .min_w_0()
+                            .min_w_24()
                             .child(
                                 div()
                                     .text_lg()

@@ -341,6 +341,7 @@ impl Spark {
                 if e.click_count() != 1 {
                     return;
                 }
+                v.sidebar.open = false;
                 if v.showing_limits() {
                     v.close_usage(w, cx);
                     return;

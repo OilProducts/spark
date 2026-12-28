@@ -185,6 +185,7 @@ impl Spark {
     }
 
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.open = false;
         if !self.panel_is(Panel::Inbox) {
             self.leave_overlays(cx);
             self.overlay = Some(Overlay::Inbox);
