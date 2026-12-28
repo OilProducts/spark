@@ -1,5 +1,6 @@
 //! Saved links and permissions on this server. Neither list checks a peer.
 use super::*;
+use board::Inspection;
 use gpui::{AnyElement, Role};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::{h_flex, live_region::LiveRegion, v_flex};
@@ -18,6 +19,17 @@ enum Target {
     Grant(String),
 }
 
+fn formatting(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}')
+}
+
 // Keep formatting that could break or reorder a peer label visible
 // in the window and its accessible name.
 fn visible(text: &str) -> String {
@@ -25,14 +37,7 @@ fn visible(text: &str) -> String {
     for c in text.trim().chars() {
         match c {
             '\\' => out.push_str(r"\\"),
-            '\u{61c}'
-            | '\u{200b}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{feff}' => out.extend(c.escape_unicode()),
-            c if c.is_control() => out.extend(c.escape_unicode()),
+            c if formatting(c) => out.extend(c.escape_unicode()),
             _ => out.push(c),
         }
     }
@@ -154,6 +159,13 @@ pub(super) struct Machines {
     links: Listing,
     grants: Listing,
     review: Option<Rc<Review>>,
+    projects: Option<Projects>,
+}
+
+struct Projects {
+    target: Rc<Target>,
+    inspection: Inspection,
+    _read: Task<()>,
 }
 
 struct Review {
@@ -168,20 +180,30 @@ pub(super) enum Change {
     Unconfirmed(String),
 }
 
-impl Review {
+impl Target {
     fn still_listed(&self, data: Result<Value>) -> bool {
         data.and_then(links)
-            .is_ok_and(|rows| rows.iter().any(|r| r.target.as_ref() == Some(&self.target)))
+            .is_ok_and(|rows| rows.iter().any(|r| r.target.as_ref() == Some(self)))
     }
 
+    async fn verify(&self, api: &Api) -> Result<()> {
+        let read = api.environment_links().header("Cache-Control", "no-cache");
+        ensure!(
+            self.still_listed(api::json(read).await),
+            "Could not verify the same saved link. Refresh and check the machine."
+        );
+        Ok(())
+    }
+}
+
+impl Review {
     async fn submit(&self, api: &Api) -> Change {
         let request = match &self.target {
             Target::Grant(id) => api.revoke_peer_token(id),
             Target::Link { link, .. } => {
                 // ponytail: an identical replacement or a relink after this read
                 // needs a server-side revision and conditional DELETE.
-                let read = api.environment_links().header("Cache-Control", "no-cache");
-                if !self.still_listed(api::json(read).await) {
+                if self.target.verify(api).await.is_err() {
                     return Change::Unconfirmed(format!(
                         "Nothing removed. Could not verify the same saved link · {}. Review the updated list.",
                         self.description
@@ -228,11 +250,26 @@ fn failure(error: anyhow::Error) -> &'static str {
     }
 }
 
+impl Machines {
+    fn listed(&self, target: &Target) -> Option<&Row> {
+        let list = match target {
+            Target::Link { .. } => &self.links,
+            Target::Grant(_) => &self.grants,
+        };
+        if self.review.is_some() || list.read.is_some() {
+            return None;
+        }
+        let rows = list.result.as_ref()?.as_ref().ok()?;
+        rows.iter().find(|row| row.target.as_ref() == Some(target))
+    }
+}
+
 impl Listing {
     fn render(
         &self,
         title: &'static str,
         empty: &'static str,
+        projects: Option<&Projects>,
         cx: &Context<Spark>,
     ) -> impl IntoElement {
         let (status, color) = match &self.result {
@@ -256,6 +293,9 @@ impl Listing {
             && !rows.is_empty()
         {
             for (i, row) in rows.iter().enumerate() {
+                let inspection = projects
+                    .filter(|p| row.target.as_ref() == Some(&p.target))
+                    .map_or(&Inspection::Closed, |p| &p.inspection);
                 list = list.child(
                     h_flex()
                         .id(i)
@@ -280,6 +320,24 @@ impl Listing {
                         )
                         .child(note(MUTED, row.detail.clone()))
                         .when_some(row.target.clone(), |r, target| {
+                            let r = r.when(matches!(target, Target::Link { .. }), |r| {
+                                let target = target.clone();
+                                let label = inspection.label();
+                                let close = inspection.expanded();
+                                r.child(
+                                    ui::action_button(
+                                        format!("machine-projects-{i}"),
+                                        label,
+                                        format!("{label} on {} · {}", row.name, row.detail),
+                                        false,
+                                        self.read.is_some(),
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.machine_projects(&target, close, cx)
+                                        }),
+                                    )
+                                    .aria_expanded(close),
+                                )
+                            });
                             let (label, action_name) = match target {
                                 Target::Grant(_) => ("Revoke…", "revocation"),
                                 Target::Link { .. } => ("Remove…", "removal"),
@@ -295,6 +353,41 @@ impl Listing {
                         })
                         .a11y_disabled(false),
                 );
+                let (status, color) = match inspection {
+                    Inspection::Closed => continue,
+                    Inspection::Loading => ("Loading projects…".into(), MUTED),
+                    Inspection::Failed(error) => (error.clone(), WARNING),
+                    Inspection::Paths(paths) if paths.is_empty() => {
+                        ("No registered projects on this machine.".into(), MUTED)
+                    }
+                    Inspection::Paths(paths) => {
+                        (format!("Registered projects · {}", paths.len()), ACCENT)
+                    }
+                };
+                list = list.child(
+                    LiveRegion::new("projects-status", status)
+                        .text_sm()
+                        .text_color(rgb(color)),
+                );
+                if let Inspection::Paths(paths) = inspection {
+                    for (index, path) in paths.iter().enumerate() {
+                        list = list.child(
+                            div()
+                                .id(("machine-path", index))
+                                .role(Role::Group)
+                                .aria_label(path.clone())
+                                .tab_index(0)
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .focus_visible(|s| s.border_color(rgb(ACCENT)))
+                                .px_2()
+                                .text_sm()
+                                .whitespace_normal()
+                                .child(path.clone())
+                                .a11y_disabled(false),
+                        );
+                    }
+                }
             }
         } else {
             list = list
@@ -332,28 +425,71 @@ impl Spark {
         }
     }
 
+    fn machine_projects(&mut self, target: &Target, close: bool, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.machines else {
+            return;
+        };
+        if self.disconnected || panel.listed(target).is_none() {
+            return;
+        }
+        if close {
+            if panel
+                .projects
+                .as_ref()
+                .is_some_and(|p| *p.target == *target)
+            {
+                panel.projects = None;
+                cx.notify();
+            }
+            return;
+        }
+
+        let api = self.api.clone();
+        let target = Rc::new(target.clone());
+        panel.projects = Some(Projects {
+            target: target.clone(),
+            inspection: Inspection::Loading,
+            _read: cx.spawn(async move |this, cx| {
+                let Target::Link { link, .. } = &*target else {
+                    return;
+                };
+                let result = board::inspect_projects(&api, link, || target.verify(&api)).await;
+                let _ = this.update(cx, |v, cx| {
+                    // Even a new lookup of the same link owns a different request.
+                    if let Some(p) = v
+                        .machines
+                        .as_mut()
+                        .and_then(|panel| panel.projects.as_mut())
+                        && Rc::ptr_eq(&p.target, &target)
+                    {
+                        p.inspection = match result {
+                            Ok(paths) if paths.iter().any(|path| path.contains(formatting)) => {
+                                Inspection::Failed("Invalid host project path.".into())
+                            }
+                            Ok(paths) => Inspection::Paths(paths),
+                            Err(e) => Inspection::Failed(e.to_string()),
+                        };
+                        cx.notify();
+                    }
+                });
+            }),
+        });
+        cx.notify();
+    }
+
     fn review_change(&mut self, target: &Target, w: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.machines else {
             return;
         };
-        let list = match target {
-            Target::Grant(_) => &panel.grants,
-            Target::Link { .. } => &panel.links,
-        };
-        if self.disconnected || panel.review.is_some() || list.read.is_some() {
-            return;
-        }
-        let Some(Ok(rows)) = &list.result else {
+        let Some(row) = panel.listed(target).filter(|_| !self.disconnected) else {
             return;
         };
-        let Some(row) = rows.iter().find(|r| r.target.as_ref() == Some(target)) else {
-            return;
-        };
-        self.machine_change = None;
         panel.review = Some(Rc::new(Review {
             target: target.clone(),
             description: format!("{} · {}", row.name, row.detail),
         }));
+        panel.projects = None;
+        self.machine_change = None;
         self.picker_focus.focus(w, cx);
         cx.notify();
     }
@@ -398,6 +534,7 @@ impl Spark {
             return;
         }
         panel.review = None;
+        panel.projects = None;
         // The panel owns both tasks. Refresh or navigation cancels obsolete reads.
         let read = |request,
                     parse: fn(Value) -> Result<Vec<Row>>,
@@ -507,11 +644,13 @@ impl Spark {
                     body.child(panel.links.render(
                         "Saved links from this machine",
                         "No saved links.",
+                        panel.projects.as_ref(),
                         cx,
                     ))
                     .child(panel.grants.render(
                         "Permissions to access this machine",
                         "No current permissions.",
+                        None,
                         cx,
                     ))
                 })
@@ -531,7 +670,7 @@ impl Spark {
                     .flex_shrink_0()
                     .gap_1()
                     .child(header)
-                    .child(LiveRegion::new("machines-note", "Each pairing grants a separate permission. These local records don’t show reachability or active connections.").text_xs().text_color(rgb(MUTED))),
+                    .child(LiveRegion::new("machines-note", "Show projects asks one machine for its registered paths. Each pairing grants a separate permission.").text_xs().text_color(rgb(MUTED))),
             )
             .child(
                 div()
@@ -711,8 +850,8 @@ mod tests {
             target: links(data.clone()).unwrap().pop().unwrap().target.unwrap(),
             description: "Lab".into(),
         };
-        assert!(review.still_listed(Ok(data.clone())));
-        assert!(!review.still_listed(Err(anyhow::anyhow!("offline"))));
+        assert!(review.target.still_listed(Ok(data.clone())));
+        assert!(!review.target.still_listed(Err(anyhow::anyhow!("offline"))));
         for (path, value) in [
             ("/environment_id", json!("elsewhere")),
             ("/links/1/environment_id", json!("west")),
@@ -725,7 +864,7 @@ mod tests {
         ] {
             let mut changed = data.clone();
             *changed.pointer_mut(path).unwrap() = value;
-            assert!(!review.still_listed(Ok(changed)), "{path}");
+            assert!(!review.target.still_listed(Ok(changed)), "{path}");
         }
         for id in ["", "here", " a"] {
             assert!(links(json!({"environment_id":"here","links":[link(id,"Desk")]})).is_err());
@@ -748,6 +887,49 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn project_lookups_belong_to_one_open_link(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                v.live = None;
+                v.drafts.entry("draft".into()).or_default().text = "Unsent".into();
+                let data =
+                    json!({"environment_id":"here","links":[link("a","Desk"), link("b","Desk")]});
+                let rows = links(data).unwrap();
+                let first = rows[0].target.clone().unwrap();
+                let second = rows[1].target.clone().unwrap();
+                v.open_machines(w, cx);
+                let panel = v.machines.as_mut().unwrap();
+                assert!(panel.projects.is_none());
+                panel.links.result = Some(Ok(rows));
+                v.machine_projects(&first, false, cx);
+                assert!(v.machines.as_ref().unwrap().projects.is_none());
+                v.machines.as_mut().unwrap().links.read = None;
+                v.machine_projects(&first, false, cx);
+                v.machine_projects(&second, false, cx);
+                v.machine_projects(&first, true, cx);
+                let lookup = v.machines.as_ref().unwrap().projects.as_ref().unwrap();
+                assert!(
+                    *lookup.target == second && matches!(lookup.inspection, Inspection::Loading)
+                );
+                v.machine_projects(&second, true, cx);
+                assert!(v.machines.as_ref().unwrap().projects.is_none());
+                v.machine_projects(&second, false, cx);
+                v.review_change(&second, w, cx);
+                v.machine_projects(&first, false, cx);
+                assert!(v.machines.as_ref().unwrap().projects.is_none());
+                v.back_from_machines(w, cx);
+                v.machine_projects(&first, false, cx);
+                v.refresh_machines(cx);
+                assert!(v.machines.as_ref().unwrap().projects.is_none());
+                assert!(v.machine_change.is_none());
+                assert_eq!(v.drafts["draft"].text, "Unsent");
+            });
+        });
+    }
+
     #[test]
     fn unaddressable_ids_only_disable_their_own_removal() {
         for id in [".", "..", "a\nb"] {
@@ -759,7 +941,7 @@ mod tests {
                 target: rows[1].target.clone().unwrap(),
                 description: "Desk".into(),
             };
-            assert!(review.still_listed(Ok(data)));
+            assert!(review.target.still_listed(Ok(data)));
         }
     }
 

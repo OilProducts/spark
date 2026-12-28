@@ -31,7 +31,11 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 
 ### Machines
 
-Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. **Refresh** reads both lists locally. Spark does not contact peers or check whether a link still works.
+Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists locally without contacting peers.
+
+Choose **Show projects** beside a saved link to ask that machine for its registered paths. Check the ID when names match. This list shows a snapshot and does not open projects or check compatibility. **Cancel lookup** stops waiting, **Retry lookup** asks again and **Hide projects** closes the list. Choosing another machine or refreshing closes the previous list.
+
+Spark checks the saved link before and after the request. The server can update a saved address during lookup. If the link changes, refresh and check the machine before trying again. The API cannot lock a link during the read or distinguish replacements with identical listed details.
 
 Choose **Remove…** beside a saved link. Check the machine ID and time added, then select **Remove saved link**. This server forgets the connection, which can interrupt work sent to that machine. Permissions on both machines stay in place. To revoke access on the other machine, open Machines there.
 
