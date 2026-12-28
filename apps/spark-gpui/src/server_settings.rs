@@ -181,34 +181,20 @@ impl Snapshot {
                 ],
             ),
         };
+        // Refuse a different schema or defaults before dropping unrecognized keys.
         if values != defaults || section.decode(running.clone())?.0 != *running {
             return None;
         }
         // A decoding failure returns the raw section (optional keys may
         // be absent). A validation failure returns all the typed fields.
-        let effective = view.get("effective")?;
-        let sources = view["sources"].as_object()?;
-        let restart = view["restart_fields"].as_array()?;
-        let typed = section.decode(stored.clone());
-        if let Some((full, valid)) = &typed
-            && (*valid || full != stored)
+        if let Some((full, valid)) = section.decode(stored.clone())
+            && (valid || full != *stored)
         {
             return None;
         }
-        if effective.is_null() {
-            if !sources.is_empty()
-                || !restart.is_empty()
-                || (typed.is_some() && section == Section::Runtime)
-            {
-                return None;
-            }
-        } else if typed.is_none()
-            || section.decode(effective.clone())?.0 != *effective
-            || section
-                .fields()
-                .iter()
-                .any(|key| !view["sources"][key].is_string())
-        {
+        // Do not infer the cause of an error from which startup notes resolved.
+        let effective = view.get("effective")?;
+        if !effective.is_null() && section.decode(effective.clone())?.0 != *effective {
             return None;
         }
 
@@ -226,13 +212,19 @@ impl Snapshot {
             {
                 let mut keep = Vec::new();
                 for root in roots {
-                    if root.as_str().is_some_and(|s| s.contains(char::is_control)) {
+                    let Some(path) = root.as_str() else { continue };
+                    if path.contains(char::is_control) {
                         return None;
                     }
-                    if let Some((_, true)) = section.decode(json!({key:[root]})) {
-                        keep.push(root);
-                    } else if root.as_str().is_some_and(|s| s.contains([':', '\\'])) {
-                        // The browser cannot judge a Windows server's drive or UNC paths.
+                    // Wasm's Path::is_absolute rejects even /east. Preserve server
+                    // paths across platforms and let the server validate on Save.
+                    if browse::absolute(path)
+                        || path == "~"
+                        || path.starts_with("~/")
+                        || path.starts_with(r"~\")
+                    {
+                        keep.push(path);
+                    } else if path.contains([':', '\\']) {
                         return None;
                     }
                 }
@@ -260,11 +252,15 @@ impl Snapshot {
             return None;
         }
         let mut warning = format!(
-            "Invalid settings. The draft clears {}. Save replaces this section. Empty fields use defaults.",
+            "This repair starts without {}. Save replaces this section. Empty fields use defaults.",
             reset.join(", ")
         );
-        if section == Section::Runtime && !reset.contains(&"legacy runs directory") {
-            warning.push_str(" The legacy runs directory setting stays unchanged.");
+        if section == Section::Runtime {
+            warning.push_str(if reset.contains(&"legacy runs directory") {
+                " Save clears the legacy runs directory setting."
+            } else {
+                " The legacy runs directory setting stays unchanged."
+            });
         }
         Some(Self {
             revision: revision.into(),
@@ -287,6 +283,8 @@ pub(super) struct Editor {
     saving: bool,
     notice: Option<String>,
 }
+
+const CONFLICT: &str = "Not saved. Settings changed. Draft kept.";
 
 impl Editor {
     fn new(
@@ -440,7 +438,7 @@ impl Editor {
                 "Not saved. Check the values against the server’s requirements.".into()
             }
             Err(e) if api::http_error(e).is_some_and(|e| e.status.as_u16() == 409) => {
-                "Not saved. Settings changed. Draft kept.".into()
+                CONFLICT.into()
             }
             _ => "Save unconfirmed. Draft kept. Check settings before retrying.".into(),
         });
@@ -468,15 +466,16 @@ impl Spark {
             };
             if let Some(ed) = self.overview.server_editors.get_mut(&section)
                 && !ed.saving
-                && ed.repair.is_none()
             {
                 if latest.repair.is_some() {
                     if !ed.dirty(cx) {
                         self.overview.server_editors.remove(&section);
                     }
-                } else if ed.base != latest.stored
+                } else if (ed.repair.is_some() || ed.base != latest.stored)
                     && (!ed.dirty(cx) || ed.value(cx) == latest.stored)
                 {
+                    // Readback may confirm a repair even if the Save reply was lost.
+                    ed.repair = None;
                     ed.load(&latest.stored, w, cx);
                 }
             }
@@ -540,7 +539,11 @@ impl Spark {
         };
         if ed.base != latest.stored || ed.repair != latest.repair {
             return (
-                "Not saved. Settings changed. Draft kept. Discard to reload.",
+                if ed.notice.as_deref() == Some(CONFLICT) {
+                    "Not saved. Settings changed. Draft kept. Discard to reload."
+                } else {
+                    "Settings changed. Draft kept. Discard to reload."
+                },
                 false,
                 true,
             );
@@ -696,10 +699,12 @@ impl Spark {
                 && let Some(repair) = &snapshot.repair
             {
                 return panel
-                    .child(note(WARNING, repair.warning.clone()))
-                    .child(note(
-                        MUTED,
-                        "Review and edit the repair first. Nothing changes until you choose Save.",
+                    .child(ui::section(
+                        "Before saving",
+                        vec![
+                            repair.warning.clone(),
+                            "Review and edit the repair first. Nothing changes until you choose Save.".into(),
+                        ],
                     ))
                     .child(h_flex().child(action(
                         "review-repair".into(),
@@ -736,7 +741,7 @@ impl Spark {
                 .child(note(MUTED, active.to_owned()))
         };
         let fields = v_flex().gap_3().when_some(ed.repair.as_ref(), |f, repair| {
-            f.child(note(WARNING, repair.warning.clone()))
+            f.child(ui::section("Before saving", vec![repair.warning.clone()]))
         });
         let fields = match section {
             Section::Runtime => fields
@@ -1012,6 +1017,73 @@ mod tests {
     }
 
     #[test]
+    fn invalid_stored_fields_can_coexist_with_valid_startup_values() {
+        let mut data = connections();
+        let runtime = &mut data["runtime"];
+        runtime["stored"]["project_roots"] = json!(["/old", "relative"]);
+        runtime["validation_errors"] = json!(["Invalid project root"]);
+        runtime["repair_defaults"] = json!(RuntimeSettings::default());
+        runtime["restart_fields"] = json!(["runs_dir", "ui_dir", "project_roots"]);
+        let paths = Snapshot::parse(&data, Runtime).unwrap();
+        assert_eq!(paths.stored, settings("one")["runtime"]["stored"]);
+        assert!(
+            paths
+                .repair
+                .unwrap()
+                .warning
+                .contains("invalid project roots")
+        );
+
+        let cli = &mut data["connections"];
+        cli["stored"]["server_host"] = json!("bad host");
+        cli["validation_errors"] = json!(["Invalid host"]);
+        cli["repair_defaults"] = json!(ConnectionSettings::default());
+        cli["restart_fields"] = json!(["server_host", "server_port"]);
+        let repaired = Snapshot::parse(&data, Connections).unwrap();
+        assert_eq!(repaired.stored, connections()["connections"]["stored"]);
+        assert!(repaired.repair.unwrap().warning.contains("server host"));
+    }
+
+    #[test]
+    fn replacement_names_unknown_fields_without_showing_raw_values() {
+        let data = damaged(
+            Connections,
+            json!({"server_port":8000,"private_key":"private"}),
+        );
+        let snap = Snapshot::parse(&data, Connections).unwrap();
+        assert_eq!(snap.stored, connections()["connections"]["stored"]);
+        let warning = snap.repair.unwrap().warning;
+        assert!(warning.contains("unrecognized settings") && !warning.contains("private"));
+
+        let data = damaged(Runtime, json!("private"));
+        let snap = Snapshot::parse(&data, Runtime).unwrap();
+        assert_eq!(snap.stored, json!(RuntimeSettings::default()));
+        let warning = snap.repair.unwrap().warning;
+        assert!(warning.contains("UI directory, project roots, legacy runs directory"));
+        assert!(!warning.contains("private"));
+    }
+
+    #[test]
+    fn repair_preserves_server_roots_independently_of_client_platform() {
+        let roots = json!([
+            "/east",
+            "~/west",
+            r"C:\Work",
+            r"\\server\share",
+            "~",
+            r"~\trails"
+        ]);
+        let data = damaged(Runtime, json!({"runs_dir":42, "project_roots":roots}));
+        let snap = Snapshot::parse(&data, Runtime).unwrap();
+        assert_eq!(snap.stored["project_roots"], roots);
+        assert!(!snap.repair.unwrap().warning.contains("project roots"));
+        for path in ["bad\npath", r"C:relative"] {
+            let data = damaged(Runtime, json!({"runs_dir":42, "project_roots":[path]}));
+            assert!(Snapshot::parse(&data, Runtime).is_none());
+        }
+    }
+
+    #[test]
     fn repair_keeps_valid_siblings_and_explains_legacy_changes() {
         let data = damaged(
             Runtime,
@@ -1039,7 +1111,9 @@ mod tests {
             json!({"runs_dir":null,"ui_dir":null,"project_roots":["/east"]})
         );
         let warning = snap.repair.unwrap().warning;
-        assert!(warning.contains("clears legacy runs directory") && !warning.contains("unchanged"));
+        assert!(
+            warning.contains("clears the legacy runs directory") && !warning.contains("unchanged")
+        );
 
         let data = damaged(
             Connections,
@@ -1053,6 +1127,43 @@ mod tests {
         assert!(snap.notes.is_empty());
         let warning = snap.repair.unwrap().warning;
         assert!(warning.contains("command-line URL") && !warning.contains("private"));
+    }
+
+    #[gpui::test]
+    fn legacy_reset_is_accessible_before_review_and_save(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut app = None;
+        let window = cx.add_window(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                v.live = None;
+                v.overlay = Some(Overlay::ServerSettings(Runtime));
+                let data = damaged(Runtime, json!({"runs_dir":42}));
+                v.apply_server_settings(Some(&data), w, cx);
+            });
+            app = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        let check = |cx: &mut gpui::VisualTestContext, action: &str| {
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains(action));
+            assert!(tree.contains("clears the legacy runs directory"));
+            assert!(!tree.contains("private invalid value"));
+        };
+        let app = app.unwrap();
+        check(&mut cx, "Review repair");
+        cx.update(|w, cx| app.update(cx, |v, cx| v.review_repair(Runtime, w, cx)));
+        check(&mut cx, "Save runtime paths");
+        app.update(&mut cx, |v, cx| v.leave_overlays(cx));
+        cx.run_until_parked();
+        app.update(&mut cx, |v, cx| {
+            v.overlay = Some(Overlay::ServerSettings(Runtime));
+            cx.notify();
+        });
+        check(&mut cx, "Save runtime paths");
     }
 
     #[gpui::test]
@@ -1094,12 +1205,38 @@ mod tests {
                 let ed = &v.overview.server_editors[&Connections];
                 assert!(!ed.saving && !v.server_status(ed, cx).1);
                 assert_eq!(ed.value(cx), desired);
-                v.apply_server_settings(Some(&connections()), w, cx);
+                assert!(!v.server_status(ed, cx).0.contains("Not saved"));
+
+                // A concurrent repair to the initial defaults must not rebase our edits.
+                let mut valid = connections();
+                valid["connections"]["revision"] = json!("three");
+                valid["connections"]["stored"] = json!(ConnectionSettings::default());
+                v.apply_server_settings(Some(&valid), w, cx);
                 let ed = &v.overview.server_editors[&Connections];
+                assert_eq!(ed.value(cx), desired);
                 assert!(!v.server_status(ed, cx).1);
                 v.discard_server_settings(Connections, w, cx);
+                assert!(!v.overview.server_editors[&Connections].dirty(cx));
+
+                // A lost Save reply can be reconciled even for an unedited repair.
+                for port in ["", "8000"] {
+                    v.apply_server_settings(Some(&data), w, cx);
+                    v.review_repair(Connections, w, cx);
+                    let ed = v.overview.server_editors.get_mut(&Connections).unwrap();
+                    ed.inputs["server_port"].update(cx, |s, cx| s.set_value(port, w, cx));
+                    let draft = ed.value(cx);
+                    ed.finish(Err(anyhow::anyhow!("disconnected")), "two", draft.clone());
+                    valid["connections"]["revision"] = json!("four");
+                    valid["connections"]["stored"] = draft;
+                    v.apply_server_settings(Some(&valid), w, cx);
+                    let ed = &v.overview.server_editors[&Connections];
+                    assert!(!ed.dirty(cx));
+                    assert_eq!(
+                        v.server_status(ed, cx),
+                        ("No unsaved changes.", false, false)
+                    );
+                }
                 let ed = &v.overview.server_editors[&Connections];
-                assert!(!ed.dirty(cx));
                 ed.inputs["server_port"].update(cx, |s, cx| s.set_value("08000", w, cx));
                 assert!(!ed.dirty(cx));
             });

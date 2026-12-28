@@ -47,7 +47,7 @@ Use a trusted HTTP or HTTPS URL without credentials, query or fragment. The **In
 
 If a running server reports malformed stored settings, **Review repair** opens an editable draft. Check the listed resets before saving. The draft keeps readable fields and starts invalid fields at their defaults. **Save** replaces that section, dropping unrecognized keys. A valid legacy runs directory stays in place. If it cannot be read, the warning lists it among the resets. Saving then clears that setting without deleting files.
 
-**Discard** cancels the repair. Any change to the settings file requires a fresh review before you can save a repair. Copy any edits you need before discarding. If the server cannot start or read the file, the response is incomplete, or a command-line override fails with valid stored settings, correct the problem on the server.
+**Discard** cancels the repair. Any change to the settings file requires a fresh review before you can save a repair. Copy any edits you need before discarding. Correct the file on the server if the server cannot start or read it, or if a project root or the UI directory contains control characters. Do the same for project roots with ambiguous drive or backslash syntax, such as `C:folder`. A failed command-line override with valid stored settings requires correcting the override.
 
 ### Agent environment and diagnostics
 
