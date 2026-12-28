@@ -339,6 +339,13 @@ impl Schedule {
             .any(|ed| ed.path == path && ed.saving)
     }
 
+    pub fn saving_board_in(&self, path: &str) -> bool {
+        self.editor
+            .iter()
+            .chain(self.drafts.values())
+            .any(|ed| ed.path == path && ed.board && ed.saving)
+    }
+
     fn submitted(&mut self, key: &Key) -> Option<&mut Editor> {
         self.editor
             .as_mut()
@@ -482,6 +489,9 @@ impl Spark {
             || ed.chat.as_deref().is_some_and(|id| self.deleting_chat(id))
         {
             return Some("The project or chat is being removed.");
+        }
+        if ed.board && self.board.changing_in(&ed.path) {
+            return Some("Board membership is changing.");
         }
         if ed.uncertain {
             return Some(UNCERTAIN);

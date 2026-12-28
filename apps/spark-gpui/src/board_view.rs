@@ -34,6 +34,7 @@ impl Spark {
             self.board.error.is_some() || self.disconnected,
             loading,
         );
+        let changing = self.board.changing_in(&self.board.project_path);
         let notice = self.board.notice().map(|(err, msg)| (err, msg.to_owned()));
 
         let header = v_flex()
@@ -96,12 +97,37 @@ impl Spark {
                                     )
                                 },
                             )
+                            .when(
+                                !show_chooser && page == Page::List && self.board.access.is_some(),
+                                |row| {
+                                    let leave = self
+                                        .board
+                                        .access
+                                        .as_ref()
+                                        .is_some_and(|a| a.binding.is_some());
+                                    row.child(
+                                        Button::new("board-sharing")
+                                            .xsmall()
+                                            .label(if leave {
+                                                "Leave shared board…"
+                                            } else {
+                                                "Join shared board…"
+                                            })
+                                            .disabled(loading || removing || self.disconnected)
+                                            .on_click(cx.listener(move |v, _, w, cx| {
+                                                v.board_page(Page::Sharing, epoch, w, cx)
+                                            })),
+                                    )
+                                },
+                            )
                             .child(
                                 Button::new("board-refresh")
                                     .ghost()
                                     .xsmall()
                                     .label(if loading { "Refreshing…" } else { "Refresh" })
-                                    .disabled(loading || self.disconnected || !has_project)
+                                    .disabled(
+                                        changing || loading || self.disconnected || !has_project,
+                                    )
                                     .on_click(cx.listener(|v, _, _, cx| v.refresh_board(cx))),
                             )
                             .child(
@@ -159,6 +185,9 @@ impl Spark {
             .when_some(self.board.error.as_ref(), |c, err| {
                 c.child(note(ERROR, err.clone()))
             })
+            .when_some(self.board.change_error(), |c, msg| {
+                c.child(note(ERROR, msg.clone()))
+            })
             .when_some(notice, |c, (is_err, n)| {
                 c.child(note(if is_err { ERROR } else { WARNING }, n))
             });
@@ -193,14 +222,18 @@ impl Spark {
         } else {
             match page {
                 Page::List => "board-topics",
+                Page::Sharing => "board-sharing-form",
                 Page::New => "board-new",
                 Page::Topic(_) => "board-thread",
             }
         };
         let body = if show_chooser {
             self.render_project_chooser(false, cx)
+        } else if changing {
+            note(MUTED, "Changing board membership…").into_any_element()
         } else {
             match page {
+                Page::Sharing => self.render_sharing(epoch, cx),
                 Page::List => self.render_topic_list(epoch, &project_text, cx),
                 Page::New => self.render_new_topic(
                     epoch,
@@ -291,6 +324,106 @@ impl Spark {
             );
         }
         list.into_any_element()
+    }
+
+    fn render_sharing(&self, epoch: u64, cx: &Context<Self>) -> AnyElement {
+        let b = &self.board;
+        let leave = b.access.as_ref().is_some_and(|a| a.binding.is_some());
+        let mut form = v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if leave {
+                        "Leave shared board?"
+                    } else {
+                        "Join shared board"
+                    }),
+            )
+            .child(note(
+                MUTED,
+                if leave {
+                    "Local topics will return. No posts move or get deleted."
+                } else {
+                    "Posts for this project will go to the host. Local topics stay here."
+                },
+            ))
+            .child(note(
+                WARNING,
+                "Switching boards disables follows. Recheck them before enabling them again.",
+            ));
+        if let Some(join) = b.join() {
+            if b.loading {
+                form = form.child(note(MUTED, "Checking linked machines…"));
+            } else if b.error.is_none() {
+                if b.links.is_empty() {
+                    form = form.child(note(
+                        MUTED,
+                        "Link a machine in Spark Settings first, then refresh.",
+                    ));
+                } else {
+                    form = form.child(note(MUTED, "Choose a host machine"));
+                }
+                for link in &b.links {
+                    let selected = join.selected.as_ref() == Some(link);
+                    let link = link.clone();
+                    let label =
+                        format!("{} · {} · {}", link.label, link.origin, link.environment_id);
+                    form = form.child(
+                        Button::new(SharedString::from(format!(
+                            "board-link:{}",
+                            link.environment_id
+                        )))
+                        .small()
+                        .w_full()
+                        .h_auto()
+                        .py_2()
+                        .justify_start()
+                        .when(selected, |b| b.primary())
+                        .aria_selected(selected)
+                        .accessibility_label(format!("Select host {label}"))
+                        .child(div().min_w_0().whitespace_normal().child(label))
+                        .on_click(
+                            cx.listener(move |v, _, w, cx| v.choose_link(&link, epoch, w, cx)),
+                        ),
+                    );
+                }
+            }
+            form = form
+                .child(note(MUTED, "Host project"))
+                .child(Input::new(&join.project).aria_label("Host project name, ID or path"));
+        }
+        if b.posting_in(&b.project_path) || self.schedule.saving_board_in(&b.project_path) {
+            form = form.child(note(
+                MUTED,
+                "Wait for the pending post or Board trigger save.",
+            ));
+        }
+        form.child(
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("board-confirm-change")
+                        .small()
+                        .primary()
+                        .label(if leave { "Leave board" } else { "Join board" })
+                        .disabled(!self.sharing_ready(cx))
+                        .on_click(
+                            cx.listener(move |v, _, w, cx| v.change_membership(epoch, w, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("board-cancel-change")
+                        .small()
+                        .ghost()
+                        .label(if leave { "Stay" } else { "Cancel" })
+                        .on_click(
+                            cx.listener(move |v, _, w, cx| v.board_page(Page::List, epoch, w, cx)),
+                        ),
+                ),
+        )
+        .into_any_element()
     }
 
     fn render_topic_list(&self, epoch: u64, project_text: &str, cx: &Context<Self>) -> AnyElement {
