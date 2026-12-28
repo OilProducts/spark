@@ -210,10 +210,6 @@ impl History {
                     .any(|r| r.kind == "conversation" && !r.deleted),
                 "Conversation unavailable"
             );
-            self.generation = Some(batch.generation);
-        }
-        if page {
-            self.before = batch.older_cursor;
         }
         for row in batch.rows {
             ensure!(row.conversation_id == id, "Unexpected conversation");
@@ -281,6 +277,11 @@ impl History {
                     payload,
                 },
             );
+        }
+        // A loaded history mounts the transcript, so publish the page only after validation.
+        if page {
+            self.generation = Some(batch.generation);
+            self.before = batch.older_cursor;
         }
         if !self.thinking.turn.is_empty() && !self.current_turn(&self.thinking.turn) {
             self.thinking = Thinking::default();
