@@ -84,31 +84,42 @@ impl Spark {
 
     // False means the requested selection needs the initial server data.
     fn open_link(&mut self, link: Link, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let project = || {
+            link.project
+                .or_else(|| self.selected().map(|(_, c)| c.project_path.clone()))
+                .or_else(|| {
+                    self.projects
+                        .iter()
+                        .find(|p| p.is_default)
+                        .or_else(|| self.projects.first())
+                        .map(|p| p.project_path.clone())
+                })
+        };
         match link.view.as_str() {
+            // A legacy role names a project, never a particular chat.
+            "project" => {
+                let Some(path) = project() else { return false };
+                self.open_overview(w, cx);
+                self.sidebar.reveal(&path);
+                self.sidebar.open = narrow_browser(w);
+            }
             "chats" => {
                 if !self.overview.summaries {
                     return false;
                 }
-                let chat = match (link.id, link.project) {
-                    (Some(id), Some(project)) => {
-                        if !self
-                            .chats
-                            .get(&id)
-                            .is_some_and(|c| c.local() && c.project_path == project)
-                        {
-                            w.push_notification(Notification::warning("Chat unavailable."), cx);
-                            return true;
-                        }
-                        Some(id)
-                    }
-                    // A legacy role names a project, never a particular chat.
-                    (_, Some(project)) => {
-                        self.open_overview(w, cx);
-                        self.sidebar.reveal(&project);
-                        self.sidebar.open = narrow_browser(w);
+                let chat = if let Some(id) = link.id {
+                    let Some(path) = project() else { return false };
+                    if !self
+                        .chats
+                        .get(&id)
+                        .is_some_and(|c| c.local() && c.project_path == path)
+                    {
+                        w.push_notification(Notification::warning("Chat unavailable."), cx);
                         return true;
                     }
-                    _ => self.active.clone().or_else(|| self.first_chat_in(None)),
+                    Some(id)
+                } else {
+                    self.active.clone().or_else(|| self.first_chat_in(None))
                 };
                 if let Some(id) = chat {
                     self.leave_overlays(cx);
@@ -126,19 +137,8 @@ impl Spark {
             }
             "triggers" => {
                 let key = if let Some(id) = link.id {
-                    let Some(project) = link
-                        .project
-                        .or_else(|| self.selected().map(|(_, c)| c.project_path.clone()))
-                        .or_else(|| {
-                            self.projects
-                                .iter()
-                                .find(|p| p.is_default)
-                                .map(|p| p.project_path.clone())
-                        })
-                    else {
-                        return false;
-                    };
-                    Some((project, id))
+                    let Some(path) = project() else { return false };
+                    Some((path, id))
                 } else {
                     None
                 };

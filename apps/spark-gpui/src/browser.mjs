@@ -13,8 +13,8 @@ export function parse(hash) {
         return null
     }
     if (view === 'triggers') return { view, id, project, env }
-    if (view === 'missions' && id && project) return { view: 'chats', id, project, env }
-    if (view === 'roles' || view === 'missions') return { view: 'chats', project, env }
+    if (view === 'missions' && id) return { view: 'chats', id, project, env }
+    if (view === 'roles' || view === 'missions') return { view: 'project', project, env }
     if (view === 'home') view = 'chats'
     return ['overview', 'chats', 'board', 'settings'].includes(view) ? { view, env } : null
 }

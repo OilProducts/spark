@@ -5,6 +5,8 @@ import { parse, sync, watch } from './src/browser.mjs'
 test('links use the shipping view names and distinguish project, item and machine', () => {
     assert.equal(parse('#/home').view, 'chats')
     assert.equal(parse('#/roles/artist?project=%2FAtlas').project, '/Atlas')
+    assert.equal(parse('#/roles/artist').view, 'project')
+    assert.deepEqual(parse('#/missions/print'), { view: 'chats', id: 'print', project: null, env: null })
     assert.equal(parse('#/missions/%ZZ'), null)
     assert.equal(parse('#/unknown'), null)
     assert.deepEqual(parse('#/triggers/print%20run?project=%2FA%26B&env=studio'), {
