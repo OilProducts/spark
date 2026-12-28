@@ -110,6 +110,13 @@ fn configure_focus_rings(theme: &mut Theme) {
         let colors = &mut std::rc::Rc::make_mut(config).colors;
         colors.ring = colors.foreground.clone();
     }
+
+    // Dark also uses the input edge to tint field backgrounds.
+    let colors = &mut std::rc::Rc::make_mut(&mut theme.light_theme).colors;
+    colors.input = colors.muted_foreground.clone();
+    // Keep the original button fills. GPUI otherwise derives both from the input edge.
+    colors.button_hover = Some("neutral-200/50".into());
+    colors.button_active = Some("neutral-200/70".into());
 }
 
 fn configure_light_code(theme: &mut Theme) {
