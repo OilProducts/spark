@@ -1,6 +1,6 @@
 //! Shared native and Wasm Add-project folder browser panel.
 
-use crate::ui::{ACCENT, BORDER, MUTED, WARNING, card, heading, note, section};
+use crate::ui::{colored_heading, colored_note};
 use gpui::{AnyElement, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
@@ -26,12 +26,15 @@ fn select_a11y(current: Option<&str>, notice: Option<&str>) -> String {
 
 impl Spark {
     pub(super) fn browse_panel(&self, browser: &browse::Browser, cx: &Context<Self>) -> AnyElement {
+        let c = ui::colors(cx);
         let epoch = browser.epoch;
         let dir = browser.directory.as_ref();
         let current = dir.map(|d| d.current_path.as_str());
         let busy = browser.submitting;
         let typed = self.path.read(cx).value();
         let notice = self.browse_notice(cx);
+        let go_disabled = busy || !browse::absolute(&typed) || !browse::exact(&typed);
+        let select_disabled = busy || notice.is_some();
         let on_browse = |target: Option<String>| {
             cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                 if e.click_count() == 1 {
@@ -54,10 +57,10 @@ impl Spark {
                 .rounded_md()
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .focus_visible(|b| b.border_color(rgb(ACCENT)))
-                .hover(|b| b.bg(rgb(BORDER)))
+                .focus_visible(|b| b.border_color(c.accent))
+                .hover(|b| b.bg(c.border))
                 .disabled(disabled)
-                .when(disabled, |b| b.text_color(rgb(MUTED)))
+                .when(disabled, |b| b.text_color(c.muted))
                 .when(!disabled, |b| {
                     b.cursor_pointer()
                         .on_click(on_browse(Some(path.to_owned())))
@@ -69,7 +72,7 @@ impl Spark {
 
         let mut body = v_flex().w_full().min_w_0().gap_2p5();
         if let Some(dir) = dir {
-            body = body.child(section("Current folder", vec![dir.current_path.clone()]));
+            body = body.child(c.section("Current folder", vec![dir.current_path.clone()]));
             if dir.parent_path.is_some() || !dir.roots.is_empty() {
                 let mut nav = h_flex().flex_wrap().w_full().min_w_0().gap_1();
                 if let Some(parent) = &dir.parent_path {
@@ -84,7 +87,7 @@ impl Spark {
                         .child(div().min_w_0().whitespace_normal().child(root.clone()))
                         .accessibility_label(format!("Open root folder {root}"))
                         .when(root == &dir.current_path, |b| {
-                            b.bg(rgb(BORDER)).text_color(rgb(ACCENT))
+                            b.bg(c.border).text_color(c.accent)
                         });
                     nav = nav.child(btn);
                 }
@@ -92,13 +95,13 @@ impl Spark {
             }
 
             if dir.entries.is_empty() {
-                body = body.child(section(
+                body = body.child(c.section(
                     "Folders",
                     vec!["No subdirectories in this location.".into()],
                 ));
             } else {
-                body = body.child(heading("Folders", MUTED));
-                let mut list = card().p_1p5().gap_1();
+                body = body.child(colored_heading("Folders", c.muted));
+                let mut list = c.card().p_1p5().gap_1();
                 for (ix, entry) in dir.entries.iter().enumerate() {
                     let name = if browse::exact(&entry.path) {
                         entry.name.clone()
@@ -130,6 +133,8 @@ impl Spark {
 
         v_flex()
             .id("browse-panel")
+            .bg(c.workspace)
+            .text_color(c.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -210,7 +215,8 @@ impl Spark {
                             .small()
                             .label("Go")
                             .accessibility_label("Browse typed folder path")
-                            .disabled(busy || !browse::absolute(&typed) || !browse::exact(&typed))
+                            .disabled(go_disabled)
+                            .when(go_disabled, |b| b.text_color(c.muted))
                             .on_click(on_browse(None)),
                     ),
             )
@@ -234,9 +240,9 @@ impl Spark {
                     .gap_2()
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .child(div().flex_1().min_w_0().child(note(
-                        if notice.is_some() { WARNING } else { MUTED },
+                    .border_color(c.border)
+                    .child(div().flex_1().min_w_0().child(colored_note(
+                        if notice.is_some() { c.warning } else { c.muted },
                         notice.unwrap_or("Browse folders on the Spark server."),
                     )))
                     .child(
@@ -249,7 +255,8 @@ impl Spark {
                                 "Select this folder"
                             })
                             .accessibility_label(select_a11y(current, notice))
-                            .disabled(busy || notice.is_some())
+                            .disabled(select_disabled)
+                            .when(select_disabled, |b| b.bg(c.file).text_color(c.muted))
                             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                                 if e.click_count() == 1 {
                                     v.register(epoch, w, cx);
