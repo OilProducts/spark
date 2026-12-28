@@ -48,4 +48,10 @@ test('history waits for links, keeps chat selection in place and never switches 
     assert.deepEqual(entries.map(([, hash]) => hash), [
         '#/chats', '#/triggers', '#/triggers/print%20run?project=%2FA%26B', '#/overview', '#/chats',
     ])
+
+    // Back cancels a lookup. Returning to Machines is part of Back, not a user move.
+    navigate('#/overview')
+    assert.equal(JSON.parse(sync('settings')).view, 'overview')
+    sync('overview', null, undefined, undefined, true)
+    assert.equal(entries.at(-1)[1], '#/overview')
 })

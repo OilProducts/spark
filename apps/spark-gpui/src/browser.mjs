@@ -36,6 +36,9 @@ export function watch(wake) {
     pending = history.state?.spark ?? link ?? {}
     addEventListener('hashchange', () => {
         pending = parse(location.hash) ?? {}
+        // Measure any later user move from where this link starts, even if
+        // handling Back first has to close the reader or cancel a lookup.
+        if (pending.env === last?.env) last = null
         wake(!!pending.view && !pending.env)
     })
 }
