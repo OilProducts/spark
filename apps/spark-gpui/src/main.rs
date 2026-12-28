@@ -86,9 +86,16 @@ fn main() -> Result<()> {
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn launch(sans: Vec<u8>, bold: Vec<u8>, mono: Vec<u8>) {
+    use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
+
     gpui_platform::web_init();
+    let platform = WebPlatform::new_with_backend_and_font_fallback(
+        true,
+        WebBackendPreference::WebGl,
+        CanvasFontFallback::EmojiAndCjk,
+    );
     run(
-        gpui_platform::application_with_web_backend(gpui_platform::WebBackendPreference::WebGl),
+        gpui::Application::with_platform(std::rc::Rc::new(platform)),
         Api::browser(),
         vec![sans, bold, mono],
     );
