@@ -5,7 +5,11 @@
 <title>Spark · GPUI</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1d1e24; color: #fafafa; font: 16px/1.5 system-ui; }
-  main { max-width: 23rem; margin: 0 auto; padding: 12vh 1.5rem 1rem; }
+  dialog { max-width: min(23rem, 100% - 3rem); margin: 12vh auto 0; padding: 0 1.5rem 1rem;
+           color: inherit; background: inherit; border: none; border-radius: .75rem; }
+  dialog:modal { margin: auto; padding-top: 1rem; }
+  dialog::backdrop { background: #0009; }
+  #cancel { margin-top: .5rem; background: transparent; color: inherit; }
   h1 { font-size: 1.5rem; }
   label, p { color: #c6c9d1; }
   input, button { font: inherit; width: 100%; box-sizing: border-box; padding: .6rem; border-radius: .5rem; }
@@ -14,43 +18,56 @@
   [role=alert] { color: #ffb3ae; }
 </style>
 <body>
-<main hidden>
-  <h1>Sign in to Spark</h1>
+<dialog aria-labelledby="title">
+  <h1 id="title">Sign in to Spark</h1>
   <p>Open the one-time local UI link printed by Spark on the computer running the server.</p>
   <form hidden>
     <label>Or paste the owner token from <code>runtime/owner.token</code> in your Spark home.
-      <input type="password" autocomplete="off" required>
+      <input type="password" autocomplete="off" autofocus required>
     </label>
     <button>Sign in</button>
     <p role="alert"></p>
   </form>
-</main>
+  <button id="cancel" hidden>Cancel</button>
+</dialog>
 <script type="module">
-  function signIn() {
-    const form = document.querySelector('form')
-    document.querySelector('main').hidden = false
-    if (location.protocol !== 'http:' || !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname)) return
-    form.hidden = false
-    const input = form.querySelector('input')
-    const button = form.querySelector('button')
-    const error = form.querySelector('p')
-    form.onsubmit = async event => {
-      event.preventDefault()
-      button.disabled = true
-      error.textContent = ''
-      try {
-        const response = await fetch('/auth/session', {
-          method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({token: input.value.trim()})
-        })
-        if (response.status === 204) return location.reload()
-        error.textContent = 'Sign-in failed. Check the token for this running server.'
-      } catch {
-        error.textContent = 'Could not reach Spark. Check that the server is running.'
-      }
-      button.disabled = false
+  const dialog = document.querySelector('dialog')
+  const form = dialog.querySelector('form')
+  const input = form.querySelector('input')
+  const button = form.querySelector('button')
+  const error = form.querySelector('p')
+  const cancel = dialog.querySelector('#cancel')
+  cancel.onclick = () => dialog.close('cancel')
+  form.hidden = location.protocol !== 'http:' || !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname)
+
+  // The same form can sign a running workspace back in without unloading drafts.
+  window.sparkSignIn = (first = false) => new Promise(resolve => {
+    error.textContent = ''
+    cancel.hidden = first
+    dialog.returnValue = ''
+    dialog.onclose = () => {
+      form.reset()
+      resolve(dialog.returnValue === 'signed-in')
     }
-    input.focus()
+    if (first) dialog.show()
+    else dialog.showModal()
+  })
+
+  form.onsubmit = async event => {
+    event.preventDefault()
+    button.disabled = true
+    error.textContent = ''
+    try {
+      const response = await fetch('/auth/session', {
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({token: input.value.trim()})
+      })
+      if (response.status === 204) dialog.close('signed-in')
+      else error.textContent = 'Sign-in failed. Check the token for this running server.'
+    } catch {
+      error.textContent = 'Could not reach Spark. Check that the server is running.'
+    }
+    button.disabled = false
   }
 
   async function font(name) {
@@ -60,14 +77,11 @@
   }
   try {
     const session = await fetch('/workspace/api/environment', { cache: 'no-store', redirect: 'error' })
-    if (session.status === 401) {
-      signIn()
-    } else {
-      if (!session.ok) throw new Error(`Could not open Spark (HTTP ${session.status})`)
-      const { default: init, launch } = await import('./spark.js')
-      const [, sans, bold, mono] = await Promise.all([init(), font('DejaVuSans'), font('DejaVuSans-Bold'), font('DejaVuSansMono')])
-      launch(sans, bold, mono)
-    }
+    if (session.status === 401) await window.sparkSignIn(true)
+    else if (!session.ok) throw new Error(`Could not open Spark (HTTP ${session.status})`)
+    const { default: init, launch } = await import('./spark.js')
+    const [, sans, bold, mono] = await Promise.all([init(), font('DejaVuSans'), font('DejaVuSans-Bold'), font('DejaVuSansMono')])
+    launch(sans, bold, mono)
   } catch (error) {
     document.body.textContent = String(error)
     throw error

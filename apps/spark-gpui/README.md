@@ -412,13 +412,15 @@ ui=$(apps/spark-gpui/package-web.sh) &&
     serve --host 127.0.0.1 --port 8048 --ui-dir "$ui"
 ```
 
-Open [Spark GPUI](http://127.0.0.1:8048/assets/spark-gpui/index.html). The regular client stays at `/`. Both use the same session. If prompted, sign in with the private token from `target/gpui-home/runtime/owner.token` or open the server's one-time local link and reload GPUI.
+Open [Spark GPUI](http://127.0.0.1:8048/assets/spark-gpui/index.html). The regular client stays at `/`. Both use the same session. If prompted, sign in with the private token from `target/gpui-home/runtime/owner.token` or use the server's one-time local link.
+
+If Spark restarts while the page is open, choose **Reload** inside GPUI and sign in again. This keeps your drafts. Reloading the browser page discards drafts.
 
 Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close menu** or Escape. Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
 
 Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. Settings opens Models & accounts. Links only act on the current machine. Switch explicitly in Machines to work on a paired desktop. A reload starts at home.
 
-The browser uses WebGL and downloads a large Wasm file. Software WebGL worked in headless Chromium. Browser accessibility, hardware graphics and physical phone input still need validation.
+The browser uses WebGL and downloads a large Wasm file on each page load, including reloads. Software WebGL worked in headless Chromium. Browser accessibility, hardware graphics and physical phone input still need validation.
 
 Keep all three DejaVu files. GPUI can use fonts available to the browser for many Chinese, Japanese and Korean characters missing from DejaVu. No extra preview asset is needed. To check, paste `café 漢字 🌳` into a new draft. If `漢字` appears as boxes, try a browser with access to a local CJK font such as Noto Sans CJK. GPUI skips browser fallback for some characters, including `〇` and fullwidth Latin letters, so they can still appear as boxes. Spacing varies by browser and font.
 

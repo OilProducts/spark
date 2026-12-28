@@ -3,6 +3,12 @@
 use super::*;
 use wasm_bindgen::prelude::*;
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = sparkSignIn)]
+    pub(super) async fn sign_in() -> JsValue;
+}
+
 #[wasm_bindgen(module = "/src/browser.mjs")]
 extern "C" {
     fn watch(wake: JsValue);
@@ -42,9 +48,13 @@ pub(super) fn observe(home: bool, w: &mut Window, cx: &mut Context<Spark>) {
             && v.peer_on_resume.is_none()
             && let Some(request) = v.browser_place(false)
             && let Ok(link) = serde_json::from_str(&request)
-            && (w.has_active_dialog(cx) || v.open_link(link, w, cx))
         {
-            v.browser_place(true);
+            if w.has_active_dialog(cx) {
+                w.close_dialog(cx);
+            }
+            if v.open_link(link, w, cx) {
+                v.browser_place(true);
+            }
         }
     })
     .detach();
@@ -91,7 +101,6 @@ impl Spark {
                     self.projects
                         .iter()
                         .find(|p| p.is_default)
-                        .or_else(|| self.projects.first())
                         .map(|p| p.project_path.clone())
                 })
         };

@@ -1191,6 +1191,8 @@ impl Spark {
         self.live_epoch += 1;
         self.awaiting_live_sync = self.summary_generation.is_some();
         let epoch = self.live_epoch;
+        #[cfg(target_family = "wasm")]
+        let home = self.api.remote.is_none();
         let scope = self.active.clone();
         let request = self.api.live(
             self.selected()
@@ -1212,6 +1214,23 @@ impl Spark {
             })
             .await;
             if let Err(error) = result {
+                // An expired owner session needs a new cookie. Reconnect in this
+                // window so drafts survive. A peer's 401 belongs to its link.
+                #[cfg(target_family = "wasm")]
+                let error = if home
+                    && error
+                        .downcast_ref::<reqwest::Error>()
+                        .and_then(reqwest::Error::status)
+                        == Some(reqwest::StatusCode::UNAUTHORIZED)
+                {
+                    if browser::sign_in().await.is_truthy() {
+                        let _ = this.update(cx, |view, cx| view.connect(cx));
+                        return;
+                    }
+                    anyhow::anyhow!("Session ended. Choose Reload to sign in again.")
+                } else {
+                    error
+                };
                 let _ = this.update(cx, |view, cx| {
                     if view.live_epoch == epoch && view.active == scope {
                         view.awaiting_live_sync = false;
