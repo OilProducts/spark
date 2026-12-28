@@ -2,7 +2,7 @@
 
 use crate::harness_editor::{Draft, Edit, Editor, PRESETS};
 use crate::harnesses_view::{ALLOW_NOTE, DENY_NOTE};
-use crate::ui::{BORDER, MUTED, WARNING, action, card, heading, note, scroll_box, section};
+use crate::ui::{colored_heading as heading, colored_note as note, scroll_box};
 use gpui::{AnyElement, Role};
 use gpui_component::{h_flex, scroll::ScrollableElement as _, v_flex};
 
@@ -49,6 +49,7 @@ impl Spark {
         epoch: u64,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let c = ui::colors(cx);
         let saving = self.harness_saving();
         let repairing = matches!(draft, Draft::Native(ed) if ed.original.repair.is_some());
         let (discard, existing, title, scroll) = match draft {
@@ -103,7 +104,7 @@ impl Spark {
                     }),
             )
             .when(!discard, |row| {
-                row.child(action(
+                row.child(c.action_button(
                     format!("harness-ed-recheck:{epoch}"),
                     "Recheck",
                     "Recheck agent settings",
@@ -121,7 +122,7 @@ impl Spark {
                 .gap_2()
                 .child(scroll_box(
                     format!("harness-ed-discard-scroll:{epoch}"),
-                    v_flex().w_full().min_w_0().gap_2p5().child(section(
+                    v_flex().w_full().min_w_0().gap_2p5().child(c.section(
                         "Unsaved edits",
                         vec!["Discard these unsaved changes?".into()],
                     )),
@@ -135,8 +136,8 @@ impl Spark {
                         .gap_1p5()
                         .pt_2()
                         .border_t_1()
-                        .border_color(rgb(BORDER))
-                        .child(action(
+                        .border_color(c.border)
+                        .child(c.action_button(
                             format!("harness-ed-keep-editing:{epoch}"),
                             "Keep editing",
                             "Keep editing",
@@ -144,7 +145,7 @@ impl Spark {
                             saving,
                             run(Edit::Cancel),
                         ))
-                        .child(action(
+                        .child(c.action_button(
                             format!("harness-ed-discard:{epoch}"),
                             "Discard changes",
                             "Discard unsaved changes",
@@ -184,7 +185,7 @@ impl Spark {
                         .gap_2()
                         .pt_2()
                         .border_t_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(c.border)
                         .child(
                             div()
                                 .id("agent-editor-status")
@@ -193,13 +194,13 @@ impl Spark {
                                 .when_some(notice, |el, msg| {
                                     el.role(Role::Status)
                                         .aria_label(msg.clone())
-                                        .child(note(WARNING, msg))
+                                        .child(note(c.warning, msg))
                                 }),
                         )
                         .child(
                             h_flex()
                                 .gap_1p5()
-                                .child(action(
+                                .child(c.action_button(
                                     format!("harness-ed-cancel:{epoch}"),
                                     "Cancel",
                                     "Cancel agent edit",
@@ -207,7 +208,7 @@ impl Spark {
                                     saving,
                                     run(Edit::Cancel),
                                 ))
-                                .child(action(
+                                .child(c.action_button(
                                     format!("harness-ed-save:{epoch}"),
                                     if repairing && !saving { "Save repair" } else { save_label(existing, saving) },
                                     if repairing {
@@ -228,6 +229,8 @@ impl Spark {
 
         v_flex()
             .id("harness-editor-panel")
+            .bg(c.workspace)
+            .text_color(c.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -251,13 +254,14 @@ impl Spark {
             .into_any_element()
     }
     fn acp_fields(&self, ed: &Editor, epoch: u64, cx: &Context<Self>) -> AnyElement {
+        let c = ui::colors(cx);
         let saving = self.harness_saving();
         let run = |edit| cx.listener(move |v, _: &(), w, cx| v.edit_harness(epoch, edit, w, cx));
         let mut body = v_flex().w_full().min_w_0().gap_2p5();
         if ed.templates(cx) {
             let mut row = h_flex().flex_wrap().w_full().min_w_0().gap_1();
             for (ix, &(_, name, _)) in PRESETS.iter().enumerate() {
-                row = row.child(action(
+                row = row.child(c.action_button(
                     format!("harness-ed-tpl:{epoch}:{ix}"),
                     name,
                     format!("Use {name} template"),
@@ -267,24 +271,22 @@ impl Spark {
                 ));
             }
             body = body.child(
-                card()
-                    .child(heading("Start from a template", MUTED))
+                c.card()
+                    .child(heading("Start from a template", c.muted))
                     .child(row),
             );
         }
 
         if let Some(id) = ed.existing.as_ref() {
-            body = body.child(section(
-                "Agent ID",
-                vec![id.clone(), "This ID is permanent.".into()],
-            ));
+            body =
+                body.child(c.section("Agent ID", vec![id.clone(), "This ID is permanent.".into()]));
         } else {
             body = body.child(
-                    card()
-                        .child(heading("ID", MUTED))
+                    c.card()
+                        .child(heading("ID", c.muted))
                         .child(Input::new(&ed.id).aria_label("Agent ID. Start with a lowercase letter or digit. Up to 64 lowercase letters, digits, hyphens and underscores.").readonly(saving))
                         .child(note(
-                            MUTED,
+                            c.muted,
                             "Lowercase letters, digits, '-' or '_'. Can't be changed later.",
                         )),
                 );
@@ -293,31 +295,31 @@ impl Spark {
         let (args_a11y, args_note) = args_help(ed.json_args);
         body = body
             .child(
-                card().child(heading("Name", MUTED)).child(
+                c.card().child(heading("Name", c.muted)).child(
                     Input::new(&ed.name)
                         .aria_label("Agent name")
                         .readonly(saving),
                 ),
             )
             .child(
-                card()
-                    .child(heading("Program", MUTED))
+                c.card()
+                    .child(heading("Program", c.muted))
                     .child(
                         Input::new(&ed.executable)
                             .aria_label(format!("Program path or command. {PROGRAM_WARNING}"))
                             .readonly(saving),
                     )
-                    .child(note(WARNING, PROGRAM_WARNING)),
+                    .child(note(c.warning, PROGRAM_WARNING)),
             )
             .child(
-                card()
-                    .child(heading("Arguments", MUTED))
+                c.card()
+                    .child(heading("Arguments", c.muted))
                     .child(
                         Textarea::new(&ed.args)
                             .aria_label(format!("{args_a11y}. Keep secrets in Environment."))
                             .readonly(saving),
                     )
-                    .child(note(MUTED, args_note)),
+                    .child(note(c.muted, args_note)),
             );
 
         // Direct children 1..=env.len() let Add and Replace reveal the entire variable.
@@ -329,23 +331,25 @@ impl Spark {
             .gap_2()
             .child(
                 body.flex_shrink_0()
-                    .child(heading("Environment", MUTED))
-                    .child(note(MUTED, ENV_NOTE)),
+                    .child(heading("Environment", c.muted))
+                    .child(note(c.muted, ENV_NOTE)),
             );
         for (ix, var) in ed.env.iter().enumerate() {
             let (key_a11y, val_a11y, replace_a11y, keep_a11y, remove_a11y) = env_labels(ix);
             let mut buttons = h_flex().flex_wrap().items_center().gap_1();
             if var.hidden {
-                buttons = buttons.child(note(MUTED, "Value hidden")).child(action(
-                    format!("replace:{epoch}:{ix}"),
-                    "Replace",
-                    replace_a11y,
-                    false,
-                    saving,
-                    run(Edit::Replace(ix)),
-                ));
+                buttons = buttons
+                    .child(note(c.muted, "Value hidden"))
+                    .child(c.action_button(
+                        format!("replace:{epoch}:{ix}"),
+                        "Replace",
+                        replace_a11y,
+                        false,
+                        saving,
+                        run(Edit::Replace(ix)),
+                    ));
             } else if var.saved {
-                buttons = buttons.child(action(
+                buttons = buttons.child(c.action_button(
                     format!("keep:{epoch}:{ix}"),
                     "Keep saved",
                     keep_a11y,
@@ -355,7 +359,7 @@ impl Spark {
                 ));
             }
             fields = fields.child(
-                card()
+                c.card()
                     .flex_shrink_0()
                     .child(
                         Input::new(&var.key)
@@ -365,7 +369,7 @@ impl Spark {
                     .when(!var.hidden, |r| {
                         r.child(Input::new(&var.value).aria_label(val_a11y).readonly(saving))
                     })
-                    .child(buttons.child(action(
+                    .child(buttons.child(c.action_button(
                         format!("remove:{epoch}:{ix}"),
                         "Remove",
                         remove_a11y,
@@ -375,7 +379,7 @@ impl Spark {
                     ))),
             );
         }
-        fields = fields.child(action(
+        fields = fields.child(c.action_button(
             format!("harness-ed-env-add:{epoch}"),
             "Add variable",
             "Add environment variable",
@@ -386,7 +390,7 @@ impl Spark {
 
         let policy_btn = |deny: bool, label: &'static str, detail: &'static str| {
             let selected = ed.deny == deny;
-            action(
+            c.action_button(
                 format!(
                     "harness-ed-policy-{}:{epoch}",
                     if deny { "deny" } else { "allow" }
@@ -407,11 +411,11 @@ impl Spark {
         };
 
         fields = fields.child(
-            card()
+            c.card()
                 .flex_shrink_0()
-                .child(heading("Permission requests", MUTED))
+                .child(heading("Permission requests", c.muted))
                 .child(note(
-                    if ed.deny { WARNING } else { MUTED },
+                    if ed.deny { c.warning } else { c.muted },
                     if ed.deny { DENY_NOTE } else { ALLOW_NOTE },
                 ))
                 .child(

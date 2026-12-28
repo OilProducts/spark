@@ -2,9 +2,7 @@
 //! registered, and server-detected ACP agents.
 
 use crate::harnesses::{Kind, Panel, Review, Row};
-use crate::ui::{
-    ACCENT, BORDER, MUTED, TEXT, WARNING, action, card, heading, note, scroll_box, section,
-};
+use crate::ui::{colored_heading as heading, colored_note as note, scroll_box};
 use gpui::{AnyElement, Role, SharedString};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::{h_flex, v_flex};
@@ -57,11 +55,14 @@ impl Spark {
             if panel.login {
                 return self.acp_sign_in_panel(s, cx);
             }
+            let c = ui::colors(cx);
             return v_flex()
+                .bg(c.workspace)
+                .text_color(c.fg)
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .child(h_flex().p_1().child(action(
+                .child(h_flex().p_1().child(c.action_button(
                     format!("resume-acp:{}", s.epoch),
                     format!(
                         "{} · acp:{}",
@@ -93,6 +94,7 @@ impl Spark {
         if let Some(ed) = &self.harness_editor {
             return self.harness_editor_panel(ed, panel.epoch, cx);
         }
+        let c = ui::colors(cx);
         let epoch = panel.epoch;
         let saving = self.harness_saving();
         let checking = panel.checking();
@@ -118,7 +120,7 @@ impl Spark {
                 row.child(
                     h_flex()
                         .gap_1()
-                        .child(action(
+                        .child(c.action_button(
                             format!("environment:{epoch}"),
                             if repair {
                                 "Review repair"
@@ -134,7 +136,7 @@ impl Spark {
                             saving || panel.loading() || panel.agents.is_none(),
                             cx.listener(move |v, _: &(), w, cx| v.open_native(epoch, None, w, cx)),
                         ))
-                        .child(action(
+                        .child(c.action_button(
                             format!("harnesses-add:{epoch}"),
                             "Add ACP",
                             "Add ACP agent manually",
@@ -142,7 +144,7 @@ impl Spark {
                             saving || panel.loading() || panel.agents.is_none(),
                             cx.listener(move |v, _: &(), w, cx| v.open_editor(epoch, None, w, cx)),
                         ))
-                        .child(action(
+                        .child(c.action_button(
                             format!("harnesses-recheck:{epoch}"),
                             if checking { "Checking…" } else { "Recheck" },
                             "Recheck local agents",
@@ -150,7 +152,7 @@ impl Spark {
                             saving || checking,
                             cx.listener(move |v, _: &(), w, cx| v.recheck_harnesses(epoch, w, cx)),
                         ))
-                        .child(action(
+                        .child(c.action_button(
                             format!("harnesses-close:{epoch}"),
                             "Close",
                             "Close Models & accounts",
@@ -167,6 +169,8 @@ impl Spark {
         };
         v_flex()
             .id("harnesses-panel")
+            .bg(c.workspace)
+            .text_color(c.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -186,17 +190,18 @@ impl Spark {
     }
 
     fn harness_list(&self, panel: &Panel, cx: &Context<Self>) -> AnyElement {
+        let c = ui::colors(cx);
         let epoch = panel.epoch;
         let saving = self.harness_saving();
         let disabled = saving || panel.loading();
         let mut body = v_flex().w_full().min_w_0().gap_2p5();
         if saving {
-            body = body.child(section("Status", vec!["Saving agent changes…".into()]));
+            body = body.child(c.section("Status", vec!["Saving agent changes…".into()]));
         } else if let Some(msg) = panel.notice {
-            body = body.child(section("Status", vec![msg.to_owned()]));
+            body = body.child(c.section("Status", vec![msg.to_owned()]));
         }
         if panel.rows.is_empty() && panel.loading() {
-            body = body.child(note(MUTED, "Checking local agents…"));
+            body = body.child(note(c.muted, "Checking local agents…"));
         }
         for (kind, title) in [
             (Kind::Builtin, "Built-in agents"),
@@ -212,7 +217,7 @@ impl Spark {
             if rows.peek().is_none() {
                 continue;
             }
-            body = body.child(heading(title, MUTED));
+            body = body.child(heading(title, c.muted));
             for (ix, row) in rows {
                 let who = identity(&row.name, &row.id);
                 let mut info = v_flex()
@@ -227,26 +232,26 @@ impl Spark {
                     .p_0p5()
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .focus_visible(|s| s.border_color(rgb(ACCENT)))
+                    .focus_visible(|s| s.border_color(c.accent))
                     .child(
                         div()
                             .min_w_0()
                             .text_sm()
                             .whitespace_normal()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
+                            .text_color(c.fg)
                             .child(who.clone()),
                     )
-                    .child(note(MUTED, row.status.clone()));
+                    .child(note(c.muted, row.status.clone()));
                 if !row.capabilities.is_empty() {
                     info = info.child(note(
-                        MUTED,
+                        c.muted,
                         format!("Capabilities: {}", row.capabilities.join(", ")),
                     ));
                 }
                 if row.methods.is_some() {
                     let id = row.id.clone();
-                    info = info.child(h_flex().child(action(
+                    info = info.child(h_flex().child(c.action_button(
                         format!("harnesses-sign-in:{epoch}:{ix}"),
                         "Sign in…",
                         format!("Sign in to {who} · acp:{id}"),
@@ -258,7 +263,7 @@ impl Spark {
                 let btn = row.actionable().then(|| {
                     let is_add = row.kind == Kind::Detected;
                     let target = row.id.clone();
-                    action(
+                    c.action_button(
                         format!(
                             "harnesses-{}:{epoch}:{ix}",
                             if is_add { "add" } else { "remove" }
@@ -277,7 +282,7 @@ impl Spark {
                     )
                 });
                 body = body.child(
-                    card().child(
+                    c.card().child(
                         h_flex()
                             .flex_wrap()
                             .w_full()
@@ -292,7 +297,7 @@ impl Spark {
                                 } else {
                                     auth::Provider::Claude
                                 };
-                                r.child(action(
+                                r.child(c.action_button(
                                     format!("builtin:{epoch}:{ix}"),
                                     "Settings",
                                     format!("{} settings", provider.label()),
@@ -305,7 +310,7 @@ impl Spark {
                             })
                             .when(row.actionable() && row.kind == Kind::Registered, |r| {
                                 let target = row.id.clone();
-                                r.child(action(
+                                r.child(c.action_button(
                                     format!("harnesses-edit:{epoch}:{ix}"),
                                     "Edit",
                                     format!("Edit {who}"),
@@ -325,12 +330,13 @@ impl Spark {
     }
 
     fn harness_review(&self, panel: &Panel, review: &Review, cx: &Context<Self>) -> AnyElement {
+        let c = ui::colors(cx);
         let epoch = panel.epoch;
         let saving = self.harness_saving();
         let is_add = review.command.is_some();
         let name = &review.name;
         let who = identity(name, &review.id);
-        let mut body = v_flex().w_full().min_w_0().gap_2p5().child(section(
+        let mut body = v_flex().w_full().min_w_0().gap_2p5().child(c.section(
             if is_add {
                 "Add detected ACP agent"
             } else {
@@ -342,7 +348,7 @@ impl Spark {
         if let Some(cmd) = review.command.as_ref() {
             let policy_btn = |deny: bool, label: &'static str, detail: &'static str| {
                 let selected = review.deny == deny;
-                action(
+                c.action_button(
                     format!(
                         "harnesses-policy-{}:{epoch}",
                         if deny { "deny" } else { "allow" }
@@ -362,10 +368,10 @@ impl Spark {
                 )
             };
             body = body
-                .child(section("Detected command", vec![cmd.clone()]))
+                .child(c.section("Detected command", vec![cmd.clone()]))
                 .child(
-                    card()
-                        .child(heading("Permission requests", MUTED))
+                    c.card()
+                        .child(heading("Permission requests", c.muted))
                         .child(
                             h_flex()
                                 .flex_wrap()
@@ -374,12 +380,12 @@ impl Spark {
                                 .child(policy_btn(true, "Deny", DENY_NOTE)),
                         )
                         .child(note(
-                            if review.deny { WARNING } else { MUTED },
+                            if review.deny { c.warning } else { c.muted },
                             if review.deny { DENY_NOTE } else { ALLOW_NOTE },
                         )),
                 );
         } else {
-            body = body.child(section("Before removing", vec![REMOVE_WARNING.to_owned()]));
+            body = body.child(c.section("Before removing", vec![REMOVE_WARNING.to_owned()]));
         }
 
         let confirm_label = match (saving, is_add) {
@@ -404,17 +410,17 @@ impl Spark {
                     .gap_2()
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(c.border)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .when_some(panel.notice, |el, msg| el.child(note(WARNING, msg))),
+                            .when_some(panel.notice, |el, msg| el.child(note(c.warning, msg))),
                     )
                     .child(
                         h_flex()
                             .gap_1p5()
-                            .child(action(
+                            .child(c.action_button(
                                 format!("harnesses-cancel:{epoch}"),
                                 "Cancel",
                                 "Cancel agent change",
@@ -424,7 +430,7 @@ impl Spark {
                                     v.close_harnesses(epoch, w, cx)
                                 }),
                             ))
-                            .child(action(
+                            .child(c.action_button(
                                 format!(
                                     "harnesses-confirm-{}:{epoch}",
                                     if is_add { "add" } else { "remove" }
