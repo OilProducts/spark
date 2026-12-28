@@ -113,7 +113,11 @@ impl Spark {
                                             } else {
                                                 "Join shared board…"
                                             })
-                                            .disabled(loading || removing || self.disconnected)
+                                            .accessibility_label(format!(
+                                                "{} shared board for {project_text}",
+                                                if leave { "Leave" } else { "Join" }
+                                            ))
+                                            .disabled(!self.can_share_board())
                                             .on_click(cx.listener(move |v, _, w, cx| {
                                                 v.board_page(Page::Sharing, epoch, w, cx)
                                             })),
@@ -328,7 +332,19 @@ impl Spark {
 
     fn render_sharing(&self, epoch: u64, cx: &Context<Self>) -> AnyElement {
         let b = &self.board;
-        let leave = b.access.as_ref().is_some_and(|a| a.binding.is_some());
+        let host = b.access.as_ref().and_then(|a| a.binding.as_ref());
+        let leave = host.is_some();
+        let path = &b.project_path;
+        let confirmation = if let Some(host) = host {
+            format!(
+                "Leave board {} · {} for {path}",
+                host.environment_id, host.project_path
+            )
+        } else if let Some((link, project)) = b.selection(cx) {
+            format!("Join board {} · {project} for {path}", link.environment_id)
+        } else {
+            format!("Join board for {path}")
+        };
         let mut form = v_flex()
             .gap_2()
             .child(
@@ -383,7 +399,7 @@ impl Spark {
                         .when(selected, |b| b.primary())
                         .aria_selected(selected)
                         .accessibility_label(format!("Select host {label}"))
-                        .child(div().min_w_0().whitespace_normal().child(label))
+                        .child(div().w_full().min_w_0().whitespace_normal().child(label))
                         .on_click(
                             cx.listener(move |v, _, w, cx| v.choose_link(&link, epoch, w, cx)),
                         ),
@@ -394,7 +410,7 @@ impl Spark {
                 .child(note(MUTED, "Host project"))
                 .child(Input::new(&join.project).aria_label("Host project name, ID or path"));
         }
-        if b.posting_in(&b.project_path) || self.schedule.saving_board_in(&b.project_path) {
+        if b.writing_in(&b.project_path) || self.schedule.saving_board_in(&b.project_path) {
             form = form.child(note(
                 MUTED,
                 "Wait for the pending post or Board trigger save.",
@@ -408,6 +424,7 @@ impl Spark {
                         .small()
                         .primary()
                         .label(if leave { "Leave board" } else { "Join board" })
+                        .accessibility_label(confirmation)
                         .disabled(!self.sharing_ready(cx))
                         .on_click(
                             cx.listener(move |v, _, w, cx| v.change_membership(epoch, w, cx)),

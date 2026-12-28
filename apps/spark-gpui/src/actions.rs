@@ -225,7 +225,7 @@ impl Spark {
     }
 
     pub(super) fn project_writing(&self, path: &str) -> bool {
-        self.board.posting_in(path)
+        self.board.writing_in(path)
             || self.schedule.saving_in(path)
             || self
                 .pending_actions

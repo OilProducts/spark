@@ -493,7 +493,7 @@ pub async fn json(request: RequestBuilder) -> Result<Value> {
     json_with_timeout(request, 30).await
 }
 
-async fn json_with_timeout(request: RequestBuilder, seconds: u64) -> Result<Value> {
+pub(super) async fn json_with_timeout(request: RequestBuilder, seconds: u64) -> Result<Value> {
     let response = request
         .timeout(std::time::Duration::from_secs(seconds))
         .send()

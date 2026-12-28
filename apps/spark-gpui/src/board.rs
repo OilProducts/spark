@@ -17,6 +17,12 @@ pub(super) struct Access {
 }
 
 impl Access {
+    pub(super) fn local_key_matches(&self, path: &str) -> bool {
+        self.board_key
+            .split_once(':')
+            .is_some_and(|(id, p)| !id.is_empty() && p == path)
+    }
+
     pub(super) fn read(value: &Value) -> Result<Self> {
         let access: Self = serde::Deserialize::deserialize(value)?;
         ensure!(
@@ -121,19 +127,19 @@ pub(super) struct Link {
     cert_sha256: Option<String>,
 }
 
-async fn links(api: &Api, key: &str, path: &str) -> Result<Vec<Link>> {
+fn read_links(value: Value, key: &str, path: &str) -> Result<Vec<Link>> {
     #[derive(Deserialize)]
     struct Links {
         environment_id: String,
         links: Vec<Link>,
     }
-    let data: Links = serde_json::from_value(api::json(api.environment_links()).await?)?;
+    let mut data: Links = serde_json::from_value(value)?;
     ensure!(
         !data.environment_id.is_empty() && key == format!("{}:{path}", data.environment_id),
         CHANGED
     );
     let mut ids = HashSet::new();
-    for link in &data.links {
+    for link in &mut data.links {
         ensure!(
             !link.environment_id.is_empty()
                 && link.environment_id.trim() == link.environment_id
@@ -143,8 +149,44 @@ async fn links(api: &Api, key: &str, path: &str) -> Result<Vec<Link>> {
                 && !link.created_at.is_empty(),
             "Invalid machine link."
         );
+        if link.label.trim().is_empty() {
+            link.label.clone_from(&link.environment_id);
+        }
     }
     Ok(data.links)
+}
+
+async fn links(api: &Api, key: &str, path: &str) -> Result<Vec<Link>> {
+    read_links(api::json(api.environment_links()).await?, key, path)
+}
+
+fn membership_ack(value: &Value, link: Option<&Link>, path: &str) -> Result<(Access, String)> {
+    let access = Access::read(value)?;
+    let message = match (link, &access.binding) {
+        (Some(link), Some(host))
+            if link.environment_id == host.environment_id
+                && access.board_key == format!("{}:{}", host.environment_id, host.project_path) =>
+        {
+            format!("Joined {} · {}.", link.label, host.project_path)
+        }
+        (None, None) if access.local_key_matches(path) => "Returned to the local board.".into(),
+        _ => anyhow::bail!(CHANGED),
+    };
+    Ok((access, message))
+}
+
+fn change_failure(dispatched: bool, e: &anyhow::Error) -> String {
+    let reason = if !dispatched {
+        "Board change cancelled."
+    } else if matches!(
+        api::http_error(e).map(|e| e.status.as_u16()),
+        Some(400 | 401 | 403 | 404 | 409 | 422)
+    ) {
+        "Board change rejected."
+    } else {
+        "Board change not confirmed. Check the host before retrying."
+    };
+    format!("{reason} {e}")
 }
 
 pub(super) struct Join {
@@ -233,6 +275,7 @@ pub(super) struct Board {
     thread: Option<CachedThread>,
     pub loading: bool,
     pub error: Option<String>,
+    // Page::Sharing writes change membership for the whole project.
     posting: HashSet<Target>,
     pub links: Vec<Link>,
     joins: HashMap<Target, Join>,
@@ -324,7 +367,7 @@ impl Board {
         })
     }
 
-    pub(super) fn posting_in(&self, path: &str) -> bool {
+    pub(super) fn writing_in(&self, path: &str) -> bool {
         self.posting.iter().any(|t| t.path == path)
     }
 
@@ -341,6 +384,17 @@ impl Board {
 
     pub(super) fn join(&self) -> Option<&Join> {
         self.joins.get(&self.view_target()?)
+    }
+
+    pub(super) fn selection(&self, cx: &App) -> Option<(&Link, String)> {
+        let join = self.join()?;
+        let link = join
+            .selected
+            .as_ref()
+            .filter(|link| self.links.contains(link))?;
+        let input = join.project.read(cx).value();
+        let project = input.trim();
+        (!project.is_empty()).then(|| (link, project.to_owned()))
     }
 
     pub(super) fn target_posting(&self) -> bool {
@@ -547,6 +601,7 @@ impl Spark {
         b.choosing = false;
         b.page = Page::List;
         b.access = None;
+        b.links.clear();
         b.topics.clear();
         b.more = false;
         b.thread = None;
@@ -566,19 +621,20 @@ impl Spark {
         if !self.panel_is(Panel::Board) || epoch != self.board.epoch {
             return;
         }
-        let b = &mut self.board;
+        let b = &self.board;
         match page {
             Page::Topic(id) if !b.topics.iter().any(|t| t.id == id) => return,
             Page::New if !b.can_post() => return,
-            Page::Sharing if b.page != Page::List || b.access.is_none() || b.loading => return,
+            Page::Sharing if b.page != Page::List || !self.can_share_board() => return,
             _ => {}
         }
+        let b = &mut self.board;
         if let Some(target) = b.view_target()
             && b.notices.get(&target).is_some_and(|(err, _)| !*err)
         {
             b.notices.remove(&target);
         }
-        if page == Page::Sharing {
+        if b.page == Page::List {
             b.change_errors
                 .remove(&(b.project_path.clone(), b.registered.clone()));
         }
@@ -737,24 +793,27 @@ impl Spark {
         }
     }
 
-    pub(super) fn sharing_ready(&self, cx: &App) -> bool {
+    // A local binding can still be left when fetching remote topics failed.
+    pub(super) fn can_share_board(&self) -> bool {
         let b = &self.board;
         self.panel_is(Panel::Board)
-            && b.page == Page::Sharing
-            && b.can_post()
+            && !b.choosing
+            && !b.loading
+            && b.access.as_ref().is_some_and(|a| a.can_post)
             && !self.disconnected
             && !self.removing_project(&b.project_path)
             && !b.registered.is_empty()
             && b.registered_in(&self.projects)
-            && !b.posting_in(&b.project_path)
+    }
+
+    pub(super) fn sharing_ready(&self, cx: &App) -> bool {
+        let b = &self.board;
+        b.page == Page::Sharing
+            && self.can_share_board()
+            && b.error.is_none()
+            && !b.writing_in(&b.project_path)
             && !self.schedule.saving_board_in(&b.project_path)
-            && (b.access.as_ref().is_some_and(|a| a.binding.is_some())
-                || b.join().is_some_and(|j| {
-                    j.selected
-                        .as_ref()
-                        .is_some_and(|link| b.links.contains(link))
-                        && !j.project.read(cx).value().trim().is_empty()
-                }))
+            && (b.access.as_ref().is_some_and(|a| a.binding.is_some()) || b.selection(cx).is_some())
     }
 
     pub(super) fn change_membership(
@@ -770,14 +829,16 @@ impl Spark {
         let Some(target) = b.view_target() else {
             return;
         };
-        let join = b.join().and_then(|j| {
-            Some((
-                j.selected.clone()?,
-                j.project.read(cx).value().trim().to_owned(),
-            ))
-        });
+        let join = match &target.host {
+            Some(_) => None,
+            None => {
+                let Some((link, project)) = b.selection(cx) else {
+                    return;
+                };
+                Some((link.clone(), project))
+            }
+        };
         let project = (target.path.clone(), target.registered.clone());
-        b.change_errors.remove(&project);
         b.posting.insert(target.clone());
         // Never send a search from the old board to the new destination.
         self.select_board_project(target.path.clone(), window, cx);
@@ -803,26 +864,9 @@ impl Spark {
                         .map(|(l, p)| (l.environment_id.as_str(), p.as_str())),
                 );
                 dispatched = true;
-                let ack = Access::read(&api::json(request).await?)?;
-                let message = match (&join, &ack.binding) {
-                    (Some((link, _)), Some(host))
-                        if link.environment_id == host.environment_id
-                            && ack.board_key
-                                == format!("{}:{}", host.environment_id, host.project_path) =>
-                    {
-                        format!("Joined {} · {}.", link.label, host.project_path)
-                    }
-                    (None, None)
-                        if ack
-                            .board_key
-                            .split_once(':')
-                            .is_some_and(|(id, path)| !id.is_empty() && path == target.path) =>
-                    {
-                        "Returned to the local board.".into()
-                    }
-                    _ => anyhow::bail!(CHANGED),
-                };
-                Ok((ack, message))
+                // Joining can take two sequential peer requests (20 s each) plus link repair.
+                let ack = api::json_with_timeout(request, 60).await?;
+                membership_ack(&ack, join.as_ref().map(|(link, _)| link), &target.path)
             }
             .await;
             let _ = this.update(cx, |v, cx| {
@@ -842,14 +886,8 @@ impl Spark {
                         );
                     }
                     Err(e) => {
-                        let reason = if !dispatched {
-                            "Board change cancelled."
-                        } else if api::http_error(&e).is_some_and(|e| e.status.is_client_error()) {
-                            "Board change rejected."
-                        } else {
-                            "Board change not confirmed. Check the host before retrying."
-                        };
-                        b.change_errors.insert(project, format!("{reason} {e}"));
+                        b.change_errors
+                            .insert(project, change_failure(dispatched, &e));
                     }
                 }
                 // Reads on this path waited for the write, even if it was re-registered.
@@ -1023,6 +1061,79 @@ mod tests {
         });
     }
 
+    #[test]
+    fn joins_use_the_selected_link_and_verify_the_resolved_destination() {
+        let row = json!({"environment_id":"pine","label":"Studio","origin":"https://studio.example","created_at":"first"});
+        let list = json!({"environment_id":"east","links":[row]});
+        let path = "/local";
+        assert!(read_links(list.clone(), "west:/local", path).is_err());
+        let mut duplicate = list.clone();
+        duplicate["links"] = json!([row, row]);
+        assert!(read_links(duplicate, "east:/local", path).is_err());
+        let links = read_links(list, "east:/local", path).unwrap();
+        let link = &links[0];
+        let request = Api::offline()
+            .change_board(path, "east:/local", Some((&link.environment_id, "Atlas")))
+            .build()
+            .unwrap();
+        assert_eq!(request.method(), reqwest::Method::PUT);
+        assert_eq!(
+            serde_json::from_slice::<Value>(request.body().unwrap().as_bytes().unwrap()).unwrap(),
+            json!({"project_path":path,"environment":"pine","project":"Atlas"})
+        );
+
+        let mut host = json!({"board_key":"pine:/maps/Atlas","can_post":true,
+            "binding":{"environment_id":"pine","project_path":"/maps/Atlas"}});
+        let local = json!({"board_key":"east:/local","can_post":true,"binding":null});
+        assert!(membership_ack(&host, Some(link), path).is_ok());
+        assert!(membership_ack(&local, None, path).is_ok());
+        assert!(membership_ack(&host, None, path).is_err());
+        assert!(membership_ack(&local, None, "/other").is_err());
+        host["board_key"] = json!("lake:/maps/Atlas");
+        assert!(membership_ack(&host, Some(link), path).is_err());
+        host["binding"]["environment_id"] = json!("lake");
+        assert!(membership_ack(&host, Some(link), path).is_err());
+    }
+
+    #[test]
+    fn a_missing_reply_is_not_a_rejection() {
+        let failure = |status| {
+            api::HttpError {
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                detail: "test".into(),
+            }
+            .into()
+        };
+        assert!(change_failure(false, &failure(409)).contains("cancelled"));
+        assert!(change_failure(true, &failure(409)).contains("rejected"));
+        for status in [408, 503] {
+            assert!(change_failure(true, &failure(status)).contains("not confirmed"));
+        }
+    }
+
+    #[gpui::test]
+    fn sharing_requires_current_access_and_list_errors_clear_on_navigation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        setup(cx, |v, w, cx| {
+            let key = (v.board.project_path.clone(), v.board.registered.clone());
+            v.board.change_errors.insert(key, "Rejected".into());
+            v.board.access.as_mut().unwrap().can_post = false;
+            v.board_page(Page::Sharing, v.board.epoch, w, cx);
+            assert_eq!(v.board.page, Page::List);
+            assert!(v.board.change_error().is_some());
+            v.board.access.as_mut().unwrap().can_post = true;
+            v.board_page(Page::New, v.board.epoch, w, cx);
+            assert_eq!(v.board.page, Page::New);
+            assert!(v.board.change_error().is_none());
+            v.board_page(Page::List, v.board.epoch, w, cx);
+            v.board.hide();
+            v.projects[0].created_at = "next".into();
+            v.board_page(Page::Sharing, v.board.epoch, w, cx);
+            assert_eq!(v.board.page, Page::List);
+        });
+    }
+
     #[gpui::test]
     fn joining_requires_a_current_link_and_isolates_pending_work(cx: &mut gpui::TestAppContext) {
         setup(cx, |v, w, cx| {
@@ -1063,6 +1174,17 @@ mod tests {
             assert_eq!(v.board.drafts[&post].message.read(cx).value(), "Local only");
             v.close_board(w, cx);
             assert!(v.board.changing_in("/east/Atlas"));
+            v.projects[0].folder_exists = true;
+            v.overview.summaries = true;
+            v.triggers.apply(Ok(json!([])));
+            v.open_triggers(None, w, cx);
+            for action in [
+                schedule::Action::NewBoard,
+                schedule::Action::Project(post.path),
+            ] {
+                v.schedule_action(v.schedule.epoch, action, w, cx);
+            }
+            assert_eq!(v.schedule_block(), Some("Board membership is changing."));
         });
     }
 
