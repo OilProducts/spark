@@ -339,6 +339,13 @@ impl Schedule {
             .any(|ed| ed.path == path && ed.saving)
     }
 
+    pub fn saving_board_in(&self, path: &str) -> bool {
+        self.editor
+            .iter()
+            .chain(self.drafts.values())
+            .any(|ed| ed.path == path && ed.board && ed.saving)
+    }
+
     fn submitted(&mut self, key: &Key) -> Option<&mut Editor> {
         self.editor
             .as_mut()
@@ -386,11 +393,7 @@ fn local_key(data: &Value, path: &str) -> Result<String, &'static str> {
     if access.binding.is_some() {
         return Err(LINKED);
     }
-    if !access
-        .board_key
-        .split_once(':')
-        .is_some_and(|(host, project)| !host.is_empty() && project == path)
-    {
+    if !access.local_key_matches(path) {
         return Err(UNAVAILABLE);
     }
     Ok(access.board_key)
@@ -482,6 +485,9 @@ impl Spark {
             || ed.chat.as_deref().is_some_and(|id| self.deleting_chat(id))
         {
             return Some("The project or chat is being removed.");
+        }
+        if ed.board && self.board.changing_in(&ed.path) {
+            return Some("Board membership is changing.");
         }
         if ed.uncertain {
             return Some(UNCERTAIN);
@@ -990,6 +996,9 @@ mod tests {
                 let ed = v.schedule.editor.as_ref().unwrap();
                 assert!(!ed.board && ed.name.read(cx).value().is_empty());
                 assert!(!v.schedule.busy() && v.schedule.saving_in("/East"));
+                assert!(
+                    v.schedule.saving_board_in("/East") && !v.schedule.saving_board_in("/West")
+                );
                 v.schedule.submitted(&sent).unwrap().saving = false;
                 assert!(!v.schedule.saving_in("/East"));
                 for action in [

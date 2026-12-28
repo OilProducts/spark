@@ -173,6 +173,29 @@ impl Api {
             .query(&[("project_path", project)])
     }
 
+    pub fn environment_links(&self) -> RequestBuilder {
+        self.client
+            .get(self.base.join("environments/links").unwrap())
+    }
+
+    pub fn change_board(
+        &self,
+        path: &str,
+        key: &str,
+        join: Option<(&str, &str)>,
+    ) -> RequestBuilder {
+        let url = self.base.join("board/binding").unwrap();
+        match join {
+            Some((environment, project)) => self.client.put(url).json(&serde_json::json!({
+                "project_path":path, "environment":environment, "project":project
+            })),
+            None => self
+                .client
+                .delete(url)
+                .query(&[("project_path", path), ("board_key", key)]),
+        }
+    }
+
     pub fn board_page(
         &self,
         project: &str,
@@ -470,7 +493,7 @@ pub async fn json(request: RequestBuilder) -> Result<Value> {
     json_with_timeout(request, 30).await
 }
 
-async fn json_with_timeout(request: RequestBuilder, seconds: u64) -> Result<Value> {
+pub(super) async fn json_with_timeout(request: RequestBuilder, seconds: u64) -> Result<Value> {
     let response = request
         .timeout(std::time::Duration::from_secs(seconds))
         .send()
