@@ -128,8 +128,10 @@ fn preview(source: &str, dark: bool) -> Option<RenderImage> {
     let config = RenderConfig {
         svg_theme: Some(SvgThemeConfig {
             name: Some(if dark { "github-dark" } else { "github-light" }.into()),
-            line: dark.then(|| "#94acd3".into()),
-            border: dark.then(|| "#7286a5".into()),
+            // GitHub Light's default strokes are faint. Keep borders distinct from
+            // text because mmdflux draws actor names across the stick figures.
+            line: Some(if dark { "#94acd3" } else { "#1f2328" }.into()),
+            border: Some(if dark { "#7286a5" } else { "#59636e" }.into()),
             surface: dark.then(|| "#273342".into()),
             ..Default::default()
         }),
