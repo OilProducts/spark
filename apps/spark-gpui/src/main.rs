@@ -1470,7 +1470,11 @@ impl Spark {
                         self.history.cursor_revision =
                             Some(self.history.cursor_revision.map_or(w, |old| old.max(w)));
                     }
+                    let first_load = !self.history.loaded();
                     self.history.merge(id, batch, reset)?;
+                    if first_load && self.chat_visible() && window.focused(cx).is_none() {
+                        self.composer.update(cx, |s, cx| s.focus(window, cx));
+                    }
                     self.history_syncing = false;
                     self.sync_progress(cx);
                     if changed {
@@ -2159,6 +2163,11 @@ impl Render for Spark {
                         empty = empty.child("Loading conversation…");
                     }
                     panel = panel.child(empty);
+                    // A retained but unmounted input blocks GPUI's unfocused Tab navigation.
+                    use gpui::Focusable as _;
+                    if self.composer.focus_handle(cx).is_focused(window) {
+                        window.blur(cx);
+                    }
                 }
             }
         }
@@ -2347,6 +2356,75 @@ mod nav_tests {
                 assert_eq!(v.composer.read(cx).value(), "Other draft");
                 assert!(v.error.is_none());
             });
+        });
+    }
+
+    #[gpui::test]
+    fn chat_load_keeps_keyboard_navigation_and_respects_user_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let select = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
+                    v.chats.entry(id.into()).or_default().project_path = "/east".into();
+                    v.select(id.into(), w, cx);
+                    v.live = None;
+                });
+            });
+            cx.run_until_parked();
+        };
+        let load = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
+                    v.receive(chat_frame("conversation.window", 1), w, cx)
+                        .unwrap();
+                });
+            });
+            cx.run_until_parked();
+        };
+
+        select(&mut cx, "a");
+        load(&mut cx);
+        cx.simulate_input("draft");
+        select(&mut cx, "b");
+        app.update(&mut cx, |v, cx| {
+            assert_eq!(v.drafts["a"].text, "draft");
+            v.disconnected = true;
+            v.error = Some("Load failed".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab shift-tab");
+        cx.update(|w, cx| {
+            // Cancel the offline subscription before the executor runs.
+            let enter = gpui::Keystroke::parse("enter").unwrap();
+            w.dispatch_keystroke(enter.clone(), cx);
+            w.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: enter }),
+                cx,
+            );
+            app.update(cx, |v, _| {
+                assert!(v.error.is_none() && !v.disconnected);
+                assert!(v.live.take().is_some());
+            });
+        });
+        cx.run_until_parked();
+
+        select(&mut cx, "a");
+        cx.simulate_keystrokes("tab");
+        let chosen = cx.update(|w, cx| w.focused(cx).unwrap());
+        load(&mut cx);
+        cx.update(|w, cx| {
+            assert!(chosen.is_focused(w));
+            assert!(!app.read(cx).composer.focus_handle(cx).is_focused(w));
+            assert_eq!(app.read(cx).composer.read(cx).value(), "draft");
         });
     }
 
