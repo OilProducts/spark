@@ -49,7 +49,7 @@ impl Spark {
         if matches.is_empty() {
             return div().into_any_element();
         }
-        let colors = ui::composer_colors(cx);
+        let colors = ui::colors(cx);
         let active = active_index(self.slash.index, matches.len());
         let epoch = self.slash.epoch;
 
@@ -63,7 +63,7 @@ impl Spark {
             .py_1()
             .gap_1()
             .rounded_xl()
-            .bg(colors.bg)
+            .bg(colors.composer)
             .border_1()
             .border_color(colors.border)
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())

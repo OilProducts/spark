@@ -14,11 +14,14 @@ pub(super) const TEXT: u32 = 0xeaeaf0;
 pub(super) const MUTED: u32 = 0xa0a4b2;
 pub(super) const ACCENT: u32 = 0xa6c4ff;
 pub(super) const WARNING: u32 = 0xf5b96b;
+pub(super) const WORKSPACE: u32 = 0x1d1e24;
 pub(super) const SURFACE: u32 = 0x26282f;
 pub(super) const BORDER: u32 = 0x424653;
 
-pub(super) struct ComposerColors {
-    pub bg: Hsla,
+pub(super) struct Colors {
+    pub workspace: Hsla,
+    pub divider: Hsla,
+    pub composer: Hsla,
     pub fg: Hsla,
     pub border: Hsla,
     pub muted: Hsla,
@@ -32,7 +35,7 @@ pub(super) struct ComposerColors {
     pub drag: Hsla,
 }
 
-pub(super) fn composer_colors(cx: &App) -> ComposerColors {
+pub(super) fn colors(cx: &App) -> Colors {
     let theme = Theme::global(cx);
     let color = |dark, light| {
         if theme.is_dark() {
@@ -41,8 +44,10 @@ pub(super) fn composer_colors(cx: &App) -> ComposerColors {
             light
         }
     };
-    ComposerColors {
-        bg: color(SURFACE, theme.background),
+    Colors {
+        workspace: color(WORKSPACE, theme.background),
+        divider: color(0x33353d, theme.border),
+        composer: color(SURFACE, theme.background),
         fg: color(TEXT, theme.foreground),
         border: color(BORDER, theme.border),
         // Theme muted text is too faint on tinted rows in light mode.
@@ -60,12 +65,16 @@ pub(super) fn composer_colors(cx: &App) -> ComposerColors {
 }
 
 pub(super) fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
+    colored_note(rgb(color).into(), text)
+}
+
+pub(super) fn colored_note(color: Hsla, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .min_w_0()
         .max_w_full()
         .text_xs()
         .whitespace_normal()
-        .text_color(rgb(color))
+        .text_color(color)
         .child(text.into())
 }
 
@@ -235,24 +244,32 @@ pub(super) fn luminance(color: Hsla) -> f32 {
 
 #[cfg(test)]
 #[gpui::test]
-fn composer_contrast_through_theme_changes(cx: &mut gpui::TestAppContext) {
+fn workspace_and_composer_contrast_through_theme_changes(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
+        configure_focus_rings(Theme::global_mut(cx));
         for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
             Theme::change(mode, None, cx);
             let theme = Theme::global(cx);
-            let c = composer_colors(cx);
-            assert_eq!(luminance(c.bg) < 0.5, mode.is_dark());
-            assert_ne!(c.selected, c.bg);
-            let check = |bg, fg| {
+            let c = colors(cx);
+            assert_eq!(luminance(c.composer) < 0.5, mode.is_dark());
+            assert_ne!(c.selected, c.composer);
+            assert_eq!(luminance(c.workspace) < 0.5, mode.is_dark());
+            assert_ne!(c.workspace, c.divider);
+            let check_contrast = |bg, fg, minimum| {
                 let (a, b) = (luminance(bg), luminance(fg));
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                 assert!(
-                    ratio >= 4.5,
+                    ratio >= minimum,
                     "{mode:?}: {fg:?} on {bg:?} has contrast {ratio:.2}"
                 );
             };
-            for bg in [c.bg, c.drag] {
+            check_contrast(c.workspace, c.workspace.blend(theme.ring.opacity(0.5)), 3.0);
+            let check = |bg, fg| check_contrast(bg, fg, 4.5);
+            for fg in [c.fg, theme.foreground, c.accent, c.error, c.muted] {
+                check(c.workspace, fg);
+            }
+            for bg in [c.composer, c.drag] {
                 for fg in [
                     theme.foreground,
                     theme.muted_foreground,
@@ -264,7 +281,7 @@ fn composer_contrast_through_theme_changes(cx: &mut gpui::TestAppContext) {
                     check(bg, fg);
                 }
             }
-            for bg in [c.bg, c.file, c.hover, c.selected] {
+            for bg in [c.composer, c.file, c.hover, c.selected] {
                 check(bg, c.fg);
                 check(bg, c.muted);
                 check(bg, c.accent);

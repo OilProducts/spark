@@ -1885,9 +1885,7 @@ fn sync_active_questions(
 
 impl Render for Spark {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = rgb(0xa0a4b2);
-        let border = rgb(0x33353d);
-        let accent = rgb(0xa6c4ff);
+        let colors = ui::colors(cx);
         let visible = self.visible_panel();
         if !visible.is_chat() {
             self.clear_sent(cx);
@@ -1913,7 +1911,10 @@ impl Render for Spark {
         }
         let sidebar = self.sidebar(window, cx).into_any_element();
 
+        // Unmigrated panels and questions still mix inherited text with fixed dark cards.
+        let dark_body = |panel: gpui::Div| panel.bg(rgb(ui::WORKSPACE)).text_color(rgb(ui::TEXT));
         let mut panel = div()
+            .when(!visible.is_chat(), dark_body)
             .flex()
             .flex_col()
             .flex_1()
@@ -1936,7 +1937,9 @@ impl Render for Spark {
                     .py_2()
                     .px_6()
                     .border_b_1()
-                    .border_color(border)
+                    .bg(colors.workspace)
+                    .text_color(colors.fg)
+                    .border_color(colors.divider)
                     .child(
                         div()
                             .flex_1()
@@ -1950,7 +1953,7 @@ impl Render for Spark {
                             }),
                     )
                     .when(chat.running, |row| {
-                        row.child(div().text_sm().text_color(accent).child("Working…"))
+                        row.child(div().text_sm().text_color(colors.accent).child("Working…"))
                             .child(
                                 Button::new(("interrupt", self.chat_epoch))
                                     .small()
@@ -2012,6 +2015,7 @@ impl Render for Spark {
                     .flex()
                     .items_center()
                     .gap_3()
+                    .bg(colors.workspace)
                     .px_6()
                     .py_2()
                     .text_sm()
@@ -2020,7 +2024,7 @@ impl Render for Spark {
                             .flex_1()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_color(rgb(0xffab99))
+                            .text_color(colors.error)
                             .id("error-message")
                             .role(gpui::Role::Status)
                             .aria_label(error.clone())
@@ -2085,6 +2089,7 @@ impl Render for Spark {
                 );
                 if let Some(questions) = self.question_panel(window, cx) {
                     panel = panel.child(transcript).child(questions);
+                    panel = dark_body(panel);
                 } else if let Some((id, draft)) = self.composer_draft() {
                     let epoch = self.slash.epoch;
                     let completing = self.completion(cx).is_some();
@@ -2104,7 +2109,6 @@ impl Render for Spark {
                             _ => ("Send", "Enter to send · Shift+Enter for newline"),
                         }
                     };
-                    let colors = ui::composer_colors(cx);
                     let composer = div()
                         .flex()
                         .flex_col()
@@ -2113,7 +2117,7 @@ impl Render for Spark {
                         .mb_5()
                         .p_3()
                         .rounded_xl()
-                        .bg(colors.bg)
+                        .bg(colors.composer)
                         .text_color(colors.fg)
                         .border_1()
                         .border_color(colors.border)
@@ -2180,9 +2184,9 @@ impl Render for Spark {
                                 .overflow_y_scroll()
                                 .px_6()
                                 .py_2()
-                                .child(ui::note(ui::ACCENT, name))
-                                .child(ui::note(
-                                    ui::MUTED,
+                                .child(ui::colored_note(colors.accent, name))
+                                .child(ui::colored_note(
+                                    colors.muted,
                                     if blank.registration.as_deref() == Some("") {
                                         "Draft uploads removed. Copy your text into a new draft."
                                     } else {
@@ -2221,7 +2225,7 @@ impl Render for Spark {
                         .items_center()
                         .justify_center()
                         .gap_4()
-                        .text_color(muted)
+                        .text_color(colors.muted)
                         .when_some(status, |el, text| {
                             el.role(gpui::Role::Status).aria_label(text).child(text)
                         });
@@ -2253,8 +2257,8 @@ impl Render for Spark {
             .capture_key_up(cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
                 view.keys.release(&e.keystroke.key);
             }))
-            .text_color(rgb(0xeaeaf0))
-            .bg(rgb(0x1d1e24))
+            .text_color(colors.fg)
+            .bg(colors.workspace)
             .child(sidebar)
             .child(panel)
     }

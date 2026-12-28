@@ -53,7 +53,7 @@ impl Spark {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let files = &draft.attachments;
-        let colors = ui::composer_colors(cx);
+        let colors = ui::colors(cx);
         let locked = self.draft_locked(draft);
         let busy = files.pending();
         let epoch = self.slash.epoch;
