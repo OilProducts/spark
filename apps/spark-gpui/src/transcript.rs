@@ -31,6 +31,7 @@ const SAVE_LABEL: &str = "Download";
 const SAVE_LABEL: &str = "Save";
 
 struct TranscriptColors {
+    card: Hsla,
     accent: Hsla,
     muted: Hsla,
     info: Hsla,
@@ -42,6 +43,7 @@ struct TranscriptColors {
 fn transcript_colors(theme: &Theme) -> TranscriptColors {
     if theme.is_dark() {
         TranscriptColors {
+            card: theme.muted,
             accent: rgb(crate::ui::ACCENT).into(),
             muted: theme.muted_foreground,
             info: theme.info,
@@ -52,6 +54,8 @@ fn transcript_colors(theme: &Theme) -> TranscriptColors {
     } else {
         // GPUI's light status colors are fills. Use darker shades for text.
         TranscriptColors {
+            // GPUI renders quotes and completed tasks with its own muted foreground.
+            card: theme.background,
             accent: gpui_component::blue_800(),
             muted: gpui_component::neutral_600(),
             info: gpui_component::cyan_800(),
@@ -554,7 +558,7 @@ impl Transcript {
                         .rounded_lg()
                         .border_1()
                         .border_color(theme.border)
-                        .bg(theme.muted)
+                        .bg(colors.card)
                         .child(
                             div()
                                 .text_xs()
@@ -932,7 +936,7 @@ impl Transcript {
                     } else {
                         theme.border
                     })
-                    .bg(theme.muted)
+                    .bg(colors.card)
                     .px_3p5()
                     .py_2()
                     .child(
@@ -2759,6 +2763,15 @@ mod tests {
                 Theme::change(mode, None, cx);
                 let theme = cx.theme();
                 let text = transcript_colors(theme);
+                let check = |fg, bg| {
+                    let (a, b) = (luminance(bg), luminance(fg));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(
+                        ratio >= 4.5,
+                        "{mode:?}: {fg:?} on {bg:?} has contrast {ratio:.2}"
+                    );
+                };
+                check(theme.muted_foreground, text.card);
                 for bg in [theme.background, theme.muted, theme.accent] {
                     for fg in [
                         theme.foreground,
@@ -2769,12 +2782,7 @@ mod tests {
                         text.danger,
                         text.success,
                     ] {
-                        let (a, b) = (luminance(bg), luminance(fg));
-                        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-                        assert!(
-                            ratio >= 4.5,
-                            "{mode:?}: {fg:?} on {bg:?} has contrast {ratio:.2}"
-                        );
+                        check(fg, bg);
                     }
                 }
                 if mode.is_dark() {
