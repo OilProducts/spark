@@ -107,14 +107,16 @@ fn configure_focus_rings(theme: &mut Theme) {
     // Theme::change reloads these configs. gpui-component paints the band at 50% opacity.
     // ponytail: a future ThemeRegistry reload would replace both configs.
     for config in [&mut theme.light_theme, &mut theme.dark_theme] {
-        let config = std::rc::Rc::make_mut(config);
-        let colors = &mut config.colors;
+        let colors = &mut std::rc::Rc::make_mut(config).colors;
         colors.ring = colors.foreground.clone();
-        // Inputs and default buttons share this edge. In Dark it also tints their fill.
-        if config.mode == ThemeMode::Light {
-            colors.input = colors.muted_foreground.clone();
-        }
     }
+
+    // Dark also uses the input edge to tint field backgrounds.
+    let colors = &mut std::rc::Rc::make_mut(&mut theme.light_theme).colors;
+    colors.input = colors.muted_foreground.clone();
+    // Keep the original button fills. GPUI otherwise derives both from the input edge.
+    colors.button_hover = Some("neutral-200/50".into());
+    colors.button_active = Some("neutral-200/70".into());
 }
 
 fn configure_light_code(theme: &mut Theme) {
