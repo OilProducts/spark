@@ -76,7 +76,7 @@ impl Default for Panel {
 
 impl Panel {
     pub fn loading(&self) -> bool {
-        self.read.is_some() || self.agents.is_none()
+        self.read.is_some()
     }
 
     pub fn checking(&self) -> bool {
@@ -94,7 +94,7 @@ impl Panel {
     }
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 pub(super) struct Agents {
     pub revision: String,
     #[serde(skip)]
@@ -112,26 +112,11 @@ struct Detected {
     args: Vec<String>,
 }
 
-struct Snapshot {
-    revision: String,
-    native_stored: Option<spark_common::agent_settings::SessionConfig>,
-    acp_harnesses: BTreeMap<String, Value>,
-    detected: Vec<Detected>,
-}
-
-impl Snapshot {
-    fn matches(&self, other: &Agents) -> bool {
-        self.revision == other.revision
-            && self.acp_harnesses == other.acp_harnesses
-            && self.detected == other.detected_acp_harnesses
-            && self.native_stored.as_ref() == other.native.as_ref().map(|n| &n.stored)
-    }
-}
-
 #[derive(Clone, Copy)]
 enum WriteKind {
     Review,
     AcpDraft,
+    Repair,
     NativeShared,
     NativeBuiltin,
 }
@@ -147,27 +132,19 @@ impl Agents {
             Change::Registration(id, reg) => Some(self.change(&id, reg)),
             Change::Native(config) => {
                 let native = self.native.as_mut()?;
-                native.stored = config;
+                native.repair = None;
+                native.value = config;
                 Some(
-                    json!({"section":"agents","expected_revision":self.revision,"value":native.stored}),
+                    json!({"section":"agents","expected_revision":self.revision,"value":native.value}),
                 )
             }
         }
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            revision: self.revision.clone(),
-            native_stored: self.native.as_ref().map(|n| n.stored.clone()),
-            acp_harnesses: self.acp_harnesses.clone(),
-            detected: self.detected_acp_harnesses.clone(),
-        }
-    }
-
     fn matches_saved(&self, expected: &Self) -> bool {
         self.acp_harnesses == expected.acp_harnesses
-            && self.native.as_ref().map(|s| &s.stored)
-                == expected.native.as_ref().map(|s| &s.stored)
+            && self.native.as_ref().map(|s| (&s.value, s.repair))
+                == expected.native.as_ref().map(|s| (&s.value, s.repair))
     }
 
     pub(super) fn parse(mut data: Value) -> Option<Self> {
@@ -396,6 +373,7 @@ fn acp_status(provider: &Value, invalid: bool, catalog_checking: bool) -> &'stat
 }
 
 const UNCONFIRMED: &str = "Change unconfirmed. Check before retrying.";
+const REPAIRED: &str = "Agent settings repaired. Recheck before starting new work.";
 const SHARED_SAVED: &str = "Agent environment and diagnostics saved.";
 const BUILTIN_SAVED: &str = "Settings saved. Restart the server to apply directory changes.";
 const SAVED: &str = "Registration change saved. Hidden values cannot be verified.";
@@ -467,7 +445,12 @@ impl Spark {
                     p.rows.clear();
                     p.notice = Some("Could not verify registrations. Recheck to try again.");
                 } else {
-                    if changed && matches!(p.notice, Some(SAVED | BUILTIN_SAVED | SHARED_SAVED)) {
+                    if changed
+                        && matches!(
+                            p.notice,
+                            Some(SAVED | BUILTIN_SAVED | SHARED_SAVED | REPAIRED)
+                        )
+                    {
                         p.notice = None;
                     }
                     p.rebuild_rows();
@@ -612,6 +595,9 @@ impl Spark {
                 return;
             };
             let kind = match draft {
+                harness_editor::Draft::Native(ed) if ed.original.repair.is_some() => {
+                    WriteKind::Repair
+                }
                 harness_editor::Draft::Native(ed) if ed.provider.is_none() => {
                     WriteKind::NativeShared
                 }
@@ -634,7 +620,7 @@ impl Spark {
             cx.notify();
             return;
         }
-        let Some(snapshot) = p.agents.as_ref().map(Agents::snapshot) else {
+        let Some(snapshot) = p.agents.clone() else {
             return;
         };
         let review = if edit.is_none() {
@@ -656,7 +642,7 @@ impl Spark {
             // PATH can change without changing the settings revision.
             let mut current = Agents::read(&api).await;
             let connected = this.update(cx, |v, _| !v.disconnected).unwrap_or(false);
-            let change = if connected && current.as_ref().is_some_and(|c| snapshot.matches(c)) {
+            let change = if connected && current.as_ref() == Some(&snapshot) {
                 let mut expected = current.take().unwrap();
                 let patch = if let Some(change) = edit {
                     expected.apply(change)
@@ -679,6 +665,7 @@ impl Spark {
                         if now.revision == saved.revision && now.matches_saved(&saved) =>
                     {
                         let msg = match kind {
+                            WriteKind::Repair => REPAIRED,
                             WriteKind::NativeShared => SHARED_SAVED,
                             WriteKind::NativeBuiltin => BUILTIN_SAVED,
                             WriteKind::Review | WriteKind::AcpDraft => SAVED,
@@ -1035,6 +1022,146 @@ mod tests {
             data["agents"]["repair_defaults"] = settings()["agents"]["stored"].take();
             assert!(Agents::parse(data).unwrap().native.is_none(), "{path}");
         }
+    }
+
+    fn broken_agents() -> Value {
+        let mut data = settings();
+        let a = &mut data["agents"];
+        a["effective"] = Value::Null;
+        a["validation_errors"] = json!(["Invalid value in private file"]);
+        a["sources"] = json!({});
+        a["restart_fields"] = json!([]);
+        a["stored"]["native"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, value| !value.is_null());
+        a["stored"]["environment_inheritance"] = json!("invalid");
+        a["repair_defaults"] = a["stored"].clone();
+        a["repair_defaults"]["environment_inheritance"] = json!("inherit_core_only");
+        data
+    }
+
+    #[test]
+    fn agent_repair_requires_one_bad_stored_choice_and_preservable_registrations() {
+        let parse = |data| Agents::parse(data).unwrap().native;
+        let mut data = broken_agents();
+        for (path, bad) in [
+            ("/acp_harnesses", json!({})),
+            ("/stored/environment_inheritance", json!("inherit_none")),
+            ("/stored/native/agent_trace", json!("bad")),
+            ("/stored/native/claude_binary", json!("")),
+            ("/stored/native/codex_seed_dir", Value::Null),
+            ("/repair_defaults/native", json!({})),
+            ("/active_startup", json!({})),
+            ("/effective", json!({})),
+            ("/validation_errors", json!([])),
+        ] {
+            let mut other = data.clone();
+            *other["agents"].pointer_mut(path).unwrap() = bad;
+            assert!(parse(other).is_none(), "{path}");
+        }
+        data["agents"]["stored"]["native"]["future"] = json!(true);
+        assert!(parse(data).is_none());
+
+        let mut data = broken_agents();
+        let a = &mut data["agents"];
+        a["stored"] = settings()["agents"]["stored"].take();
+        a["repair_defaults"] = json!(spark_common::agent_settings::SessionConfig::default());
+        a["repair_defaults"]["environment_inheritance"] = json!("inherit_none");
+        a["validation_errors"] = json!(["Unsupported Claude permission mode."]);
+        a["acp_harnesses"] = json!({});
+        // An invalid override alone is not a stored settings error.
+        assert!(parse(data.clone()).is_none());
+        data["agents"]["stored"]["native"]["claude_permission_mode"] = json!("bad");
+        let mut expected = data["agents"]["stored"].clone();
+        expected["native"]["claude_permission_mode"] = json!("default");
+        assert_eq!(json!(parse(data).unwrap().value), expected);
+
+        for key in ["agent_trace", "codex_jsonrpc_trace"] {
+            let mut data = broken_agents();
+            let a = &mut data["agents"];
+            a["stored"]["environment_inheritance"] = json!("inherit_all");
+            a["stored"]["native"][key] = json!("bad");
+            a["repair_defaults"] = json!(spark_common::agent_settings::SessionConfig::default());
+            a["repair_defaults"]["environment_inheritance"] = json!("inherit_all");
+            let mut expected = settings()["agents"]["stored"].take();
+            expected["environment_inheritance"] = json!("inherit_all");
+            expected["native"][key] = json!(false);
+            assert_eq!(json!(parse(data.clone()).unwrap().value), expected);
+
+            // An omitted policy must not become Core only if the server defaults to All.
+            data["agents"]["stored"]
+                .as_object_mut()
+                .unwrap()
+                .remove("environment_inheritance");
+            assert!(parse(data).is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn agent_repair_exposes_the_replacement_and_risks_without_diagnostics(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.harnesses = Some(Panel {
+                    agents: Agents::parse(broken_agents()),
+                    ..Default::default()
+                });
+                v.open_native(0, None, w, cx);
+            });
+            Root::new(view, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("ACP environment inheritance · Core only"));
+        assert!(tree.contains("Save repair") && tree.contains("server secrets"));
+        assert!(tree.contains("bypasses Claude permission checks"));
+        assert!(!tree.contains("private file"));
+    }
+
+    #[gpui::test]
+    fn repair_review_pins_the_revision_and_requires_a_resolved_receipt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                let broken = Agents::parse(broken_agents()).unwrap();
+                v.harnesses = Some(Panel { agents: Some(broken.clone()), ..Default::default() });
+                v.disconnected = false;
+                v.open_native(0, Some(Provider::Claude), w, cx);
+                v.edit_harness(1, harness_editor::Edit::Cancel, w, cx);
+                assert!(v.harness_editor.is_none() && !v.harness_saving());
+                v.open_native(2, None, w, cx);
+                v.disconnected = true;
+                assert_eq!(v.editor_change(cx).err(), Some("Reconnect before saving."));
+                v.disconnected = false;
+                let mut expected = broken.clone();
+                let patch = expected.apply(v.editor_change(cx).unwrap()).unwrap();
+                let mut saved = settings();
+                for key in ["stored","effective"] {
+                    saved["agents"][key]["environment_inheritance"] = json!("inherit_core_only");
+                }
+                assert_eq!(patch, json!({"section":"agents","expected_revision":"one","value":saved["agents"]["stored"]}));
+                assert!(!broken.matches_saved(&expected));
+                let mut receipt = Agents::parse(saved).unwrap();
+                assert!(receipt.matches_saved(&expected));
+                receipt.acp_harnesses.clear();
+                assert!(!receipt.matches_saved(&expected));
+                v.harnesses.as_mut().unwrap().agents.as_mut().unwrap().revision = "two".into();
+                assert_eq!(v.editor_change(cx).err(), Some("Cancel and reopen to review the latest settings."));
+                v.harnesses.as_mut().unwrap().agents = None;
+                assert_eq!(v.editor_change(cx).err(), Some("Recheck before saving."));
+            });
+        });
     }
 
     #[gpui::test]

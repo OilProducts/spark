@@ -96,6 +96,11 @@ impl Spark {
         let epoch = panel.epoch;
         let saving = self.harness_saving();
         let checking = panel.checking();
+        let repair = panel
+            .agents
+            .as_ref()
+            .and_then(|a| a.native.as_ref())
+            .is_some_and(|s| s.repair.is_some());
         let header = h_flex()
             .flex_shrink_0()
             .flex_wrap()
@@ -115,8 +120,16 @@ impl Spark {
                         .gap_1()
                         .child(action(
                             format!("environment:{epoch}"),
-                            "Environment",
-                            "Agent environment and diagnostics",
+                            if repair {
+                                "Review repair"
+                            } else {
+                                "Environment"
+                            },
+                            if repair {
+                                "Review repair of agent settings"
+                            } else {
+                                "Agent environment and diagnostics"
+                            },
                             false,
                             saving || panel.loading() || panel.agents.is_none(),
                             cx.listener(move |v, _: &(), w, cx| v.open_native(epoch, None, w, cx)),

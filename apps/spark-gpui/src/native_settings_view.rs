@@ -1,7 +1,7 @@
 //! Shared native and Wasm built-in agent, ACP environment, and diagnostics fields.
 
 use crate::native_settings::{Editor, Setting, choices};
-use crate::ui::{MUTED, TEXT, WARNING, action, card, heading, note};
+use crate::ui::{MUTED, TEXT, WARNING, action, card, heading, note, section};
 use gpui::AnyElement;
 use gpui_component::{h_flex, v_flex};
 
@@ -60,6 +60,31 @@ impl Spark {
             .overflow_y_scroll()
             .track_scroll(&ed.scroll)
             .gap_2();
+
+        if let Some(repair) = ed.original.repair {
+            let mut kept = vec![];
+            for &(setting, choice) in &ed.groups {
+                let (label, detail, _) = choices(setting)[choice];
+                let title = if setting == Setting::ClaudeMode {
+                    "Claude permission mode"
+                } else {
+                    choice_heading(setting).0
+                };
+                let line = format!("{title} · {label}. {detail}");
+                if setting == repair {
+                    list = list.child(section("Replace one invalid setting", vec![line]));
+                } else {
+                    kept.push(line);
+                }
+            }
+            kept.push("Programs, startup directories and ACP registrations stay as saved.".into());
+            return list.child(section("Keep these settings", kept))
+                .child(section("Before you save", vec![
+                    "Discovery can run configured programs immediately. Only save if you trust them. With All, ACP programs can receive server secrets.".into(),
+                    "Unset normally bypasses Claude permission checks. Spark auto-allows ordinary tool requests. Protocol logs can contain private data.".into(),
+                    "Effective settings are unavailable. Server overrides may still apply. Check the result before starting new work.".into(),
+                ])).into_any_element();
+        }
 
         for (ix, field) in ed.fields.iter().enumerate() {
             let active = self.native_status(field.key);
