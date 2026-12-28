@@ -280,11 +280,19 @@ impl Machines {
 }
 
 impl Listing {
-    fn server_id(&self) -> Option<String> {
-        let (None, Some(Ok(snapshot))) = (&self.read, &self.result) else {
-            return None;
+    fn server_lines(&self) -> Option<Vec<String>> {
+        let snapshot = self.result.as_ref()?.as_ref().ok()?;
+        let id = snapshot.server.as_ref()?.escape_default();
+        let label = if self.read.is_some() {
+            "Last shown ID"
+        } else {
+            "Environment ID"
         };
-        Some(snapshot.server.as_ref()?.escape_default().to_string())
+        let mut lines = vec![format!("{label} {id}")];
+        if snapshot.rows.is_empty() {
+            lines.push("To add a link on this server, use browser Settings → System → Machines or the CLI (spark environment link add), then Refresh here.".into());
+        }
+        Some(lines)
     }
 
     fn render(
@@ -703,17 +711,17 @@ impl Spark {
                     )
                 })
                 .when(!pending, |body| {
-                    body.when_some(panel.links.server_id(), |body, id| {
-                        body.child(colors.section("This server", vec![format!("Environment ID {id}")]))
+                    body.when_some(panel.links.server_lines(), |body, lines| {
+                        body.child(colors.section("This server", lines))
                     })
                     .child(panel.links.render(
-                        "Saved links from this machine",
-                        "No saved links. On this server, use browser Settings → System → Machines or the CLI (spark environment link add), then Refresh here.",
+                        "Saved links from this server",
+                        "No saved links.",
                         panel.projects.as_ref(),
                         cx,
                     ))
                     .child(panel.grants.render(
-                        "Permissions to access this machine",
+                        "Permissions to access this server",
                         "No current permissions.",
                         None,
                         cx,
@@ -1157,14 +1165,24 @@ mod tests {
     }
 
     #[test]
-    fn server_id_requires_a_fresh_valid_list_even_without_links() {
+    fn server_id_tracks_the_last_valid_list_even_without_links() {
         let mut list = Listing::default();
         for peers in [vec![], vec![link("west", "Desk")]] {
             let data = json!({"environment_id":"here\u{202e}\\", "links":peers});
             list.result = Some(Ok(link_snapshot(data).unwrap()));
-            assert_eq!(list.server_id().as_deref(), Some(r"here\u{202e}\\"));
+            let lines = list.server_lines().unwrap();
+            assert_eq!(lines[0], r"Environment ID here\u{202e}\\");
+            assert_eq!(
+                lines
+                    .iter()
+                    .any(|s| s.contains("spark environment link add")),
+                peers.is_empty()
+            );
             list.read = Some(Task::ready(()));
-            assert!(list.server_id().is_none());
+            assert_eq!(
+                list.server_lines().unwrap()[0],
+                r"Last shown ID here\u{202e}\\"
+            );
             list.read = None;
         }
         for data in [
@@ -1172,7 +1190,7 @@ mod tests {
             json!({"environment_id":"here", "links":[link("here","Desk")]}),
         ] {
             list.result = Some(link_snapshot(data).map_err(failure));
-            assert!(list.server_id().is_none());
+            assert!(list.server_lines().is_none());
         }
     }
 
