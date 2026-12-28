@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path as AxumPath, State};
+use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
@@ -35,6 +36,10 @@ pub(super) fn router() -> Router<HttpAppState> {
             post(send_conversation_turn),
         )
         .route(
+            "/conversations/{conversation_id}/turns/existing",
+            post(send_existing_turn),
+        )
+        .route(
             "/conversations/{conversation_id}/turns/{turn_id}/retry",
             post(retry_conversation_turn),
         )
@@ -62,14 +67,78 @@ async fn send_conversation_turn(
 ) -> ApiResult<Value> {
     principal.reject_agent()?;
     let request = json_payload(payload)?;
-    let project_path = request.project_path.clone();
     let service = conversation_service(&settings, &store, &agent_turn_backend);
     run_conversation_turn(
         live_hub,
         service,
         conversation_id,
-        project_path,
         move |service, conversation_id| service.send_turn(conversation_id, request),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExistingTurnRequest {
+    environment_id: String,
+    generation: String,
+    project_path: String,
+    handle: String,
+    created_at: String,
+    message: String,
+    client_turn_id: String,
+}
+
+async fn send_existing_turn(
+    Extension(principal): Extension<Principal>,
+    State(state): State<HttpAppState>,
+    AxumPath(conversation_id): AxumPath<String>,
+    headers: HeaderMap,
+    payload: Result<Json<ExistingTurnRequest>, JsonRejection>,
+) -> ApiResult<Value> {
+    if !matches!(principal, Principal::Peer { .. }) {
+        return Err(super::forbidden_caller().into());
+    }
+    let request = json_payload(payload)?;
+    let store = &state.conversation_store;
+    if request.environment_id != store.environment_id()
+        || headers
+            .get("x-spark-link-target")
+            .is_none_or(|target| target != store.environment_id())
+        || request.generation != store.database().generation()
+    {
+        return Err(
+            WorkspaceError::Conflict("The target machine changed. Check the link.".into()).into(),
+        );
+    }
+    if request.project_path.trim().is_empty()
+        || request.handle.trim().is_empty()
+        || request.created_at.trim().is_empty()
+    {
+        return Err(WorkspaceError::Validation(
+            "An existing project and chat are required.".into(),
+        )
+        .into());
+    }
+    if request.message.trim_start().starts_with('/') {
+        return Err(
+            WorkspaceError::Validation("Send plain text without a slash command.".into()).into(),
+        );
+    }
+    let service = conversation_service(&state.settings, store, &state.agent_turn_backend);
+    let turn = ConversationTurnRequest {
+        project_path: request.project_path,
+        message: request.message,
+        client_turn_id: Some(request.client_turn_id),
+        ..Default::default()
+    };
+    run_conversation_turn(
+        state.live_hub,
+        service,
+        conversation_id,
+        move |service, id| {
+            service.send_existing_turn(id, turn, &request.handle, &request.created_at)
+        },
     )
     .await
 }
@@ -86,15 +155,13 @@ async fn retry_conversation_turn(
     principal.reject_agent()?;
     let project_path = json_payload(payload)?.project_path;
     let service = conversation_service(&settings, &store, &agent_turn_backend);
-    let project_path_for_start = project_path.clone();
     run_conversation_turn(
         live_hub,
         service,
         conversation_id,
-        project_path,
         move |service, conversation_id| {
             service
-                .retry_turn(conversation_id, &project_path_for_start, &turn_id)
+                .retry_turn(conversation_id, &project_path, &turn_id)
                 .map(|(prepared, acceptance)| (Some(prepared), acceptance))
         },
     )
@@ -111,7 +178,6 @@ async fn run_conversation_turn(
     live_hub: Arc<WorkspaceLiveHub>,
     service: WorkspaceConversationService,
     conversation_id: String,
-    project_path: String,
     start: impl FnOnce(
             &WorkspaceConversationService,
             &str,
@@ -120,7 +186,6 @@ async fn run_conversation_turn(
         + Send
         + 'static,
 ) -> ApiResult<Value> {
-    let _ = project_path;
     let service = service.with_live_publisher(live_publisher(&live_hub));
     let service_for_start = service.clone();
     let (prepared, acceptance) = tokio::task::spawn_blocking(move || {

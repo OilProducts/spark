@@ -3157,6 +3157,250 @@ mod tls_proxy_pinning_contracts {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_existing_turn_checks_the_pairing_and_selected_chat_before_dispatch() {
+        use crate::workspace_conversation_turn_route_contracts::{
+            project_settings, wait_for_conversation_snapshot, ScriptedAgentTurnBackend,
+        };
+        use spark_storage::{conversation::ConversationMetadataPatch, ConversationRepository};
+
+        let homes = [(); 2].map(|_| tempfile::tempdir().unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().to_str().unwrap();
+        let [a, b] = homes
+            .each_ref()
+            .map(|home| project_settings(home.path(), project));
+        let [sa, sb] = [&a, &b].map(|cfg| crate::shared_store(&cfg.data_dir));
+        let [ra, rb] = [sa.clone(), sb.clone()].map(ConversationRepository::new);
+        let [links, peers] = [&a, &b].map(|cfg| EnvironmentRepository::new(&cfg.data_dir));
+        let client = crate::store_app(a.clone(), Arc::new(ScriptedAgentTurnBackend::new(vec![])));
+        let backend = ScriptedAgentTurnBackend::new(vec![spark_agent_adapter::AgentTurnOutput {
+            final_assistant_text: Some("Done".into()),
+            ..Default::default()
+        }]);
+        let calls = backend.requests();
+        let target = crate::store_app(b.clone(), Arc::new(backend));
+        let pin = ensure_environment_tls_identity(&b.data_dir).unwrap();
+        let other = ensure_environment_tls_identity(&a.data_dir).unwrap();
+        let old = TlsAppServer::start(target.clone(), &pin).await;
+        let new = TlsAppServer::start(target.clone(), &other).await;
+        let b_id = sb.environment_id();
+        let saved = EnvironmentLink {
+            environment_id: b_id.into(),
+            origin: old.origin.clone(),
+            label: "Remote".into(),
+            cert_sha256: Some(pin.cert_sha256.clone()),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let pair = || {
+            let (code, _) = peers.create_pairing_code("A").unwrap();
+            let (peer, token) = peers
+                .pair_environment(&code, "A", Some(sa.environment_id().into()))
+                .unwrap()
+                .unwrap();
+            links
+                .save_link_with_origins(&saved, &token, std::slice::from_ref(&new.origin))
+                .unwrap();
+            (peer.token_id, token)
+        };
+        let listing = || async {
+            let response = send(
+                &client,
+                "GET",
+                "/workspace/api/environments/links",
+                Some(LOCAL),
+                &[],
+                None,
+            )
+            .await;
+            let row = json(response).await["links"][0].clone();
+            assert!(row.get("token").is_none());
+            row["link_revision"].as_str().unwrap().to_string()
+        };
+        let (_, secret) = pair();
+        let stale = listing().await;
+        assert_ne!(stale, secret);
+        assert_ne!(stale, spark_common::project::sha256_hex(secret.as_bytes()));
+        let (peer_id, token) = pair();
+        let revision = listing().await;
+        assert_ne!(stale, revision);
+        assert_ne!(revision, saved.revision("another-home", &token));
+
+        let mut changed = saved.clone();
+        changed.cert_sha256 = Some(other.cert_sha256.clone());
+        assert_ne!(revision, changed.revision(sa.environment_id(), &token));
+        changed.cert_sha256 = None;
+        let unpinned = changed.revision(sa.environment_id(), &token);
+        changed.origin.clone_from(&new.origin);
+        assert_ne!(unpinned, changed.revision(sa.environment_id(), &token));
+
+        let chat = "same-id";
+        ra.touch_conversation(chat, project).unwrap();
+        rb.create_conversation(
+            chat,
+            project,
+            ConversationMetadataPatch {
+                model_settings: Some(Some(spark_common::settings::ModelSettings {
+                    provider: Some("codex".into()),
+                    model: Some("chat-model".into()),
+                    reasoning_effort: Some("high".into()),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let snapshot = crate::stored_snapshot(&b.data_dir, chat);
+        let prefix = format!("/workspace/api/environments/links/{b_id}/proxy/workspace/api");
+        let get = async |path: &str| {
+            json(
+                send(
+                    &client,
+                    "GET",
+                    &format!("{prefix}/{path}"),
+                    Some(LOCAL),
+                    &[],
+                    None,
+                )
+                .await,
+            )
+            .await
+        };
+        let descriptor = get("environment").await;
+        assert_eq!(descriptor["existing_chat_turns"], true);
+        let chats = get("projects/conversations").await;
+        let selected = &crate::summary_entries(&chats)[0];
+        assert_eq!(selected["conversation_id"], chat);
+        let body = json!({
+            "environment_id": descriptor["environment_id"], "generation": chats["generation"],
+            "project_path": selected["project_path"], "handle": selected["handle"],
+            "created_at": selected["created_at"], "message": "Send to B", "client_turn_id": "client-1"
+        });
+        let post = async |id: &str, revision: &str, body: &Value| {
+            send(
+                &client,
+                "POST",
+                &format!("{prefix}/conversations/{id}/turns/existing"),
+                Some(LOCAL),
+                &[("x-spark-link-revision", revision)],
+                Some(&body.to_string()),
+            )
+            .await
+        };
+        old.clear_seen();
+        for previous in ["", stale.as_str()] {
+            assert_eq!(
+                post(chat, previous, &body).await.status(),
+                StatusCode::CONFLICT
+            );
+        }
+        assert!(old.seen_paths().is_empty());
+        // An older proxy forwards the body and bearer without the checked target.
+        let unchecked = send(
+            &target,
+            "POST",
+            "/workspace/api/conversations/same-id/turns/existing",
+            Some(REMOTE),
+            &[("authorization", &format!("Bearer {token}"))],
+            Some(&body.to_string()),
+        )
+        .await;
+        assert_eq!(unchecked.status(), StatusCode::CONFLICT);
+
+        assert_eq!(
+            post("absent", &revision, &body).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(rb.read_head("absent", None).unwrap().is_none());
+        rb.create_attachment("draft", project, "note.txt", b"draft")
+            .unwrap();
+        let draft = crate::stored_snapshot(&b.data_dir, "draft");
+        let mut unlisted = body.clone();
+        unlisted["handle"] = draft["conversation_handle"].clone();
+        unlisted["created_at"] = draft["created_at"].clone();
+        assert_eq!(
+            post("draft", &revision, &unlisted).await.status(),
+            StatusCode::CONFLICT
+        );
+        for (key, other) in [
+            ("environment_id", sa.environment_id()),
+            ("generation", "older"),
+            ("project_path", "/projects/other"),
+            ("project_path", " "),
+            ("handle", "other-chat"),
+            ("created_at", "2020-01-01T00:00:00Z"),
+            ("message", " /compact"),
+            ("model", "override"),
+        ] {
+            let mut changed = body.clone();
+            changed[key] = json!(other);
+            let response = post(chat, &revision, &changed).await;
+            assert!(response.status().is_client_error(), "{key}");
+        }
+        assert_eq!(crate::stored_snapshot(&b.data_dir, chat), snapshot);
+        assert!(calls.lock().unwrap().is_empty());
+
+        // B moved. The first send repairs the address and a retry uses the original draft.
+        old.set_identity(&other);
+        new.set_identity(&pin);
+        let response = post(chat, &revision, &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let accepted = json(response).await;
+        assert_eq!(accepted["generation"], body["generation"]);
+        assert_eq!(accepted["client_turn_id"], body["client_turn_id"]);
+        assert_eq!(accepted["status"], "accepted");
+        let answer = wait_for_conversation_snapshot(&b, chat, project, |state| {
+            state["turns"][1]["content"] == "Done" && state["turns"][1]["status"] == "complete"
+        })
+        .await;
+        assert_eq!(answer["turns"][0]["content"], body["message"]);
+        assert_eq!(links.link(b_id).unwrap().unwrap().0.origin, new.origin);
+        let replay = post(chat, &revision, &body).await;
+        assert_eq!(replay.status(), StatusCode::OK);
+        assert_eq!(listing().await, revision);
+        let replay = json(replay).await;
+        assert_eq!(replay["client_turn_id"], accepted["client_turn_id"]);
+        assert_eq!(replay["assistant_turn_id"], accepted["assistant_turn_id"]);
+        let mut changed = body.clone();
+        changed["handle"] = json!("other-chat");
+        assert_eq!(
+            post(chat, &revision, &changed).await.status(),
+            StatusCode::CONFLICT
+        );
+        changed = body.clone();
+        changed["message"] = json!("Something different");
+        assert_eq!(
+            json(post(chat, &revision, &changed).await).await["code"],
+            "turn_id_conflict"
+        );
+        assert!(peers.revoke_token(&peer_id).unwrap());
+        assert_eq!(
+            post(chat, &revision, &body).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(links.remove_link(b_id).unwrap());
+        assert_eq!(
+            post(chat, &revision, &body).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            crate::stored_snapshot(&a.data_dir, chat)["turns"],
+            json!([])
+        );
+        assert_eq!(
+            crate::stored_snapshot(&b.data_dir, chat)["turns"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].conversation_id, chat);
+        assert_eq!(calls[0].model.as_deref(), Some("chat-model"));
+        assert_eq!(calls[0].reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pinned_link_recovers_after_address_change_for_proxy_and_rpc() {
         use spark_workspace::environments::{encode_invite, EnvironmentInvite, INVITE_VERSION};
         let a = tempfile::tempdir().unwrap();

@@ -382,6 +382,35 @@ impl ConversationRepository {
         )
     }
 
+    /// The selected workspace chat must still be listed and have the same identity
+    /// in the transaction that admits the message.
+    pub fn accept_existing_message(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        handle: &str,
+        created_at: &str,
+        input: MessageInput,
+    ) -> Result<(Option<ConversationCommit>, Accepted)> {
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| {
+                if op.meta.revision == 0
+                    || op.meta.conversation_handle != handle
+                    || op.meta.created_at != created_at
+                {
+                    return Err(commit_rejected(
+                        conversation_id,
+                        "The selected chat changed.",
+                    ));
+                }
+                op.accept_message(input, &[])
+            },
+        )
+    }
+
     /// A provider may report its shortened output as a successful answer.
     /// Record the stop before signaling it so that cannot become a checkpoint.
     pub fn interrupt_compaction(&self, conversation_id: &str, project_path: &str) -> Result<()> {
