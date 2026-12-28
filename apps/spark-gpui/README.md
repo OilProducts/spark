@@ -20,6 +20,15 @@ SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --manifest-path apps/spark
 
 The window starts Spark’s server on a private loopback port and stops it on close. No browser build is needed. Use an explicit, separate development home. Startup refuses the default `~/.spark` location, a busy home and managed agent sessions. Keep this disposable example outside any data you want to retain through a `cargo clean`.
 
+On Linux, if local agents need the matching `spark` CLI, use this launch instead. From the repository root in an owner shell with `SPARK_API_BASE_URL` unset, build both binaries from the same checkout into one native debug directory.
+
+```sh
+cargo build --locked -p spark-cli --bin spark --target-dir target/gpui-native &&
+  SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --manifest-path apps/spark-gpui/Cargo.toml --target-dir target/gpui-native
+```
+
+The embedded server puts the window’s binary directory first on the agent’s `PATH`. Without `spark` beside the window, agents may find a different CLI or none. When you [attach to a development server](#attach-to-a-development-server), that server sets the agent’s `PATH`.
+
 **Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Overview → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. Agent rows appear while the program and sign-in checks finish. Refreshing keeps the previous rows visible.
 
 Choose **Settings** next to Codex or Claude Code to edit the stored workspace values. The labels show what the server currently uses, including environment overrides. **Save** can cause Spark to run the configured program immediately for discovery. Use only trusted executables. Clear Program to search PATH. Clear a directory to restore its default. Edited names cannot start or end with spaces.
