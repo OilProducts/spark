@@ -268,14 +268,7 @@ impl Spark {
 }
 
 fn panel_button(id: &'static str, disabled: bool, cx: &App) -> Button {
-    Button::new(id)
-        .small()
-        .disabled(disabled)
-        .when(disabled, |b| {
-            // The component otherwise halves the opacity of already muted labels.
-            let colors = ui::colors(cx);
-            b.bg(colors.file).text_color(colors.muted)
-        })
+    ui::colors(cx).panel_button(id, disabled).small()
 }
 
 fn card_header(

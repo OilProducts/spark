@@ -133,27 +133,28 @@ impl Spark {
                             .flex_wrap()
                             .gap_1()
                             .child(
-                                Button::new("instructions-clear")
+                                c.panel_button("instructions-clear", busy || raw_empty)
                                     .ghost()
                                     .xsmall()
                                     .label("Clear")
                                     .accessibility_label(
                                         "Clear draft instructions. Save to clear pinned instructions.",
                                     )
-                                    .disabled(busy || raw_empty)
                                     .on_click(on_action(epoch, Action::Clear, cx)),
                             )
                             .child(
-                                Button::new("instructions-revert")
+                                c.panel_button(
+                                    "instructions-revert",
+                                    busy || (!status.dirty && status.notice.is_none()),
+                                )
                                     .ghost()
                                     .xsmall()
                                     .label("Revert")
                                     .accessibility_label("Revert draft to saved instructions")
-                                    .disabled(busy || (!status.dirty && status.notice.is_none()))
                                     .on_click(on_action(epoch, Action::Revert, cx)),
                             )
                             .child(
-                                Button::new("instructions-save")
+                                c.panel_button("instructions-save", !status.can_save)
                                     .primary()
                                     .xsmall()
                                     .label(save_text)
@@ -161,7 +162,6 @@ impl Spark {
                                         "{save_text} pinned instructions for {chat} ({})",
                                         byte_counter(status.bytes)
                                     ))
-                                    .disabled(!status.can_save)
                                     .on_click(on_action(epoch, Action::Save, cx)),
                             ),
                     ),

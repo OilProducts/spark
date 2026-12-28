@@ -164,6 +164,13 @@ pub(super) fn action_button(
 }
 
 impl Colors {
+    pub(super) fn panel_button(&self, id: &'static str, disabled: bool) -> Button {
+        // The component otherwise halves the opacity of already muted labels.
+        Button::new(id)
+            .disabled(disabled)
+            .when(disabled, |b| b.bg(self.file).text_color(self.muted))
+    }
+
     pub(super) fn card_btn(&self, id: String, focused: bool) -> Button {
         Button::new(SharedString::from(id))
             .ghost()
