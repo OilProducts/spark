@@ -212,6 +212,13 @@ impl Transcript {
             self.expanded_tools.insert(id.to_owned(), None);
             cx.emit(ToolOpened);
         }
+        if self
+            .all_rows
+            .iter()
+            .any(|r| r.parent.as_ref().is_some_and(|p| p.id == id))
+        {
+            self.sync_rows(false, cx);
+        }
         self.remeasure_key(&format!("tool:{id}"), cx);
     }
 
@@ -311,7 +318,8 @@ impl Transcript {
             _ => return false,
         }
         let Some(ix) = self.rows.iter().rposition(|r| r.key == key) else {
-            return false;
+            // A collapsed subagent only needs its stored text updated.
+            return row.parent.is_some();
         };
         self.rows[ix].kind.clone_from(&row.kind);
         if redraw {
@@ -327,6 +335,7 @@ impl Transcript {
     fn sync_rows(&mut self, reset: bool, cx: &mut Context<Self>) {
         let next = filter_visible_rows(
             &self.all_rows,
+            &self.expanded_tools,
             self.show_thinking,
             self.live_thinking.is_some(),
         );
@@ -539,7 +548,7 @@ impl Transcript {
                         div()
                             .text_sm()
                             .text_color(theme.danger)
-                            .child(msg.to_string()),
+                            .child(gpui::text!(id = format!("failure-{id}"), msg.to_string())),
                     );
                     if !content.trim().is_empty()
                         && let Some(err) = error
@@ -550,7 +559,7 @@ impl Transcript {
                             div()
                                 .text_sm()
                                 .text_color(theme.danger)
-                                .child(err.to_string()),
+                                .child(gpui::text!(id = format!("error-{id}"), err.to_string())),
                         );
                     }
                 } else if self.live_thinking.is_none() {
@@ -965,7 +974,32 @@ impl Transcript {
                     ),
             );
         }
-        let content_el = if row.indented {
+        let content_el = if let Some(parent) = &row.parent {
+            v_flex()
+                .id(format!("activity-{}", row.key))
+                .role(gpui::Role::Group)
+                .aria_label(format!("Activity of {}", parent.label))
+                .w_full()
+                .min_w_0()
+                .pl_8()
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .pl_3()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(parent.label.clone()),
+                        )
+                        .child(body),
+                )
+                .into_any_element()
+        } else if row.indented {
             div()
                 .w_full()
                 .min_w_0()
@@ -1276,8 +1310,15 @@ fn attachment_a11y_suffix(label: &str, att: &Attachment, notice: Option<&str>) -
 }
 
 #[derive(Clone, PartialEq, Eq)]
+struct Subagent {
+    id: String,
+    label: SharedString,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct Row {
     key: String,
+    parent: Option<Arc<Subagent>>,
     indented: bool,
     turn_header: bool,
     kind: RowKind,
@@ -1422,6 +1463,7 @@ fn row(key: String, indented: bool, kind: RowKind) -> Row {
         key,
         indented,
         turn_header: false,
+        parent: None,
         kind,
     }
 }
@@ -1547,11 +1589,19 @@ fn build_all_rows(
     segments: &[&Value],
     workflows: &Workflows,
 ) -> (Vec<Row>, bool) {
-    let mut by_turn: HashMap<&str, Vec<&Value>> = HashMap::new();
+    // A provider can reuse call IDs in the next turn. Group before walking so
+    // even activity received before its call stays in the right thread.
+    let mut threads: HashMap<(&str, &str), Vec<&Value>> = HashMap::new();
     for &seg in segments {
         let tid = s(seg, "turn_id");
         if !tid.is_empty() {
-            by_turn.entry(tid).or_default().push(seg);
+            let parent = s(seg, "parent_call_id").trim();
+            let parent = if parent.is_empty() {
+                s(&seg["tool_call"], "parent_call_id").trim()
+            } else {
+                parent
+            };
+            threads.entry((tid, parent)).or_default().push(seg);
         }
     }
 
@@ -1559,7 +1609,8 @@ fn build_all_rows(
     let mut has_thinking = false;
 
     for &turn in turns {
-        let id = s(turn, "id").to_string();
+        let tid = s(turn, "id");
+        let id = tid.to_string();
         let kind = s(turn, "kind");
         let role = s(turn, "role");
         let content = s(turn, "content").to_string();
@@ -1616,16 +1667,14 @@ fn build_all_rows(
         }
 
         let start = rows.len();
-        if let Some(segs) = by_turn.get(id.as_str()) {
-            for &seg in segs {
-                if opt_s(seg, "parent_call_id").is_some()
-                    || seg
-                        .get("tool_call")
-                        .and_then(|tc| opt_s(tc, "parent_call_id"))
-                        .is_some()
-                {
-                    continue;
-                }
+        if let Some(roots) = threads.remove(&(tid, "")) {
+            let mut pending: Vec<_> = roots.into_iter().rev().map(|seg| (seg, None)).collect();
+            let mut agent_number = 0;
+            while let Some((seg, parent)) = pending.pop() {
+                let row = |key, indented, kind| Row {
+                    parent: parent.clone(),
+                    ..row(key, indented, kind)
+                };
                 let sid = s(seg, "id").to_string();
                 let skind = s(seg, "kind");
                 // Even a malformed question must never reach a message or Copy action.
@@ -1674,7 +1723,11 @@ fn build_all_rows(
                         } else {
                             "delivered".into()
                         };
+                        let before = rows.len();
                         if push_inbox(&mut rows, seg, &ustatus) {
+                            for row in &mut rows[before..] {
+                                row.parent = parent.clone();
+                            }
                             continue;
                         }
                         rows.push(row(
@@ -1707,13 +1760,33 @@ fn build_all_rows(
                                 .or_else(|| opt_s(tc, "summary"))
                                 .or_else(|| opt_s(tc, "progress"))
                                 .unwrap_or_default();
-                            // Provider call IDs can repeat across turns. Use the segment for both streaming and expansion.
+                            let mut title = opt_s(tc, "title").unwrap_or_else(|| "Tool".into());
+                            if tc["kind"] == "subagent" {
+                                agent_number += 1;
+                                title = format!("Subagent {agent_number} · {title}");
+                                // Consume each thread once. Orphans and cycles stay unreachable.
+                                let call = s(tc, "id").trim();
+                                if !call.is_empty()
+                                    && let Some(children) = threads.remove(&(tid, call))
+                                {
+                                    let agent = Arc::new(Subagent {
+                                        id: sid.clone(),
+                                        label: tool_summary(&title).into(),
+                                    });
+                                    pending.extend(
+                                        children
+                                            .into_iter()
+                                            .rev()
+                                            .map(|child| (child, Some(agent.clone()))),
+                                    );
+                                }
+                            }
                             rows.push(row(
                                 format!("tool:{sid}"),
                                 true,
                                 RowKind::Tool {
                                     id: sid,
-                                    title: opt_s(tc, "title").unwrap_or_else(|| "Tool".into()),
+                                    title,
                                     detail,
                                     files: tool_files(tc),
                                     status: opt_s(tc, "status")
@@ -1791,9 +1864,10 @@ fn build_all_rows(
                 ));
             }
         } else if status == "failed"
-            && !rows[start..]
-                .iter()
-                .any(|r| matches!(&r.kind, RowKind::Assistant { status, .. } if status == "failed"))
+            && !rows[start..].iter().any(|r| {
+                r.parent.is_none()
+                    && matches!(&r.kind, RowKind::Assistant { status, .. } if status == "failed")
+            })
         {
             rows.push(row(
                 format!("msg:{id}:failed"),
@@ -1938,11 +2012,28 @@ fn question_history_notice(seg: &Value) -> (String, bool) {
     (lines.join("\n"), expired)
 }
 
-fn filter_visible_rows(all: &[Row], show_thinking: bool, live_thinking: bool) -> Vec<Row> {
+fn filter_visible_rows(
+    all: &[Row],
+    expanded: &HashMap<String, Option<ToolRead>>,
+    show_thinking: bool,
+    live_thinking: bool,
+) -> Vec<Row> {
     let mut out = Vec::with_capacity(all.len());
     let mut in_assistant = false;
+    let mut open = HashSet::new();
     for r in all {
-        if !r.indented {
+        if r.parent
+            .as_ref()
+            .is_some_and(|p| !open.contains(p.id.as_str()))
+        {
+            continue;
+        }
+        if let RowKind::Tool { id, .. } = &r.kind
+            && expanded.contains_key(id)
+        {
+            open.insert(id.as_str());
+        }
+        if !r.indented && r.parent.is_none() {
             in_assistant = false;
             out.push(r.clone());
             continue;
@@ -1958,7 +2049,10 @@ fn filter_visible_rows(all: &[Row], show_thinking: bool, live_thinking: bool) ->
                 } else if status == "complete" || status == "failed" || live_thinking {
                     continue;
                 } else {
-                    row(format!("think-live:{id}"), true, RowKind::ThinkingIndicator)
+                    Row {
+                        parent: r.parent.clone(),
+                        ..row(format!("think-live:{id}"), true, RowKind::ThinkingIndicator)
+                    }
                 }
             }
             _ => r.clone(),
@@ -2376,6 +2470,107 @@ mod tests {
     }
 
     #[gpui::test]
+    fn subagent_activity_follows_its_open_call_in_turn_order(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let turns = ["a", "b"].map(|id| json!({"id":id,"role":"assistant"}));
+        let first = json!({"id":"one","kind":"tool_call","turn_id":"a",
+            "tool_call":{"kind":"subagent","id":"same","title":"Survey"}});
+        let mut segments = vec![
+            json!({"id":"early","kind":"assistant_message","turn_id":"a","parent_call_id":"same","content":"Old"}),
+            json!({"id":"inside","kind":"plan","turn_id":"a","parent_call_id":"nested","content":"Route"}),
+            json!({"id":"next","kind":"tool_call","turn_id":"a",
+                "tool_call":{"kind":"subagent","id":"nested","parent_call_id":"same","title":"Ferry"}}),
+            json!({"id":"late","kind":"tool_call","turn_id":"a","parent_call_id":"same",
+                "tool_call":{"id":"check","title":"Map","output":"Distance"}}),
+            json!({"id":"reply","kind":"assistant_message","turn_id":"a","content":"Main"}),
+            json!({"id":"two","kind":"tool_call","turn_id":"b",
+                "tool_call":{"kind":"subagent","id":"same","title":"Survey"}}),
+            json!({"id":"other","kind":"assistant_message","turn_id":"b","parent_call_id":"same","content":"Other"}),
+        ];
+        let keys = |cx: &VisualTestContext| {
+            t.read_with(cx, |t, _| {
+                t.rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>()
+            })
+        };
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        t.update(&mut cx, |t, cx| t.toggle_tool("two", cx));
+        assert_eq!(keys(&cx), ["msg:reply", "tool:two", "msg:other"]);
+
+        segments.insert(1, first);
+        set_owned(&t, &turns, &segments, false, &mut cx);
+        t.update(&mut cx, |t, cx| {
+            segments[0]["content"] = json!("Updated");
+            assert!(t.update_stream(&segments[0], cx));
+            t.toggle_tool("one", cx);
+            assert_eq!(t.rows[1].markdown_source().as_deref(), Some("Updated"));
+            t.toggle_tool("next", cx);
+            t.toggle_tool("late", cx);
+            assert_eq!(
+                t.rows[3].parent.as_ref().unwrap().label.as_ref(),
+                "Subagent 2 · Ferry"
+            );
+            assert_eq!(
+                t.rows[4].parent.as_ref().unwrap().label.as_ref(),
+                "Subagent 1 · Survey"
+            );
+        });
+        assert_eq!(
+            keys(&cx),
+            [
+                "tool:one",
+                "msg:early",
+                "tool:next",
+                "msg:inside",
+                "tool:late",
+                "msg:reply",
+                "tool:two",
+                "msg:other"
+            ]
+        );
+        t.update(&mut cx, |t, cx| {
+            t.toggle_tool("one", cx);
+            assert!(!t.expanded_tools.contains_key("late"));
+            t.toggle_tool("one", cx);
+        });
+        assert!(!keys(&cx).contains(&"msg:inside".to_string()));
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        assert_eq!(keys(&cx), ["tool:one", "msg:reply", "tool:two"]);
+    }
+
+    #[gpui::test]
+    fn subagent_disclosure_respects_thinking_questions_and_turn_failures(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant","status":"failed","error":"Main failure"})];
+        let segments = [
+            json!({"id":"one","kind":"tool_call","turn_id":"a",
+                "tool_call":{"kind":"subagent","id":"agent","title":"Survey"}}),
+            json!({"id":"idea","kind":"reasoning","turn_id":"a","parent_call_id":"agent","content":"**Look north**\nReview route"}),
+            json!({"id":"q","kind":"assistant_message","turn_id":"a","parent_call_id":"agent","content":"PRIVATE",
+                "request_user_input":{"status":"answered","questions":[{"id":"q","question":"Key?","is_secret":true}],"answers":{"q":"PRIVATE"}}}),
+            json!({"id":"error","kind":"assistant_message","turn_id":"a","parent_call_id":"agent","status":"failed","error":"Survey failure"}),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        let check = |cx: &mut VisualTestContext, open: bool, thinking: bool| {
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("Main failure"));
+            assert_eq!(tree.contains("Activity of Subagent 1 · Survey"), open);
+            assert!(!tree.contains("PRIVATE"));
+            assert_eq!(tree.contains("Survey failure"), open);
+            assert_eq!(tree.contains("Answer submitted"), open);
+            assert_eq!(tree.contains("Look north"), thinking);
+        };
+        check(&mut cx, false, false);
+        t.update(&mut cx, |t, cx| t.toggle_tool("one", cx));
+        check(&mut cx, true, false);
+        t.update(&mut cx, |t, cx| t.set_show_thinking(true, false, cx));
+        check(&mut cx, true, true);
+        t.update(&mut cx, |t, cx| t.toggle_tool("one", cx));
+        check(&mut cx, false, false);
+    }
+
+    #[gpui::test]
     fn keyboard_toggles_tool_results_independently_across_turns(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
@@ -2785,7 +2980,9 @@ mod tests {
             let (rows, has_thinking) = build_all_rows(&[&turn], segments, &Workflows::default());
             assert_eq!(t.has_thinking, has_thinking);
             assert!(t.all_rows == rows);
-            assert!(t.rows == filter_visible_rows(&rows, t.show_thinking, false));
+            assert!(
+                t.rows == filter_visible_rows(&rows, &t.expanded_tools, t.show_thinking, false)
+            );
         };
         transcript.update(&mut cx, |t, cx| {
             thinking["content"] = json!("**Heading**\nUpdated summary");
