@@ -134,7 +134,7 @@ impl Spark {
                                 .border_1()
                                 .border_color(gpui::transparent_black())
                                 .focus_visible(|b| b.border_color(colors.accent))
-                                .when(!locked && !busy, |b| b.hover(|b| b.bg(colors.border)))
+                                .hover(|b| b.bg(colors.border))
                                 .child("Remove")
                                 .accessibility_label(remove_a11y(pos, total, file))
                                 .disabled(locked || busy)

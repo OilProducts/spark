@@ -111,7 +111,7 @@ impl Spark {
                             .when(selected, |s| {
                                 s.border_color(colors.accent).bg(colors.selected)
                             })
-                            .when(!selected, |s| s.hover(|s| s.bg(colors.hover)))
+                            .hover(|s| if selected { s } else { s.bg(colors.hover) })
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                             .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
