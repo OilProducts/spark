@@ -574,7 +574,7 @@ impl Spark {
                 }
             })
             .drag_over::<gpui::ExternalPaths>(|s, _, _, cx| {
-                let colors = ui::composer_colors(cx);
+                let colors = ui::colors(cx);
                 s.border_color(colors.accent).bg(colors.drag)
             })
             .on_drop(cx.listener(move |v, _paths: &gpui::ExternalPaths, _, cx| {

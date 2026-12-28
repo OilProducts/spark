@@ -43,7 +43,7 @@ impl Spark {
         let Some(controls) = self.mode_controls(cx) else {
             return div().into_any_element();
         };
-        let colors = ui::composer_colors(cx);
+        let colors = ui::colors(cx);
         let hint = hint_text(&controls);
         let hint_color = if controls.hint.is_some() {
             colors.warning
