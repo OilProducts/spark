@@ -4,6 +4,7 @@
 
 use crate::auth::{Action, Provider, valid_code};
 use gpui::AnyElement;
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
@@ -48,7 +49,7 @@ impl Spark {
                     .gap_2()
                     .child(
                         h_flex()
-                            .items_center()
+                            .flex_wrap()
                             .gap_1p5()
                             .child(
                                 div()
@@ -119,10 +120,10 @@ impl Spark {
         if let Some(input) = &auth.code {
             body = body.child(
                 h_flex()
-                    .items_center()
+                    .flex_wrap()
                     .gap_2()
                     .child(
-                        div().flex_1().min_w_0().child(
+                        div().flex_grow_1().flex_basis(px(160.)).min_w_0().child(
                             Input::new(input)
                                 .aria_label("Claude sign-in code")
                                 .readonly(disabled),
@@ -212,20 +213,18 @@ impl Spark {
             );
         }
 
-        div()
+        v_flex()
             .id("connect-panel")
             .track_focus(&self.picker_focus)
-            .flex_shrink_0()
-            .mx_6()
+            .min_h_0()
+            .mt_4()
+            .mx_4()
             .mb_3()
-            .p_4()
             .rounded_xl()
             .bg(c.composer)
             .border_1()
             .border_color(c.border)
-            .max_h(px(300.))
-            .overflow_y_scroll()
-            .child(body)
+            .child(body.h_auto().p_4().overflow_y_scrollbar())
             .into_any_element()
     }
 }
