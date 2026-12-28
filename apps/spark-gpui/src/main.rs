@@ -297,6 +297,7 @@ struct Spark {
     harnesses: Option<harnesses::Panel>,
     harness_editor: Option<harness_editor::Draft>,
     machines: Option<machines::Machines>,
+    revocation: Option<machines::Revocation>,
     usage: Option<usage::Usage>,
     page: BasePage,
     overlay: Option<Overlay>,
@@ -458,6 +459,7 @@ impl Spark {
             harnesses: None,
             harness_editor: None,
             machines: None,
+            revocation: None,
             usage: None,
             page: BasePage::Overview,
             overlay: None,
@@ -792,7 +794,7 @@ impl Spark {
                 true
             }
             Panel::Machines => {
-                self.open_overview(window, cx);
+                self.back_from_machines(window, cx);
                 true
             }
             Panel::Manage => {

@@ -31,7 +31,11 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 
 ### Machines
 
-Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. **Refresh** reads both lists locally. Spark does not contact peers or check whether a link still works. Use the shipping client to manage access.
+Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. **Refresh** reads both lists locally. Spark does not contact peers or check whether a link still works.
+
+Choose **Revoke…** beside one permission. Check the name, permission number and grant time, then select **Revoke access**. **Cancel** or Escape returns to the list without making a change. Revocation leaves other permissions and saved links in place. The current connection cannot revoke itself.
+
+After confirmation you can leave Machines and reopen it to see the result. If revocation is unconfirmed, check the updated list before trying again. The client never retries the write automatically.
 
 ### Runtime paths
 

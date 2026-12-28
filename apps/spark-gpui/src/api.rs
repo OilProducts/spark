@@ -178,6 +178,12 @@ impl Api {
             .get(self.base.join("environment/tokens").unwrap())
     }
 
+    pub fn revoke_peer_token(&self, id: &str) -> RequestBuilder {
+        let mut url = self.base.join("environment/tokens").unwrap();
+        url.path_segments_mut().unwrap().extend([id, "revoke"]);
+        self.client.post(url)
+    }
+
     pub fn environment_links(&self) -> RequestBuilder {
         self.client
             .get(self.base.join("environments/links").unwrap())
