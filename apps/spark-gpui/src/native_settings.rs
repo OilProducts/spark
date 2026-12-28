@@ -4,14 +4,115 @@ use auth::Provider;
 use harness_editor::Draft;
 use spark_common::agent_settings::{EnvironmentInheritancePolicy as Policy, SessionConfig};
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Settings {
-    pub stored: SessionConfig,
+    pub value: SessionConfig,
+    pub repair: Option<Setting>,
     labels: HashMap<String, String>,
 }
 
 impl Settings {
+    fn repair(view: &Value) -> Option<Self> {
+        let stored = &view["stored"];
+        let [error] = view["validation_errors"].as_array()?.as_slice() else {
+            return None;
+        };
+        if view["scope"] != "workspace"
+            || error.as_str()?.trim().is_empty()
+            || !view.get("effective")?.is_null()
+            || view["sources"] != json!({})
+            || view["restart_fields"] != json!([])
+            || ["codex_runtime_root", "codex_seed_dir", "claude_config_dir"]
+                .iter()
+                .any(|key| {
+                    !matches!(
+                        view["active_startup"].get(key),
+                        Some(Value::Null | Value::String(_))
+                    )
+                })
+            || !stored.is_object()
+            || stored.get("acp_harnesses").is_some()
+            || stored.get("native").is_some_and(|n| !n.is_object())
+            || stored
+                .get("environment_inheritance")
+                .is_some_and(|p| p.is_object() || p.is_null())
+        {
+            return None;
+        }
+        let native = &stored["native"];
+        match serde_json::from_value::<SessionConfig>(stored.clone()) {
+            // A failed override can produce exactly the same error. Require
+            // a domain error in the fully decoded stored settings themselves.
+            Ok(config) => {
+                if json!(config) != *stored
+                    || error.as_str()? != config.validate().err()?.to_string()
+                {
+                    return None;
+                }
+            }
+            Err(_) => {
+                // On decode failure the server returns raw TOML without ACP.
+                // An empty registry could hide a non-table that Save would drop.
+                // A raw null could be a non-finite number, not an unset option.
+                if view["acp_harnesses"].as_object()?.is_empty()
+                    || native
+                        .as_object()
+                        .is_some_and(|n| n.values().any(Value::is_null))
+                {
+                    return None;
+                }
+            }
+        }
+
+        // The server resets native as a unit. Replace just one invalid
+        // choice in the stored section and require every sibling to validate.
+        for (setting, reset) in [
+            (Setting::Environment, json!(Policy::InheritCoreOnly)),
+            (Setting::ClaudeMode, json!("default")),
+            (Setting::CodexLog, json!(false)),
+            (Setting::Trace, json!(false)),
+        ] {
+            let mut candidate = stored.clone();
+            let mut defaults = json!(SessionConfig::default());
+            let target = if setting == Setting::Environment {
+                if let Some(n) = stored.get("native") {
+                    defaults["native"] = n.clone();
+                }
+                &mut candidate
+            } else {
+                if let Some(p) = stored.get("environment_inheritance") {
+                    defaults["environment_inheritance"] = p.clone();
+                }
+                &mut candidate["native"]
+            };
+            let Some(value) = target.get_mut(setting.key()) else {
+                continue;
+            };
+            if defaults != view["repair_defaults"] || value.is_array() || value.is_object() {
+                continue;
+            }
+            *value = reset;
+            if let Ok(config) = serde_json::from_value::<SessionConfig>(candidate)
+                && config.validate().is_ok()
+                && !native.as_object().is_some_and(|n| {
+                    n.values()
+                        .any(|v| v.as_str().is_some_and(|s| s.contains(char::is_control)))
+                })
+            {
+                return Some(Self {
+                    value: config,
+                    repair: Some(setting),
+                    labels: HashMap::new(),
+                });
+            }
+        }
+        None
+    }
+
     pub fn parse(view: &Value) -> Option<Self> {
+        if view["validation_errors"] != json!([]) {
+            return Self::repair(view);
+        }
         let stored: SessionConfig = serde_json::from_value(view["stored"].clone()).ok()?;
         let effective: SessionConfig = serde_json::from_value(view["effective"].clone()).ok()?;
         stored.validate().ok()?;
@@ -19,7 +120,6 @@ impl Settings {
         let sources = &view["sources"];
         let active = &view["effective"]["native"];
         if view["scope"] != "workspace"
-            || view["validation_errors"] != json!([])
             || !stored.acp_harnesses.is_empty()
             || !effective.acp_harnesses.is_empty()
             || effective.native.claude_permission_mode.is_none()
@@ -72,11 +172,15 @@ impl Settings {
             };
             labels.insert(key.clone(), format!("{label} · {used}"));
         }
-        Some(Self { stored, labels })
+        Some(Self {
+            value: stored,
+            repair: None,
+            labels,
+        })
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Setting {
     CodexLog,
     ClaudeMode,
@@ -178,7 +282,7 @@ pub(super) struct Field {
 
 pub(super) struct Editor {
     revision: String,
-    original: SessionConfig,
+    pub original: Settings,
     pub provider: Option<Provider>,
     pub fields: Vec<Field>,
     pub groups: Vec<(Setting, usize)>,
@@ -188,7 +292,10 @@ pub(super) struct Editor {
 
 impl Editor {
     fn value(&self, cx: &App) -> Result<SessionConfig, &'static str> {
-        let mut config = self.original.clone();
+        let mut config = self.original.value.clone();
+        if self.original.repair.is_some() {
+            return Ok(config);
+        }
         let n = &mut config.native;
         let update = |i: usize, target: &mut Option<String>| -> Result<(), &'static str> {
             let text = self.fields[i].input.read(cx).value();
@@ -229,17 +336,19 @@ impl Editor {
     }
 
     pub fn dirty(&self, cx: &App) -> bool {
-        self.value(cx).as_ref() != Ok(&self.original)
+        self.value(cx).as_ref() != Ok(&self.original.value)
     }
 
     pub fn change(&self, a: &harnesses::Agents, cx: &App) -> Result<SessionConfig, &'static str> {
-        if a.revision != self.revision
-            || a.native.as_ref().map(|s| &s.stored) != Some(&self.original)
-        {
-            return Err("Settings changed. Discard and reopen.");
+        if a.revision != self.revision || a.native.as_ref() != Some(&self.original) {
+            return Err(if self.original.repair.is_some() {
+                "Cancel and reopen to review the latest settings."
+            } else {
+                "Settings changed. Discard and reopen."
+            });
         }
         let value = self.value(cx)?;
-        if value == self.original {
+        if self.original.repair.is_none() && value == self.original.value {
             return Err("No changes.");
         }
         Ok(value)
@@ -277,18 +386,27 @@ impl Spark {
         let Some(a) = &p.agents else { return };
         let Some(s) = &a.native else {
             p.notice = Some(
-                "Cannot safely edit agent settings. Check the server configuration and recheck.",
+                "Cannot safely edit. Check [agents], ACP registrations and overrides on the server, then recheck.",
             );
             cx.notify();
             return;
         };
-        let n = &s.stored.native;
+        let n = &s.value.native;
         let mut field = |label, key, text: &Option<String>| Field {
             label,
             key,
             input: harness_editor::input(text.as_deref().unwrap_or_default(), false, w, cx),
         };
         let (fields, settings): (_, &[Setting]) = match provider {
+            _ if s.repair.is_some() => (
+                vec![],
+                &[
+                    Setting::Environment,
+                    Setting::ClaudeMode,
+                    Setting::CodexLog,
+                    Setting::Trace,
+                ],
+            ),
             Some(Provider::Codex) => (
                 vec![
                     field("Program", "codex_binary", &n.codex_binary),
@@ -316,7 +434,7 @@ impl Spark {
         };
         let mut groups = Vec::new();
         for &setting in settings {
-            let Some(index) = selection(setting, &s.stored) else {
+            let Some(index) = selection(setting, &s.value) else {
                 p.notice = Some("Unsupported agent setting. Check the server configuration.");
                 cx.notify();
                 return;
@@ -325,7 +443,7 @@ impl Spark {
         }
         self.harness_editor = Some(Draft::Native(Editor {
             revision: a.revision.clone(),
-            original: s.stored.clone(),
+            original: s.clone(),
             provider,
             fields,
             groups,
@@ -347,6 +465,7 @@ impl Spark {
     ) {
         if !self.harness_saving()
             && let Some(Draft::Native(ed)) = &mut self.harness_editor
+            && ed.original.repair.is_none()
             && !ed.discard
             && let Some((setting, selected)) = ed.groups.get_mut(group)
             && index < choices(*setting).len()

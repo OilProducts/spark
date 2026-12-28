@@ -50,6 +50,7 @@ impl Spark {
         cx: &Context<Self>,
     ) -> AnyElement {
         let saving = self.harness_saving();
+        let repairing = matches!(draft, Draft::Native(ed) if ed.original.repair.is_some());
         let (discard, existing, title, scroll) = match draft {
             Draft::Acp(ed) => (
                 ed.discard,
@@ -95,6 +96,8 @@ impl Spark {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if discard {
                         "Discard changes?".to_owned()
+                    } else if repairing {
+                        "Review agent settings repair".to_owned()
                     } else {
                         title
                     }),
@@ -206,8 +209,10 @@ impl Spark {
                                 ))
                                 .child(action(
                                     format!("harness-ed-save:{epoch}"),
-                                    save_label(existing, saving),
-                                    if existing {
+                                    if repairing && !saving { "Save repair" } else { save_label(existing, saving) },
+                                    if repairing {
+                                        "Save repair. Configured programs can run immediately during discovery."
+                                    } else if existing {
                                         "Save agent changes"
                                     } else {
                                         "Add ACP agent"
