@@ -1619,6 +1619,7 @@ struct Seen {
     target: String,
     authorization: Option<String>,
     forwarded: Option<String>,
+    link_revision: Option<String>,
     body: Vec<u8>,
 }
 
@@ -1673,6 +1674,7 @@ async fn fake_peer_route(State(peer): State<FakePeer>, request: Request<Body>) -
         target,
         authorization,
         forwarded,
+        link_revision: header("x-spark-link-revision"),
         body: body.clone(),
     });
     let page = |content_type: &'static str| {
@@ -2364,6 +2366,74 @@ async fn linked_environment_proxy_times_out_silent_and_stalled_peers() {
         (0..15).map(|index| format!("{index};")).collect::<String>()
     );
     assert!(started.elapsed() > steady.idle * 2);
+}
+
+#[tokio::test]
+async fn linked_environment_proxy_checks_the_selected_pairing_before_reads() {
+    use futures_util::StreamExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = settings(temp.path());
+    let app = crate::store_app_default(cfg.clone());
+    let (peer, _) = fake_peer(&cfg).await;
+    let links = EnvironmentRepository::new(&cfg.data_dir);
+    let (saved, token) = links.link("env-b").unwrap().unwrap();
+    let store = crate::shared_store(&cfg.data_dir);
+    let stale = saved.revision(store.environment_id(), &token);
+    // Replace only the credential between selecting the link and dispatch.
+    links.save_link(&saved, "replacement").unwrap();
+    let current = saved.revision(store.environment_id(), "replacement");
+
+    let read = async |path: &str, headers: &[(&str, &str)]| {
+        let uri = format!("{PROXY}workspace/api/{path}");
+        send(&app, "GET", &uri, Some(LOCAL), headers, None).await
+    };
+    let revision = "x-spark-link-revision";
+    let paths = [
+        "environment",
+        "projects/conversations",
+        "conversations/chat?project_path=/demo&before=2",
+        "live/events?conversation_id=chat",
+    ];
+    let mut statuses = Vec::new();
+    for path in paths {
+        statuses.push(read(path, &[(revision, &stale)]).await.status());
+    }
+    assert!(
+        peer.seen().is_empty(),
+        "stale reads reached the peer: {statuses:?}"
+    );
+    assert_eq!(statuses, [StatusCode::CONFLICT; 4]);
+    for headers in [
+        &[(revision, "")][..],
+        &[(revision, current.as_str()), (revision, &stale)],
+    ] {
+        assert_eq!(
+            read("environment", headers).await.status(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert!(peer.seen().is_empty());
+
+    for path in paths {
+        let response = read(path, &[(revision, &current)]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        if path.starts_with("live/events") {
+            let mut stream = response.into_body().into_data_stream();
+            let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+                .await
+                .unwrap();
+            assert_eq!(first.unwrap().unwrap(), "data: first\n\n");
+        }
+    }
+    // Older clients omit the precondition on reads.
+    assert_eq!(read("environment", &[]).await.status(), StatusCode::OK);
+    let seen = peer.seen();
+    assert_eq!(seen.len(), paths.len() + 1);
+    for request in seen {
+        assert_eq!(request.authorization.as_deref(), Some("Bearer replacement"));
+        assert_eq!(request.link_revision, None);
+    }
 }
 
 #[tokio::test]
@@ -3287,6 +3357,16 @@ mod tls_proxy_pinning_contracts {
             .await
         };
         old.clear_seen();
+        let missing = send(
+            &client,
+            "POST",
+            &format!("{prefix}/conversations/{chat}/turns/existing"),
+            Some(LOCAL),
+            &[],
+            Some(&body.to_string()),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::CONFLICT);
         for previous in ["", stale.as_str()] {
             assert_eq!(
                 post(chat, previous, &body).await.status(),
@@ -3354,6 +3434,17 @@ mod tls_proxy_pinning_contracts {
         .await;
         assert_eq!(answer["turns"][0]["content"], body["message"]);
         assert_eq!(links.link(b_id).unwrap().unwrap().0.origin, new.origin);
+        // A verified move keeps the original pairing valid for reads too.
+        let read = send(
+            &client,
+            "GET",
+            &format!("{prefix}/environment"),
+            Some(LOCAL),
+            &[("x-spark-link-revision", &revision)],
+            None,
+        )
+        .await;
+        assert_eq!(read.status(), StatusCode::OK);
         let replay = post(chat, &revision, &body).await;
         assert_eq!(replay.status(), StatusCode::OK);
         assert_eq!(listing().await, revision);

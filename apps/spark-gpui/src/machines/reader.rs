@@ -270,7 +270,7 @@ impl Target {
             generation: &sel.generation,
             revision,
         };
-        let Ok(request) = api.linked_read(&link.environment_id, read) else {
+        let Ok(request) = api.linked_read(link, read) else {
             return UNVERIFIED;
         };
         let Ok(response) = request.header("Cache-Control", "no-cache").send().await else {
@@ -302,11 +302,10 @@ impl Target {
         };
         self.verify(api).await?;
         check_descriptor(&get(api.environment()).await?, server)?;
-        let id = &link.environment_id;
-        let remote = get(api.linked_read(id, LinkedRead::Environment)?).await?;
-        check_descriptor(&remote, id)?;
+        let remote = get(api.linked_read(link, LinkedRead::Environment)?).await?;
+        check_descriptor(&remote, &link.environment_id)?;
         let request = api
-            .linked_read(id, read)
+            .linked_read(link, read)
             .map_err(|_| anyhow::anyhow!("Invalid chat ID."))?;
         let data = get(request).await?;
         self.verify(api).await?;
@@ -634,7 +633,18 @@ mod tests {
     #[test]
     fn reads_are_scoped_to_the_local_authenticated_proxy() {
         let api = Api::offline();
-        let read = |kind| api.linked_read("west/lab", kind).unwrap().build().unwrap();
+        let mut link: board::Link = serde_json::from_value(json!({
+            "environment_id":"west/lab","label":"Studio","origin":"https://example.test",
+            "created_at":"2026-01-31T09:05:12Z"
+        }))
+        .unwrap();
+        let legacy = api
+            .linked_read(&link, LinkedRead::Chats)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(!legacy.headers().contains_key("x-spark-link-revision"));
+        link.link_revision = Some("pair".into());
         for (kind, path) in [
             (LinkedRead::Environment, "environment"),
             (LinkedRead::Chats, "projects/conversations"),
@@ -656,8 +666,9 @@ mod tests {
                 "conversations/a%2Fb%3F%23?project_path=%2FEast+%26+West&before=next%2B",
             ),
         ] {
-            let request = read(kind);
+            let request = api.linked_read(&link, kind).unwrap().build().unwrap();
             assert_eq!(request.method(), reqwest::Method::GET);
+            assert_eq!(request.headers()["x-spark-link-revision"], "pair");
             assert_eq!(
                 request.url().as_str(),
                 format!(
@@ -666,7 +677,9 @@ mod tests {
             );
         }
         for id in [".", "..", "", "a\tb"] {
-            assert!(api.linked_read(id, LinkedRead::Chats).is_err());
+            let mut invalid = link.clone();
+            invalid.environment_id = id.into();
+            assert!(api.linked_read(&invalid, LinkedRead::Chats).is_err());
             for read in [
                 LinkedRead::Transcript {
                     id,
@@ -680,7 +693,7 @@ mod tests {
                     revision: 1,
                 },
             ] {
-                assert!(api.linked_read("west", read).is_err());
+                assert!(api.linked_read(&link, read).is_err());
             }
         }
     }
