@@ -205,11 +205,10 @@ impl Spark {
         {
             Some(
                 div()
-                    .id("board-reply-dock")
                     .flex_shrink_0()
                     .max_w(px(680.))
+                    .h_auto()
                     .max_h(gpui::relative(0.42))
-                    .overflow_y_scroll()
                     .child(self.render_editor(
                         ed,
                         epoch,
@@ -217,7 +216,9 @@ impl Spark {
                         &project_text,
                         host_text.as_deref(),
                         cx,
-                    )),
+                    ))
+                    .overflow_y_scrollbar()
+                    .id("board-reply-dock"),
             )
         } else {
             None
