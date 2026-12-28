@@ -252,9 +252,13 @@ impl Api {
             .json(&body))
     }
 
-    pub fn linked_read(&self, machine: &str, read: LinkedRead) -> Result<RequestBuilder> {
-        let url = self.linked_base(machine)?;
-        Ok(match read {
+    pub fn linked_read(
+        &self,
+        link: &crate::board::Link,
+        read: LinkedRead,
+    ) -> Result<RequestBuilder> {
+        let url = self.linked_base(&link.environment_id)?;
+        let request = match read {
             LinkedRead::Environment => self.client.get(url.join("environment")?),
             LinkedRead::Chats => self.client.get(url.join("projects/conversations")?),
             LinkedRead::Live {
@@ -284,6 +288,10 @@ impl Api {
                     .query(&[("project_path", project)])
                     .query(&[("before", before)])
             }
+        };
+        Ok(match &link.link_revision {
+            Some(revision) => request.header("X-Spark-Link-Revision", revision),
+            None => request,
         })
     }
 

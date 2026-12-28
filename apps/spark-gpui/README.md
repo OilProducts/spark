@@ -71,7 +71,9 @@ Messages cannot start with a slash. This view omits answers to requests, attachm
 
 **Return** or Escape cancels the read and resumes local updates. Local drafts stay in this window. Submitted work can finish on its original machine. You can leave the reader even if the local server is offline. In that case Overview offers **Reload** to reconnect.
 
-Spark checks both machine identities and API versions on list and transcript reads. It checks the saved link again when the stream opens. Forgetting or changing a link elsewhere can leave an open stream running until the next read. Revoking permission on the remote machine can look like a lost connection.
+Spark checks both machine identities and API versions on list and transcript reads. The local server checks the selected pairing before forwarding each machine descriptor, chat list, transcript or live stream request. Older local servers still allow browsing but may send a read through a replacement pairing with the same machine ID before the preview can detect the change.
+
+The preview rechecks the saved link after each snapshot and when the stream opens. A verified address change can interrupt browsing even if the pairing stays the same. Forgetting or replacing a link elsewhere can leave an open stream running until the next read. Revoking permission on the remote machine can look like a lost connection.
 
 If a read fails, the chat is deleted or reset, or the stream ends, Spark closes the transcript. **Retry** reloads the list on the same machine. Spark never reconnects automatically. If the link changed, return to Machines and check the new entry.
 

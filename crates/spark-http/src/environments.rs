@@ -482,9 +482,12 @@ async fn proxy_linked_environment(
             .strip_prefix("workspace/api/conversations/")
             .and_then(|rest| rest.strip_suffix("/turns/existing"))
             .is_some_and(|id| !id.contains('/'));
-    if existing_turn {
+    // Check the same pairing we'll forward with, before even probing a new address.
+    let mut revisions = request.headers().get_all("x-spark-link-revision").iter();
+    let expected = revisions.next();
+    if existing_turn || expected.is_some() {
         let revision = link.revision(state.conversation_store.environment_id(), &token);
-        if header_bytes(request.headers().get("x-spark-link-revision")) != revision.as_bytes() {
+        if header_bytes(expected) != revision.as_bytes() || revisions.next().is_some() {
             return Err(
                 WorkspaceError::Conflict("The saved link changed. Check the link.".into()).into(),
             );
