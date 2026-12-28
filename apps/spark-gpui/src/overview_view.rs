@@ -50,10 +50,7 @@ impl Spark {
         let write_disabled = !self.can_create();
         let status = self.overview_status();
         let all_attention = self.inbox.items.as_deref().unwrap_or_default();
-        let active_attention: Vec<_> = all_attention
-            .iter()
-            .filter(|i| !self.inbox.snoozed.contains(i))
-            .collect();
+        let active_attention: Vec<_> = self.inbox.active_items().collect();
         let snoozed_count = all_attention.len() - active_attention.len();
         let issues: Vec<_> = self
             .triggers
@@ -89,11 +86,12 @@ impl Spark {
             .child(
                 h_flex()
                     .justify_between()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         v_flex()
                             .flex_1()
-                            .min_w_0()
+                            .min_w_24()
                             .child(
                                 div()
                                     .text_lg()

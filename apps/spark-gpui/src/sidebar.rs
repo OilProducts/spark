@@ -115,6 +115,7 @@ fn reorder_key_delta(e: &KeyDownEvent) -> Option<isize> {
 /// Local UI state owned by `Spark::sidebar` (no persistence or backend mutations).
 #[derive(Default)]
 pub(super) struct SidebarState {
+    pub(super) open: bool,
     expanded: HashMap<String, bool>,
     scroll: gpui::ScrollHandle,
     last_active: Option<String>,
@@ -285,8 +286,13 @@ impl Spark {
             .collect();
 
         v_flex()
-            .w(px(264.))
-            .flex_shrink_0()
+            .map(|col| {
+                if self.sidebar.open {
+                    col.flex_1().min_h_0().w_full()
+                } else {
+                    col.w(px(264.)).flex_shrink_0()
+                }
+            })
             .bg(colors.bg)
             .text_color(colors.fg)
             .border_r_1()

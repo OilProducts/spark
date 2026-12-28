@@ -15,28 +15,21 @@ pub(super) struct Overview {
 
 impl Overview {
     // An ID and timestamp alone can repeat in different chats in the same second.
-    fn unread(&mut self, inbox: &attention::Inbox, visible: bool) -> bool {
-        let Some(items) = &inbox.items else {
-            return false;
-        };
-        let mut active = items.iter().filter(|i| !inbox.snoozed.contains(i));
-        if visible {
-            if !self.seen.iter().eq(active.clone()) {
-                self.seen = active.cloned().collect();
-            }
-            false
-        } else {
-            active.any(|item| !self.seen.contains(item))
+    pub(super) fn mark_seen(&mut self, inbox: &attention::Inbox) {
+        if inbox.items.is_some() && !self.seen.iter().eq(inbox.active_items()) {
+            self.seen = inbox.active_items().cloned().collect();
         }
+    }
+
+    fn unread(&self, inbox: &attention::Inbox) -> bool {
+        inbox.active_items().any(|item| !self.seen.contains(item))
     }
 }
 
 impl Spark {
-    pub(super) fn overview_button(&mut self, cx: &mut Context<Self>) -> Button {
+    pub(super) fn overview_button(&self, cx: &mut Context<Self>) -> Button {
         let visible = self.overview_visible();
-        let unread = self
-            .overview
-            .unread(&self.inbox, visible && !self.overview.choosing);
+        let unread = self.overview.unread(&self.inbox);
         Button::new("overview")
             .w_full()
             .small()
@@ -180,15 +173,15 @@ mod tests {
             items: Some(vec![item.clone()]),
             ..Default::default()
         };
-        assert!(!overview.unread(&inbox, true));
-        assert!(!overview.unread(&inbox, false));
+        overview.mark_seen(&inbox);
+        assert!(!overview.unread(&inbox));
         item.conversation_id = Some("east".into());
         inbox.items.as_mut().unwrap().push(item.clone());
         inbox.snoozed.push(item);
-        assert!(!overview.unread(&inbox, false));
+        assert!(!overview.unread(&inbox));
         inbox.snoozed.clear();
-        assert!(overview.unread(&inbox, false));
-        assert!(!overview.unread(&inbox, true));
-        assert!(!overview.unread(&inbox, false));
+        assert!(overview.unread(&inbox));
+        overview.mark_seen(&inbox);
+        assert!(!overview.unread(&inbox));
     }
 }

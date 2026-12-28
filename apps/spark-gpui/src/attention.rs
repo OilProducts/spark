@@ -84,6 +84,13 @@ pub(super) struct Inbox {
 }
 
 impl Inbox {
+    pub(super) fn active_items(&self) -> impl Iterator<Item = &AttentionItem> {
+        self.items
+            .iter()
+            .flatten()
+            .filter(|i| !self.snoozed.contains(i))
+    }
+
     pub fn contains(&self, item: &AttentionItem) -> bool {
         self.items
             .as_ref()
@@ -97,7 +104,7 @@ impl Inbox {
         let Some(items) = &self.items else {
             return "Inbox · Checking…".into();
         };
-        let active = items.iter().filter(|i| !self.snoozed.contains(i)).count();
+        let active = self.active_items().count();
         if active == 0 && !items.is_empty() {
             format!("Inbox · {} snoozed", items.len())
         } else {
@@ -185,6 +192,7 @@ impl Spark {
     }
 
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.open = false;
         if !self.panel_is(Panel::Inbox) {
             self.leave_overlays(cx);
             self.overlay = Some(Overlay::Inbox);
