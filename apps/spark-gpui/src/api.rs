@@ -4,7 +4,7 @@ use crate::auth::{Action, Provider};
 use anyhow::{Context, Result, bail, ensure};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
-use reqwest::{Client, RequestBuilder, Url};
+use reqwest::{Client, Method, RequestBuilder, Url};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -24,8 +24,18 @@ pub enum LinkedRead<'a> {
     },
 }
 
+// A verified address repair preserves the pairing revision. Relinking or
+// replacing the database must never inherit another workspace's drafts.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct Workspace {
+    pub machine: String,
+    revision: String,
+    pub generation: String,
+}
+
 #[derive(Clone)]
 pub struct Api {
+    pub(super) remote: Option<std::sync::Arc<Workspace>>,
     client: Client,
     base: Url,
     #[cfg(not(target_family = "wasm"))]
@@ -46,6 +56,7 @@ impl Api {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, bearer);
         Ok(Self {
+            remote: None,
             home: Some(home.to_owned()),
             sharing: None,
             client: Client::builder()
@@ -58,7 +69,7 @@ impl Api {
     }
 }
 
-fn valid_segment(id: &str) -> bool {
+pub(super) fn valid_segment(id: &str) -> bool {
     !matches!(id.trim(), "" | "." | "..") && !id.contains(char::is_control)
 }
 
@@ -85,6 +96,7 @@ impl Api {
     #[cfg(test)]
     pub fn offline() -> Self {
         Self {
+            remote: None,
             home: None,
             sharing: None,
             client: Client::new(),
@@ -97,8 +109,41 @@ impl Api {
         let origin = web_sys::window().unwrap().location().origin().unwrap();
         Self {
             client: Client::new(),
+            remote: None,
             base: Url::parse(&format!("{origin}/workspace/api/")).unwrap(),
         }
+    }
+
+    pub fn workspace(&self, link: &crate::board::Link, generation: String) -> Result<Self> {
+        let revision = link.link_revision.as_ref().context("Missing pairing")?;
+        ensure!(!revision.trim().is_empty() && !generation.trim().is_empty());
+        Ok(Self {
+            client: self.client.clone(),
+            base: self.linked_base(&link.environment_id)?,
+            remote: Some(std::sync::Arc::new(Workspace {
+                machine: link.environment_id.clone(),
+                revision: revision.clone(),
+                generation,
+            })),
+            #[cfg(not(target_family = "wasm"))]
+            home: None,
+            #[cfg(not(target_family = "wasm"))]
+            sharing: None,
+        })
+    }
+
+    // Pin every request, including uploads and live reconnects, to the link
+    // we opened. An absolute host-only route must never fall back to home.
+    fn request(&self, method: Method, url: Url) -> RequestBuilder {
+        let Some(remote) = &self.remote else {
+            return self.client.request(method, url);
+        };
+        if !url.as_str().starts_with(self.base.as_str()) {
+            return self.client.request(method, "");
+        }
+        self.client
+            .request(method, url)
+            .header("X-Spark-Link-Revision", &remote.revision)
     }
 
     pub fn live(
@@ -108,8 +153,7 @@ impl Api {
         summary_cursor: Option<(&str, u64)>,
     ) -> RequestBuilder {
         let mut request = self
-            .client
-            .get(self.base.join("live/events").unwrap())
+            .request(Method::GET, self.base.join("live/events").unwrap())
             .query(&[
                 ("include_conversations", "true"),
                 ("include_projects", "true"),
@@ -140,12 +184,12 @@ impl Api {
         url.path_segments_mut()
             .unwrap()
             .extend(["tool-output", segment]);
-        self.client.get(url).query(&[("project_path", project)])
+        self.request(Method::GET, url)
+            .query(&[("project_path", project)])
     }
 
     pub fn latest(&self, id: &str, project: &str) -> RequestBuilder {
-        self.client
-            .get(self.conversation(id))
+        self.request(Method::GET, self.conversation(id))
             .query(&[("project_path", project), ("limit", "1")])
     }
 
@@ -167,7 +211,7 @@ impl Api {
     ) -> RequestBuilder {
         let mut url = self.conversation(id);
         url.path_segments_mut().unwrap().push("settings");
-        self.client.put(url).json(&serde_json::json!({
+        self.request(Method::PUT, url).json(&serde_json::json!({
             "project_path":path, "expected_revision":revision.to_string(), "chat_mode":mode
         }))
     }
@@ -175,8 +219,7 @@ impl Api {
     pub fn instructions(&self, id: &str, text: &str) -> RequestBuilder {
         let mut url = self.conversation(id);
         url.path_segments_mut().unwrap().push("instructions");
-        self.client
-            .put(url)
+        self.request(Method::PUT, url)
             .json(&serde_json::json!({"instructions":text}))
     }
 
@@ -191,55 +234,50 @@ impl Api {
     pub fn pause_inbox(&self, id: &str, paused: bool) -> RequestBuilder {
         let mut url = self.conversation(id);
         url.path_segments_mut().unwrap().push("inbox");
-        self.client
-            .put(url)
+        self.request(Method::PUT, url)
             .json(&serde_json::json!({"paused":paused}))
     }
 
     pub fn older(&self, id: &str, project: &str, before: &str) -> RequestBuilder {
-        self.client
-            .get(self.conversation(id))
+        self.request(Method::GET, self.conversation(id))
             .query(&[("project_path", project), ("before", before)])
     }
 
     pub fn board_binding(&self, project: &str) -> RequestBuilder {
-        self.client
-            .get(self.base.join("board/binding").unwrap())
+        self.request(Method::GET, self.base.join("board/binding").unwrap())
             .query(&[("project_path", project)])
     }
 
     pub fn peer_tokens(&self) -> RequestBuilder {
-        self.client
-            .get(self.base.join("environment/tokens").unwrap())
+        self.request(Method::GET, self.base.join("environment/tokens").unwrap())
     }
 
     pub fn revoke_peer_token(&self, id: &str) -> RequestBuilder {
         let mut url = self.base.join("environment/tokens").unwrap();
         url.path_segments_mut().unwrap().extend([id, "revoke"]);
-        self.client.post(url)
+        self.request(Method::POST, url)
     }
 
     pub fn environment_links(&self) -> RequestBuilder {
-        self.client
-            .get(self.base.join("environments/links").unwrap())
+        self.request(Method::GET, self.base.join("environments/links").unwrap())
     }
 
     pub fn connect_machine(&self, invite: &str) -> RequestBuilder {
-        self.client
-            .post(self.base.join("environments/links").unwrap())
+        self.request(Method::POST, self.base.join("environments/links").unwrap())
             .json(&serde_json::json!({"invite": invite}))
     }
 
     pub fn sharing_status(&self) -> RequestBuilder {
-        self.client
-            .get(self.base.join("/environment/sharing").unwrap())
+        self.request(Method::GET, self.base.join("/environment/sharing").unwrap())
             .header("Cache-Control", "no-cache")
     }
 
     pub fn create_invite(&self, label: &str) -> RequestBuilder {
-        self.client
-            .post(self.base.join("/environment/invites").unwrap())
-            .json(&serde_json::json!({"label":label}))
+        self.request(
+            Method::POST,
+            self.base.join("/environment/invites").unwrap(),
+        )
+        .json(&serde_json::json!({"label":label}))
     }
 
     pub async fn set_sharing(&self, enabled: bool) -> Result<Value> {
@@ -268,19 +306,18 @@ impl Api {
             serde_json::json!({"enabled":false})
         };
         json(
-            self.client
-                .put(self.base.join("/environment/sharing").unwrap())
+            self.request(Method::PUT, self.base.join("/environment/sharing").unwrap())
                 .json(&body),
         )
         .await
     }
 
     pub fn environment(&self) -> RequestBuilder {
-        self.client.get(self.base.join("environment").unwrap())
+        self.request(Method::GET, self.base.join("environment").unwrap())
     }
 
     fn linked_base(&self, machine: &str) -> Result<Url> {
-        ensure!(valid_segment(machine));
+        ensure!(self.remote.is_none() && valid_segment(machine));
         let mut url = self.base.join("environments/links")?;
         url.path_segments_mut()
             .unwrap()
@@ -301,8 +338,7 @@ impl Api {
             .unwrap()
             .extend([id, "turns", "existing"]);
         Ok(self
-            .client
-            .post(url)
+            .request(Method::POST, url)
             .header("X-Spark-Link-Revision", revision)
             .json(&body))
     }
@@ -314,8 +350,8 @@ impl Api {
     ) -> Result<RequestBuilder> {
         let url = self.linked_base(&link.environment_id)?;
         let request = match read {
-            LinkedRead::Environment => self.client.get(url.join("environment")?),
-            LinkedRead::Chats => self.client.get(url.join("projects/conversations")?),
+            LinkedRead::Environment => self.request(Method::GET, url.join("environment")?),
+            LinkedRead::Chats => self.request(Method::GET, url.join("projects/conversations")?),
             LinkedRead::Live {
                 id,
                 project,
@@ -324,7 +360,7 @@ impl Api {
             } => {
                 ensure!(valid_segment(id));
                 conversation_feed(
-                    self.client.get(url.join("live/events")?),
+                    self.request(Method::GET, url.join("live/events")?),
                     id,
                     project,
                     Some((generation, revision)),
@@ -338,8 +374,7 @@ impl Api {
                 ensure!(valid_segment(id));
                 let mut url = url.join("conversations")?;
                 url.path_segments_mut().unwrap().push(id);
-                self.client
-                    .get(url)
+                self.request(Method::GET, url)
                     .query(&[("project_path", project)])
                     .query(&[("before", before)])
             }
@@ -353,14 +388,14 @@ impl Api {
     pub fn remove_link(&self, id: &str) -> RequestBuilder {
         let mut url = self.base.join("environments/links").unwrap();
         url.path_segments_mut().unwrap().push(id);
-        self.client.delete(url)
+        self.request(Method::DELETE, url)
     }
 
     pub fn link_projects(&self, id: &str) -> Result<RequestBuilder> {
         ensure!(!matches!(id, "" | "." | ".."), "Invalid machine ID.");
         let mut url = self.base.join("environments/links").unwrap();
         url.path_segments_mut().unwrap().extend([id, "projects"]);
-        Ok(self.client.get(url))
+        Ok(self.request(Method::GET, url))
     }
 
     pub fn change_board(
@@ -371,12 +406,13 @@ impl Api {
     ) -> RequestBuilder {
         let url = self.base.join("board/binding").unwrap();
         match join {
-            Some((environment, project)) => self.client.put(url).json(&serde_json::json!({
-                "project_path":path, "environment":environment, "project":project
-            })),
+            Some((environment, project)) => {
+                self.request(Method::PUT, url).json(&serde_json::json!({
+                    "project_path":path, "environment":environment, "project":project
+                }))
+            }
             None => self
-                .client
-                .delete(url)
+                .request(Method::DELETE, url)
                 .query(&[("project_path", path), ("board_key", key)]),
         }
     }
@@ -389,12 +425,9 @@ impl Api {
         before: Option<u64>,
     ) -> RequestBuilder {
         let mut request = match topic {
-            Some(id) => self
-                .client
-                .get(self.base.join(&format!("board/{id}")).unwrap()),
+            Some(id) => self.request(Method::GET, self.base.join(&format!("board/{id}")).unwrap()),
             None => self
-                .client
-                .get(self.base.join("board").unwrap())
+                .request(Method::GET, self.base.join("board").unwrap())
                 .query(&[("q", query)]),
         };
         if let Some(cursor) = before {
@@ -408,59 +441,63 @@ impl Api {
             Some(id) => self.base.join(&format!("board/{id}/replies")),
             None => self.base.join("board"),
         };
-        self.client.post(url.unwrap()).json(body)
+        self.request(Method::POST, url.unwrap()).json(body)
     }
 
     pub fn peer_links(&self) -> RequestBuilder {
-        self.client
-            .get(self.base.join("conversation-peer-links").unwrap())
+        self.request(
+            Method::GET,
+            self.base.join("conversation-peer-links").unwrap(),
+        )
     }
 
     pub fn peer_requests(&self) -> RequestBuilder {
-        self.client
-            .get(self.base.join("conversation-requests").unwrap())
+        self.request(
+            Method::GET,
+            self.base.join("conversation-requests").unwrap(),
+        )
     }
 
     pub fn trigger_issues(&self) -> RequestBuilder {
-        self.client.get(self.base.join("trigger-issues").unwrap())
+        self.request(Method::GET, self.base.join("trigger-issues").unwrap())
     }
 
     pub fn triggers(&self) -> RequestBuilder {
-        self.client.get(self.base.join("triggers").unwrap())
+        self.request(Method::GET, self.base.join("triggers").unwrap())
     }
 
     pub fn schedule(&self, method: reqwest::Method, path: &str, id: &str) -> RequestBuilder {
         let mut url = self.base.join("triggers").unwrap();
         url.path_segments_mut().unwrap().push(id);
-        self.client
-            .request(method, url)
-            .query(&[("project_path", path)])
+        self.request(method, url).query(&[("project_path", path)])
     }
 
     pub fn create_schedule(&self) -> RequestBuilder {
-        self.client.post(self.base.join("triggers").unwrap())
+        self.request(Method::POST, self.base.join("triggers").unwrap())
     }
 
     pub fn attention(&self) -> RequestBuilder {
-        self.client.get(self.base.join("attention").unwrap())
+        self.request(Method::GET, self.base.join("attention").unwrap())
     }
 
     pub fn resolve_request(&self, id: &str, message: &str) -> RequestBuilder {
         let mut url = self.base.join("conversation-requests").unwrap();
         url.path_segments_mut().unwrap().push(id);
-        self.client.post(url).json(&serde_json::json!({
+        self.request(Method::POST, url).json(&serde_json::json!({
             "conversation_handle":"user","status":"resolved","message":message
         }))
     }
 
     pub fn projects(&self) -> RequestBuilder {
-        self.client.get(self.base.join("projects").unwrap())
+        self.request(Method::GET, self.base.join("projects").unwrap())
     }
 
     pub fn summaries(&self, path: &str) -> RequestBuilder {
-        self.client
-            .get(self.base.join("projects/conversations").unwrap())
-            .query(&[("project_path", path)])
+        self.request(
+            Method::GET,
+            self.base.join("projects/conversations").unwrap(),
+        )
+        .query(&[("project_path", path)])
     }
 
     pub fn management_request(
@@ -474,38 +511,32 @@ impl Api {
             (Target::Chat(id), Change::Rename(title)) => {
                 let mut url = self.conversation(id);
                 url.path_segments_mut().unwrap().push("title");
-                self.client
-                    .put(url)
+                self.request(Method::PUT, url)
                     .json(&json!({"project_path":path,"title":title}))
             }
             (Target::Chat(id), Change::Fork) => {
                 self.post(id, &["fork"], json!({"project_path":path}))
             }
             (Target::Chat(id), Change::Delete) => self
-                .client
-                .delete(self.conversation(id))
+                .request(Method::DELETE, self.conversation(id))
                 .query(&[("project_path", path)]),
             (Target::Project(..), Change::Pin(pin)) => self
-                .client
-                .patch(self.base.join("projects/state").unwrap())
+                .request(Method::PATCH, self.base.join("projects/state").unwrap())
                 .json(&json!({"project_path":path, "is_favorite":pin})),
             (Target::Project(..), Change::Remove) => self
-                .client
-                .delete(self.base.join("projects").unwrap())
+                .request(Method::DELETE, self.base.join("projects").unwrap())
                 .query(&[("project_path", path)]),
             _ => return None,
         })
     }
 
     pub fn browse(&self, path: Option<&str>) -> RequestBuilder {
-        self.client
-            .get(self.base.join("projects/browse").unwrap())
+        self.request(Method::GET, self.base.join("projects/browse").unwrap())
             .query(&[("path", path)])
     }
 
     pub fn register(&self, path: &str) -> RequestBuilder {
-        self.client
-            .post(self.base.join("projects/register").unwrap())
+        self.request(Method::POST, self.base.join("projects/register").unwrap())
             .json(&serde_json::json!({"project_path":path}))
     }
 
@@ -528,8 +559,10 @@ impl Api {
     }
 
     pub fn usage(&self, harness: &str) -> RequestBuilder {
-        self.client
-            .get(self.base.join(&format!("{harness}/usage")).unwrap())
+        self.request(
+            Method::GET,
+            self.base.join(&format!("{harness}/usage")).unwrap(),
+        )
     }
 
     pub fn connection(&self, provider: Provider, action: &Action) -> RequestBuilder {
@@ -542,21 +575,19 @@ impl Api {
             .unwrap();
         let login = base.join("login").unwrap();
         match action {
-            Action::Status => self.client.get(base.join("connection").unwrap()),
-            Action::Cancel => self.client.delete(login),
+            Action::Status => self.request(Method::GET, base.join("connection").unwrap()),
+            Action::Cancel => self.request(Method::DELETE, login),
             Action::Code(code) => self
-                .client
-                .post(base.join("login/code").unwrap())
+                .request(Method::POST, base.join("login/code").unwrap())
                 .json(&serde_json::json!({"code":code.trim()})),
-            Action::Browser if provider == Provider::Claude => self.client.post(login),
+            Action::Browser if provider == Provider::Claude => self.request(Method::POST, login),
             Action::Browser | Action::Device => {
                 let method = if matches!(action, Action::Device) {
                     "device"
                 } else {
                     "browser"
                 };
-                self.client
-                    .post(login)
+                self.request(Method::POST, login)
                     .json(&serde_json::json!({"method":method}))
             }
         }
@@ -566,22 +597,22 @@ impl Api {
         // The server waits up to three minutes for an interactive method.
         let url = self.base.join("projects/acp-sign-in")?;
         let request = self
-            .client
-            .post(url)
+            .request(Method::POST, url)
             .json(&serde_json::json!({"harness_id":id, "method_id":method}));
         json_with_timeout(request, 200).await
     }
 
     pub fn cancel_acp_sign_in(&self, id: &str) -> RequestBuilder {
-        self.client
-            .delete(self.base.join("projects/acp-sign-in").unwrap())
-            .query(&[("harness_id", id)])
+        self.request(
+            Method::DELETE,
+            self.base.join("projects/acp-sign-in").unwrap(),
+        )
+        .query(&[("harness_id", id)])
     }
 
     pub fn models(&self, path: Option<&str>, refresh: bool) -> RequestBuilder {
         let request = self
-            .client
-            .get(self.base.join("projects/chat-models").unwrap())
+            .request(Method::GET, self.base.join("projects/chat-models").unwrap())
             .query(&[("refresh", refresh)]);
         match path {
             Some(path) => request.query(&[("project_path", path)]),
@@ -590,7 +621,7 @@ impl Api {
     }
 
     pub fn settings(&self, chat: Option<(&str, &str)>) -> RequestBuilder {
-        let request = self.client.get(self.base.join("settings").unwrap());
+        let request = self.request(Method::GET, self.base.join("settings").unwrap());
         match chat {
             Some((id, path)) => request.query(&[("conversation_id", id), ("project_path", path)]),
             None => request,
@@ -598,8 +629,7 @@ impl Api {
     }
 
     pub fn patch_settings(&self, patch: Value) -> RequestBuilder {
-        self.client
-            .patch(self.base.join("settings").unwrap())
+        self.request(Method::PATCH, self.base.join("settings").unwrap())
             .json(&patch)
     }
 
@@ -612,8 +642,7 @@ impl Api {
     ) -> RequestBuilder {
         let mut url = self.conversation(id);
         url.path_segments_mut().unwrap().push("attachments");
-        self.client
-            .post(url)
+        self.request(Method::POST, url)
             .query(&[("project_path", project), ("filename", filename)])
             .header("Content-Type", "application/octet-stream")
             .body(bytes)
@@ -630,15 +659,14 @@ impl Api {
         url.path_segments_mut()
             .unwrap()
             .extend(["attachments", attachment]);
-        self.client
-            .request(method, url)
+        self.request(method, url)
             .query(&[("project_path", project)])
     }
 
     pub fn post(&self, id: &str, segments: &[&str], body: Value) -> RequestBuilder {
         let mut url = self.conversation(id);
         url.path_segments_mut().unwrap().extend(segments);
-        self.client.post(url).json(&body)
+        self.request(Method::POST, url).json(&body)
     }
 }
 

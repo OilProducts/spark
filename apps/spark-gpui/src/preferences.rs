@@ -83,7 +83,7 @@ impl State {
 
     pub fn new(api: &Api) -> Self {
         Self {
-            client: identity(api),
+            client: api.remote.is_none().then(|| identity(api)).flatten(),
             ..Default::default()
         }
     }
@@ -153,8 +153,9 @@ impl Spark {
             return;
         }
         let Some(client) = self.preferences.client.clone() else {
-            self.preferences.notice =
-                Some("No preview identity. Thinking is local. Order and appearance unavailable.");
+            self.preferences.notice = self.api.remote.is_none().then_some(
+                "No preview identity. Thinking is local. Order and appearance unavailable.",
+            );
             self.sync_thinking(cx);
             return;
         };

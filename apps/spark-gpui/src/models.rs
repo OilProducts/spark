@@ -827,9 +827,15 @@ impl Spark {
             }
 
             if self.favorites.session_only {
-                let notice =
-                    "Local storage unavailable. Pins and recent models stay in this window only.";
-                body = body.child(model_status("model-storage-notice", c.warning, notice));
+                let (color, notice) = if self.api.remote.is_some() {
+                    (c.muted, "Pins and recent models stay in this window.")
+                } else {
+                    (
+                        c.warning,
+                        "Local storage unavailable. Pins and recent models stay in this window only.",
+                    )
+                };
+                body = body.child(model_status("model-storage-notice", color, notice));
             }
             body = body.child(self.listed_models(
                 picker,

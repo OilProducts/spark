@@ -69,23 +69,21 @@ Connecting shares this server’s name and ID with the other machine and lets yo
 
 **Turn off sharing** closes network connections and keeps permissions. Revoke unwanted access separately. The native preview always starts its own server with sharing inactive. Choose **Start sharing** to resume. Other hosts can start sharing from the saved setting. When attached to a server that requires native confirmation, turn sharing on in the app hosting that server.
 
-Check the machine ID on the saved link, then choose **Open chats** to contact that machine. The list is a snapshot of current chats. **Refresh** updates it. Check the handle and project path when choosing a chat. The open chat follows updates to its title and messages.
+Check the machine ID on the saved link and choose **Open workspace**. The remote header shows the machine name and ID. Check it before working, especially if both machines have projects with the same names.
 
-**Live** appears after Spark catches up from the opening snapshot. **Earlier** loads older messages while updates continue. **Chats** stops following and reloads the list.
+Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-In a **Live** workspace chat, type a plain text message and choose **Send** or press Enter. Shift+Enter adds a line. The linked machine runs the turn using its own account, model settings and permissions. Check the machine ID and chat before sending. If either server lacks support, the chat stays read-only.
+Choose **Return** to go back to local Machines. Escape closes the active panel first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, read status, model pins and recent models stay in this window, separate for each pairing and remote database. Manage links and appearance at home.
 
-Drafts stay in this window with the original pairing and chat. You can switch away while sending. A rejected or unconfirmed message stays in its draft. For an unconfirmed send, check the chat first. Retrying the unchanged draft reuses its turn ID. Clearing the draft and reopening the chat discards that ID. Replacing the pairing or resetting the remote database starts a separate draft.
+Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
-Messages cannot start with a slash. This view omits answers to requests, attachment actions, external links, full tool output requests and changes to preferences or read receipts. You can copy Mermaid source. Diagram previews are available only in local chats.
+Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or schedules, pausing inbox delivery and replying to Inbox requests addressed to the user. You cannot switch to a third machine through a linked workspace.
 
-**Return** or Escape cancels the read and resumes local updates. Local drafts stay in this window. Submitted work can finish on its original machine. You can leave the reader even if the local server is offline. In that case Overview offers **Reload** to reconnect.
+With older servers **Open workspace** can show a chat list instead. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
 
-Spark checks both machine identities and API versions on list and transcript reads. The local server checks the selected pairing before forwarding each machine descriptor, chat list, transcript or live stream request. Older local servers still allow browsing but may send a read through a replacement pairing with the same machine ID before the preview can detect the change.
+When both servers support checked messages, a **Live** workspace chat in this list accepts plain text. Press Enter to send or Shift+Enter for a new line. Slash commands, attachments and other chat actions require the full workspace. Otherwise the chat is read-only. Retrying an unchanged draft reuses its turn ID. Clearing it and reopening the chat discards that ID.
 
-The preview rechecks the saved link after each snapshot and when the stream opens. A verified address change can interrupt browsing even if the pairing stays the same. Forgetting or replacing a link elsewhere can leave an open stream running until the next read. Revoking permission on the remote machine can look like a lost connection.
-
-If a read fails, the chat is deleted or reset, or the stream ends, Spark closes the transcript. **Retry** reloads the list on the same machine. Spark never reconnects automatically. If the link changed, return to Machines and check the new entry.
+If the stream ends in this view, **Retry** reloads the list. A verified address change can interrupt browsing. Older local servers may forward a read through a replacement pairing with the same machine ID before the preview detects the change.
 
 Choose **Show projects** beside a saved link to ask that machine for its registered paths. Check the ID when names match. This list shows a snapshot and does not open projects or check compatibility. **Cancel lookup** stops waiting, **Retry lookup** asks again and **Hide projects** closes the list. Choosing another machine or refreshing closes the previous list.
 
@@ -234,7 +232,7 @@ If a save is unconfirmed, use **Refresh** to check the selection. A failed read 
 
 **Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
-Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. Raw errors, history messages, action payloads, poll URLs, headers and webhook credentials are omitted. Use the shipping app for other sources, retired actions and linked environments.
+Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. Raw errors, history messages, action payloads, poll URLs, headers and webhook credentials are omitted. Use the shipping app for other sources and retired actions.
 
 ### Local Usage
 
@@ -268,7 +266,7 @@ Expand a **Collaborations** row to see its members across projects. **View graph
 
 Solid arrows show who created whom. Dashed lines connect peers. **Open requests only** keeps the same group and shows arrows from requester to assignee, even if the focus has no requests. Each ask has its own detail. Peer message counts include request traffic. Requests for you contribute to attention and stay in Inbox.
 
-Open **Chat controls** and select local chats from the current view. Check the handle and project path for matching titles. Changing focus or filter clears the selection. A failed peer check can split a group or hide requests. Controls wait for a complete view. Use **Refresh** to retry. Linked machines still require the shipping app.
+Open **Chat controls** and select local chats from the current view. Check the handle and project path for matching titles. Changing focus or filter clears the selection. A failed peer check can split a group or hide requests. Controls wait for a complete view. Use **Refresh** to retry. On a linked machine you can interrupt working turns. Pause and Resume require opening Spark there.
 
 - **Pause** queues incoming events while current work continues. You can still send manually.
 - **Resume** allows delivery and may start queued work. A failed response can follow a saved change. Check the live **Inbox paused** labels and per-chat results before trying again. The client never automatically repeats a write.

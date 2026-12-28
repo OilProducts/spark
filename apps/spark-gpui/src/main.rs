@@ -353,6 +353,10 @@ struct Spark {
     harness_editor: Option<harness_editor::Draft>,
     machines: Option<machines::Machines>,
     linked_drafts: machines::LinkedDrafts,
+    // Keep drafts and submitted writes on their original entity, even when
+    // home and several peers have identical project paths and chat IDs.
+    workspaces: HashMap<std::sync::Arc<api::Workspace>, Entity<Spark>>,
+    suspended: bool,
     machine_change: Option<machines::Change>,
     usage: Option<usage::Usage>,
     page: BasePage,
@@ -451,7 +455,9 @@ impl Spark {
         )
         .detach();
         #[cfg(not(target_family = "wasm"))]
-        keys::guard_paste(window, cx);
+        if api.remote.is_none() {
+            keys::guard_paste(window, cx);
+        }
         let path =
             cx.new(|cx| InputState::new(window, cx).placeholder("Absolute project folder path"));
         cx.subscribe(&path, |this, _, event, cx| {
@@ -467,6 +473,9 @@ impl Spark {
         // A live update can remove the entire focused subtree. Keep Tab inside
         // GPUI's Root without forwarding further typing into a different input.
         cx.on_focus_lost(window, |view, window, cx| {
+            if view.suspended && (view.api.remote.is_some() || view.mounted_workspace().is_some()) {
+                return;
+            }
             let target = window.focus_lost_restore_target(cx);
             if target.as_ref() == Some(&view.mode_focus) {
                 view.mode_focus.focus(window, cx);
@@ -497,10 +506,12 @@ impl Spark {
         .detach();
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
-        cx.observe_window_appearance(window, |view, window, cx| {
-            view.preferences.sync_appearance(window.appearance(), cx)
-        })
-        .detach();
+        if api.remote.is_none() {
+            cx.observe_window_appearance(window, |view, window, cx| {
+                view.preferences.sync_appearance(window.appearance(), cx)
+            })
+            .detach();
+        }
         cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
         #[cfg(all(target_os = "linux", feature = "dictation"))]
@@ -523,6 +534,8 @@ impl Spark {
             harness_editor: None,
             machines: None,
             linked_drafts: Default::default(),
+            workspaces: Default::default(),
+            suspended: false,
             machine_change: None,
             usage: None,
             page: BasePage::Overview,
@@ -589,14 +602,20 @@ impl Spark {
             error: None,
             disconnected: false,
         };
-        // Cancel the live HTTP stream on the UI executor before stopping its loop.
-        cx.on_release(|view, cx| {
-            view.live = None;
-            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
-        })
-        .detach();
-        #[cfg(target_family = "wasm")]
-        favorites::watch(cx);
+        if this.api.remote.is_none() {
+            // Only the window owner quits. Cancel both live streams before
+            // stopping the UI executor, including when a peer is visible.
+            cx.on_release(|view, cx| {
+                view.live = None;
+                for workspace in view.workspaces.values() {
+                    workspace.update(cx, |peer, _| peer.live = None);
+                }
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+            })
+            .detach();
+            #[cfg(target_family = "wasm")]
+            favorites::watch(cx);
+        }
         this.connect(cx);
         this
     }
@@ -786,11 +805,11 @@ impl Spark {
     }
 
     fn panel_is(&self, panel: Panel) -> bool {
-        self.visible_panel() == panel
+        !self.suspended && self.visible_panel() == panel
     }
 
     fn chat_visible(&self) -> bool {
-        self.visible_panel().is_chat()
+        !self.suspended && self.visible_panel().is_chat()
     }
 
     fn overview_visible(&self) -> bool {
@@ -869,6 +888,9 @@ impl Spark {
     }
 
     fn return_from_panel(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.suspended {
+            return;
+        }
         if self.chat_visible() && self.composer_draft().is_some() {
             self.composer.update(cx, |s, cx| s.focus(w, cx));
         } else {
@@ -1072,6 +1094,9 @@ impl Spark {
     }
 
     fn open_live(&mut self, conversation_cursor: Option<(String, u64)>, cx: &mut Context<Self>) {
+        if self.suspended {
+            return;
+        }
         // A replacement subscription may have missed the probe's completion.
         if let Some(s) = &mut self.acp_sign_in
             && s.phase == acp_sign_in::Phase::Checking
@@ -1160,6 +1185,35 @@ impl Spark {
             self.trigger_issues_dirty = false;
             self.check_definitions(cx);
         }
+    }
+
+    // Validate before replacing the previous summary or advancing its cursor.
+    // A peer reset or a reused ID must never reassign an open draft.
+    fn checked_batch(&self, data: Value) -> Result<Batch> {
+        let batch: Batch = serde_json::from_value(data)?;
+        if let Some(remote) = &self.api.remote {
+            ensure!(
+                batch.generation == remote.generation,
+                "Remote data changed. Return and reopen the workspace."
+            );
+            for row in &batch.rows {
+                if row.kind == "conversation" && !row.deleted {
+                    ensure!(
+                        row.id == row.conversation_id && api::valid_segment(&row.id),
+                        "Invalid remote chat ID."
+                    );
+                    if let Some(previous) = self.chats.get(&row.id) {
+                        ensure!(
+                            row.payload["project_path"] == previous.project_path
+                                && row.payload["handle"] == previous.handle
+                                && row.payload["created_at"] == previous.created_at,
+                            "Remote chat replaced. Return and check the machine."
+                        );
+                    }
+                }
+            }
+        }
+        Ok(batch)
     }
 
     fn receive(
@@ -1289,9 +1343,8 @@ impl Spark {
                 self.load_models(false, cx);
             }
             Some("conversations.snapshot" | "conversations.changes") => {
-                self.summary_revision =
-                    payload["watermark"].as_str().unwrap_or_default().parse()?;
-                let batch: Batch = serde_json::from_value(payload)?;
+                let batch = self.checked_batch(payload)?;
+                self.summary_revision = batch.watermark.parse()?;
                 let previous = self.selected().map(|(_, c)| c.project_path.clone());
                 self.check_management(&batch);
                 if frame["type"] == "conversations.changes"
@@ -1469,7 +1522,7 @@ impl Spark {
                         return Ok(());
                     }
                 } else {
-                    let batch: Batch = serde_json::from_value(payload)?;
+                    let batch = self.checked_batch(payload)?;
                     let watermark: Option<u64> = (!batch.watermark.is_empty())
                         .then(|| batch.watermark.parse())
                         .transpose()?;
@@ -1697,15 +1750,16 @@ impl Spark {
         let id = id.to_owned();
         let epoch = self.chat_epoch;
         self.older = Some(cx.spawn(async move |this, cx| {
-            let result = api::json(request)
-                .await
-                .and_then(|page| Ok(serde_json::from_value(page)?));
+            let result = api::json(request).await;
             let _ = this.update(cx, |view, cx| {
                 if view.active.as_deref() != Some(id.as_str()) || view.chat_epoch != epoch {
                     return;
                 }
                 view.older = None;
-                match result.and_then(|page| view.history.merge(&id, page, true)) {
+                match result
+                    .and_then(|page| view.checked_batch(page))
+                    .and_then(|page| view.history.merge(&id, page, true))
+                {
                     Ok(()) => view.show(false, cx),
                     Err(error) => view.error = Some(error.to_string()),
                 }
@@ -2048,7 +2102,7 @@ impl Render for Spark {
                             )
                     })
                     .when(self.auth.is_none(), |row| {
-                        row.when(chat.local(), |row| {
+                        row.when(chat.local() && self.api.remote.is_none(), |row| {
                             row.child(self.instructions_button(id, chat, cx))
                         })
                         .when(chat.registration.is_none(), |row| {
@@ -2215,7 +2269,9 @@ impl Render for Spark {
                     let composer = composer
                         .capture_action(cx.listener(Self::dictation_ime_escape))
                         .on_key_down(cx.listener(Self::dictation_escape))
-                        .child(self.dictation_row(cx));
+                        .when(self.api.remote.is_none(), |row| {
+                            row.child(self.dictation_row(cx))
+                        });
                     let composer = composer
                         .child(
                             div()

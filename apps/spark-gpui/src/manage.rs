@@ -126,14 +126,15 @@ impl Spark {
         } else {
             let initial = chat.title.clone();
             let fork_target = target.clone();
-            let fork_disabled = busy || chat.running || chat.needs_attention;
+            let owner_disabled = busy || self.api.remote.is_some();
+            let fork_disabled = owner_disabled || chat.running || chat.needs_attention;
             col = col.child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
                     .pt_1()
                     .child(
-                        panel_button("manage-open-rename", busy, cx)
+                        panel_button("manage-open-rename", owner_disabled, cx)
                             .label("Rename")
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 let title = initial.clone();

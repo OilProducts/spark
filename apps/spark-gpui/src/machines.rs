@@ -378,8 +378,8 @@ impl Listing {
                                 let destination = target.clone();
                                 let r = r.child(colors.action_button(
                                     format!("machine-switch-{i}"),
-                                    "Open chats",
-                                    format!("Open chats on {} · {}", row.name, row.detail),
+                                    "Open workspace",
+                                    format!("Open workspace on {} · {}", row.name, row.detail),
                                     false,
                                     self.read.is_some(),
                                     cx.listener(move |v, _, w, cx| {
@@ -470,7 +470,7 @@ impl Listing {
 
 impl Spark {
     pub(super) fn open_machines(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.overview_visible() || self.disconnected {
+        if self.api.remote.is_some() || !self.overview_visible() || self.disconnected {
             return;
         }
         self.leave_overlays(cx);
@@ -480,6 +480,12 @@ impl Spark {
     }
 
     pub(super) fn back_from_machines(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.mounted_workspace() {
+            if w.has_active_dialog(cx) {
+                return;
+            }
+            workspace.update(cx, |peer, cx| peer.suspend(cx));
+        }
         if self
             .machines
             .as_mut()
@@ -488,15 +494,7 @@ impl Spark {
         {
             self.picker_focus.focus(w, cx);
             self.refresh_machines(cx);
-            // The local selection never changed. Resume in place so even a
-            // transcript larger than the inactive chat cache keeps its pages.
-            let cursor = self
-                .resumable_history()
-                .map(|(_, identity, revision)| (identity.generation, revision));
-            if cursor.is_none() {
-                self.reset_chat_state(cx);
-            }
-            self.open_live(cursor, cx);
+            self.resume_workspace(cx);
         } else if self
             .machines
             .as_mut()

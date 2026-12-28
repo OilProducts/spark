@@ -129,14 +129,16 @@ impl Spark {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(
-                        Button::new("overview-machines")
-                            .xsmall()
-                            .label("Machines")
-                            .disabled(self.disconnected)
-                            .when(self.disconnected, |b| b.text_color(colors.muted))
-                            .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
-                    )
+                    .when(self.api.remote.is_none(), |row| {
+                        row.child(
+                            Button::new("overview-machines")
+                                .xsmall()
+                                .label("Machines")
+                                .disabled(self.disconnected)
+                                .when(self.disconnected, |b| b.text_color(colors.muted))
+                                .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
+                        )
+                    })
                     .child(
                         Button::new("overview-harnesses")
                             .xsmall()

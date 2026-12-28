@@ -407,6 +407,7 @@ impl Spark {
         let mode = chat.metadata.chat_mode;
         let api = self.api.clone();
         let handle = chat.handle.clone();
+        let created = chat.created_at.clone();
         let Some(draft) = self.drafts.get_mut(&id) else {
             return;
         };
@@ -441,6 +442,19 @@ impl Spark {
                         api.check_project(&project, stamp)
                             .await
                             .context("Could not verify draft project.")?;
+                    } else if let Some(remote) = &api.remote {
+                        ensure!(
+                            api.read_chat(&id, &project)
+                                .await
+                                .is_some_and(|(generation, chat)| {
+                                    generation == remote.generation
+                                        && chat.local()
+                                        && chat.project_path == project
+                                        && chat.handle == handle
+                                        && chat.created_at == created
+                                }),
+                            "Remote chat changed. Check the draft."
+                        );
                     }
                     ensure!(
                         view.read_with(cx, |v, _| v.upload_target(
@@ -788,6 +802,16 @@ pub(super) mod web {
         fn listen(dispatch: JsValue, paste: JsValue, masked: JsValue, limit: usize);
     }
 
+    // The browser owns a single input bridge for the entire window.
+    fn current(home: &gpui::WeakEntity<Spark>, cx: &App) -> gpui::WeakEntity<Spark> {
+        home.read_with(cx, |view, _| {
+            view.mounted_workspace().map(Entity::downgrade)
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| home.clone())
+    }
+
     // GPUI web suppresses navigation but does not forward file drags. Let GPUI
     // hit-test the composer. Only the synchronous drop handler reads real Files.
     pub(crate) fn watch(window: &Window, cx: &App, view: gpui::WeakEntity<Spark>) {
@@ -797,7 +821,7 @@ pub(super) mod web {
         let masked = Closure::new(move |owner: Option<u64>, data: Option<String>| {
             use gpui::EntityInputHandler;
             ime.update(|w, cx| {
-                let field = target
+                let field = current(&target, cx)
                     .read_with(cx, |v, cx| {
                         let q = &v.drafts.get(v.active.as_ref()?)?.questions;
                         let f = q.focused_input(w, cx)?;
@@ -819,33 +843,34 @@ pub(super) mod web {
         let paste = Closure::new(move |files: JsValue| {
             composer
                 .update(|w, cx| {
-                    view.update(cx, |v, cx| {
-                        if !v.paste_focused(w, cx) {
-                            // Let the browser paste text in search and answer fields.
-                            // Actual files still belong only to the composer.
-                            return files.is_undefined()
-                                && (v
-                                    .picker
-                                    .as_ref()
-                                    .and_then(|p| p.search.as_ref())
-                                    .is_some_and(|s| s.focus_handle(cx).is_focused(w))
-                                    || v.active
+                    current(&view, cx)
+                        .update(cx, |v, cx| {
+                            if !v.paste_focused(w, cx) {
+                                // Let the browser paste text in search and answer fields.
+                                // Actual files still belong only to the composer.
+                                return files.is_undefined()
+                                    && (v
+                                        .picker
                                         .as_ref()
-                                        .and_then(|id| v.drafts.get(id))
-                                        .is_some_and(|d| {
-                                            d.questions.focused_input(w, cx).is_some()
-                                        }));
-                        }
-                        if !files.is_undefined() {
-                            v.change_files(
-                                None,
-                                Some(js_sys::Array::from(&files).iter().collect()),
-                                cx,
-                            );
-                        }
-                        true
-                    })
-                    .unwrap_or(false)
+                                        .and_then(|p| p.search.as_ref())
+                                        .is_some_and(|s| s.focus_handle(cx).is_focused(w))
+                                        || v.active
+                                            .as_ref()
+                                            .and_then(|id| v.drafts.get(id))
+                                            .is_some_and(|d| {
+                                                d.questions.focused_input(w, cx).is_some()
+                                            }));
+                            }
+                            if !files.is_undefined() {
+                                v.change_files(
+                                    None,
+                                    Some(js_sys::Array::from(&files).iter().collect()),
+                                    cx,
+                                );
+                            }
+                            true
+                        })
+                        .unwrap_or(false)
                 })
                 .unwrap_or(false)
         });
