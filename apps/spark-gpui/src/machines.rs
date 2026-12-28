@@ -10,19 +10,39 @@ struct Row {
     detail: String,
 }
 
+// A peer can supply both labels and link IDs. Keep formatting that could break
+// or reorder a row visible in the window and its accessible name.
+fn visible(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.trim().chars() {
+        match c {
+            '\\' => out.push_str(r"\\"),
+            '\u{61c}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}' => out.extend(c.escape_unicode()),
+            c if c.is_control() => out.extend(c.escape_unicode()),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn links(data: Value) -> Result<Vec<Row>> {
     let (_, links) = board::parse_links(data)?;
     links
         .into_iter()
         .map(|link| {
+            let name = visible(&link.label);
+            let id = visible(&link.environment_id);
             let mut detail = format!("Added {}", triggers::utc(&link.created_at)?);
-            if link.label != link.environment_id {
-                detail.push_str(&format!(" · {}", link.environment_id));
+            if name != id {
+                detail.push_str(&format!(" · {id}"));
             }
-            Ok(Row {
-                name: link.label,
-                detail,
-            })
+            Ok(Row { name, detail })
         })
         .collect()
 }
@@ -41,6 +61,7 @@ fn grants(data: Value) -> Result<Vec<Row>> {
     let mut rows = Vec::new();
     for token in tokens {
         ensure!(!token.token_id.trim().is_empty() && ids.insert(token.token_id));
+        // Storage checks nullness, even if the revocation date is unreadable.
         if token.revoked_at.is_string() {
             continue;
         }
@@ -49,7 +70,7 @@ fn grants(data: Value) -> Result<Vec<Row>> {
             name: if token.label.trim().is_empty() {
                 "Unnamed machine".into()
             } else {
-                token.label
+                visible(&token.label)
             },
             detail: format!("Granted {}", triggers::utc(&token.created_at)?),
         });
@@ -122,6 +143,7 @@ impl Listing {
                         .child(
                             div()
                                 .min_w_0()
+                                .max_w_full()
                                 .text_sm()
                                 .whitespace_normal()
                                 .child(row.name.clone()),
@@ -259,20 +281,22 @@ mod tests {
             })
         };
         let mut revoked = grant("old", "Old laptop");
-        revoked["revoked_at"] = json!("2026-02-01T09:05:12Z");
+        revoked["revoked_at"] = json!("date unknown");
         let rows = grants(
-            json!({"tokens":[grant("a","Desk"), revoked, grant("b","Desk"), grant("c"," ")]}),
+            json!({"tokens":[grant("a","North\nDesk"), revoked, grant("b","North\nDesk"), grant("c"," ")]}),
         )
         .unwrap();
         assert_eq!(
             rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
-            ["Desk", "Desk", "Unnamed machine"]
+            [r"North\u{a}Desk", r"North\u{a}Desk", "Unnamed machine"]
         );
         assert_eq!(rows[0].detail, "Granted 2026-01-31 09:05:12 UTC");
         assert!(grants(json!({"tokens":[revoked]})).unwrap().is_empty());
         assert!(grants(json!({"tokens":[grant("a","Desk"),grant("a","Desk")]})).is_err());
         let mut incomplete = grant("b", "Desk");
         incomplete.as_object_mut().unwrap().remove("revoked_at");
+        assert!(grants(json!({"tokens":[incomplete]})).is_err());
+        incomplete["revoked_at"] = json!(false);
         assert!(grants(json!({"tokens":[incomplete]})).is_err());
         assert!(grants(json!({})).is_err());
     }
@@ -283,11 +307,16 @@ mod tests {
             json!({"environment_id":id,"label":label,
             "origin":"https://example.test","cert_sha256":"fixture","created_at":"2026-01-31T09:05:12Z"})
         };
-        let rows = links(json!({"environment_id":"here","links":[link("east","Desk"),link("west","Desk"),link("north","")]})).unwrap();
+        let rows = links(json!({
+            "environment_id":"here",
+            "links":[link("east","Desk"),link("west\u{200e}","Desk"),link("north","")]
+        }))
+        .unwrap();
         assert_eq!(rows[0].name, "Desk");
         assert_eq!(rows[0].detail, "Added 2026-01-31 09:05:12 UTC · east");
-        assert_ne!(rows[0].detail, rows[1].detail);
+        assert!(rows[1].detail.ends_with(r" · west\u{200e}"));
         assert_eq!(rows[2].name, "north");
+        assert_eq!(rows[2].detail, "Added 2026-01-31 09:05:12 UTC");
         assert!(links(json!({"environment_id":"here"})).is_err());
     }
 
@@ -298,8 +327,10 @@ mod tests {
             let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             view.update(cx, |v, cx| {
                 v.live = None;
-                v.disconnected = false;
+                v.disconnected = true;
+                v.open_machines(w, cx);
                 assert!(v.machines.is_none());
+                v.disconnected = false;
                 v.open_machines(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Machines);
                 let panel = v.machines.as_ref().unwrap();
@@ -307,6 +338,10 @@ mod tests {
                 v.open_overview(w, cx);
                 assert!(v.machines.is_none());
                 assert_eq!(v.visible_panel(), Panel::Overview);
+                v.open_machines(w, cx);
+                v.connect(cx);
+                v.live = None;
+                assert!(v.machines.is_none());
             });
         });
     }
