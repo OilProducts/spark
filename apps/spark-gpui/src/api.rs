@@ -173,6 +173,11 @@ impl Api {
             .query(&[("project_path", project)])
     }
 
+    pub fn peer_tokens(&self) -> RequestBuilder {
+        self.client
+            .get(self.base.join("environment/tokens").unwrap())
+    }
+
     pub fn environment_links(&self) -> RequestBuilder {
         self.client
             .get(self.base.join("environments/links").unwrap())

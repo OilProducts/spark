@@ -102,6 +102,13 @@ impl Spark {
                     .flex_wrap()
                     .gap_1()
                     .child(
+                        Button::new("overview-machines")
+                            .xsmall()
+                            .label("Machines")
+                            .disabled(self.disconnected)
+                            .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
+                    )
+                    .child(
                         Button::new("overview-harnesses")
                             .xsmall()
                             .label("Models & accounts")
