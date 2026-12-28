@@ -603,11 +603,17 @@ impl Transcript {
                     _ => None,
                 };
                 let action = if expanded { "Collapse" } else { "Expand" };
-                let mut label = format!("{action} {title}");
-                if !detail.is_empty() && detail != title {
-                    label.push_str(", ");
-                    label.push_str(detail);
+                let heading = tool_summary(title);
+                let mut command = tool_summary(detail);
+                if command == heading {
+                    command.clear();
                 }
+                let mut label = format!("{action} {heading}");
+                if !command.is_empty() {
+                    label.push_str(", ");
+                    label.push_str(&command);
+                }
+                let show_full_title = heading != *title && title != detail;
                 if let Some((status, _)) = badge {
                     label.push_str(", ");
                     label.push_str(status);
@@ -620,7 +626,7 @@ impl Transcript {
                 };
                 let accessible_toggle = toggle(id.clone());
                 let header = gpui_base::Button::new("toggle")
-                    .key_context("ToolCall")
+                    .on_any_mouse_down(|_, w, _| w.prevent_default())
                     .accessibility_label(label)
                     .aria_expanded(expanded)
                     .focus_visible(|s| s.border_color(theme.primary))
@@ -647,8 +653,10 @@ impl Transcript {
                     }))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_color(theme.muted_foreground)
-                            .child(title.clone()),
+                            .child(heading),
                     )
                     .child(
                         div()
@@ -657,7 +665,7 @@ impl Transcript {
                             .truncate()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.foreground)
-                            .child(detail.clone()),
+                            .child(command),
                     )
                     .children(badge.map(|(label, color)| div().text_color(color).child(label)));
                 let mut col = v_flex()
@@ -667,6 +675,9 @@ impl Transcript {
                     .gap_1()
                     .child(header);
                 if expanded {
+                    if show_full_title {
+                        col = col.child(div().text_xs().child(gpui::text!(title.clone())));
+                    }
                     if !detail.is_empty() {
                         col = col.child(
                             div()
@@ -682,7 +693,7 @@ impl Transcript {
                                 .py_1p5()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_xs()
-                                .child(detail.clone()),
+                                .child(gpui::text!(detail.clone())),
                         );
                     }
                     if let Some(out) = output.as_deref().filter(|o| !o.is_empty()) {
@@ -745,7 +756,6 @@ impl Transcript {
                     };
                     let accessible = open(peer.clone());
                     gpui_base::Button::new(format!("open-{}", row.key))
-                        .key_context("PeerChat")
                         .min_w_0()
                         .px_1()
                         .py_0p5()
@@ -889,7 +899,12 @@ impl Render for Transcript {
         });
 
         // The cached view lays out its contents as a separate root.
-        let mut root = v_flex().flex_1().min_h_0().size_full().min_w_0();
+        let mut root = v_flex()
+            .key_context("Transcript")
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .min_w_0();
         if self.has_thinking {
             // Another window can hide the row containing keyboard focus.
             if !self.show_thinking
@@ -914,7 +929,6 @@ impl Render for Transcript {
                     .px_4()
                     .py_1()
                     .justify_end()
-                    .key_context("ThinkingToggle")
                     .child(
                         Button::new(label)
                             .track_focus(&self.thinking_focus)
@@ -1859,6 +1873,19 @@ fn filter_visible_rows(all: &[Row], show_thinking: bool, live_thinking: bool) ->
     out
 }
 
+// Keep visual and spoken headings short. Expansion exposes the full text.
+fn tool_summary(text: &str) -> String {
+    let mut summary: String = text
+        .chars()
+        .take(120)
+        .take_while(|c| !matches!(c, '\n' | '\r'))
+        .collect();
+    if summary.len() < text.len() {
+        summary.push('…');
+    }
+    summary
+}
+
 // The shipping transcript uses a leading bold line as the disclosure label.
 fn summary_parts(text: &str) -> (&str, &str) {
     if let Some((title, body)) = text
@@ -2091,11 +2118,13 @@ mod tests {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
         let turns = ["a", "b"].map(|id| json!({"id":id,"role":"assistant","status":"complete"}));
+        // Older rows may store a command only in the title.
+        let long = format!("North {}", "é".repeat(114));
         let tools = [
             json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{
-                "id":"call-1","title":"Measure","command":"North","output":"3 km"}}),
+                "id":"call-1","title":format!("{long} last word"),"output":"3 km"}}),
             json!({"id":"e","turn_id":"b","kind":"tool_call","tool_call":{
-                "id":"call-1","title":"Measure","command":"East","status":"failed",
+                "id":"call-1","title":"Measure","command":"East\nCheck route","status":"failed",
                 "output":"No route","output_truncated":true}}),
         ];
         set_owned(&t, &turns, &tools, true, &mut cx);
@@ -2106,9 +2135,11 @@ mod tests {
             let parsed: Value = serde_json::from_str(&tree).unwrap();
             let nodes = parsed["nodes"].as_object().unwrap();
             assert_eq!(tree.contains("Showing truncated preview."), east);
+            assert_eq!(tree.contains("Check route"), east);
+            assert_eq!(tree.contains("last word"), north);
             for (label, output, expanded) in [
-                ("Measure, North", "3 km", north),
-                ("Measure, East, Failed", "No route", east),
+                (format!("{long}…").as_str(), "3 km", north),
+                ("Measure, East…, Failed", "No route", east),
             ] {
                 let action = if expanded { "Collapse" } else { "Expand" };
                 let label = format!("{action} {label}");
@@ -2342,6 +2373,44 @@ mod tests {
         assert_eq!(composer.read_with(&cx, |input, _| input.value()), "abcd");
         let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         assert!(tree.contains("\"Copy\""));
+
+        // A held key must not activate a second control as focus moves.
+        set_owned(
+            &transcript,
+            &[
+                turns[0].clone(),
+                json!({"id":"a","role":"assistant","status":"complete"}),
+            ],
+            &[json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{"title":"Run"}})],
+            true,
+            &mut cx,
+        );
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
+            w.focus_prev(cx); // Tool heading
+        });
+        cx.simulate_keystrokes("space");
+        cx.update(|w, cx| w.focus_prev(cx)); // Copy
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert_eq!(
+            cx.update(|_, cx| cx.read_from_clipboard().unwrap().text())
+                .as_deref(),
+            Some("untouched")
+        );
+
+        cx.simulate_keystrokes("enter");
+        cx.update(|w, cx| composer.update(cx, |input, cx| input.focus(w, cx)));
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(composer.read_with(&cx, |input, _| input.value()), "abcd");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(composer.read_with(&cx, |input, _| input.value()), "abcd\n");
     }
 
     #[gpui::test]
