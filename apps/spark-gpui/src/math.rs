@@ -252,6 +252,7 @@ mod tests {
         for source in [
             r"\newcommand{\n}{x}\n",
             r"\begin{alignat}{3} a & b \end{alignat}",
+            r"\begin{alignedat}{1}x&=1\end{alignedat}",
             r"\begin{array}{cc}1&2\end{array}",
             r"\begin{matrix}\end{matrix}",
             r"\begin{bmatrix}1&2\\3",
