@@ -88,16 +88,15 @@ impl Spark {
             "Instructions"
         };
         let id = id.to_owned();
-        Button::new("instructions")
+        let disabled = !self.chat_visible()
+            || self.disconnected
+            || !self.history_ready()
+            || !self.overview.summaries;
+        ui::colors(cx)
+            .panel_button("instructions", disabled)
             .small()
             .label(label)
             .accessibility_label(label)
-            .disabled(
-                !self.chat_visible()
-                    || self.disconnected
-                    || !self.history_ready()
-                    || !self.overview.summaries,
-            )
             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                 if e.click_count() == 1 && v.active.as_ref() == Some(&id) && v.chat_visible() {
                     v.open_instructions(w, cx);
