@@ -2110,8 +2110,8 @@ impl Render for Spark {
         div()
             .size_full()
             .flex()
-            // A live preference change can move focus or reverse the button
-            // under a held key. Only the original press may arm a click.
+            // Focus can move while Enter or Space is held. Only the
+            // original press may arm a click or reach the composer.
             .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
                 let key = match e.keystroke.key.as_str() {
                     "enter" => "enter",
@@ -2119,9 +2119,7 @@ impl Render for Spark {
                     _ => return,
                 };
                 if w.context_stack().iter().any(|k| {
-                    k.contains("ThinkingSummary")
-                        || k.contains("ThinkingToggle")
-                        || k.contains("PeerChat")
+                    k.contains("Transcript")
                         || k.contains("ModelPicker")
                         || k.contains("QuestionPanel")
                 }) {

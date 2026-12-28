@@ -72,6 +72,8 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
 5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. Keep credentials out of these forms.
 6. Switch chats or load older messages while replies stream. Unsent drafts stay in memory per chat and request. A changed or closed request discards its unsent draft. The transcript shows stored answers and form decisions, including after reopening. An expired request can retain an answer even though it can no longer resume work. GPUI hides masked answers in history and never uses the raw question summary for display or copying. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
 
+To inspect a tool result, click its heading or use Tab or Shift+Tab to focus a visible heading and press Enter or Space. Repeat to collapse it. Each result opens independently. Use the pointer to scroll to other rows or read long output. A heading loses focus when its row leaves the rendered list.
+
 Select a local sender or recipient on a peer message to open that chat. The handle helps distinguish chats with the same title. If the stored identity no longer matches, the current chat stays open. Messages from linked machines show **Remote** and the environment. Use the shipping app to open those chats.
 
 Older chats can show workflow requests, launches and run recoveries. These are read-only history, even when the recorded status says **pending**. If the record is missing, the transcript shows the type of event without details.
