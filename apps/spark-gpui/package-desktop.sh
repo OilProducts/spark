@@ -37,5 +37,5 @@ npx --yes @tauri-apps/cli@2.13.1 bundle --ci --no-binary-patching \
 
 if [[ $target == *-apple-darwin ]]; then
   # Same .app.tar.gz format as the desktop update feed.
-  tar -C "$bin/bundle/macos" -czf "$bin/bundle/macos/Spark GPUI.app.tar.gz" "Spark GPUI.app"
+  COPYFILE_DISABLE=1 tar -C "$bin/bundle/macos" -czf "$bin/bundle/macos/Spark GPUI.app.tar.gz" "Spark GPUI.app"
 fi

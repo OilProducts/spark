@@ -349,13 +349,11 @@ impl Spark {
 
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
-            let notice = match Desktop::Here.check(&api).await {
-                Ok(Outcome::Review(offer)) => Ok(offer),
-                Ok(_) => return,
-                Err(_) => Err(()),
+            let Ok(Outcome::Review(offer)) = Desktop::Here.check(&api).await else {
+                return;
             };
             let _ = this.update(cx, |v, cx| {
-                v.update_notice = Some(notice);
+                v.update_notice = Some(offer);
                 cx.notify();
             });
         })
@@ -363,23 +361,12 @@ impl Spark {
     }
 
     pub(crate) fn update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let notice = self.update_notice.as_ref()?;
+        let offer = self.update_notice.as_ref()?;
         if !self.overview_visible() && !self.chat_visible() {
             return None;
         }
         let colors = ui::colors(cx);
-        let (label, button, url) = match notice {
-            Ok(offer) => (
-                format!("Spark {} is available", offer.version),
-                "Review update",
-                desktop::notes_url(&offer.version),
-            ),
-            Err(()) => (
-                "Could not check for desktop updates.".to_owned(),
-                "Check again",
-                None,
-            ),
-        };
+        let label = format!("Spark {} is available", offer.version);
         let busy = self.disconnected || matches!(self.machine_change, Some(Change::Pending(_)));
         Some(
             h_flex()
@@ -389,8 +376,8 @@ impl Spark {
                 .child(LiveRegion::new("desktop-notice", label).text_sm())
                 .child(colors.action_button(
                     "review-desktop".into(),
-                    button,
-                    button,
+                    "Review update",
+                    "Review update",
                     true,
                     busy,
                     cx.listener(|v, _, w, cx| {
@@ -400,18 +387,15 @@ impl Spark {
                         {
                             return;
                         }
-                        let Some(notice) = v.update_notice.take() else {
+                        let Some(offer) = v.update_notice.take() else {
                             return;
                         };
                         v.open_overview(w, cx);
                         v.open_machines(w, cx);
-                        match notice {
-                            Ok(offer) => v.show_review(Review::Update(offer), w, cx),
-                            Err(()) => v.check_desktop(Desktop::Here, w, cx),
-                        }
+                        v.show_review(Review::Update(offer), w, cx);
                     }),
                 ))
-                .when_some(url, |bar, url| {
+                .when_some(desktop::notes_url(&offer.version), |bar, url| {
                     bar.child(colors.action_button(
                         "release-notes".into(),
                         "Release notes",

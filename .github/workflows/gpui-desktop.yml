@@ -7,6 +7,8 @@ on:
       - apps/spark-gpui/package-*.sh
       - apps/spark-gpui/bundle.json
       - apps/spark-gpui/Cargo.*
+      - apps/spark-gpui/src/desktop.rs
+      - apps/spark-desktop/src/update_helpers.rs
       - .github/workflows/gpui-desktop.yml
   workflow_dispatch:
 

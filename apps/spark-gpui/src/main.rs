@@ -373,7 +373,7 @@ struct Spark {
     peer_on_resume: Option<transcript::PeerChat>,
     machine_change: Option<machines::Change>,
     #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
-    update_notice: Option<std::result::Result<machines::Offer, ()>>,
+    update_notice: Option<machines::Offer>,
     usage: Option<usage::Usage>,
     page: BasePage,
     overlay: Option<Overlay>,
