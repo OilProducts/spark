@@ -314,6 +314,19 @@ Close any window hosting that development home first. Sign in at `http://127.0.0
 
 This is a desktop-sized WebGL experiment. It requires local fonts for canvas text and a large Wasm download. In headless Chromium here, software WebGPU produced a blank canvas and WebGL worked. Browser accessibility, mobile input and hardware GPU coverage still need validation.
 
+To check IME input in a disposable preview, start composing a word and click **+ New** before committing. Type in the new draft. Only the new text should appear there. Return to the first draft and check that the word appears once.
+
+For a simulated commit key, type `/pl` in an empty composer with suggestions enabled. Run this in the browser console. The draft should stay at `/pl` until a separate ordinary Enter completes `/plan`.
+
+```js
+const input = document.querySelector('textarea')
+for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+  for (const type of ['keydown', 'keyup']) {
+    input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', bubbles: true, cancelable: true, ...flags }))
+  }
+}
+```
+
 ## Scope and checks
 
 Use the shipping client for unsupported requests, other approvals and linked environments. GPUI requires explicit boolean masking flags on ordinary questions and rejects ambiguous requests. It cannot recover missing or conflicting flags already normalized by the server. There is no installer or automatic switch to this preview.
