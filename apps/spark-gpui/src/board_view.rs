@@ -38,10 +38,15 @@ impl Spark {
         let changing = self.board.changing_in(&self.board.project_path);
         let notice = self.board.notice().map(|(err, msg)| (err, msg.to_owned()));
 
+        let header_scroll = window
+            .use_state(cx, |_, _| gpui::ScrollHandle::new())
+            .read(cx)
+            .clone();
         let header = v_flex()
             .id("board-header")
             .max_h(gpui::relative(0.44))
             .overflow_y_scroll()
+            .track_scroll(&header_scroll)
             .flex_shrink_0()
             .max_w(px(680.))
             .gap_1p5()
@@ -197,6 +202,10 @@ impl Spark {
             .when_some(notice, |c, (is_err, n)| {
                 c.child(note(if is_err { colors.error } else { colors.warning }, n))
             });
+        // Reveal keyboard focus without overlaying a scrollbar on Close.
+        let header = gpui_base::ScrollBounce::new("board-header-focus", &header_scroll, header)
+            .enabled(false)
+            .scroll_wheel(false);
 
         let pinned_reply = if !show_chooser
             && let Page::Topic(id) = page
@@ -959,6 +968,48 @@ pub(super) fn readable_utc(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn tab_reveals_scrolled_board_actions(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _sub = cx.update(|cx| {
+            cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
+        });
+        let window = cx.open_window(size(px(650.), px(234.)), |w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.projects.push(Project {
+                    project_path: "/Atlas".into(),
+                    display_name: "Pine Forest trail map ".repeat(12),
+                    ..Default::default()
+                });
+                v.open_board(w, cx);
+                v.board.cancel_read();
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let position = gpui::point(px(390.), px(60.));
+        let header = rx
+            .try_iter()
+            .find(|s| s.bounds().contains(&position))
+            .unwrap();
+
+        // Scroll past Refresh and Close before each focus change.
+        for key in ["tab", "tab", "shift-tab"] {
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-340.))),
+                ..Default::default()
+            });
+            assert_ne!(header.top_item(), 0, "actions must start hidden");
+            cx.simulate_keystrokes(key);
+            assert_eq!(header.top_item(), 0, "{key}");
+        }
+    }
 
     #[test]
     fn linked_board_defers_posting_permission_to_the_host() {
