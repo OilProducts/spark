@@ -659,6 +659,7 @@ impl Spark {
         if panel.opening_peer.is_some() {
             return Some(
                 h_flex()
+                    .self_start()
                     .track_focus(&self.picker_focus)
                     .gap_3()
                     .p_3()

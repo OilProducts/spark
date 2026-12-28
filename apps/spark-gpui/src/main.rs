@@ -2621,9 +2621,15 @@ mod nav_tests {
     #[gpui::test]
     fn remote_peer_never_uses_a_matching_home_chat(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
-        cx.add_empty_window().update(|w, cx| {
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
-            let _root = cx.new(|cx| Root::new(app.clone(), w, cx));
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|w, cx| {
             app.update(cx, |v, cx| {
                 v.live = None;
                 v.receive(chat_frame("conversations.snapshot", 10), w, cx)
@@ -2639,10 +2645,16 @@ mod nav_tests {
                 v.open_peer(&peer, w, cx);
                 assert!(v.suspended && v.machine_reader(cx).is_some());
                 assert!(v.active.is_none());
-                v.back_from_machines(w, cx);
+            });
+            // Dispatch before the lookup task has a chance to run.
+            w.draw(cx).clear(cx);
+            assert!(app.read(cx).picker_focus.is_rendered(w));
+            assert!(w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx));
+            app.update(cx, |v, cx| {
                 assert!(!v.suspended && v.machine_reader(cx).is_none());
                 assert!(v.active.is_none());
             });
+            w.remove_window();
         });
     }
 
