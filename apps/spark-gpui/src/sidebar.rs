@@ -1886,7 +1886,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sidebar_text_stays_readable_across_theme_changes(cx: &mut gpui::TestAppContext) {
+    fn sidebar_text_and_focus_contrast_across_theme_changes(cx: &mut gpui::TestAppContext) {
         use gpui_component::ThemeMode;
 
         fn luminance(color: Hsla) -> f32 {
@@ -1903,19 +1903,27 @@ mod tests {
 
         cx.update(|cx| {
             gpui_component::init(cx);
+            crate::configure_focus_rings(Theme::global_mut(cx));
             for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
                 Theme::change(mode, None, cx);
                 let theme = cx.theme();
+                assert_eq!(theme.ring, gpui_base::Theme::global(cx).tokens.colors.ring);
                 let colors = sidebar_colors(theme);
                 assert_eq!(luminance(colors.bg) < 0.5, mode.is_dark());
                 assert_ne!(colors.active, colors.bg);
                 for bg in [colors.bg, colors.active, theme.accent] {
-                    for text in [colors.fg, colors.muted, colors.accent, colors.warning] {
-                        let (a, b) = (luminance(bg), luminance(text));
+                    for (ink, minimum) in [
+                        (colors.fg, 4.5),
+                        (colors.muted, 4.5),
+                        (colors.accent, 4.5),
+                        (colors.warning, 4.5),
+                        (bg.blend(theme.ring.opacity(0.5)), 3.0),
+                    ] {
+                        let (a, b) = (luminance(bg), luminance(ink));
                         let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                         assert!(
-                            ratio >= 4.5,
-                            "{mode:?}: {text:?} on {bg:?} has contrast {ratio:.2}"
+                            ratio >= minimum,
+                            "{mode:?}: {ink:?} on {bg:?} has contrast {ratio:.2}"
                         );
                     }
                 }
