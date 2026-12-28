@@ -178,6 +178,15 @@ impl History {
                 .sum::<usize>()
     }
 
+    pub(super) fn tool_output_revision(&self, id: &str) -> Option<u64> {
+        let entry = self.segments.get(id)?;
+        let segment = &entry.payload;
+        (segment["kind"] == "tool_call"
+            && segment["tool_call"]["output_truncated"] == true
+            && (settled(segment) || !segment["completed_at"].is_null()))
+        .then_some(entry.revision)
+    }
+
     pub fn has_file(&self, turn: &str, file: &crate::attachments::Attachment) -> bool {
         let Some(turn) = self.turns.get(turn).map(|entry| &entry.payload) else {
             return false;

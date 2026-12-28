@@ -100,6 +100,32 @@ impl Api {
         url
     }
 
+    pub fn tool_output(
+        &self,
+        id: &str,
+        project: &str,
+        segment: &str,
+    ) -> impl Future<Output = Result<String>> + use<> {
+        let mut url = self.conversation(id);
+        url.path_segments_mut()
+            .unwrap()
+            .extend(["tool-output", segment]);
+        let request = self.client.get(url).query(&[("project_path", project)]);
+        async move {
+            #[derive(serde::Deserialize)]
+            struct Output {
+                output: String,
+                output_size: usize,
+            }
+            let Output {
+                output,
+                output_size,
+            } = serde_json::from_value(json(request).await?)?;
+            ensure!(output_size == output.len(), "Incomplete tool output");
+            Ok(output)
+        }
+    }
+
     pub fn latest(&self, id: &str, project: &str) -> RequestBuilder {
         self.client
             .get(self.conversation(id))

@@ -35,6 +35,25 @@ struct CachedText {
 }
 
 pub(super) struct ToggleThinking(pub bool);
+pub(super) struct ToolOpened;
+
+// Only the open row owns the request and its result. Dropping the task cancels the read.
+#[derive(Default)]
+struct OpenTool {
+    revision: Option<u64>,
+    output: ToolOutput,
+}
+
+#[derive(Default)]
+enum ToolOutput {
+    #[default]
+    Preview,
+    Loading {
+        _task: gpui::Task<()>,
+    },
+    Full(SharedString),
+    Failed,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PeerChat {
@@ -56,10 +75,11 @@ pub struct Transcript {
     thinking_focus: gpui::FocusHandle,
     live_thinking: Option<(u64, Option<u64>)>,
     texts: HashMap<String, CachedText>,
-    expanded_tools: HashSet<String>,
+    expanded_tools: HashMap<String, OpenTool>,
     collapsed_thinking: HashSet<String>,
 }
 
+impl EventEmitter<ToolOpened> for Transcript {}
 impl EventEmitter<FileEvent> for Transcript {}
 impl EventEmitter<ToggleThinking> for Transcript {}
 impl EventEmitter<PeerChat> for Transcript {}
@@ -86,7 +106,7 @@ impl Transcript {
             thinking_focus: cx.focus_handle(),
             live_thinking: None,
             texts: HashMap::new(),
-            expanded_tools: HashSet::new(),
+            expanded_tools: HashMap::new(),
             collapsed_thinking: HashSet::new(),
         }
     }
@@ -111,7 +131,7 @@ impl Transcript {
                 cx.drop_image(old_img, None);
             }
             self.texts.clear();
-            self.expanded_tools.clear();
+            self.close_tools();
             self.collapsed_thinking.clear();
         }
         self.sync_rows(reset, cx);
@@ -189,6 +209,49 @@ impl Transcript {
         }
     }
 
+    pub(super) fn close_tools(&mut self) {
+        self.expanded_tools.clear();
+    }
+
+    // An already-open tool can settle or be replaced by a new stored revision.
+    pub(super) fn load_tool_outputs<F: Future<Output = anyhow::Result<String>> + 'static>(
+        &mut self,
+        history: &crate::History,
+        fetch: impl Fn(&str) -> F,
+        cx: &mut Context<Self>,
+    ) {
+        for (id, tool) in &mut self.expanded_tools {
+            let revision = history.tool_output_revision(id);
+            if revision == tool.revision {
+                continue;
+            }
+            tool.revision = revision;
+            cx.notify();
+            if revision.is_none() {
+                tool.output = ToolOutput::Preview;
+                continue;
+            }
+            let read = fetch(id);
+            let id = id.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let result = read.await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(tool) = view.expanded_tools.get_mut(&id) {
+                        tool.output = match result {
+                            Ok(text) => ToolOutput::Full(text.into()),
+                            Err(_) => ToolOutput::Failed,
+                        };
+                        let key = format!("tool:{id}");
+                        if let Some(ix) = view.rows.iter().position(|row| row.key == key) {
+                            view.remeasure_row(ix, cx);
+                        }
+                    }
+                });
+            });
+            tool.output = ToolOutput::Loading { _task: task };
+        }
+    }
+
     fn toggle_set(set: &mut HashSet<String>, id: &str) {
         if !set.remove(id) {
             set.insert(id.to_string());
@@ -235,7 +298,7 @@ impl Transcript {
             }
             RowKind::Tool { id, output, .. } => {
                 *output = opt_s(&segment["tool_call"], "output");
-                redraw = self.expanded_tools.contains(id);
+                redraw = self.expanded_tools.contains_key(id);
             }
             _ => return false,
         }
@@ -272,6 +335,8 @@ impl Transcript {
             row.sync_text(&mut self.texts, cx);
         }
         self.texts.retain(|key, _| live.contains(key));
+        self.expanded_tools
+            .retain(|id, _| live.contains(&format!("tool:{id}")));
 
         // MessageScroller::splice handles both prepends and appends. Preserve
         // measured rows outside the changed range, including the reading anchor.
@@ -595,7 +660,8 @@ impl Transcript {
                 output,
                 truncated,
             } => {
-                let expanded = self.expanded_tools.contains(id);
+                let tool = self.expanded_tools.get(id);
+                let expanded = tool.is_some();
                 let badge = match status.as_str() {
                     "running" => Some(("Running", theme.info)),
                     "failed" => Some(("Failed", theme.danger)),
@@ -618,9 +684,16 @@ impl Transcript {
                     label.push_str(", ");
                     label.push_str(status);
                 }
+                let epoch = self.epoch;
                 let toggle = |tid: String| {
                     cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                        Self::toggle_set(&mut this.expanded_tools, &tid);
+                        if this.epoch != epoch {
+                            return;
+                        }
+                        if this.expanded_tools.remove(&tid).is_none() {
+                            this.expanded_tools.insert(tid.clone(), OpenTool::default());
+                            cx.emit(ToolOpened);
+                        }
                         this.remeasure_row(ix, cx);
                     })
                 };
@@ -677,7 +750,7 @@ impl Transcript {
                     .min_w_0()
                     .gap_1()
                     .child(header);
-                if expanded {
+                if let Some(tool) = tool {
                     // Screen readers can skip a button's children. Put omitted text in the body.
                     if shortened && title != detail {
                         col = col.child(div().text_xs().child(gpui::text!(title.clone())));
@@ -700,7 +773,19 @@ impl Transcript {
                                 .child(gpui::text!(detail.clone())),
                         );
                     }
-                    if let Some(out) = output.as_deref().filter(|o| !o.is_empty()) {
+                    let preview = || output.clone().map(SharedString::from);
+                    let (text, notice) = match &tool.output {
+                        ToolOutput::Preview => {
+                            (preview(), truncated.then_some("Showing truncated preview."))
+                        }
+                        ToolOutput::Loading { .. } => (preview(), Some("Loading full output…")),
+                        ToolOutput::Full(text) => (Some(text.clone()), None),
+                        ToolOutput::Failed => (
+                            preview(),
+                            Some("Could not load full output. Close and reopen to retry."),
+                        ),
+                    };
+                    if let Some(out) = text.filter(|o| !o.is_empty()) {
                         col = col.child(
                             div()
                                 .id("output")
@@ -717,15 +802,15 @@ impl Transcript {
                                 .font_family(theme.mono_font_family.clone())
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(gpui::text!(out.to_string())),
+                                .child(gpui::text!(out)),
                         );
                     }
-                    if *truncated {
+                    if let Some(notice) = notice {
                         col = col.child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(gpui::text!("Showing truncated preview.")),
+                                .child(gpui::text!(notice)),
                         );
                     }
                 }
@@ -2182,6 +2267,107 @@ mod tests {
     }
 
     #[gpui::test]
+    fn full_output_belongs_to_the_open_tool_revision(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant","status":"complete"})];
+        let mut history = crate::History::default();
+        history.generation = Some("db".into());
+        let (tx, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let sync = |cx: &mut VisualTestContext, history: &crate::History| {
+            t.update(cx, |t, cx| {
+                t.load_tool_outputs(
+                    history,
+                    |id| {
+                        assert_eq!(id, "s");
+                        let (send, receive) = tokio::sync::oneshot::channel();
+                        tx.send(send).unwrap();
+                        async move { receive.await.unwrap() }
+                    },
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+        };
+        let commit = |cx: &mut VisualTestContext,
+                      history: &mut crate::History,
+                      revision: &str,
+                      status: &str,
+                      truncated: bool| {
+            let segment = json!({"id":"s","turn_id":"a","order":1,"kind":"tool_call","status":status,
+                "tool_call":{"id":"call-1","title":"Measure","output":"Preview","output_truncated":truncated}});
+            let rows = json!({"generation":"db","rows":[{"id":"s","kind":"segment","conversation_id":"chat",
+                "revision":revision,"deleted":false,"payload":segment}]});
+            history
+                .merge("chat", serde_json::from_value(rows).unwrap(), false)
+                .unwrap();
+            set_owned(&t, &turns, &[segment], false, cx);
+            sync(cx, history);
+        };
+        let tree = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+        };
+        let toggle = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+        };
+
+        commit(&mut cx, &mut history, "1", "streaming", true);
+        cx.update(|w, cx| w.focus_next(cx));
+        toggle(&mut cx);
+        sync(&mut cx, &history);
+        assert!(tree(&mut cx).contains("Preview"));
+        assert!(reads.is_empty());
+
+        commit(&mut cx, &mut history, "2", "complete", true);
+        let pending = reads.try_recv().unwrap();
+        sync(&mut cx, &history);
+        assert!(reads.is_empty());
+        let loading = tree(&mut cx);
+        assert!(loading.contains("Preview") && loading.contains("Loading full output"));
+        // The stored output can change even when the prefix stays the same.
+        commit(&mut cx, &mut history, "3", "complete", true);
+        assert!(pending.is_closed());
+        reads
+            .try_recv()
+            .unwrap()
+            .send(Err(anyhow::anyhow!("offline")))
+            .unwrap();
+        let failed = tree(&mut cx);
+        assert!(failed.contains("Preview") && failed.contains("Could not load full output"));
+        sync(&mut cx, &history);
+        assert!(reads.is_empty());
+
+        toggle(&mut cx);
+        toggle(&mut cx);
+        sync(&mut cx, &history);
+        reads
+            .try_recv()
+            .unwrap()
+            .send(Ok("Full text".into()))
+            .unwrap();
+        let loaded = tree(&mut cx);
+        assert!(loaded.contains("Full text") && !loaded.contains("Preview"));
+        commit(&mut cx, &mut history, "4", "complete", false);
+        assert!(tree(&mut cx).contains("Preview") && reads.is_empty());
+
+        commit(&mut cx, &mut history, "5", "failed", true);
+        let pending = reads.try_recv().unwrap();
+        toggle(&mut cx);
+        cx.run_until_parked();
+        assert!(pending.is_closed());
+        toggle(&mut cx);
+        sync(&mut cx, &history);
+        let pending = reads.try_recv().unwrap();
+        set_owned(&t, &turns, &[], true, &mut cx);
+        cx.run_until_parked();
+        assert!(pending.is_closed());
+    }
+
+    #[gpui::test]
     fn streamed_rows_match_full_projection_through_visibility_changes(cx: &mut TestAppContext) {
         let (transcript, mut cx) = mount(cx);
         let turn = json!({"id":"a","role":"assistant","status":"streaming"});
@@ -2215,7 +2401,7 @@ mod tests {
             assert!(!t.texts.contains_key("think:r"));
             check(t, &[&thinking, &tool, &answer]);
             t.set_show_thinking(true, false, cx);
-            t.expanded_tools.insert("s".into());
+            t.expanded_tools.entry("s".into()).or_default();
             tool["tool_call"]["output"] = json!("first line\nsecond line");
             assert!(t.update_stream(&tool, cx));
             check(t, &[&thinking, &tool, &answer]);
@@ -2330,9 +2516,9 @@ mod tests {
         cx.run_until_parked();
         transcript.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 4));
         transcript.update(&mut cx, |t, cx| {
-            Transcript::toggle_set(&mut t.expanded_tools, "s2");
+            t.expanded_tools.entry("s2".into()).or_default();
             assert!(
-                matches!(&t.rows[2].kind, RowKind::Tool { id, .. } if t.expanded_tools.contains(id))
+                matches!(&t.rows[2].kind, RowKind::Tool { id, .. } if t.expanded_tools.contains_key(id))
             );
             t.remeasure_row(2, cx);
         });
