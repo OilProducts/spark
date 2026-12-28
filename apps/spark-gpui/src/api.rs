@@ -30,6 +30,8 @@ pub struct Api {
     base: Url,
     #[cfg(not(target_family = "wasm"))]
     pub(super) home: Option<std::path::PathBuf>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) sharing: Option<std::sync::Arc<spark_http::LanShareRuntime>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -45,6 +47,7 @@ impl Api {
         headers.insert(AUTHORIZATION, bearer);
         Ok(Self {
             home: Some(home.to_owned()),
+            sharing: None,
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -83,6 +86,7 @@ impl Api {
     pub fn offline() -> Self {
         Self {
             home: None,
+            sharing: None,
             client: Client::new(),
             base: Url::parse("http://127.0.0.1:0/").unwrap(),
         }
@@ -224,6 +228,43 @@ impl Api {
         self.client
             .post(self.base.join("environments/links").unwrap())
             .json(&serde_json::json!({"invite": invite}))
+    }
+
+    pub fn sharing_status(&self) -> RequestBuilder {
+        self.client
+            .get(self.base.join("/environment/sharing").unwrap())
+            .header("Cache-Control", "no-cache")
+    }
+
+    pub fn create_invite(&self, label: &str) -> RequestBuilder {
+        self.client
+            .post(self.base.join("/environment/invites").unwrap())
+            .json(&serde_json::json!({"label":label}))
+    }
+
+    pub async fn set_sharing(&self, enabled: bool) -> Result<Value> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(runtime) = &self.sharing {
+            let status = if enabled {
+                runtime.enable(None).await
+            } else {
+                runtime.disable().await
+            };
+            return Ok(serde_json::to_value(
+                status.map_err(|_| anyhow::anyhow!("Sharing change failed"))?,
+            )?);
+        }
+        let body = if enabled {
+            serde_json::json!({"enabled":true,"confirmed":true})
+        } else {
+            serde_json::json!({"enabled":false})
+        };
+        json(
+            self.client
+                .put(self.base.join("/environment/sharing").unwrap())
+                .json(&body),
+        )
+        .await
     }
 
     pub fn environment(&self) -> RequestBuilder {

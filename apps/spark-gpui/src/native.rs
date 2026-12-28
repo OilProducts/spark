@@ -70,8 +70,8 @@ pub fn run() -> Result<()> {
         settings.connections.server_host = Some(addr.ip().to_string());
         settings.connections.server_port = Some(addr.port());
         settings.connections.client_api_base_url = Some(spark_http::listener_url(addr));
-        // Never start the optional LAN listener, even if previously enabled.
-        let (app, _, _, _) =
+        // Keep startup local even if sharing was enabled in a previous session.
+        let (app, _, sharing, _) =
             spark_http::build_served_app(settings, addr, None, true, None, |agent_api| {
                 // Initialization rewrites bundled assets. Only do it under the home lock.
                 spark_server::initialize_runtime_with_options(&Default::default(), &env)?;
@@ -79,12 +79,15 @@ pub fn run() -> Result<()> {
                 spark_agent_adapter::configure_agent_api(agent_api)
             })
             .map_err(anyhow::Error::msg)?;
-        let api = Api::local(&home, addr)?;
+        let sharing = std::sync::Arc::new(sharing);
+        let mut api = Api::local(&home, addr)?;
+        api.sharing = Some(sharing.clone());
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(spark_http::serve(listener, app, async {
             let _ = stopped.await;
         }));
         crate::run(gpui_platform::application(), api, vec![]);
+        sharing.shutdown().await;
         let _ = stop.send(());
         // Bound the wait if another client still has an SSE connection.
         tokio::time::timeout(Duration::from_secs(3), server)

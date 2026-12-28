@@ -59,9 +59,15 @@ Choose **Start dictation** in a chat. If the model is missing, choose **Download
 
 Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists locally without contacting peers.
 
-To connect, create an invite on the other machine in the shipping client under **Settings → System → Machines**. Paste it here and choose **Review invite**. Check both IDs before choosing **Connect**. **Cancel** or Escape discards the invite without sending it.
+On the machine you want to work on, open **Network sharing**. Choose **Turn on sharing** and confirm the server ID. Invite only trusted machines. They can open projects, run tasks and, on supported desktop builds, install signed updates and restart Spark.
 
-Connecting shares this server’s name and ID with the other machine and lets you open projects and run tasks there. It replaces any saved link to that ID. It does not give the other machine access here. If the result is uncertain, check the links here and permissions there before using another invite. Use the shipping client or CLI to turn on sharing or create an invite.
+Optionally name the machine you’re inviting, then choose **Create invite**. Use **Copy invite** to transfer it privately. If clipboard access fails, choose **Show invite** to select it yourself. Anyone with the invite can use it once before it expires. Refreshing or leaving sharing discards the displayed copy. Copies already shared or on your clipboard remain usable.
+
+On the connecting machine, paste the invite into **Machines** and choose **Review invite**. Check both IDs before choosing **Connect**. **Cancel** or Escape discards the invite without sending it.
+
+Connecting shares this server’s name and ID with the other machine and lets you open projects and run tasks there. It replaces any saved link to that ID. It does not give the other machine access here. If the result is uncertain, check the links here and permissions there before using another invite.
+
+**Turn off sharing** closes network connections and keeps permissions. Revoke unwanted access separately. The native preview always starts its own server with sharing inactive. Choose **Start sharing** to resume. Other hosts can start sharing from the saved setting. When attached to a server that requires native confirmation, turn sharing on in the app hosting that server.
 
 Check the machine ID on the saved link, then choose **Open chats** to contact that machine. The list is a snapshot of current chats. **Refresh** updates it. Check the handle and project path when choosing a chat. The open chat follows updates to its title and messages.
 
