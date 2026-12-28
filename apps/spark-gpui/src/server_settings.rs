@@ -2,7 +2,7 @@
 use super::*;
 use gpui_component::{h_flex, live_region::LiveRegion, v_flex};
 use spark_common::settings::{ConnectionSettings, RuntimeSettings};
-use ui::{ACCENT, MUTED, WARNING, action, card, heading, note};
+use ui::{colored_heading, colored_note};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Section {
@@ -650,7 +650,10 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let colors = ui::colors(cx);
         let mut panel = v_flex()
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -687,7 +690,7 @@ impl Spark {
         let notice = |status: &str| {
             LiveRegion::new("server-status", status.to_owned())
                 .text_xs()
-                .text_color(rgb(ACCENT))
+                .text_color(colors.accent)
         };
         let Some(ed) = self
             .overview
@@ -699,14 +702,14 @@ impl Spark {
                 && let Some(repair) = &snapshot.repair
             {
                 return panel
-                    .child(ui::section(
+                    .child(colors.section(
                         "Before saving",
                         vec![
                             repair.warning.clone(),
                             "Review and edit the repair first. Nothing changes until you choose Save.".into(),
                         ],
                     ))
-                    .child(h_flex().child(action(
+                    .child(h_flex().child(colors.action_button(
                         "review-repair".into(),
                         "Review repair",
                         format!("Review repair for {}", section.title()),
@@ -729,30 +732,31 @@ impl Spark {
             let active = current
                 .and_then(|s| s.notes.get(key))
                 .map_or("In use · Unknown", String::as_str);
-            card()
+            colors
+                .card()
                 .flex_shrink_0()
-                .child(heading(label, MUTED))
+                .child(colored_heading(label, colors.muted))
                 .child(
                     Textarea::new(&ed.inputs[key])
                         .readonly(ed.saving)
                         .aria_label(format!("{label}. {help} {active}")),
                 )
-                .child(note(color, help))
-                .child(note(MUTED, active.to_owned()))
+                .child(colored_note(color, help))
+                .child(colored_note(colors.muted, active.to_owned()))
         };
         let fields = v_flex().gap_3().when_some(ed.repair.as_ref(), |f, repair| {
-            f.child(ui::section("Before saving", vec![repair.warning.clone()]))
+            f.child(colors.section("Before saving", vec![repair.warning.clone()]))
         });
         let fields = match section {
             Section::Runtime => fields
-                .child(note(MUTED, "Leave a field empty for defaults. Changes require a server restart."))
-                .child(field("ui_dir", "UI directory", "Serve only trusted UI files. A folder without index.html can prevent the server from starting.", WARNING))
-                .child(field("project_roots", "Project roots", "One server path per line. Use absolute paths or ~/ for the server home.", MUTED)),
+                .child(colored_note(colors.muted, "Leave a field empty for defaults. Changes require a server restart."))
+                .child(field("ui_dir", "UI directory", "Serve only trusted UI files. A folder without index.html can prevent the server from starting.", colors.warning))
+                .child(field("project_roots", "Project roots", "One server path per line. Use absolute paths or ~/ for the server home.", colors.muted)),
             Section::Connections => fields
-                .child(note(MUTED, "Leave fields empty for defaults. Host and port apply on server restart. The native window’s embedded server always uses a private local port."))
-                .child(field("server_host", "Server host", "Use an IP address or hostname. Binding beyond loopback can expose the server to other machines.", WARNING))
-                .child(field("server_port", "Server port", "Enter 0 to choose an available port, or 1 to 65535.", MUTED))
-                .child(field("client_api_base_url", "Command-line server URL", "Use a trusted HTTP(S) URL for new spark commands. Omit credentials, query and fragment.", MUTED)),
+                .child(colored_note(colors.muted, "Leave fields empty for defaults. Host and port apply on server restart. The native window’s embedded server always uses a private local port."))
+                .child(field("server_host", "Server host", "Use an IP address or hostname. Binding beyond loopback can expose the server to other machines.", colors.warning))
+                .child(field("server_port", "Server port", "Enter 0 to choose an available port, or 1 to 65535.", colors.muted))
+                .child(field("client_api_base_url", "Command-line server URL", "Use a trusted HTTP(S) URL for new spark commands. Omit credentials, query and fragment.", colors.muted)),
         };
         let name = section.title().to_lowercase();
         panel = panel.child(ui::scroll_box("server-settings-fields".into(), fields));
@@ -761,7 +765,7 @@ impl Spark {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(action(
+                    .child(colors.action_button(
                         "server-settings-save".into(),
                         "Save",
                         format!("Save {name}"),
@@ -769,7 +773,7 @@ impl Spark {
                         !can_save,
                         cx.listener(move |v, _, _, cx| v.save_server_settings(section, cx)),
                     ))
-                    .child(action(
+                    .child(colors.action_button(
                         "server-settings-discard".into(),
                         "Discard",
                         format!("Discard changes to {name}"),
