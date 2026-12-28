@@ -8,15 +8,12 @@ use std::collections::{BTreeSet, HashMap};
 use crate::board_view::{project_display, readable_utc};
 use crate::graph::{Connection, Message, Request};
 use crate::overview_view::chat_preview;
-use crate::ui::{ACCENT, BORDER, MUTED, SURFACE, WARNING, card_btn, note};
-use gpui::{AnyElement, PathBuilder, Point, SharedString, canvas, point};
+use crate::ui::{Colors, colored_note as note};
+use gpui::{AnyElement, Hsla, PathBuilder, Point, SharedString, canvas, point};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
-
-const CANVAS_BG: u32 = 0x1d1f25;
-const EDGE_PEER: u32 = 0x7d8499;
 
 const NODE_W: f32 = 216.0;
 const NODE_H: f32 = 116.0;
@@ -63,40 +60,29 @@ struct GraphLayout {
     edges: Vec<RoutedEdge>,
 }
 
-fn line(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
+fn line(color: Hsla, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .w_full()
         .min_w_0()
         .truncate()
         .text_xs()
-        .text_color(rgb(color))
+        .text_color(color)
         .child(text.into())
 }
 
-fn section_heading(title: String, color: u32) -> impl IntoElement {
+fn section_heading(title: String, color: Hsla) -> impl IntoElement {
     div()
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(color))
+        .text_color(color)
         .child(title)
 }
 
-fn box_card(id: String) -> gpui::Stateful<gpui::Div> {
-    v_flex()
-        .id(SharedString::from(id))
-        .gap_1()
-        .p_3()
-        .rounded_xl()
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(rgb(BORDER))
-}
-
-pub(super) fn state_color(state: &str) -> u32 {
+pub(super) fn state_color(colors: &Colors, state: &str) -> Hsla {
     match state {
-        "Needs you" | "Waiting for reply" => WARNING,
-        "Working" => ACCENT,
-        _ => MUTED,
+        "Needs you" | "Waiting for reply" => colors.warning,
+        "Working" => colors.accent,
+        _ => colors.muted,
     }
 }
 
@@ -155,14 +141,14 @@ fn endpoint(id: &str, chats: &HashMap<String, Chat>) -> String {
     }
 }
 
-fn card_details(chat: &Chat, due: usize) -> (Option<(u32, String)>, String) {
+fn card_details(colors: &Colors, chat: &Chat, due: usize) -> (Option<(Hsla, String)>, String) {
     let summary = if due > 0 {
         Some((
-            WARNING,
+            colors.warning,
             format!("{} to handle", plural(due, "request", "requests")),
         ))
     } else {
-        chat_preview(chat).map(|p| (MUTED, p))
+        chat_preview(chat).map(|p| (colors.muted, p))
     };
     let mut parts = Vec::new();
     if chat.metadata.inbox_paused {
@@ -425,12 +411,11 @@ fn route_edge(
     vec![(sx, sy), (sx, y1), (gx, y1), (gx, y2), (ex, y2), (ex, ey)]
 }
 
-fn paint_edge(edge: &RoutedEdge, origin: Point<gpui::Pixels>, window: &mut Window) {
+fn paint_edge(color: Hsla, edge: &RoutedEdge, origin: Point<gpui::Pixels>, window: &mut Window) {
     if edge.points.len() < 2 {
         return;
     }
     let to_pt = |(x, y): (f32, f32)| point(origin.x + px(x), origin.y + px(y));
-    let color = rgb(if edge.directed { ACCENT } else { EDGE_PEER });
     let mut shaft = edge.points.clone();
     let mut arrow = None;
 
@@ -504,6 +489,7 @@ fn member_relations<'a>(
 
 impl Spark {
     pub(super) fn graph_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let d = self.graph_detail();
         let status = self.graph_status();
         let open_disabled = self.disconnected || !self.overview.summaries;
@@ -540,16 +526,21 @@ impl Spark {
                     h_flex()
                         .flex_wrap()
                         .gap_3()
-                        .child(note(ACCENT, arrow_lbl))
-                        .when(!requests_only, |row| row.child(note(MUTED, "--- Peer")))
-                        .child(note(MUTED, "Click a conversation to open")),
+                        .child(note(colors.accent, arrow_lbl))
+                        .when(!requests_only, |row| {
+                            row.child(note(colors.muted, "--- Peer"))
+                        })
+                        .child(note(colors.muted, "Click a conversation to open")),
                 );
             }
             if requests_only
                 && d.focus
                     .is_some_and(|f| !d.members.is_empty() && !d.members.contains(&f))
             {
-                body = body.child(note(MUTED, "Focused conversation has no open requests."));
+                body = body.child(note(
+                    colors.muted,
+                    "Focused conversation has no open requests.",
+                ));
             }
 
             if d.members.is_empty() {
@@ -564,9 +555,11 @@ impl Spark {
                         "No connected peers in this group yet."
                     };
                     body = body.child(
-                        box_card("graph-empty".into())
+                        colors
+                            .card()
+                            .id("graph-empty")
                             .gap_2()
-                            .child(note(MUTED, empty))
+                            .child(note(colors.muted, empty))
                             .when(requests_only, |col| {
                                 col.child(h_flex().child(self.show_all_btn(cx)))
                             }),
@@ -602,6 +595,8 @@ impl Spark {
 
         v_flex()
             .id("graph-panel")
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -675,11 +670,14 @@ impl Spark {
 
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let (choosing, list_mode, req_only) = (
             self.graph.choosing,
             self.graph.list,
             self.graph.requests_only,
         );
+        let controls_disabled =
+            !self.controls.open && members.is_empty() && self.controls.results.is_empty();
         v_flex()
             .flex_shrink_0()
             .w_full()
@@ -702,7 +700,7 @@ impl Spark {
                             )
                             .when(!members.is_empty(), |row| {
                                 row.child(note(
-                                    MUTED,
+                                    colors.muted,
                                     plural(members.len(), "conversation", "conversations"),
                                 ))
                             }),
@@ -743,6 +741,7 @@ impl Spark {
                             .aria_expanded(choosing)
                             .accessibility_label(format!("Focus conversation: {focus_label}"))
                             .disabled(!has_choices)
+                            .when(!has_choices, |b| b.text_color(colors.muted))
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.picker_focus.focus(w, cx);
                                 v.controls.close();
@@ -792,11 +791,8 @@ impl Spark {
                             .label("Chat controls")
                             .aria_expanded(self.controls.open)
                             .when(self.controls.open, |b| b.primary())
-                            .disabled(
-                                !self.controls.open
-                                    && members.is_empty()
-                                    && self.controls.results.is_empty(),
-                            )
+                            .disabled(controls_disabled)
+                            .when(controls_disabled, |b| b.text_color(colors.muted))
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.picker_focus.focus(w, cx);
                                 v.graph.choosing = false;
@@ -810,7 +806,7 @@ impl Spark {
                             })),
                     ),
             )
-            .when_some(status, |col, msg| col.child(note(WARNING, msg)))
+            .when_some(status, |col, msg| col.child(note(colors.warning, msg)))
             .into_any_element()
     }
 
@@ -835,15 +831,17 @@ impl Spark {
             .child(div().whitespace_normal().min_w_0().child(label))
             .accessibility_label(a11y)
             .disabled(disabled)
+            .when(disabled, |b| b.text_color(ui::colors(cx).muted))
             .on_click(cx.listener(move |v, _, w, cx| v.open_agent(id.clone(), path.clone(), w, cx)))
     }
 
     fn agent_row_body(
         &self,
+        colors: &Colors,
         id: &str,
         is_focus: bool,
         relations: Option<String>,
-        details: Option<(Option<(u32, String)>, String)>,
+        details: Option<(Option<(Hsla, String)>, String)>,
     ) -> gpui::Div {
         let chat = &self.chats[id];
         let state = self.agent_state(id);
@@ -869,14 +867,14 @@ impl Spark {
                             .whitespace_normal()
                             .child(chat_name(chat, id).to_owned()),
                     )
-                    .child(note(state_color(state), badge)),
+                    .child(note(state_color(colors, state), badge)),
             )
-            .child(note(MUTED, chat_meta(chat, id, &self.projects)))
-            .when_some(relations, |c, rel| c.child(note(ACCENT, rel)));
+            .child(note(colors.muted, chat_meta(chat, id, &self.projects)))
+            .when_some(relations, |c, rel| c.child(note(colors.accent, rel)));
         if let Some((summary, footer)) = details {
             col = col
                 .when_some(summary, |c, (color, text)| c.child(note(color, text)))
-                .when(!footer.is_empty(), |c| c.child(note(MUTED, footer)));
+                .when(!footer.is_empty(), |c| c.child(note(colors.muted, footer)));
         }
         col
     }
@@ -888,15 +886,17 @@ impl Spark {
 
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let mut col = v_flex()
             .gap_1p5()
-            .child(section_heading("Focus conversation".into(), MUTED));
+            .child(section_heading("Focus conversation".into(), colors.muted));
         for &id in choices {
             let is_focus = focus == Some(id);
             let state = self.agent_state(id);
             let (chat_id, path) = (id.to_owned(), self.chats[id].project_path.clone());
             col = col.child(
-                card_btn(format!("graph-choice:{id}"), is_focus)
+                colors
+                    .card_btn(format!("graph-choice:{id}"), is_focus)
                     .p_2p5()
                     .accessibility_label(format!(
                         "Focus {} · {state}{}",
@@ -906,7 +906,7 @@ impl Spark {
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.focus_agent(chat_id.clone(), path.clone(), w, cx);
                     }))
-                    .child(self.agent_row_body(id, is_focus, None, None)),
+                    .child(self.agent_row_body(&colors, id, is_focus, None, None)),
             );
         }
         col.into_any_element()
@@ -920,12 +920,19 @@ impl Spark {
         open_disabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let (canvas_w, canvas_h, edges) = (layout.width, layout.height, layout.edges);
+        let (directed, peer) = (colors.accent, colors.muted);
         let edge_layer = canvas(
             |_bounds, _window, _cx| (),
             move |bounds, (), window, _cx| {
                 for edge in &edges {
-                    paint_edge(edge, bounds.origin, window);
+                    paint_edge(
+                        if edge.directed { directed } else { peer },
+                        edge,
+                        bounds.origin,
+                        window,
+                    );
                 }
             },
         )
@@ -943,7 +950,7 @@ impl Spark {
             let is_focus = focus == Some(id);
             let state = self.agent_state(id);
             let due = due_counts.get(id).copied().unwrap_or(0);
-            let (summary, footer) = card_details(chat, due);
+            let (summary, footer) = card_details(&colors, chat, due);
             let (chat_id, path) = (node.id.clone(), chat.project_path.clone());
             let due_a11y = if due > 0 {
                 format!(" · {} to handle", plural(due, "request", "requests"))
@@ -951,11 +958,13 @@ impl Spark {
                 String::new()
             };
 
-            let card = card_btn(format!("graph-node:{id}"), is_focus)
+            let card = colors
+                .card_btn(format!("graph-node:{id}"), is_focus)
                 .w(px(node.w))
                 .h(px(node.h))
                 .p_2p5()
                 .disabled(open_disabled)
+                .when(open_disabled, |b| b.text_color(colors.muted))
                 .accessibility_label(format!(
                     "Open {} · {state}{due_a11y}",
                     chat_full(id, &self.chats, &self.projects)
@@ -975,13 +984,13 @@ impl Spark {
                                 .w_full()
                                 .justify_between()
                                 .gap_1()
-                                .child(line(state_color(state), state))
+                                .child(line(state_color(&colors, state), state))
                                 .when(is_focus, |r| {
                                     r.child(
                                         div()
                                             .flex_shrink_0()
                                             .text_xs()
-                                            .text_color(rgb(ACCENT))
+                                            .text_color(colors.accent)
                                             .child("Focused"),
                                     )
                                 }),
@@ -995,9 +1004,11 @@ impl Spark {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(chat_name(chat, id).to_owned()),
                         )
-                        .child(line(MUTED, chat_meta(chat, id, &self.projects)))
+                        .child(line(colors.muted, chat_meta(chat, id, &self.projects)))
                         .when_some(summary, |col, (color, text)| col.child(line(color, text)))
-                        .when(!footer.is_empty(), |col| col.child(line(MUTED, footer))),
+                        .when(!footer.is_empty(), |col| {
+                            col.child(line(colors.muted, footer))
+                        }),
                 );
 
             stage = stage.child(
@@ -1015,9 +1026,9 @@ impl Spark {
             .w_full()
             .h(px(canvas_h.clamp(160.0, 340.0)))
             .rounded_xl()
-            .bg(rgb(CANVAS_BG))
+            .bg(colors.workspace)
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(colors.border)
             .child(stage)
             .overflow_scrollbar()
             .id("graph-diagram-scroll")
@@ -1031,18 +1042,21 @@ impl Spark {
         open_disabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let mut col = v_flex().gap_2();
         let relations = member_relations(&d.connections, self.graph.requests_only, &self.chats);
         for &id in &d.members {
             let is_focus = d.focus == Some(id);
             let state = self.agent_state(id);
             let due = due_counts.get(id).copied().unwrap_or(0);
-            let details = card_details(&self.chats[id], due);
+            let details = card_details(&colors, &self.chats[id], due);
             let rel = relations.get(id).map(|r| r.join(" · "));
             let (chat_id, path) = (id.to_owned(), self.chats[id].project_path.clone());
             col = col.child(
-                card_btn(format!("graph-list:{id}"), is_focus)
+                colors
+                    .card_btn(format!("graph-list:{id}"), is_focus)
                     .disabled(open_disabled)
+                    .when(open_disabled, |b| b.text_color(colors.muted))
                     .accessibility_label(format!(
                         "Open {} · {state} · {due} requests to handle · {}",
                         chat_full(id, &self.chats, &self.projects),
@@ -1051,7 +1065,7 @@ impl Spark {
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.open_agent(chat_id.clone(), path.clone(), w, cx);
                     }))
-                    .child(self.agent_row_body(id, is_focus, rel, Some(details))),
+                    .child(self.agent_row_body(&colors, id, is_focus, rel, Some(details))),
             );
         }
         col.into_any_element()
@@ -1064,14 +1078,19 @@ impl Spark {
         open_disabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let color = if requests.is_empty() { MUTED } else { WARNING };
+        let colors = ui::colors(cx);
+        let color = if requests.is_empty() {
+            colors.muted
+        } else {
+            colors.warning
+        };
         let mut col = v_flex().gap_2().child(section_heading(
             format!("Open requests ({})", requests.len()),
             color,
         ));
         if requests.is_empty() {
             if !has_status {
-                col = col.child(note(MUTED, "No open requests in this group."));
+                col = col.child(note(colors.muted, "No open requests in this group."));
             }
             return col.into_any_element();
         }
@@ -1080,14 +1099,17 @@ impl Spark {
             let assignee = endpoint(&req.assignee, &self.chats);
             let ts = readable_utc(&req.updated_at);
             col = col.child(
-                box_card(format!("graph-req:{}", req.id))
+                colors
+                    .card()
+                    .gap_1()
+                    .id(SharedString::from(format!("graph-req:{}", req.id)))
                     .child(
                         h_flex()
                             .flex_wrap()
                             .justify_between()
                             .gap_2()
-                            .child(note(ACCENT, format!("{requester} → {assignee}")))
-                            .when(!ts.is_empty(), |row| row.child(note(MUTED, ts))),
+                            .child(note(colors.accent, format!("{requester} → {assignee}")))
+                            .when(!ts.is_empty(), |row| row.child(note(colors.muted, ts))),
                     )
                     .child(
                         div()
@@ -1100,7 +1122,7 @@ impl Spark {
                             .as_deref()
                             .map(str::trim)
                             .filter(|u| !u.is_empty()),
-                        |c, update| c.child(note(MUTED, format!("Update: {update}"))),
+                        |c, update| c.child(note(colors.muted, format!("Update: {update}"))),
                     )
                     .child(h_flex().child(self.open_chat_btn(
                         format!("graph-req-open:{}", req.id),
@@ -1127,9 +1149,10 @@ impl Spark {
         open_disabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let mut col = v_flex().gap_2().child(section_heading(
             format!("Peer messages ({})", messages.len()),
-            MUTED,
+            colors.muted,
         ));
         for (ix, msg) in messages.iter().enumerate() {
             let source = endpoint(&msg.source, &self.chats);
@@ -1146,15 +1169,21 @@ impl Spark {
                 format!("{count} · {ts}")
             };
             col = col.child(
-                box_card(format!("graph-msg:{}:{}:{ix}", msg.source, msg.target))
+                colors
+                    .card()
+                    .gap_1()
+                    .id(SharedString::from(format!(
+                        "graph-msg:{}:{}:{ix}",
+                        msg.source, msg.target
+                    )))
                     .p_2p5()
                     .child(
                         h_flex()
                             .flex_wrap()
                             .justify_between()
                             .gap_2()
-                            .child(note(ACCENT, format!("{source} → {target}")))
-                            .child(note(MUTED, meta.clone())),
+                            .child(note(colors.accent, format!("{source} → {target}")))
+                            .child(note(colors.muted, meta.clone())),
                     )
                     .child(
                         h_flex()

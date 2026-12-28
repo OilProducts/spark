@@ -11,9 +11,7 @@ use serde_json::{Map, Number};
 use spark_common::forms::{FormReply, check_reply, check_schema};
 
 use super::*;
-use crate::ui::{MUTED, WARNING, action};
 
-const ERROR: u32 = 0xffab99;
 const MASK_NOTE: &str = "Masked on screen. The agent gets your answer. Spark can store it in plain text. Avoid passwords and keys.";
 
 #[derive(PartialEq, Eq)]
@@ -287,6 +285,7 @@ impl Spark {
         let panel = if pending.form_ready || pending.supported_form().is_some() {
             self.render_form_question(target, window, cx)?
         } else if let Some(qs) = pending.supported_legacy() {
+            let c = ui::colors(cx);
             let count = qs.len();
             let masked = qs.iter().any(|q| !public_question(q));
             while pending.fields.len() < count {
@@ -331,12 +330,7 @@ impl Spark {
                 let mut block = v_flex()
                     .gap_1p5()
                     .flex_shrink_0()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(WARNING))
-                            .child(title.clone()),
-                    )
+                    .child(div().text_xs().text_color(c.warning).child(title.clone()))
                     .child(
                         div()
                             .text_sm()
@@ -354,7 +348,7 @@ impl Spark {
                     let choice = target.clone();
                     let field = pending.fields[i].clone();
                     let state = if chosen { "selected" } else { "choose" };
-                    options = options.child(action(
+                    options = options.child(c.action_button(
                         format!("answer-{}-{i}-{j}", target.segment_id),
                         if chosen {
                             format!("✓ {label}")
@@ -380,7 +374,7 @@ impl Spark {
                         details.push(
                             div()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(c.muted)
                                 .child(format!("{label} — {detail}")),
                         );
                     }
@@ -427,7 +421,9 @@ impl Spark {
                 .p_3()
                 .gap_2()
                 .rounded_xl()
-                .bg(rgb(0x26282f))
+                .bg(c.composer)
+                .border_1()
+                .border_color(c.border)
                 .child(
                     div()
                         .min_h_0()
@@ -441,7 +437,7 @@ impl Spark {
                         div()
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(rgb(WARNING))
+                            .text_color(c.warning)
                             .id("masked-answer-notice")
                             .role(gpui::Role::Status)
                             .aria_label(MASK_NOTE)
@@ -457,17 +453,17 @@ impl Spark {
                                 .flex_1()
                                 .min_w_0()
                                 .text_xs()
-                                .text_color(rgb(if pending.error.is_some() {
-                                    ERROR
+                                .text_color(if pending.error.is_some() {
+                                    c.error
                                 } else {
-                                    MUTED
-                                }))
+                                    c.muted
+                                })
                                 .id("question-status")
                                 .role(gpui::Role::Status)
                                 .aria_label(status.clone())
                                 .child(status),
                         )
-                        .child(action(
+                        .child(c.action_button(
                             "submit-answers".into(),
                             "Submit answers",
                             "Submit answers",
@@ -506,6 +502,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let c = ui::colors(cx);
         let chat_id = target.chat_id.as_str();
         let pending = &mut self.drafts.get_mut(chat_id)?.questions;
         if !pending.form_ready {
@@ -530,7 +527,7 @@ impl Spark {
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(WARNING))
+                        .text_color(c.warning)
                         .child("Needs input"),
                 )
                 .child(
@@ -538,7 +535,7 @@ impl Spark {
                         .flex_wrap()
                         .gap_2()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(c.muted)
                         .child(format!("Asked by {asker}"))
                         .when(!display_req_id.is_empty(), |row| {
                             row.child(
@@ -557,7 +554,7 @@ impl Spark {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(c.muted)
                         .child("Don't enter passwords, keys or other secrets."),
                 ),
         );
@@ -570,7 +567,7 @@ impl Spark {
 
         let skip = |label: &'static str, reply: FormReply| {
             let target = target.clone();
-            action(
+            c.action_button(
                 format!("form-{label}"),
                 label,
                 format!("{label} form"),
@@ -587,7 +584,9 @@ impl Spark {
             .mb_5()
             .p_4()
             .rounded_xl()
-            .bg(rgb(0x26282f))
+            .bg(c.composer)
+            .border_1()
+            .border_color(c.border)
             .child(
                 div()
                     .max_h((window.viewport_size().height * 0.48).min(px(292.)))
@@ -596,7 +595,7 @@ impl Spark {
                     .child(content),
             )
             .when_some(pending.error.clone(), |col, err| {
-                col.child(div().text_sm().text_color(rgb(ERROR)).child(err))
+                col.child(div().text_sm().text_color(c.error).child(err))
             })
             .child(
                 h_flex()
@@ -606,7 +605,7 @@ impl Spark {
                     .pt_1()
                     .child(skip("Cancel", FormReply::Cancel))
                     .child(skip("Decline", FormReply::Decline))
-                    .child(action(
+                    .child(c.action_button(
                         "form-submit".into(),
                         if disabled { "Submitting…" } else { "Submit" },
                         "Submit form",
@@ -854,6 +853,7 @@ fn render_form_field(
     cx: &Context<Spark>,
 ) -> AnyElement {
     let schema = &pending.request["form"]["schema"];
+    let c = ui::colors(cx);
     let prop = &schema["properties"][name];
     let required = is_required(schema, name);
     let mut header = h_flex().flex_wrap().items_center().gap_1p5().child(
@@ -863,7 +863,7 @@ fn render_form_field(
             .child(label.to_owned()),
     );
     if !required {
-        header = header.child(div().text_xs().text_color(rgb(MUTED)).child("(optional)"));
+        header = header.child(div().text_xs().text_color(c.muted).child("(optional)"));
     }
     let mut block = v_flex().gap_1p5().child(header);
     let choices = prop_choices(prop);
@@ -896,7 +896,7 @@ fn render_form_field(
                 current == Some(&val)
             };
             let state = if picked { "selected" } else { "choose" };
-            row = row.child(action(
+            row = row.child(c.action_button(
                 format!("form-choice-{ix}-{j}"),
                 if picked {
                     format!("✓ {title}")
@@ -950,7 +950,7 @@ fn render_form_field(
                 None
             };
             row = row.when_some(status, |row, label| {
-                row.child(div().text_xs().text_color(rgb(MUTED)).child(label))
+                row.child(div().text_xs().text_color(c.muted).child(label))
             });
         }
         let (owner, key, input) = (target.clone(), name.to_owned(), field.cloned());
@@ -963,7 +963,7 @@ fn render_form_field(
         } else {
             "Leave unset"
         };
-        row = row.child(action(
+        row = row.child(c.action_button(
             format!("form-unset-{ix}"),
             caption,
             format!("{label} · {caption}"),
@@ -995,19 +995,14 @@ fn render_form_field(
     }
 
     if let Some(desc) = non_empty_str(prop, "description") {
-        block = block.child(
-            div()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .child(desc.to_owned()),
-        );
+        block = block.child(div().text_xs().text_color(c.muted).child(desc.to_owned()));
     }
     for (_, title, desc) in choices {
         if let Some(desc) = desc {
             block = block.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(c.muted)
                     .child(format!("{title}: {desc}")),
             );
         }
