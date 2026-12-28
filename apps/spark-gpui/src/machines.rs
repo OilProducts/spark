@@ -269,6 +269,7 @@ impl Spark {
         let Some(row) = rows.iter().find(|r| r.revoke_id.as_deref() == Some(id)) else {
             return;
         };
+        self.revocation = None;
         panel.review = Some(Rc::new(Review {
             id: id.to_owned(),
             description: format!("{} · {}", row.name, row.detail),
@@ -521,19 +522,27 @@ mod tests {
             review.outcome(Ok(json!({"token_id":"selected","revoked":true}))),
             Revocation::Confirmed(_)
         ));
+        let http_error = |status| {
+            Err(api::HttpError {
+                status,
+                detail: "selected".into(),
+            }
+            .into())
+        };
+        assert!(matches!(
+            review.outcome(http_error(reqwest::StatusCode::FORBIDDEN)),
+            Revocation::Unconfirmed(msg) if msg == "Server rejected revocation · Desk."
+        ));
         for result in [
             Ok(json!({"token_id":"other","revoked":true})),
             Ok(json!({"token_id":"selected","revoked":false})),
             Ok(json!({"token_id":"selected"})),
             Err(anyhow::anyhow!("selected")),
-            Err(api::HttpError {
-                status: reqwest::StatusCode::FORBIDDEN,
-                detail: "selected".into(),
-            }
-            .into()),
+            http_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
         ] {
             assert!(
-                matches!(review.outcome(result), Revocation::Unconfirmed(msg) if !msg.contains("selected"))
+                matches!(review.outcome(result), Revocation::Unconfirmed(msg)
+                    if msg.starts_with("Revocation unconfirmed") && !msg.contains("selected"))
             );
         }
     }
@@ -552,9 +561,11 @@ mod tests {
                 v.review_revocation("a", w, cx);
                 assert!(v.machines.as_ref().unwrap().review.is_none());
                 v.machines.as_mut().unwrap().grants.read = None;
+                v.revocation = Some(Revocation::Confirmed("Desk".into()));
                 v.review_revocation("a", w, cx);
                 let cancelled = v.machines.as_ref().unwrap().review.clone().unwrap();
                 v.back_from_machines(w, cx);
+                assert!(v.revocation.is_none());
                 v.review_revocation("b", w, cx);
                 v.revoke_access(&cancelled, w, cx);
                 assert!(v.revocation.is_none());
@@ -567,6 +578,9 @@ mod tests {
                 v.open_machines(w, cx);
                 assert!(v.machines.as_ref().unwrap().grants.read.is_none());
                 assert!(matches!(v.revocation, Some(Revocation::Pending(_))));
+                v.revocation = Some(Revocation::Unconfirmed("Desk".into()));
+                v.refresh_machines(cx);
+                assert!(v.machines.as_ref().unwrap().grants.read.is_some());
             });
         });
     }

@@ -35,7 +35,7 @@ Open **Overview → Machines** to inspect saved links from this server and permi
 
 Choose **Revoke…** beside one permission. Check the name, permission number and grant time, then select **Revoke access**. **Cancel** or Escape returns to the list without making a change. Revocation leaves other permissions and saved links in place. The current connection cannot revoke itself.
 
-After confirmation you can leave Machines and reopen it to see the result. If revocation is unconfirmed, check the updated list before trying again. The client never retries the write automatically.
+After confirmation you can leave Machines and reopen it to see the result. It stays visible until you start another review. If revocation is unconfirmed, check the updated list before trying again. The client never retries the write automatically.
 
 ### Runtime paths
 
