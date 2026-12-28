@@ -183,7 +183,7 @@ impl History {
         let segment = &entry.payload;
         (segment["kind"] == "tool_call"
             && segment["tool_call"]["output_truncated"] == true
-            && (settled(segment) || !segment["completed_at"].is_null()))
+            && segment_settled(segment))
         .then_some(entry.revision)
     }
 
@@ -267,7 +267,7 @@ impl History {
                 }
             }
             if row.kind == "segment" {
-                if row.deleted || !payload["completed_at"].is_null() || settled(&payload) {
+                if segment_settled(&payload) {
                     self.streams.remove(&row.id);
                 } else if let Some(stream) = self.streams.get(&row.id) {
                     *text_slot(&mut payload) = Value::String(stream.text.clone());
@@ -338,7 +338,7 @@ impl History {
             .is_some_and(|row| settled(&row.payload))
             || segment
                 .as_ref()
-                .is_some_and(|s| s["turn_id"] != turn || !s["completed_at"].is_null() || settled(s))
+                .is_some_and(|s| s["turn_id"] != turn || segment_settled(s))
             || previous.is_some_and(|s| sequence <= s.sequence)
         {
             return None;
@@ -412,6 +412,10 @@ impl History {
     pub fn ordered(&self) -> (Vec<&Value>, Vec<&Value>) {
         (self.ordered_turns(), self.ordered_segments())
     }
+}
+
+fn segment_settled(segment: &Value) -> bool {
+    settled(segment) || !segment["completed_at"].is_null()
 }
 
 fn settled(payload: &Value) -> bool {

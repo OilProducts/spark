@@ -1531,6 +1531,7 @@ impl Spark {
     }
 
     fn load_tool_outputs(&self, cx: &mut Context<Self>) {
+        // As with attachments, wait for the server to confirm the cached chat.
         if !self.history_ready() || self.disconnected {
             return;
         }
@@ -1540,7 +1541,10 @@ impl Spark {
         self.transcript.update(cx, |t, cx| {
             t.load_tool_outputs(
                 &self.history,
-                |segment| self.api.tool_output(id, &chat.project_path, segment),
+                |segment| {
+                    let request = self.api.tool_output(id, &chat.project_path, segment);
+                    async move { api::json(request).await.and_then(api::parse_tool_output) }
+                },
                 cx,
             );
         });

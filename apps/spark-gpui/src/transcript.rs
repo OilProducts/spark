@@ -14,6 +14,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    live_region::LiveRegion,
     message_scroller::{MessageScroller, MessageScrollerState},
     text::{
         MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView,
@@ -38,21 +39,15 @@ pub(super) struct ToggleThinking(pub bool);
 pub(super) struct ToolOpened;
 
 // Only the open row owns the request and its result. Dropping the task cancels the read.
-#[derive(Default)]
-struct OpenTool {
-    revision: Option<u64>,
+struct ToolRead {
+    revision: u64,
     output: ToolOutput,
 }
 
-#[derive(Default)]
 enum ToolOutput {
-    #[default]
-    Preview,
-    Loading {
-        _task: gpui::Task<()>,
-    },
+    Loading { _task: gpui::Task<()> },
     Full(SharedString),
-    Failed,
+    Failed(&'static str),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -75,7 +70,7 @@ pub struct Transcript {
     thinking_focus: gpui::FocusHandle,
     live_thinking: Option<(u64, Option<u64>)>,
     texts: HashMap<String, CachedText>,
-    expanded_tools: HashMap<String, OpenTool>,
+    expanded_tools: HashMap<String, Option<ToolRead>>,
     collapsed_thinking: HashSet<String>,
 }
 
@@ -156,18 +151,17 @@ impl Transcript {
         }
         self.sent = sent;
         if let Some(turn) = old_turn.as_deref() {
-            self.remeasure_user_turn(turn, cx);
+            self.remeasure_key(&format!("user:{turn}"), cx);
         }
         if let Some(turn) = new_turn.as_deref()
             && old_turn.as_deref() != Some(turn)
         {
-            self.remeasure_user_turn(turn, cx);
+            self.remeasure_key(&format!("user:{turn}"), cx);
         }
         cx.notify();
     }
 
-    fn remeasure_user_turn(&mut self, turn_id: &str, cx: &mut Context<Self>) {
-        let key = format!("user:{turn_id}");
+    fn remeasure_key(&self, key: &str, cx: &mut Context<Self>) {
         if let Some(ix) = self.rows.iter().position(|r| r.key == key) {
             self.scroller.update(cx, |s, cx| {
                 s.remeasure_items(ix..ix + 1, cx);
@@ -213,6 +207,14 @@ impl Transcript {
         self.expanded_tools.clear();
     }
 
+    fn toggle_tool(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.expanded_tools.remove(id).is_none() {
+            self.expanded_tools.insert(id.to_owned(), None);
+            cx.emit(ToolOpened);
+        }
+        self.remeasure_key(&format!("tool:{id}"), cx);
+    }
+
     // An already-open tool can settle or be replaced by a new stored revision.
     pub(super) fn load_tool_outputs<F: Future<Output = anyhow::Result<String>> + 'static>(
         &mut self,
@@ -220,35 +222,41 @@ impl Transcript {
         fetch: impl Fn(&str) -> F,
         cx: &mut Context<Self>,
     ) {
-        for (id, tool) in &mut self.expanded_tools {
+        let mut changed = Vec::new();
+        for (id, slot) in &mut self.expanded_tools {
             let revision = history.tool_output_revision(id);
-            if revision == tool.revision {
+            if revision == slot.as_ref().map(|read| read.revision) {
                 continue;
             }
-            tool.revision = revision;
-            cx.notify();
-            if revision.is_none() {
-                tool.output = ToolOutput::Preview;
-                continue;
-            }
-            let read = fetch(id);
-            let id = id.clone();
-            let task = cx.spawn(async move |this, cx| {
-                let result = read.await;
-                let _ = this.update(cx, |view, cx| {
-                    if let Some(tool) = view.expanded_tools.get_mut(&id) {
-                        tool.output = match result {
-                            Ok(text) => ToolOutput::Full(text.into()),
-                            Err(_) => ToolOutput::Failed,
-                        };
-                        let key = format!("tool:{id}");
-                        if let Some(ix) = view.rows.iter().position(|row| row.key == key) {
-                            view.remeasure_row(ix, cx);
+            changed.push(format!("tool:{id}"));
+            *slot = revision.map(|revision| {
+                let read = fetch(id);
+                let id = id.clone();
+                let task = cx.spawn(async move |this, cx| {
+                    let output = match read.await {
+                        Ok(text) => ToolOutput::Full(text.into()),
+                        Err(e) => ToolOutput::Failed(
+                            match crate::api::http_error(&e).map(|e| e.status.as_u16()) {
+                                Some(404) => "Full output is no longer available.",
+                                _ => "Could not load full output. Close and reopen to retry.",
+                            },
+                        ),
+                    };
+                    let _ = this.update(cx, |view, cx| {
+                        if let Some(Some(read)) = view.expanded_tools.get_mut(&id) {
+                            read.output = output;
+                            view.remeasure_key(&format!("tool:{id}"), cx);
                         }
-                    }
+                    });
                 });
+                ToolRead {
+                    revision,
+                    output: ToolOutput::Loading { _task: task },
+                }
             });
-            tool.output = ToolOutput::Loading { _task: task };
+        }
+        for key in changed {
+            self.remeasure_key(&key, cx);
         }
     }
 
@@ -375,11 +383,7 @@ impl Transcript {
         let state = cx.new(|cx| TextViewState::markdown(markdown, cx).selectable(true));
         let obs_key = key.to_string();
         let sub = cx.observe(&state, move |this, _, cx| {
-            if let Some(ix) = this.rows.iter().position(|r| r.key == obs_key) {
-                this.scroller.update(cx, |s, cx| {
-                    s.remeasure_items(ix..ix + 1, cx);
-                });
-            }
+            this.remeasure_key(&obs_key, cx);
         });
         CachedText { state, _sub: sub }
     }
@@ -687,14 +691,9 @@ impl Transcript {
                 let epoch = self.epoch;
                 let toggle = |tid: String| {
                     cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                        if this.epoch != epoch {
-                            return;
+                        if this.epoch == epoch {
+                            this.toggle_tool(&tid, cx);
                         }
-                        if this.expanded_tools.remove(&tid).is_none() {
-                            this.expanded_tools.insert(tid.clone(), OpenTool::default());
-                            cx.emit(ToolOpened);
-                        }
-                        this.remeasure_row(ix, cx);
                     })
                 };
                 let accessible_toggle = toggle(id.clone());
@@ -774,17 +773,15 @@ impl Transcript {
                         );
                     }
                     let preview = || output.clone().map(SharedString::from);
-                    let (text, notice) = match &tool.output {
-                        ToolOutput::Preview => {
-                            (preview(), truncated.then_some("Showing truncated preview."))
+                    let (text, notice) = match tool.as_ref().map(|read| &read.output) {
+                        None => (preview(), truncated.then_some("Showing truncated preview.")),
+                        Some(ToolOutput::Loading { .. }) => {
+                            (preview(), Some("Loading full output…"))
                         }
-                        ToolOutput::Loading { .. } => (preview(), Some("Loading full output…")),
-                        ToolOutput::Full(text) => (Some(text.clone()), None),
-                        ToolOutput::Failed => (
-                            preview(),
-                            Some("Could not load full output. Close and reopen to retry."),
-                        ),
+                        Some(ToolOutput::Full(text)) => (Some(text.clone()), None),
+                        Some(ToolOutput::Failed(message)) => (preview(), Some(*message)),
                     };
+                    // ponytail: lay out the full text on demand. Page it if large outputs stall the view.
                     if let Some(out) = text.filter(|o| !o.is_empty()) {
                         col = col.child(
                             div()
@@ -807,10 +804,9 @@ impl Transcript {
                     }
                     if let Some(notice) = notice {
                         col = col.child(
-                            div()
+                            LiveRegion::new("output-status", notice)
                                 .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(gpui::text!(notice)),
+                                .text_color(theme.muted_foreground),
                         );
                     }
                 }
@@ -2267,6 +2263,74 @@ mod tests {
     }
 
     #[gpui::test]
+    fn window_loads_tool_output_on_open_and_after_sync(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        let app = cx.update(|w, cx| cx.new(|cx| crate::Spark::new(crate::Api::offline(), w, cx)));
+        let transcript = app.update(cx, |view, _| {
+            view.live = None;
+            view.disconnected = false;
+            view.active = Some("chat".into());
+            view.chats.entry("chat".into()).or_default();
+            view.history.generation = Some("db".into());
+            view.transcript.clone()
+        });
+        // Inspect scheduled reads synchronously, then drop them before polling any HTTP.
+        let change = |cx: &mut VisualTestContext, rows: Value| {
+            let frame = json!({"type":"conversation.changes","resource":{"id":"chat"},
+                "payload":{"generation":"db","rows":rows}});
+            cx.update(|w, cx| app.update(cx, |v, cx| v.receive(frame, w, cx).unwrap()));
+        };
+        let segment = |rev: &str, status: &str| {
+            json!({
+                "id":"s","kind":"segment","conversation_id":"chat","revision":rev,"deleted":false,
+                "payload":{"id":"s","turn_id":"t","order":1,"kind":"tool_call","status":status,
+                    "tool_call":{"id":"call-1","title":"Measure","output":"Sample","output_truncated":true}}
+            })
+        };
+        let toggle =
+            |cx: &mut VisualTestContext| transcript.update(cx, |t, cx| t.toggle_tool("s", cx));
+        let reading = |cx: &VisualTestContext| {
+            transcript.read_with(cx, |t, _| {
+                t.expanded_tools["s"].as_ref().map(|read| read.revision)
+            })
+        };
+        change(
+            cx,
+            json!([{"id":"t","kind":"turn","position":"1","conversation_id":"chat",
+            "revision":"1","deleted":false,"payload":{"id":"t","role":"assistant","status":"complete"}},
+            segment("1","running")]),
+        );
+        toggle(cx);
+        assert_eq!(reading(cx), None);
+        change(cx, json!([segment("2", "complete")]));
+        assert_eq!(reading(cx), Some(2));
+        change(cx, json!([segment("3", "complete")]));
+        assert_eq!(reading(cx), Some(3));
+        toggle(cx);
+        toggle(cx);
+        assert_eq!(reading(cx), Some(3));
+        toggle(cx);
+        app.update(cx, |v, _| v.history_syncing = true);
+        toggle(cx);
+        assert_eq!(reading(cx), None);
+        change(cx, json!([]));
+        assert_eq!(reading(cx), Some(3));
+        change(
+            cx,
+            json!([{"id":"s","kind":"segment","conversation_id":"chat","deleted":true,
+            "payload":null,"revision":"4"}]),
+        );
+        transcript.read_with(cx, |t, _| assert!(t.expanded_tools.is_empty()));
+        change(cx, json!([segment("5", "complete")]));
+        app.update(cx, |v, _| v.disconnected = true);
+        toggle(cx);
+        assert_eq!(reading(cx), None);
+        app.update(cx, |v, cx| v.reset_chat_state(cx));
+        transcript.read_with(cx, |t, _| assert!(t.expanded_tools.is_empty()));
+    }
+
+    #[gpui::test]
     fn full_output_belongs_to_the_open_tool_revision(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
@@ -2327,7 +2391,18 @@ mod tests {
         sync(&mut cx, &history);
         assert!(reads.is_empty());
         let loading = tree(&mut cx);
-        assert!(loading.contains("Preview") && loading.contains("Loading full output"));
+        let tree_data: Value = serde_json::from_str(&loading).unwrap();
+        assert!(loading.contains("Preview"));
+        assert!(
+            tree_data["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| {
+                    node["aria"]["role"] == "Status"
+                        && node["aria"]["label"] == "Loading full output…"
+                })
+        );
         // The stored output can change even when the prefix stays the same.
         commit(&mut cx, &mut history, "3", "complete", true);
         assert!(pending.is_closed());

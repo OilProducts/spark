@@ -100,30 +100,12 @@ impl Api {
         url
     }
 
-    pub fn tool_output(
-        &self,
-        id: &str,
-        project: &str,
-        segment: &str,
-    ) -> impl Future<Output = Result<String>> + use<> {
+    pub fn tool_output(&self, id: &str, project: &str, segment: &str) -> RequestBuilder {
         let mut url = self.conversation(id);
         url.path_segments_mut()
             .unwrap()
             .extend(["tool-output", segment]);
-        let request = self.client.get(url).query(&[("project_path", project)]);
-        async move {
-            #[derive(serde::Deserialize)]
-            struct Output {
-                output: String,
-                output_size: usize,
-            }
-            let Output {
-                output,
-                output_size,
-            } = serde_json::from_value(json(request).await?)?;
-            ensure!(output_size == output.len(), "Incomplete tool output");
-            Ok(output)
-        }
+        self.client.get(url).query(&[("project_path", project)])
     }
 
     pub fn latest(&self, id: &str, project: &str) -> RequestBuilder {
@@ -470,6 +452,20 @@ pub fn http_error(error: &anyhow::Error) -> Option<&HttpError> {
     error.downcast_ref::<HttpError>()
 }
 
+pub fn parse_tool_output(data: Value) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Output {
+        output: String,
+        output_size: usize,
+    }
+    let result: Output = serde_json::from_value(data)?;
+    ensure!(
+        result.output_size == result.output.len(),
+        "Incomplete tool output"
+    );
+    Ok(result.output)
+}
+
 pub async fn json(request: RequestBuilder) -> Result<Value> {
     json_with_timeout(request, 30).await
 }
@@ -505,4 +501,21 @@ pub async fn listen(
         apply(serde_json::from_str(&event?.data)?)?;
     }
     bail!("Live connection closed")
+}
+
+#[test]
+fn tool_output_uses_scoped_segment_and_utf8_byte_count() {
+    let request = Api::offline()
+        .tool_output("chat", "/trail maps", "s/1")
+        .build()
+        .unwrap();
+    assert_eq!(request.method(), reqwest::Method::GET);
+    assert_eq!(
+        request.url().path(),
+        "/conversations/chat/tool-output/s%2F1"
+    );
+    assert_eq!(request.url().query(), Some("project_path=%2Ftrail+maps"));
+    let read = |size| parse_tool_output(serde_json::json!({"output":"café","output_size":size}));
+    assert_eq!(read(5).unwrap(), "café");
+    assert!(read(4).is_err());
 }
