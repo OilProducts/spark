@@ -2076,6 +2076,8 @@ impl Render for Spark {
                 if let Some(picker) = &self.picker {
                     panel = panel.child(
                         div()
+                            .bg(colors.workspace)
+                            .text_color(colors.fg)
                             .flex_1()
                             .min_h_0()
                             .relative()

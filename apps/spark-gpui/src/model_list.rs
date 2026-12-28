@@ -52,6 +52,7 @@ impl Spark {
         busy: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let c = ui::colors(cx);
         let discovery = self.discovery.as_ref();
         let scope = picker.scope;
         let utility = scope == PickerScope::Utility;
@@ -130,7 +131,7 @@ impl Spark {
                             })
                             .gap_1()
                             .items_center()
-                            .child(div().min_w_0().child(action(
+                            .child(div().min_w_0().child(c.action_button(
                                 format!("model-opt:{key:?}"),
                                 caption,
                                 format!("{target}{state}"),
@@ -140,7 +141,7 @@ impl Spark {
                                     v.choose_listed(scope, &select.0, &select.1, None, cx)
                                 }),
                             )))
-                            .child(div().flex_shrink_0().child(action(
+                            .child(div().flex_shrink_0().child(c.action_button(
                                 format!("model-pin:{key:?}"),
                                 pin,
                                 format!("{pin} {target}"),
@@ -154,7 +155,7 @@ impl Spark {
                 }
                 v_flex()
                     .gap_1()
-                    .child(note_line(MUTED, heading))
+                    .child(note_line(c.muted, heading))
                     .child(group)
             };
             if filtering {
@@ -162,13 +163,7 @@ impl Spark {
                     model_matches_query(&provider_label(discovery, &m.provider), m, &query)
                 });
                 let status = search_status(models.len(), custom_options.len());
-                list = list.child(
-                    div()
-                        .id("model-search-status")
-                        .role(gpui::Role::Status)
-                        .aria_label(status.clone())
-                        .child(note_line(MUTED, status)),
-                );
+                list = list.child(model_status("model-search-status", c.muted, status));
             } else {
                 for (title, keys) in [
                     ("Pinned", &self.favorites.pinned),
@@ -185,9 +180,9 @@ impl Spark {
                 if status["status"] != "available" {
                     if provider_matches_query(provider, &label, &query) {
                         list = list.child(if status["status"] == "checking" {
-                            note_line(WARNING, format!("{label} · Checking…"))
+                            note_line(c.warning, format!("{label} · Checking…"))
                         } else {
-                            note_line(ERROR, format!("{label} · Unavailable"))
+                            note_line(c.error, format!("{label} · Unavailable"))
                         });
                     }
                     continue;
@@ -206,12 +201,12 @@ impl Spark {
                         .iter()
                         .any(|m| m.provider == *provider && is_eligible_model(scope, m))
                 {
-                    list = list.child(note_line(MUTED, format!("{label} · No listed models.")));
+                    list = list.child(note_line(c.muted, format!("{label} · No listed models.")));
                 }
             }
         } else {
             list = list.child(note_line(
-                MUTED,
+                c.muted,
                 if loading {
                     "Checking available models…"
                 } else if utility {
@@ -229,7 +224,7 @@ impl Spark {
                     picker.custom && matches_settings(picker.effective(), provider, &mid);
                 let caption = format!("Use for {label}");
                 let a11y = format!("Use unlisted custom model {mid} with {label}");
-                row = row.child(action(
+                row = row.child(c.action_button(
                     format!("model-custom-{provider}-{mid}"),
                     caption,
                     a11y,
@@ -246,7 +241,7 @@ impl Spark {
             list = list.child(
                 v_flex()
                     .gap_1()
-                    .child(note_line(WARNING, "Custom model (unlisted)"))
+                    .child(note_line(c.warning, "Custom model (unlisted)"))
                     .child(row),
             );
         }
