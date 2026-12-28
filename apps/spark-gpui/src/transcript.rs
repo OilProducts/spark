@@ -55,7 +55,7 @@ fn transcript_colors(theme: &Theme) -> TranscriptColors {
             accent: gpui_component::blue_800(),
             muted: gpui_component::neutral_600(),
             info: gpui_component::cyan_800(),
-            warning: gpui_component::amber_800(),
+            warning: gpui_component::amber_900(),
             danger: gpui_component::red_700(),
             success: gpui_component::green_800(),
         }
