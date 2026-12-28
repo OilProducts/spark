@@ -113,13 +113,16 @@ fn configure_focus_rings(theme: &mut Theme) {
 }
 
 fn configure_light_code(theme: &mut Theme) {
-    // Fenced code uses the muted surface. Keep GPUI's other syntax and font styles.
+    // Selection tints the muted code background without changing the syntax colors.
     if let Some(highlight) = &mut std::rc::Rc::make_mut(&mut theme.light_theme).highlight {
         let syntax = &mut highlight.syntax;
         for (style, color) in [
             (&mut syntax.comment, gpui_component::sky_800()),
             (&mut syntax.attribute, gpui_component::amber_800()),
             (&mut syntax.link_uri, gpui_component::slate_700()),
+            (&mut syntax.boolean, gpui_component::red_800()),
+            (&mut syntax.constant, gpui_component::red_800()),
+            (&mut syntax.variable_special, gpui_component::red_800()),
         ] {
             if let Some(style) = style {
                 style.color = Some(color);
