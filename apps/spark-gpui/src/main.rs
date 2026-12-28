@@ -42,8 +42,8 @@ mod overview_view;
 mod preferences;
 mod questions;
 mod read_state;
-mod runtime_paths;
 mod schedule;
+mod server_settings;
 mod sidebar;
 mod slash;
 mod slash_view;
@@ -247,7 +247,7 @@ enum Panel {
     Instructions,
     Usage,
     Harnesses,
-    RuntimePaths,
+    ServerSettings(server_settings::Section),
     Overview,
     Chat,
 }
@@ -280,7 +280,7 @@ enum Overlay {
     Inbox,
     Graph,
     Instructions,
-    RuntimePaths,
+    ServerSettings(server_settings::Section),
 }
 
 struct Spark {
@@ -678,8 +678,8 @@ impl Spark {
             Panel::Graph
         } else if self.overlay == Some(Overlay::Instructions) {
             Panel::Instructions
-        } else if self.overlay == Some(Overlay::RuntimePaths) {
-            Panel::RuntimePaths
+        } else if let Some(Overlay::ServerSettings(section)) = self.overlay {
+            Panel::ServerSettings(section)
         } else if self.usage.is_some() {
             Panel::Usage
         } else if self.harnesses.is_some() {
@@ -740,7 +740,7 @@ impl Spark {
             }
             Some(Overlay::Graph) => self.controls.close(),
             Some(Overlay::Instructions) => self.instructions_epoch += 1,
-            Some(Overlay::RuntimePaths) | None => {}
+            Some(Overlay::ServerSettings(_)) | None => {}
         }
     }
 
@@ -830,7 +830,7 @@ impl Spark {
                 self.close_usage(window, cx);
                 true
             }
-            Panel::RuntimePaths => {
+            Panel::ServerSettings(_) => {
                 self.open_overview(window, cx);
                 true
             }
@@ -868,7 +868,7 @@ impl Spark {
         self.invalidate_usage(None);
         self.settings_task = None;
         self.workspace_model = None;
-        self.overview.runtime = None;
+        self.overview.server_settings.clear();
         self.utility_model = None;
         self.discovery = None;
         self.peers_dirty = false;
@@ -1989,7 +1989,9 @@ impl Render for Spark {
             Panel::Instructions => panel = panel.child(self.instructions_panel(cx)),
             Panel::Usage => panel = panel.child(self.usage_panel(cx)),
             Panel::Harnesses => panel = panel.child(self.harnesses_panel(cx)),
-            Panel::RuntimePaths => panel = panel.child(self.runtime_panel(window, cx)),
+            Panel::ServerSettings(section) => {
+                panel = panel.child(self.server_panel(section, window, cx))
+            }
             Panel::Overview => panel = panel.child(self.overview_panel(cx)),
             Panel::Chat => {
                 let transcript = gpui_base::cached_unless_a11y(
