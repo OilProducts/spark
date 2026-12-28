@@ -11,6 +11,12 @@ use serde_json::Value;
 pub enum LinkedRead<'a> {
     Environment,
     Chats,
+    Live {
+        id: &'a str,
+        project: &'a str,
+        generation: &'a str,
+        revision: u64,
+    },
     Transcript {
         id: &'a str,
         project: &'a str,
@@ -49,6 +55,25 @@ impl Api {
     }
 }
 
+fn conversation_feed(
+    mut request: RequestBuilder,
+    id: &str,
+    project: &str,
+    cursor: Option<(&str, u64)>,
+) -> RequestBuilder {
+    request = request.query(&[
+        ("conversation_id", id),
+        ("conversation_project_path", project),
+    ]);
+    if let Some((generation, revision)) = cursor {
+        request = request.query(&[
+            ("conversation_generation", generation),
+            ("conversation_revision", &revision.to_string()),
+        ]);
+    }
+    request
+}
+
 impl Api {
     #[cfg(test)]
     pub fn offline() -> Self {
@@ -85,16 +110,7 @@ impl Api {
                 ("include_triggers", "true"),
             ]);
         if let Some((id, project)) = active {
-            request = request.query(&[
-                ("conversation_id", id),
-                ("conversation_project_path", project),
-            ]);
-            if let Some((generation, revision)) = conversation_cursor {
-                request = request.query(&[
-                    ("conversation_generation", generation),
-                    ("conversation_revision", &revision.to_string()),
-                ]);
-            }
+            request = conversation_feed(request, id, project, conversation_cursor);
         }
         if let Some((generation, revision)) = summary_cursor {
             request = request.query(&[
@@ -215,6 +231,20 @@ impl Api {
         Ok(match read {
             LinkedRead::Environment => self.client.get(url.join("environment")?),
             LinkedRead::Chats => self.client.get(url.join("projects/conversations")?),
+            LinkedRead::Live {
+                id,
+                project,
+                generation,
+                revision,
+            } => {
+                ensure!(segment(id));
+                conversation_feed(
+                    self.client.get(url.join("live/events")?),
+                    id,
+                    project,
+                    Some((generation, revision)),
+                )
+            }
             LinkedRead::Transcript {
                 id,
                 project,
@@ -580,11 +610,14 @@ pub(super) async fn json_with_timeout(request: RequestBuilder, seconds: u64) -> 
         .with_context(|| format!("{status} — invalid JSON response"))
 }
 
-pub async fn listen(
-    request: RequestBuilder,
+pub async fn listen(request: RequestBuilder, apply: impl FnMut(Value) -> Result<()>) -> Result<()> {
+    read_events(request.send().await?.error_for_status()?, apply).await
+}
+
+pub async fn read_events(
+    response: reqwest::Response,
     mut apply: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
-    let response = request.send().await?.error_for_status()?;
     let mut events = response.bytes_stream().eventsource();
     while let Some(event) = events.next().await {
         apply(serde_json::from_str(&event?.data)?)?;
