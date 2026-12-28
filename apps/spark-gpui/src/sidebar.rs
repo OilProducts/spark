@@ -7,12 +7,12 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Rgba, SharedString, StatefulInteractiveElement as _,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{
-    Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -30,13 +30,41 @@ const RECENT_AGENTS: usize = 4;
 const MORE_CHATS: usize = 20;
 const FIRST_PAGE: usize = RECENT_ROOTS + MORE_CHATS;
 
-const BG: u32 = 0x16171c;
-const BORDER: u32 = 0x33353d;
-const ACTIVE_BG: u32 = 0x2a3244;
-const MUTED: u32 = 0xa0a4b2;
-const ACCENT: u32 = 0xa6c4ff;
-const WARNING: u32 = 0xf5b96b;
-const FG: u32 = 0xeaeaf0;
+struct SidebarColors {
+    bg: Hsla,
+    border: Hsla,
+    active: Hsla,
+    muted: Hsla,
+    accent: Hsla,
+    warning: Hsla,
+    fg: Hsla,
+}
+
+fn sidebar_colors(theme: &Theme) -> SidebarColors {
+    if theme.is_dark() {
+        // Keep Spark's existing dark sidebar alongside the dark workspace.
+        SidebarColors {
+            bg: rgb(0x16171c).into(),
+            border: rgb(0x33353d).into(),
+            active: rgb(0x2a3244).into(),
+            muted: rgb(0xa0a4b2).into(),
+            accent: rgb(0xa6c4ff).into(),
+            warning: rgb(0xf5b96b).into(),
+            fg: rgb(0xeaeaf0).into(),
+        }
+    } else {
+        // The default muted and warning colors lack contrast on selected rows.
+        SidebarColors {
+            bg: theme.sidebar,
+            border: theme.sidebar_border,
+            active: gpui_component::blue_100(),
+            muted: gpui_component::neutral_600(),
+            accent: gpui_component::blue_800(),
+            warning: gpui_component::amber_800(),
+            fg: theme.sidebar_foreground,
+        }
+    }
+}
 
 struct ProjectMore {
     limit: usize,
@@ -55,17 +83,18 @@ struct DragLabel {
 }
 
 impl gpui::Render for DragLabel {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = sidebar_colors(cx.theme());
         div()
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(ACTIVE_BG))
+            .bg(colors.active)
             .border_1()
-            .border_color(rgb(ACCENT))
+            .border_color(colors.accent)
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(FG))
+            .text_color(colors.fg)
             .child(self.label.clone())
     }
 }
@@ -208,6 +237,7 @@ impl Spark {
         {
             self.sidebar.scroll.scroll_to_item(drafts.len() + index);
         }
+        let colors = sidebar_colors(cx.theme());
         let drafts = drafts.into_iter().map(|(id, chat)| {
             let selected = active_id == Some(id);
             let id = id.clone();
@@ -224,7 +254,7 @@ impl Spark {
                 .w_full()
                 .aria_selected(selected)
                 .disabled(self.deleting_chat(&id))
-                .when(selected, |b| b.bg(rgb(ACTIVE_BG)))
+                .when(selected, |b| b.bg(colors.active))
                 .justify_start()
                 .accessibility_label(format!("Open {} in {}", chat.title, chat.project_path))
                 .child(div().truncate().child(format!("{} · {label}", chat.title)))
@@ -256,9 +286,10 @@ impl Spark {
         v_flex()
             .w(px(264.))
             .flex_shrink_0()
-            .bg(rgb(BG))
+            .bg(colors.bg)
+            .text_color(colors.fg)
             .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_color(colors.border)
             .child(
                 h_flex()
                     .justify_between()
@@ -305,7 +336,7 @@ impl Spark {
                                         } else {
                                             "Loading projects…"
                                         },
-                                        rgb(MUTED),
+                                        colors.muted,
                                     )
                                     .px_3()
                                     .py_2(),
@@ -317,7 +348,7 @@ impl Spark {
                     .vertical_scrollbar(&self.sidebar.scroll),
             )
             .when(self.reads.session_only, |col| {
-                col.child(tag("Read status lasts this session", rgb(WARNING)).px_3())
+                col.child(tag("Read status lasts this session", colors.warning).px_3())
             })
             .when_some(self.preferences.notice, |col, notice| {
                 col.child(
@@ -325,7 +356,7 @@ impl Spark {
                         .px_3()
                         .text_xs()
                         .whitespace_normal()
-                        .text_color(rgb(WARNING))
+                        .text_color(colors.warning)
                         .child(notice),
                 )
             })
@@ -335,7 +366,7 @@ impl Spark {
                     .p_3()
                     .gap_2()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(colors.border)
                     .child(
                         Button::new("board")
                             .label("Board")
@@ -364,6 +395,7 @@ impl Spark {
         active_project: Option<&str>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = sidebar_colors(cx.theme());
         let path = &project.project_path;
         let label = project_label(project);
         let expanded = self.sidebar.is_expanded(project, active_project);
@@ -397,9 +429,9 @@ impl Spark {
             } else {
                 "No chats yet."
             };
-            rows = rows.child(tag(empty, rgb(MUTED)).px_3().py_1());
+            rows = rows.child(tag(empty, colors.muted).px_3().py_1());
         } else if view.visible.is_empty() {
-            rows = rows.child(tag("No matching chats", rgb(MUTED)).px_3().py_1());
+            rows = rows.child(tag("No matching chats", colors.muted).px_3().py_1());
         } else {
             for &root in &view.visible {
                 let agents = if view.searching {
@@ -457,6 +489,7 @@ impl Spark {
         chats: &[ChatRef<'_>],
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = sidebar_colors(cx.theme());
         let path = project.project_path.clone();
         let new_path = path.clone();
         let registered = project.created_at.clone();
@@ -479,9 +512,9 @@ impl Spark {
         let any_needs_you = chats.iter().any(|c| c.status == Status::NeedsYou);
         let any_working = chats.iter().any(|c| c.chat.running);
         let count_tag = if missing {
-            Some(("missing".to_string(), rgb(WARNING)))
+            Some(("missing".to_string(), colors.warning))
         } else if !project.is_default && !chats.is_empty() {
-            Some((chats.len().to_string(), rgb(MUTED)))
+            Some((chats.len().to_string(), colors.muted))
         } else {
             None
         };
@@ -541,7 +574,7 @@ impl Spark {
                     .gap_1p5()
                     .w_full()
                     .min_w_0()
-                    .child(tag(if expanded { "▾" } else { "▸" }, rgb(MUTED)))
+                    .child(tag(if expanded { "▾" } else { "▸" }, colors.muted))
                     .child(
                         div()
                             .flex_1()
@@ -549,7 +582,7 @@ impl Spark {
                             .truncate()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if missing { MUTED } else { FG }))
+                            .text_color(if missing { colors.muted } else { colors.fg })
                             .child(title),
                     ),
             );
@@ -566,7 +599,7 @@ impl Spark {
                     if drag.epoch != epoch || drag.index == index || drag.favorite != favorite {
                         return s;
                     }
-                    let s = s.bg(rgb(ACTIVE_BG)).border_color(rgb(ACCENT));
+                    let s = s.bg(colors.active).border_color(colors.accent);
                     if drag.index < index {
                         s.border_b_2()
                     } else {
@@ -578,12 +611,14 @@ impl Spark {
                 }))
             })
             .child(toggle)
-            .when(project.is_favorite, |row| row.child(tag("★", rgb(WARNING))))
+            .when(project.is_favorite, |row| {
+                row.child(tag("★", colors.warning))
+            })
             .when(!expanded && any_needs_you, |row| {
-                row.child(tag("Needs you", rgb(WARNING)))
+                row.child(tag("Needs you", colors.warning))
             })
             .when(!expanded && !any_needs_you && any_working, |row| {
-                row.child(tag("Working…", rgb(ACCENT)))
+                row.child(tag("Working…", colors.accent))
             })
             .when_some(count_tag, |row, (text, color)| row.child(tag(text, color)))
             .when(!missing, |row| {
@@ -627,12 +662,13 @@ impl Spark {
         agents: &[ChatRef<'_>],
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = sidebar_colors(cx.theme());
         let expanded = self.sidebar.expanded_agents.contains_key(root.id);
         let (summary, tone) = agent_disclosure_summary(agents);
         let color = match tone {
-            DisclosureTone::Warning => rgb(WARNING),
-            DisclosureTone::Working => rgb(ACCENT),
-            DisclosureTone::Muted => rgb(MUTED),
+            DisclosureTone::Warning => colors.warning,
+            DisclosureTone::Working => colors.accent,
+            DisclosureTone::Muted => colors.muted,
         };
         let root_id = root.id.to_string();
         let proj = project_path.to_string();
@@ -706,7 +742,7 @@ impl Spark {
                         Button::new(SharedString::from(format!("agents-earlier:{}", root.id)))
                             .ghost()
                             .xsmall()
-                            .text_color(rgb(MUTED))
+                            .text_color(sidebar_colors(cx.theme()).muted)
                             .label(format!(
                                 "{earlier} earlier agent{}",
                                 if earlier == 1 { "" } else { "s" }
@@ -725,7 +761,7 @@ impl Spark {
     }
 }
 
-fn tag(text: impl Into<SharedString>, color: Rgba) -> gpui::Div {
+fn tag(text: impl Into<SharedString>, color: Hsla) -> gpui::Div {
     div()
         .flex_shrink_0()
         .text_xs()
@@ -768,7 +804,7 @@ fn render_search_bar(
             Button::new(SharedString::from(format!("proj-less-s:{path}")))
                 .ghost()
                 .xsmall()
-                .text_color(rgb(MUTED))
+                .text_color(sidebar_colors(cx.theme()).muted)
                 .label("Less")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sidebar.more.remove(&less_path);
@@ -787,6 +823,7 @@ fn render_more_footer(
     view: &ProjectView<'_>,
     cx: &Context<Spark>,
 ) -> AnyElement {
+    let colors = sidebar_colors(cx.theme());
     let more_path = path.to_string();
     let less_path = path.to_string();
     let next_limit = limit + MORE_CHATS;
@@ -835,17 +872,17 @@ fn render_more_footer(
                         h_flex()
                             .gap_1()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(colors.muted)
                             .child(label)
                             .when(view.hidden_needs_attention, |r| {
-                                r.child(tag("· Needs you", rgb(WARNING)))
+                                r.child(tag("· Needs you", colors.warning))
                             })
                             .when(
                                 !view.hidden_needs_attention && view.hidden_working > 0,
                                 |r| {
                                     r.child(tag(
                                         format!("· {} working", view.hidden_working),
-                                        rgb(ACCENT),
+                                        colors.accent,
                                     ))
                                 },
                             ),
@@ -857,7 +894,7 @@ fn render_more_footer(
                 Button::new(SharedString::from(format!("proj-less:{path}")))
                     .ghost()
                     .xsmall()
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .label("Show less")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sidebar.more.remove(&less_path);
@@ -877,6 +914,7 @@ fn render_chat_row(
     disclosure: Option<AnyElement>,
     cx: &Context<Spark>,
 ) -> AnyElement {
+    let colors = sidebar_colors(cx.theme());
     let id = entry.id.to_string();
     let manage_id = id.clone();
     let chat = entry.chat;
@@ -884,8 +922,7 @@ fn render_chat_row(
     let identity = format!("{} @{}", chat.title, chat.handle);
     let accessible = chat_accessible_label(chat, status);
     let has_disclosure = disclosure.is_some();
-    let dot = status.label().map(|(_, color)| color);
-    let (meta, meta_color) = chat_meta_line(chat, status, selected, has_disclosure);
+    let (meta, meta_color) = chat_meta_line(chat, status, selected, has_disclosure, &colors);
 
     let btn = Button::new(SharedString::from(format!("chat:{id}")))
         .accessibility_label(accessible)
@@ -895,7 +932,7 @@ fn render_chat_row(
         .w_full()
         .h(px(46.))
         .px_2p5()
-        .when(selected, |b| b.bg(rgb(ACTIVE_BG)))
+        .when(selected, |b| b.bg(colors.active))
         .on_click(cx.listener(move |view, _, w, cx| {
             if view.panel_is(Panel::Board) {
                 view.close_board(w, cx);
@@ -914,8 +951,8 @@ fn render_chat_row(
                     div()
                         .w(px(7.))
                         .flex_shrink_0()
-                        .when_some(dot, |slot, color| {
-                            slot.child(div().size(px(7.)).rounded_full().bg(color))
+                        .when(status != Status::Read, |slot| {
+                            slot.child(div().size(px(7.)).rounded_full().bg(meta_color))
                         }),
                 )
                 .child(
@@ -928,7 +965,7 @@ fn render_chat_row(
                                 .truncate()
                                 .pr(px(28.))
                                 .text_sm()
-                                .text_color(rgb(FG))
+                                .text_color(colors.fg)
                                 .when(status == Status::Unread, |t| {
                                     t.font_weight(FontWeight::SEMIBOLD)
                                 })
@@ -962,7 +999,7 @@ fn render_chat_row(
             .ml_4()
             .pl_2()
             .border_l_1()
-            .border_color(rgb(BORDER))
+            .border_color(colors.border)
             .child(row)
             .into_any_element()
     } else {
@@ -1005,11 +1042,11 @@ fn wrap_row_overlays(
 }
 
 impl Status {
-    fn label(self) -> Option<(&'static str, Rgba)> {
+    fn label(self) -> Option<&'static str> {
         Some(match self {
-            Status::NeedsYou => ("Needs you", rgb(WARNING)),
-            Status::Working => ("Working…", rgb(ACCENT)),
-            Status::Unread => ("Unread", rgb(FG)),
+            Status::NeedsYou => "Needs you",
+            Status::Working => "Working…",
+            Status::Unread => "Unread",
             Status::Read => return None,
         })
     }
@@ -1017,7 +1054,7 @@ impl Status {
 
 fn chat_accessible_label(chat: &Chat, status: Status) -> String {
     let mut identity = format!("{} @{}", chat.title, chat.handle);
-    if let Some((label, _)) = status.label() {
+    if let Some(label) = status.label() {
         identity.push_str(" · ");
         identity.push_str(label);
     }
@@ -1029,12 +1066,17 @@ fn chat_meta_line(
     status: Status,
     selected: bool,
     has_disclosure: bool,
-) -> (String, Rgba) {
-    let Some((label, color)) = status.label() else {
-        return (
-            chat.handle.clone(),
-            rgb(if selected { ACCENT } else { MUTED }),
-        );
+    colors: &SidebarColors,
+) -> (String, Hsla) {
+    let color = match status {
+        Status::NeedsYou => colors.warning,
+        Status::Working => colors.accent,
+        Status::Unread => colors.fg,
+        Status::Read if selected => colors.accent,
+        Status::Read => colors.muted,
+    };
+    let Some(label) = status.label() else {
+        return (chat.handle.clone(), color);
     };
     let text = if has_disclosure {
         label.to_string()
@@ -1684,8 +1726,13 @@ mod tests {
             fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let mut parent_chat = chat("parent", "2026-01-01T00:00:00Z").1;
                 parent_chat.running = true;
-                let (meta, color) =
-                    chat_meta_line(&parent_chat, Status::Working, true, self.show_disclosure);
+                let (meta, color) = chat_meta_line(
+                    &parent_chat,
+                    Status::Working,
+                    true,
+                    self.show_disclosure,
+                    &sidebar_colors(cx.theme()),
+                );
                 assert_eq!(
                     meta,
                     if self.show_disclosure {
@@ -1838,6 +1885,44 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn sidebar_text_stays_readable_across_theme_changes(cx: &mut gpui::TestAppContext) {
+        use gpui_component::ThemeMode;
+
+        fn luminance(color: Hsla) -> f32 {
+            let linear = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let rgb = color.to_rgb();
+            0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+        }
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let colors = sidebar_colors(theme);
+                assert_eq!(luminance(colors.bg) < 0.5, mode.is_dark());
+                assert_ne!(colors.active, colors.bg);
+                for bg in [colors.bg, colors.active, theme.accent] {
+                    for text in [colors.fg, colors.muted, colors.accent, colors.warning] {
+                        let (a, b) = (luminance(bg), luminance(text));
+                        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                        assert!(
+                            ratio >= 4.5,
+                            "{mode:?}: {text:?} on {bg:?} has contrast {ratio:.2}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
     #[test]
     fn chat_status_labels_meta_and_request_backed_needs_you_stay_distinct() {
         let (_, row) = chat("alpha", "2026-01-01T00:00:00Z");
@@ -1859,18 +1944,19 @@ mod tests {
             "alpha @alpha-handle"
         );
 
+        let colors = sidebar_colors(&Theme::default());
         // Unread remains visibly distinct without color even on selected-but-unseen or disclosure rows.
         assert_eq!(
-            chat_meta_line(&row, Status::Unread, true, false),
-            ("alpha-handle · Unread".into(), rgb(FG))
+            chat_meta_line(&row, Status::Unread, true, false, &colors),
+            ("alpha-handle · Unread".into(), colors.fg)
         );
         assert_eq!(
-            chat_meta_line(&row, Status::Unread, true, true),
-            ("Unread".into(), rgb(FG))
+            chat_meta_line(&row, Status::Unread, true, true, &colors),
+            ("Unread".into(), colors.fg)
         );
         assert_eq!(
-            chat_meta_line(&row, Status::Read, true, false),
-            ("alpha-handle".into(), rgb(ACCENT))
+            chat_meta_line(&row, Status::Read, true, false, &colors),
+            ("alpha-handle".into(), colors.accent)
         );
 
         // Matching owner requests flow into hidden Needs you, agent disclosure, and older-agent visibility.
