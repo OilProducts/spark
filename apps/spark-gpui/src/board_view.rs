@@ -39,9 +39,8 @@ impl Spark {
         let notice = self.board.notice().map(|(err, msg)| (err, msg.to_owned()));
 
         let header = v_flex()
-            .id("board-header")
+            .h_auto()
             .max_h(gpui::relative(0.44))
-            .overflow_y_scroll()
             .flex_shrink_0()
             .max_w(px(680.))
             .gap_1p5()
@@ -196,7 +195,9 @@ impl Spark {
             })
             .when_some(notice, |c, (is_err, n)| {
                 c.child(note(if is_err { colors.error } else { colors.warning }, n))
-            });
+            })
+            .overflow_y_scrollbar()
+            .id("board-header");
 
         let pinned_reply = if !show_chooser
             && let Page::Topic(id) = page
