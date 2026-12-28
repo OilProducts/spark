@@ -687,6 +687,8 @@ async fn environment(
         serde_json::from_slice(&bytes).map_err(|error| internal(error.to_string()))?;
     descriptor["build_id"] = json!(build_id());
     descriptor["existing_chat_turns"] = json!(true);
+    // A workspace needs revision checks on the proxy and composer turns on the peer.
+    descriptor["linked_workspace"] = json!(true);
     if can_update {
         descriptor["desktop_updates"] = json!(true);
     }

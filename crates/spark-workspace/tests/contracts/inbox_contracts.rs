@@ -1381,6 +1381,12 @@ fn compact_keeps_the_transcript_and_starts_the_next_turn_at_the_checkpoint() {
         service.send_turn(chat, request("/compact")),
         Err(WorkspaceError::Conflict(_))
     ));
+    let head = h.repository().read_head(chat, None).unwrap().unwrap();
+    let created_at = head["created_at"].as_str().unwrap();
+    assert!(matches!(
+        service.send_existing_turn(chat, request("/compact"), &to, created_at),
+        Err(WorkspaceError::Conflict(message)) if message.contains("still in progress")
+    ));
     service
         .ingest_agent_turn_output(
             chat,

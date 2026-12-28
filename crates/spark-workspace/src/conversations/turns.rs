@@ -210,7 +210,11 @@ impl WorkspaceConversationService {
                 "Message is required.".to_string(),
             ));
         }
-        let compact = matches!(mode, TurnStart::Now | TurnStart::Send) && message == "/compact";
+        let compact = message == "/compact"
+            && matches!(
+                mode,
+                TurnStart::Now | TurnStart::Send | TurnStart::Existing { .. }
+            );
         if compact && !attachment_ids.is_empty() {
             return Err(WorkspaceError::Validation(
                 "Send /compact without attachments.".into(),
@@ -230,6 +234,11 @@ impl WorkspaceConversationService {
 
         let repository = self.repository();
         let head = repository.read_head(conversation_id, None)?;
+        if head.is_none() && matches!(mode, TurnStart::Existing { .. }) {
+            return Err(WorkspaceError::NotFound(
+                "The selected chat no longer exists.".into(),
+            ));
+        }
         if compact
             && head.as_ref().is_none_or(|head| {
                 head["completed_replies"] == 0 && head["turns"].as_array().is_none_or(Vec::is_empty)
@@ -241,11 +250,6 @@ impl WorkspaceConversationService {
         }
         let mut snapshot = match head {
             Some(snapshot) => snapshot,
-            None if matches!(mode, TurnStart::Existing { .. }) => {
-                return Err(WorkspaceError::NotFound(
-                    "The selected chat no longer exists.".into(),
-                ));
-            }
             None => self.new_chat_snapshot(conversation_id, &project_path)?,
         };
         let actual_project_path =
@@ -376,7 +380,7 @@ impl WorkspaceConversationService {
         let input = MessageInput {
             admission: match mode {
                 TurnStart::Now => Admission::Start,
-                TurnStart::Send if compact => Admission::Start,
+                TurnStart::Send | TurnStart::Existing { .. } if compact => Admission::Start,
                 TurnStart::Send | TurnStart::Existing { .. } => Admission::Send,
                 TurnStart::Queued(_) => Admission::StartQueued,
                 TurnStart::Inbox(_) => Admission::Deliver,
