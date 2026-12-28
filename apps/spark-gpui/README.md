@@ -33,7 +33,7 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 
 Open **Overview → Runtime paths** to edit the server’s UI directory and project roots. Enter one absolute server path per line for roots, or use `~/` for the server’s home directory. Clear a field for defaults. **Save** writes the workspace settings for the next server start. Command-line and environment overrides may take precedence again.
 
-Use only trusted UI files. A UI directory without `index.html` can prevent the server from starting, even if Save succeeded. To recover, start the server with `--ui-dir` pointing to a valid directory and correct the stored setting.
+Use only trusted UI files. A UI directory without `index.html` can prevent the server from starting, even if Save succeeded. To recover, set `SPARK_UI_DIR` to a valid directory when starting the server or the native window that runs it. Correct the stored setting, then restart without the variable. The server also accepts `--ui-dir`.
 
 **Done** and Escape keep drafts in this window. Unrelated settings changes leave edits intact. If runtime paths changed elsewhere, copy any edits you need before using **Discard** to restore the latest verified values. Save and Discard are unavailable during a refresh or disconnection. The server validates paths for its own operating system. The preview preserves the legacy runs directory and refuses incomplete or invalid sections and stored paths that cannot be represented one per line.
 

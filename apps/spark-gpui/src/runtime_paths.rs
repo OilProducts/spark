@@ -213,43 +213,67 @@ impl Spark {
         self.overview
             .runtime
             .as_ref()
-            .ok_or("Runtime paths unavailable. Check the server configuration and reopen.")
+            .ok_or(if self.overview.summaries {
+                "Runtime paths unavailable. Check the server configuration and reopen."
+            } else {
+                "Checking settings…"
+            })
     }
 
-    fn runtime_status<'a>(&self, ed: &'a Editor, cx: &App) -> (&'a str, bool) {
+    fn runtime_status<'a>(&self, ed: &'a Editor, cx: &App) -> (&'a str, bool, bool) {
         let latest = match self.runtime_ready() {
             Ok(latest) => latest,
-            Err(status) => return (status, false),
+            Err(status) => return (status, false, false),
         };
         if ed.base != json!(latest.stored) {
             return (
                 "Runtime paths changed. Draft kept. Discard to reload.",
                 false,
+                true,
             );
         }
         let draft = ed.value(cx);
         if draft == ed.base {
-            return (ed.notice.as_deref().unwrap_or("No unsaved changes."), false);
+            return (
+                ed.notice.as_deref().unwrap_or("No unsaved changes."),
+                false,
+                false,
+            );
         }
         // Preserve untouched paths verbatim, including existing edge spaces.
         let invalid =
             |path: &str| path.is_empty() || path.trim() != path || path.contains(char::is_control);
-        let roots = ed.roots.read(cx).value();
+        let stored = ed.base["project_roots"].as_array();
         if draft["ui_dir"] != ed.base["ui_dir"] && draft["ui_dir"].as_str().is_some_and(invalid)
-            || draft["project_roots"] != ed.base["project_roots"]
-                && (roots.ends_with('\n') || roots.lines().any(invalid))
+            || draft["project_roots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|path| {
+                    path.as_str().is_some_and(invalid)
+                        && !stored.is_some_and(|paths| paths.contains(path))
+                })
         {
             return (
                 "Remove blank lines, control characters and spaces at path edges.",
                 false,
+                true,
             );
         }
-        (ed.notice.as_deref().unwrap_or("Unsaved changes."), true)
+        (
+            ed.notice.as_deref().unwrap_or("Unsaved changes."),
+            true,
+            true,
+        )
     }
 
     fn discard_runtime(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.panel_is(Panel::RuntimePaths)
-            && self.runtime_ready().is_ok()
+            && self
+                .overview
+                .paths
+                .as_ref()
+                .is_some_and(|ed| self.runtime_status(ed, cx).2)
             && let (Some(ed), Some(current)) = (&mut self.overview.paths, &self.overview.runtime)
         {
             ed.load(&current.stored, w, cx);
@@ -344,7 +368,7 @@ impl Spark {
                 ))
                 .into_any_element();
         };
-        let (status, can_save) = self.runtime_status(ed, cx);
+        let (status, can_save, can_discard) = self.runtime_status(ed, cx);
         let ui_note = "Serve only trusted UI files. A folder without index.html can prevent the server from starting.";
         let roots_note = "One server path per line. Use absolute paths or ~/ for the server home.";
         let field = |label: &'static str, input, help: &'static str, color, active: &str| {
@@ -398,7 +422,7 @@ impl Spark {
                         "Discard",
                         "Discard runtime paths changes",
                         false,
-                        self.runtime_ready().is_err() || !ed.dirty(cx),
+                        !can_discard,
                         cx.listener(|v, _, w, cx| v.discard_runtime(w, cx)),
                     )),
             )
@@ -525,12 +549,18 @@ mod tests {
                 ed.ui.update(cx, |s, cx| s.focus(w, cx));
                 let mut changed = settings("two");
                 changed["runtime"]["stored"]["ui_dir"] = json!("/new ");
+                changed["runtime"]["stored"]["project_roots"] = json!(["/old "]);
                 v.apply_runtime(Snapshot::parse(&changed), w, cx);
                 v.runtime_panel(w, cx);
                 let ed = v.overview.paths.as_ref().unwrap();
                 assert!(ed.ui.focus_handle(cx).is_focused(w));
                 assert_eq!(ed.value(cx)["ui_dir"], "/new ");
-                ed.roots.update(cx, |s, cx| s.set_value("/old\n", w, cx));
+                ed.roots.update(cx, |s, cx| s.set_value("/old \n/a", w, cx));
+                assert!(v.runtime_status(ed, cx).1);
+                ed.roots
+                    .update(cx, |s, cx| s.set_value("/old \n/a ", w, cx));
+                assert!(!v.runtime_status(ed, cx).1);
+                ed.roots.update(cx, |s, cx| s.set_value("/old \n", w, cx));
                 assert!(ed.dirty(cx) && !v.runtime_status(ed, cx).1);
                 ed.roots.update(cx, |s, cx| s.set_value("/a\r\n/b", w, cx));
                 let draft = ed.value(cx);
@@ -545,12 +575,21 @@ mod tests {
                 let ed = v.overview.paths.as_ref().unwrap();
                 assert!(!ed.saving && !v.runtime_status(ed, cx).1);
                 assert_eq!(ed.value(cx), draft);
-                v.disconnected = false;
+                v.connect(cx);
+                assert_eq!(v.runtime_ready().err(), Some("Checking settings…"));
+                v.overview.summaries = true;
                 v.apply_runtime(None, w, cx);
                 v.discard_runtime(w, cx);
                 assert_eq!(v.overview.paths.as_ref().unwrap().value(cx), draft);
                 v.apply_runtime(Snapshot::parse(&settings("three")), w, cx);
+                // Typing the original values back cannot resolve a server conflict.
+                let ed = v.overview.paths.as_ref().unwrap();
+                ed.roots.update(cx, |s, cx| s.set_value("/old ", w, cx));
+                assert!(!ed.dirty(cx));
+                let (_, save, discard) = v.runtime_status(ed, cx);
+                assert!(!save && discard);
                 v.discard_runtime(w, cx);
+                assert!(!v.runtime_status(v.overview.paths.as_ref().unwrap(), cx).2);
                 assert_eq!(
                     v.overview.paths.as_ref().unwrap().value(cx),
                     settings("three")["runtime"]["stored"]
