@@ -279,7 +279,8 @@ impl Spark {
         let colors = ui::colors(cx);
         let projects = order_projects(&self.projects);
         // Overview also embeds this chooser on its still-dark panel.
-        let mut list = v_flex().bg(colors.workspace).gap_1p5();
+        // Keep the 3px outer focus ring on this surface and inside the scroll area.
+        let mut list = v_flex().bg(colors.workspace).p_1().gap_1p5();
         if projects.is_empty() {
             list = list.child(note(colors.muted, "No registered projects available."));
         }
