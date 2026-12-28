@@ -2,13 +2,11 @@
 
 use crate::graph_view::chat_full;
 use crate::instructions::{Action, LIMIT};
-use crate::ui::{ACCENT, MUTED, WARNING, card, heading, note, section};
-use gpui::{AnyElement, Modifiers};
+use crate::ui::{Colors, colored_heading, colored_note};
+use gpui::{AnyElement, Hsla, Modifiers};
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
-
-const ERROR: u32 = 0xffab99;
 
 fn on_action(
     epoch: u64,
@@ -39,15 +37,15 @@ fn byte_counter(bytes: usize) -> String {
     format!("{bytes} B / {} KiB", LIMIT / 1024)
 }
 
-fn state_badge(pinned: bool, dirty: bool, busy: bool) -> (u32, &'static str) {
+fn state_badge(c: &Colors, pinned: bool, dirty: bool, busy: bool) -> (Hsla, &'static str) {
     if busy {
-        (ACCENT, "Saving…")
+        (c.accent, "Saving…")
     } else if dirty {
-        (WARNING, "Unsaved changes")
+        (c.warning, "Unsaved changes")
     } else if pinned {
-        (ACCENT, "Pinned")
+        (c.accent, "Pinned")
     } else {
-        (MUTED, "None saved")
+        (c.muted, "None saved")
     }
 }
 
@@ -66,6 +64,7 @@ impl Spark {
         let Some((id, ed)) = self.instructions_editor() else {
             return div().into_any_element();
         };
+        let c = ui::colors(cx);
         let status = self.instructions_status(cx);
         let epoch = self.instructions_epoch;
         let busy = ed.busy;
@@ -73,7 +72,7 @@ impl Spark {
         let raw_empty = ed.input.read(cx).value().is_empty();
         let will_clear = status.pinned && status.bytes == 0;
         let chat = chat_full(id, &self.chats, &self.projects);
-        let (badge_color, badge_text) = state_badge(status.pinned, status.dirty, busy);
+        let (badge_color, badge_text) = state_badge(&c, status.pinned, status.dirty, busy);
         let save_text = save_label(busy, will_clear);
 
         let header = h_flex()
@@ -94,7 +93,7 @@ impl Spark {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Pinned instructions"),
                     )
-                    .child(note(badge_color, badge_text)),
+                    .child(colored_note(badge_color, badge_text)),
             )
             .child(
                 Button::new("instructions-done")
@@ -107,16 +106,13 @@ impl Spark {
 
         // Keep the caret and actions visible even when a long path or a live
         // conflict expands the target card at the minimum window size.
-        let context =
-            section(
-                "Target chat",
-                vec![chat.clone(), status.notice.unwrap_or(
-            "Applies to future turns here. Enter adds a line. Ctrl/Cmd+Enter saves."
-        ).to_owned()],
-            );
-        let editor_card = card()
+        let notice = status
+            .notice
+            .unwrap_or("Applies to future turns here. Enter adds a line. Ctrl/Cmd+Enter saves.");
+        let context = c.section("Target chat", vec![chat.clone(), notice.to_owned()]);
+        let editor_card = c.card()
             .flex_shrink_0()
-            .child(heading("Instructions", MUTED))
+            .child(colored_heading("Instructions", c.muted))
             .child(
                 Textarea::new(&ed.input)
                     .aria_label(format!("Pinned instructions for {chat} · {badge_text} · {}", byte_counter(status.bytes)))
@@ -128,8 +124,8 @@ impl Spark {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(note(
-                        if over_limit { ERROR } else { MUTED },
+                    .child(colored_note(
+                        if over_limit { c.error } else { c.muted },
                         byte_counter(status.bytes),
                     ))
                     .child(
@@ -173,6 +169,8 @@ impl Spark {
 
         v_flex()
             .id("instructions-panel")
+            .bg(c.workspace)
+            .text_color(c.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -251,13 +249,26 @@ mod tests {
         assert_eq!(byte_counter(LIMIT), "32768 B / 32 KiB");
         assert_eq!(byte_counter(LIMIT + 1), "32769 B / 32 KiB");
 
-        assert_eq!(state_badge(false, false, false), (MUTED, "None saved"));
-        assert_eq!(state_badge(true, false, false), (ACCENT, "Pinned"));
-        assert_eq!(state_badge(true, true, false), (WARNING, "Unsaved changes"));
-        assert_eq!(state_badge(true, true, true), (ACCENT, "Saving…"));
-
         assert_eq!(save_label(false, false), "Save");
         assert_eq!(save_label(false, true), "Clear & save");
         assert_eq!(save_label(true, true), "Saving…");
+    }
+
+    #[gpui::test]
+    fn badges_follow_the_theme(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let c = &ui::colors(cx);
+                assert_eq!(state_badge(c, false, false, false), (c.muted, "None saved"));
+                assert_eq!(state_badge(c, true, false, false), (c.accent, "Pinned"));
+                assert_eq!(
+                    state_badge(c, true, true, false),
+                    (c.warning, "Unsaved changes")
+                );
+                assert_eq!(state_badge(c, true, true, true), (c.accent, "Saving…"));
+            }
+        });
     }
 }
