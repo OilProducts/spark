@@ -1,4 +1,5 @@
 //! Saved links and permissions on this server. Neither list checks a peer.
+mod invite;
 mod reader;
 pub(crate) use reader::LinkedDrafts;
 
@@ -173,6 +174,7 @@ struct Listing {
 pub(super) struct Machines {
     links: Listing,
     grants: Listing,
+    invite: Option<Entity<InputState>>,
     review: Option<Rc<Review>>,
     projects: Option<Projects>,
     reader: Option<reader::Reader>,
@@ -184,7 +186,12 @@ struct Projects {
     _read: Task<()>,
 }
 
-struct Review {
+enum Review {
+    Remove(Removal),
+    Connect(invite::Invite),
+}
+
+struct Removal {
     target: Target,
     description: String,
 }
@@ -212,7 +219,7 @@ impl Target {
     }
 }
 
-impl Review {
+impl Removal {
     async fn submit(&self, api: &Api) -> Change {
         let request = match &self.target {
             Target::Grant(id) => api.revoke_peer_token(id),
@@ -291,7 +298,7 @@ impl Listing {
         };
         let mut lines = vec![format!("{label} {id}")];
         if snapshot.rows.is_empty() {
-            lines.push("To add a link on this server, use browser Settings → System → Machines or the CLI (spark environment link add), then Refresh here.".into());
+            lines.push("Create an invite on the other machine in Settings → System → Machines. For manual pairing use the CLI (spark environment link add).".into());
         }
         Some(lines)
     }
@@ -548,10 +555,17 @@ impl Spark {
         let Some(row) = panel.listed(target).filter(|_| !self.disconnected) else {
             return;
         };
-        panel.review = Some(Rc::new(Review {
+        let review = Review::Remove(Removal {
             target: target.clone(),
             description: format!("{} · {}", row.name, row.detail),
-        }));
+        });
+        self.show_review(review, w, cx);
+    }
+
+    fn show_review(&mut self, review: Review, w: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.machines.as_mut().unwrap();
+        panel.invite = None;
+        panel.review = Some(Rc::new(review));
         panel.projects = None;
         self.machine_change = None;
         self.picker_focus.focus(w, cx);
@@ -562,24 +576,32 @@ impl Spark {
         let Some(panel) = &mut self.machines else {
             return;
         };
-        if self.disconnected || !panel.review.as_ref().is_some_and(|r| Rc::ptr_eq(r, review)) {
+        if self.disconnected
+            || !panel.review.as_ref().is_some_and(|r| Rc::ptr_eq(r, review))
+            || w.has_active_dialog(cx)
+        {
             return;
         }
         let review = panel.review.take().unwrap();
         let api = self.api.clone();
         *panel = Machines::default();
-        let pending = match review.target {
-            Target::Grant(_) => "Revoking access…",
-            Target::Link { .. } => "Checking and removing saved link…",
-        };
-        self.machine_change = Some(Change::Pending(format!(
-            "{pending} · {}",
-            review.description
-        )));
+        self.machine_change = Some(Change::Pending(match review.as_ref() {
+            Review::Connect(invite) => format!("Connecting to {}…", invite.destination()),
+            Review::Remove(removal) => {
+                let pending = match removal.target {
+                    Target::Grant(_) => "Revoking access…",
+                    Target::Link { .. } => "Checking and removing saved link…",
+                };
+                format!("{pending} · {}", removal.description)
+            }
+        }));
         self.picker_focus.focus(w, cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let outcome = review.submit(&api).await;
+            let outcome = match review.as_ref() {
+                Review::Remove(removal) => removal.submit(&api).await,
+                Review::Connect(invite) => invite.submit(&api).await,
+            };
             let _ = this.update(cx, |v, cx| {
                 v.machine_change = Some(outcome);
                 v.refresh_machines(cx);
@@ -598,6 +620,7 @@ impl Spark {
             return;
         }
         panel.review = None;
+        panel.invite = None;
         panel.projects = None;
         // The panel owns both tasks. Refresh or navigation cancels obsolete reads.
         let read = |request,
@@ -622,7 +645,8 @@ impl Spark {
         cx.notify();
     }
 
-    pub(super) fn machines_panel(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn machines_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let invite = self.invite_form(w, cx);
         let colors = ui::colors(cx);
         let panel = self.machines.as_ref().unwrap();
         let pending = matches!(self.machine_change, Some(Change::Pending(_)));
@@ -655,19 +679,38 @@ impl Spark {
                 cx.listener(|v, _, w, cx| v.open_overview(w, cx)),
             ));
         let body = if let Some(review) = panel.review.clone() {
-            let (verb, cancel, scope) = match review.target {
-                Target::Grant(_) => (
-                    "Revoke access",
-                    "Cancel revocation",
-                    "Only this permission will stop working. Other permissions and saved links stay in place.",
+            let (verb, cancel, scope, question) = match review.as_ref() {
+                Review::Connect(invite) => (
+                    "Connect",
+                    "Cancel connection",
+                    "This server will share its name and ID and gain access to projects and tasks on the other machine. Access is one-way. This replaces any saved link to that ID.",
+                    format!(
+                        "Connect this server (ID {}) to {}?",
+                        invite.server.escape_default(),
+                        invite.destination()
+                    ),
                 ),
-                Target::Link { .. } => (
-                    "Remove saved link",
-                    "Cancel removal",
-                    "This server will forget the link. Work sent to that machine may pause. Permissions here and on the other machine stay in place.",
-                ),
+                Review::Remove(removal) => {
+                    let (verb, cancel, scope) = match removal.target {
+                        Target::Grant(_) => (
+                            "Revoke access",
+                            "Cancel revocation",
+                            "Only this permission will stop working. Other permissions and saved links stay in place.",
+                        ),
+                        Target::Link { .. } => (
+                            "Remove saved link",
+                            "Cancel removal",
+                            "This server will forget the link. Work sent to that machine may pause. Permissions here and on the other machine stay in place.",
+                        ),
+                    };
+                    (
+                        verb,
+                        cancel,
+                        scope,
+                        format!("{verb} for {}?", removal.description),
+                    )
+                }
             };
-            let question = format!("{verb} for {}?", review.description);
             let controls = h_flex()
                 .flex_wrap()
                 .gap_2()
@@ -682,7 +725,7 @@ impl Spark {
                 .child(colors.action_button(
                     "confirm-change".into(),
                     verb,
-                    format!("{verb} for {}", review.description),
+                    question.clone(),
                     false,
                     false,
                     cx.listener(move |v, _, w, cx| v.confirm_change(&review, w, cx)),
@@ -712,6 +755,7 @@ impl Spark {
                     body.when_some(panel.links.server_lines(), |body, lines| {
                         body.child(colors.section("This server", lines))
                     })
+                    .children(invite)
                     .child(panel.links.render(
                         "Saved links from this server",
                         "No saved links.",
@@ -820,7 +864,7 @@ mod tests {
 
     #[test]
     fn revocation_requires_a_positive_receipt_for_the_selected_grant() {
-        let review = Review {
+        let review = Removal {
             target: Target::Grant("selected".into()),
             description: "Desk".into(),
         };
@@ -922,7 +966,7 @@ mod tests {
     #[test]
     fn removal_checks_the_whole_link_and_server_before_deleting_by_id() {
         let data = json!({"environment_id":"here","links":[link("east","Desk"),link("lab/a","")]});
-        let review = Review {
+        let review = Removal {
             target: links(data.clone()).unwrap().pop().unwrap().target.unwrap(),
             description: "Lab".into(),
         };
@@ -1154,7 +1198,7 @@ mod tests {
             let rows = links(data.clone()).unwrap();
             assert!(rows[0].target.is_none());
             assert!(rows[0].detail.contains("Cannot remove"));
-            let review = Review {
+            let review = Removal {
                 target: rows[1].target.clone().unwrap(),
                 description: "Desk".into(),
             };

@@ -50,6 +50,10 @@ Choose **Start dictation** in a chat. If the model is missing, choose **Download
 
 Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists locally without contacting peers.
 
+To connect, create an invite on the other machine in the shipping client under **Settings → System → Machines**. Paste it here and choose **Review invite**. Check both IDs before choosing **Connect**. **Cancel** or Escape discards the invite without sending it.
+
+Connecting shares this server’s name and ID with the other machine and lets you open projects and run tasks there. It replaces any saved link to that ID. It does not give the other machine access here. If the result is uncertain, check the links here and permissions there before using another invite. Use the shipping client or CLI to turn on sharing or create an invite.
+
 Check the machine ID on the saved link, then choose **Open chats** to contact that machine. The list is a snapshot of current chats. **Refresh** updates it. Check the handle and project path when choosing a chat. The open chat follows updates to its title and messages.
 
 **Live** appears after Spark catches up from the opening snapshot. **Earlier** loads older messages while updates continue. **Chats** stops following and reloads the list.
@@ -265,7 +269,7 @@ Reopening the same board or topic can show its last page while refreshing. Posti
 
 Choose **Join shared board…** on the topic list. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
 
-The list loads only on request. Changing machines closes the list and keeps the text in the field, including a path you picked. Check that it identifies the intended project on the newly selected machine. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use the shipping client or CLI to add a machine link.
+The list loads only on request. Changing machines closes the list and keeps the text in the field, including a path you picked. Check that it identifies the intended project on the newly selected machine. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use [Machines](#machines) to add a link with an invite.
 
 **Leave shared board…** asks for confirmation and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
 

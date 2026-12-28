@@ -2115,7 +2115,7 @@ impl Render for Spark {
             }
             Panel::Board => panel = panel.child(self.board_panel(window, cx)),
             Panel::Inbox => panel = panel.child(self.inbox_panel(cx)),
-            Panel::Machines => panel = panel.child(self.machines_panel(cx)),
+            Panel::Machines => panel = panel.child(self.machines_panel(window, cx)),
             Panel::Manage => panel = panel.child(self.management_panel(cx)),
             Panel::Auth => {
                 panel = panel
