@@ -50,7 +50,7 @@ Choose **Start dictation** in a chat. If the model is missing, choose **Download
 
 Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists locally without contacting peers.
 
-Check the ID on the saved link, then choose **Read chats** to contact that machine. The read-only list is a snapshot. **Refresh** updates it. Confirm the machine ID in the header. Check the handle and project path when choosing a chat. The open chat follows updates to its title and messages.
+Check the machine ID on the saved link, then choose **Read chats** to contact that machine. The read-only list is a snapshot of current chats. **Refresh** updates it. Check the handle and project path when choosing a chat. The open chat follows updates to its title and messages.
 
 **Live** appears after Spark catches up from the opening snapshot. **Earlier** loads older messages while updates continue. **Chats** stops following and reloads the list. This view omits sending, answers, attachment actions, external links, full tool output requests and changes to preferences or read receipts. You can copy Mermaid source. Diagram previews are available only in local chats.
 
@@ -153,7 +153,7 @@ When you open a truncated result, Spark keeps the preview visible while it loads
 
 Select a local sender or recipient on a peer message to open that chat. The handle helps distinguish chats with the same title. If the stored identity no longer matches, the current chat stays open.
 
-Peer messages marked **Remote** don’t open chats directly. If this server has a saved link to that machine, open **Overview → [Machines](#machines)**. For example, if the message shows `trail@machine-id`, check the saved link’s ID against `machine-id`, choose **Read chats** and look for `@trail`.
+Peer messages marked **Remote** don’t open chats directly in GPUI. If this server has a saved link to that machine, look for the chat in [Machines](#machines) to read it here. Use the shipping client to open a chat directly from a remote peer message.
 
 Older chats can show workflow requests, launches and run recoveries. These are read-only history, even when the recorded status says **pending**. If the record is missing, the transcript shows the type of event without details.
 
@@ -259,7 +259,7 @@ Reopening the same board or topic can show its last page while refreshing. Posti
 
 Choose **Join shared board…** on the topic list. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
 
-The list loads only on request. Changing machines closes the list and keeps the text in the field, including a path you picked. Check that it identifies the intended project on the newly selected machine. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use the shipping client to manage machine links.
+The list loads only on request. Changing machines closes the list and keeps the text in the field, including a path you picked. Check that it identifies the intended project on the newly selected machine. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use the shipping client or CLI to add a machine link.
 
 **Leave shared board…** asks for confirmation and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
 
@@ -398,7 +398,7 @@ for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
 
 ## Scope and checks
 
-Use the shipping client to send messages in chats on linked machines, handle unsupported requests or give other approvals. GPUI requires explicit boolean masking flags on ordinary questions and rejects ambiguous requests. It cannot recover missing or conflicting flags already normalized by the server. There is no installer or automatic switch to this preview.
+Use the shipping client for unsupported requests, other approvals and work on linked machines beyond what this guide covers. GPUI requires explicit boolean masking flags on ordinary questions and rejects ambiguous requests. It cannot recover missing or conflicting flags already normalized by the server. There is no installer or automatic switch to this preview.
 
 Replies, peer messages and expanded thinking can show inline math such as `$$x^2$$` and display equations between lines containing `$$`. Copy keeps the Markdown source. Prices, code and typed user messages stay literal. The preview uses [latex-rust](https://crates.io/crates/latex-rust) and bundled STIX fonts locally ([notices](latex-rust-notice.txt)). The preview supports common symbols, scripts, roots, fractions, sums and integrals. A formula can contain one rectangular `matrix`, `pmatrix` or `bmatrix` up to 4×4, or one `aligned` block with up to four rows and one `&` per row. Omit square brackets after `\begin` and separate rows with `\\`. Incomplete or unsupported expressions use the existing source view. This includes other environments, row options, tags, labels, macros, stacked labels, color and size commands, and expressions beyond 12 parser levels, 1,024 bytes, 16 em wide or 10 em tall.
 
