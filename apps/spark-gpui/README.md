@@ -88,6 +88,8 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
 
 To inspect a tool result, click its heading or use Tab or Shift+Tab to focus a visible heading and press Enter or Space. Repeat to collapse it. Each result opens independently. Use the pointer to reach other rows. Focus is lost when a row leaves the rendered list.
 
+Expand a **Subagent** heading to read its recorded activity below the result. Each indented entry names the subagent that produced it. Open nested calls the same way. **Show thinking** applies here too. Only activity with a matching subagent in the loaded turn appears. Closing a subagent also closes the tools inside it.
+
 Use Tab or Shift+Tab to reach a diff or output box that has more text than fits. Up and Down scroll the focused box. Page Up and Page Down move by a page, and Home and End reach the first and last lines. Shift+Tab back to the heading to collapse the result.
 
 If a tool reports files, expand its result to see each change and any other paths it listed. Moves show both paths. **Preview truncated** means the provider or adapter supplied a partial diff or only the file information. The preview shows recorded text and never opens the paths or applies the patch.
