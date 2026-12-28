@@ -3243,10 +3243,13 @@ mod tls_proxy_pinning_contracts {
         let [ra, rb] = [sa.clone(), sb.clone()].map(ConversationRepository::new);
         let [links, peers] = [&a, &b].map(|cfg| EnvironmentRepository::new(&cfg.data_dir));
         let client = crate::store_app(a.clone(), Arc::new(ScriptedAgentTurnBackend::new(vec![])));
-        let backend = ScriptedAgentTurnBackend::new(vec![spark_agent_adapter::AgentTurnOutput {
-            final_assistant_text: Some("Done".into()),
-            ..Default::default()
-        }]);
+        let backend = ScriptedAgentTurnBackend::new(vec![
+            spark_agent_adapter::AgentTurnOutput {
+                final_assistant_text: Some("Done".into()),
+                ..Default::default()
+            };
+            3
+        ]);
         let calls = backend.requests();
         let target = crate::store_app(b.clone(), Arc::new(backend));
         let pin = ensure_environment_tls_identity(&b.data_dir).unwrap();
@@ -3337,6 +3340,17 @@ mod tls_proxy_pinning_contracts {
         };
         let descriptor = get("environment").await;
         assert_eq!(descriptor["existing_chat_turns"], true);
+        assert_eq!(descriptor["linked_workspace"], true);
+        let local = send(
+            &client,
+            "GET",
+            "/workspace/api/environment",
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(json(local).await["linked_workspace"], true);
         let chats = get("projects/conversations").await;
         let selected = &crate::summary_entries(&chats)[0];
         assert_eq!(selected["conversation_id"], chat);
@@ -3416,6 +3430,27 @@ mod tls_proxy_pinning_contracts {
             let response = post(chat, &revision, &changed).await;
             assert!(response.status().is_client_error(), "{key}");
         }
+        for extras in [
+            json!({"chat_mode": "plan"}),
+            json!({"attachment_ids": []}),
+            json!({"chat_mode": null}),
+            json!({"workspace": false, "message": "/example"}),
+            json!({"workspace": true, "model": "other"}),
+            json!({"workspace": true, "provider": "codex"}),
+            json!({"workspace": true, "reasoning_effort": "low"}),
+            json!({"workspace": true, "chat_mode": "invalid"}),
+        ] {
+            let mut changed = body.clone();
+            changed
+                .as_object_mut()
+                .unwrap()
+                .extend(extras.as_object().unwrap().clone());
+            assert_eq!(
+                post(chat, &revision, &changed).await.status(),
+                StatusCode::BAD_REQUEST,
+                "{extras}"
+            );
+        }
         assert_eq!(crate::stored_snapshot(&b.data_dir, chat), snapshot);
         assert!(calls.lock().unwrap().is_empty());
 
@@ -3463,6 +3498,58 @@ mod tls_proxy_pinning_contracts {
             json(post(chat, &revision, &changed).await).await["code"],
             "turn_id_conflict"
         );
+
+        // The workspace uses the same checked send with B's own upload and mode.
+        let file = rb
+            .create_attachment(chat, project, "note.txt", b"notes")
+            .unwrap();
+        let mut workspace = body.clone();
+        workspace["workspace"] = json!(true);
+        workspace["client_turn_id"] = json!("client-2");
+        workspace["message"] = json!("/example notes");
+        workspace["attachment_ids"] = json!([file.id]);
+        workspace["chat_mode"] = json!("plan");
+        assert_eq!(
+            post(chat, &stale, &workspace).await.status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            post("absent", &revision, &workspace).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(rb.read_head("absent", None).unwrap().is_none());
+        let sent = post(chat, &revision, &workspace).await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let sent = json(sent).await;
+        let answer = wait_for_conversation_snapshot(&b, chat, project, |state| {
+            state["turns"][4]["status"] == "complete"
+        })
+        .await;
+        assert_eq!(answer["turns"][2]["kind"], "mode_change");
+        assert_eq!(answer["turns"][3]["content"], workspace["message"]);
+        assert_eq!(answer["turns"][3]["attachments"][0]["id"], file.id);
+        let replay = json(post(chat, &revision, &workspace).await).await;
+        assert_eq!(replay["assistant_turn_id"], sent["assistant_turn_id"]);
+        workspace["chat_mode"] = json!("chat");
+        assert_eq!(
+            json(post(chat, &revision, &workspace).await).await["code"],
+            "turn_id_conflict"
+        );
+
+        let mut compact = body.clone();
+        compact["workspace"] = json!(true);
+        compact["client_turn_id"] = json!("client-3");
+        compact["message"] = json!("/compact");
+        assert_eq!(
+            post(chat, &revision, &compact).await.status(),
+            StatusCode::OK
+        );
+        let summary = wait_for_conversation_snapshot(&b, chat, project, |state| {
+            state["turns"][6]["status"] == "complete"
+        })
+        .await;
+        assert_eq!(summary["turns"][6]["checkpoint"], true);
+
         assert!(peers.revoke_token(&peer_id).unwrap());
         assert_eq!(
             post(chat, &revision, &body).await.status(),
@@ -3482,10 +3569,20 @@ mod tls_proxy_pinning_contracts {
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            7
         );
         let calls = calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[1].prompt, "/example notes");
+        assert_eq!(calls[1].chat_mode.as_deref(), Some("plan"));
+        assert_eq!(
+            calls[1].metadata[spark_agent_adapter::AGENT_ATTACHMENTS_METADATA_KEY][0]["id"],
+            file.id
+        );
+        assert_eq!(
+            calls[2].metadata["spark.execution.settings"]["compact"],
+            true
+        );
         assert_eq!(calls[0].conversation_id, chat);
         assert_eq!(calls[0].model.as_deref(), Some("chat-model"));
         assert_eq!(calls[0].reasoning_effort.as_deref(), Some("high"));

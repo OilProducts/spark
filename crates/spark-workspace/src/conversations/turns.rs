@@ -210,7 +210,11 @@ impl WorkspaceConversationService {
                 "Message is required.".to_string(),
             ));
         }
-        let compact = matches!(mode, TurnStart::Now | TurnStart::Send) && message == "/compact";
+        let compact = message == "/compact"
+            && matches!(
+                mode,
+                TurnStart::Now | TurnStart::Send | TurnStart::Existing { .. }
+            );
         if compact && !attachment_ids.is_empty() {
             return Err(WorkspaceError::Validation(
                 "Send /compact without attachments.".into(),
@@ -376,7 +380,7 @@ impl WorkspaceConversationService {
         let input = MessageInput {
             admission: match mode {
                 TurnStart::Now => Admission::Start,
-                TurnStart::Send if compact => Admission::Start,
+                TurnStart::Send | TurnStart::Existing { .. } if compact => Admission::Start,
                 TurnStart::Send | TurnStart::Existing { .. } => Admission::Send,
                 TurnStart::Queued(_) => Admission::StartQueued,
                 TurnStart::Inbox(_) => Admission::Deliver,

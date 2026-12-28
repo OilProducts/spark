@@ -87,6 +87,19 @@ struct ExistingTurnRequest {
     created_at: String,
     message: String,
     client_turn_id: String,
+    #[serde(default)]
+    workspace: bool,
+    #[serde(default, deserialize_with = "present")]
+    attachment_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    chat_mode: Option<String>,
+}
+
+// Only omission counts as absent. Even null must not bypass the workspace opt-in.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 async fn send_existing_turn(
@@ -120,7 +133,13 @@ async fn send_existing_turn(
         )
         .into());
     }
-    if request.message.trim_start().starts_with('/') {
+    if !request.workspace && (request.attachment_ids.is_some() || request.chat_mode.is_some()) {
+        return Err(WorkspaceError::Validation(
+            "Attachments and chat mode require a linked workspace.".into(),
+        )
+        .into());
+    }
+    if !request.workspace && request.message.trim_start().starts_with('/') {
         return Err(
             WorkspaceError::Validation("Send plain text without a slash command.".into()).into(),
         );
@@ -130,6 +149,8 @@ async fn send_existing_turn(
         project_path: request.project_path,
         message: request.message,
         client_turn_id: Some(request.client_turn_id),
+        attachment_ids: request.attachment_ids.unwrap_or_default(),
+        chat_mode: request.chat_mode,
         ..Default::default()
     };
     run_conversation_turn(
