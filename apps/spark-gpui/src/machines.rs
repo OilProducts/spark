@@ -9,7 +9,13 @@ use ui::{ACCENT, MUTED, WARNING, action, card, note};
 struct Row {
     name: String,
     detail: String,
-    revoke_id: Option<String>,
+    target: Option<Target>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Target {
+    Link { server: String, link: board::Link },
+    Grant(String),
 }
 
 // A peer can supply both labels and link IDs. Keep formatting that could break
@@ -34,20 +40,48 @@ fn visible(text: &str) -> String {
 }
 
 fn links(data: Value) -> Result<Vec<Row>> {
-    let (_, links) = board::parse_links(data)?;
+    // Board replaces blank labels with the ID. Keep the original for comparison.
+    #[derive(Deserialize)]
+    struct Links {
+        environment_id: String,
+        links: Vec<board::Link>,
+    }
+    let Links {
+        environment_id: server,
+        links,
+    } = serde_json::from_value(data)?;
+    let valid = |id: &str| {
+        !matches!(id, "" | "." | "..") && id.trim() == id && !id.contains(char::is_control)
+    };
+    ensure!(valid(&server));
+    let mut ids = std::collections::HashSet::new();
     links
         .into_iter()
         .map(|link| {
-            let name = visible(&link.label);
-            let id = visible(&link.environment_id);
-            let mut detail = format!("Added {}", triggers::utc(&link.created_at)?);
-            if name != id {
-                detail.push_str(&format!(" · {id}"));
-            }
+            let id = &link.environment_id;
+            ensure!(
+                valid(id)
+                    && id != &server
+                    && ids.insert(id.clone())
+                    && !link.origin.trim().is_empty()
+            );
+            let name = if link.label.trim().is_empty() {
+                "Unnamed machine".into()
+            } else {
+                visible(&link.label)
+            };
+            let detail = format!(
+                "ID {} · Added {}",
+                visible(id),
+                triggers::utc(&link.created_at)?
+            );
             Ok(Row {
                 name,
                 detail,
-                revoke_id: None,
+                target: Some(Target::Link {
+                    server: server.clone(),
+                    link,
+                }),
             })
         })
         .collect()
@@ -97,7 +131,7 @@ fn grants(data: Value) -> Result<Vec<Row>> {
                     ""
                 }
             ),
-            revoke_id: (!token.is_current).then(|| token.token_id.clone()),
+            target: (!token.is_current).then(|| Target::Grant(token.token_id.clone())),
         });
     }
     Ok(rows)
@@ -117,33 +151,65 @@ pub(super) struct Machines {
 }
 
 struct Review {
-    id: String,
+    target: Target,
     description: String,
 }
 
 // Submitted changes belong to the window, even when Machines is closed.
-pub(super) enum Revocation {
+pub(super) enum Change {
     Pending(String),
     Confirmed(String),
     Unconfirmed(String),
 }
 
 impl Review {
-    fn outcome(&self, result: Result<Value>) -> Revocation {
+    fn still_listed(&self, data: Result<Value>) -> bool {
+        data.and_then(links)
+            .is_ok_and(|rows| rows.iter().any(|r| r.target.as_ref() == Some(&self.target)))
+    }
+
+    async fn submit(&self, api: &Api) -> Change {
+        let request = match &self.target {
+            Target::Grant(id) => api.revoke_peer_token(id),
+            Target::Link { link, .. } => {
+                // ponytail: an identical replacement or a relink after this read
+                // needs a server-side revision and conditional DELETE.
+                let read = api.environment_links().header("Cache-Control", "no-cache");
+                if !self.still_listed(api::json(read).await) {
+                    return Change::Unconfirmed(format!(
+                        "Nothing removed. Could not verify the same saved link · {}. Review the updated list.",
+                        self.description
+                    ));
+                }
+                api.remove_link(&link.environment_id)
+            }
+        };
+        self.outcome(api::json(request).await)
+    }
+
+    fn outcome(&self, result: Result<Value>) -> Change {
         let target = &self.description;
-        match result {
-            Ok(data) if data["token_id"] == self.id && data["revoked"] == true => {
-                Revocation::Confirmed(format!("Revoked one permission · {target}"))
+        let (action, uncertain) = match (&self.target, &result) {
+            (Target::Grant(id), Ok(data)) if data["token_id"] == *id && data["revoked"] == true => {
+                return Change::Confirmed(format!("Revoked one permission · {target}"));
             }
-            Err(error)
-                if api::http_error(&error)
-                    .is_some_and(|e| matches!(e.status.as_u16(), 401 | 403 | 404 | 409)) =>
+            (Target::Link { link, .. }, Ok(data))
+                if data["environment_id"] == link.environment_id && data["removed"] == true =>
             {
-                Revocation::Unconfirmed(format!("Server rejected revocation · {target}."))
+                return Change::Confirmed(format!("Removed saved link · {target}"));
             }
-            _ => Revocation::Unconfirmed(format!(
-                "Revocation unconfirmed · {target}. Check the updated list before trying again."
-            )),
+            (Target::Grant(_), _) => ("revocation", "Revocation unconfirmed"),
+            (Target::Link { .. }, _) => ("removal", "Removal unconfirmed"),
+        };
+        if let Err(error) = result
+            && api::http_error(&error)
+                .is_some_and(|e| matches!(e.status.as_u16(), 401 | 403 | 404 | 409))
+        {
+            Change::Unconfirmed(format!("Server rejected {action} · {target}."))
+        } else {
+            Change::Unconfirmed(format!(
+                "{uncertain} · {target}. Check the updated list before trying again."
+            ))
         }
     }
 }
@@ -207,14 +273,18 @@ impl Listing {
                                 .child(row.name.clone()),
                         )
                         .child(note(MUTED, row.detail.clone()))
-                        .when_some(row.revoke_id.clone(), |r, id| {
+                        .when_some(row.target.clone(), |r, target| {
+                            let (label, action_name) = match target {
+                                Target::Grant(_) => ("Revoke…", "revocation"),
+                                Target::Link { .. } => ("Remove…", "removal"),
+                            };
                             r.child(action(
-                                format!("review-revoke-{i}"),
-                                "Revoke…",
-                                format!("Review revocation for {} · {}", row.name, row.detail),
+                                format!("review-{action_name}-{i}"),
+                                label,
+                                format!("Review {action_name} for {} · {}", row.name, row.detail),
                                 false,
                                 self.read.is_some(),
-                                cx.listener(move |v, _, w, cx| v.review_revocation(&id, w, cx)),
+                                cx.listener(move |v, _, w, cx| v.review_change(&target, w, cx)),
                             ))
                         })
                         .a11y_disabled(false),
@@ -256,29 +326,33 @@ impl Spark {
         }
     }
 
-    fn review_revocation(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+    fn review_change(&mut self, target: &Target, w: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.machines else {
             return;
         };
-        if self.disconnected || panel.review.is_some() || panel.grants.read.is_some() {
+        let list = match target {
+            Target::Grant(_) => &panel.grants,
+            Target::Link { .. } => &panel.links,
+        };
+        if self.disconnected || panel.review.is_some() || list.read.is_some() {
             return;
         }
-        let Some(Ok(rows)) = &panel.grants.result else {
+        let Some(Ok(rows)) = &list.result else {
             return;
         };
-        let Some(row) = rows.iter().find(|r| r.revoke_id.as_deref() == Some(id)) else {
+        let Some(row) = rows.iter().find(|r| r.target.as_ref() == Some(target)) else {
             return;
         };
-        self.revocation = None;
+        self.machine_change = None;
         panel.review = Some(Rc::new(Review {
-            id: id.to_owned(),
+            target: target.clone(),
             description: format!("{} · {}", row.name, row.detail),
         }));
         self.picker_focus.focus(w, cx);
         cx.notify();
     }
 
-    fn revoke_access(&mut self, review: &Rc<Review>, w: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_change(&mut self, review: &Rc<Review>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.machines else {
             return;
         };
@@ -286,18 +360,22 @@ impl Spark {
             return;
         }
         let review = panel.review.take().unwrap();
-        let request = self.api.revoke_peer_token(&review.id);
-        panel.grants = Listing::default();
-        self.revocation = Some(Revocation::Pending(format!(
-            "Revoking access… · {}",
+        let api = self.api.clone();
+        *panel = Machines::default();
+        let pending = match review.target {
+            Target::Grant(_) => "Revoking access…",
+            Target::Link { .. } => "Checking and removing saved link…",
+        };
+        self.machine_change = Some(Change::Pending(format!(
+            "{pending} · {}",
             review.description
         )));
         self.picker_focus.focus(w, cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let outcome = review.outcome(api::json(request).await);
+            let outcome = review.submit(&api).await;
             let _ = this.update(cx, |v, cx| {
-                v.revocation = Some(outcome);
+                v.machine_change = Some(outcome);
                 v.refresh_machines(cx);
             });
         })
@@ -308,6 +386,11 @@ impl Spark {
         let Some(panel) = &mut self.machines else {
             return;
         };
+        // No snapshot can straddle a submitted change, even on reopen.
+        if matches!(self.machine_change, Some(Change::Pending(_))) {
+            cx.notify();
+            return;
+        }
         panel.review = None;
         // The panel owns both tasks. Refresh or navigation cancels obsolete reads.
         let read = |request,
@@ -326,16 +409,13 @@ impl Spark {
             })
         };
         panel.links.read = Some(read(self.api.environment_links(), links, |p| &mut p.links));
-        // No permission snapshot can straddle a submitted write, even on reopen.
-        if !matches!(self.revocation, Some(Revocation::Pending(_))) {
-            panel.grants.read = Some(read(self.api.peer_tokens(), grants, |p| &mut p.grants));
-        }
+        panel.grants.read = Some(read(self.api.peer_tokens(), grants, |p| &mut p.grants));
         cx.notify();
     }
 
     pub(super) fn machines_panel(&self, cx: &Context<Self>) -> AnyElement {
         let panel = self.machines.as_ref().unwrap();
-        let pending = matches!(self.revocation, Some(Revocation::Pending(_)));
+        let pending = matches!(self.machine_change, Some(Change::Pending(_)));
         let header = h_flex()
             .gap_2()
             .child(
@@ -365,53 +445,65 @@ impl Spark {
                 cx.listener(|v, _, w, cx| v.open_overview(w, cx)),
             ));
         let body = if let Some(review) = panel.review.clone() {
-            let question = format!("Revoke access for {}?", review.description);
+            let (verb, cancel, scope) = match review.target {
+                Target::Grant(_) => (
+                    "Revoke access",
+                    "Cancel revocation",
+                    "Only this permission will stop working. Other permissions and saved links stay in place.",
+                ),
+                Target::Link { .. } => (
+                    "Remove saved link",
+                    "Cancel removal",
+                    "This server will forget the link. Work sent to that machine may pause. Permissions here and on the other machine stay in place.",
+                ),
+            };
+            let question = format!("{verb} for {}?", review.description);
             let controls = h_flex()
                 .flex_wrap()
                 .gap_2()
                 .child(action(
-                    "cancel-revoke".into(),
+                    "cancel-change".into(),
                     "Cancel",
-                    "Cancel revocation",
+                    cancel,
                     false,
                     false,
                     cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
                 ))
                 .child(action(
-                    "confirm-revoke".into(),
-                    "Revoke access",
-                    format!("Revoke access for {}", review.description),
+                    "confirm-change".into(),
+                    verb,
+                    format!("{verb} for {}", review.description),
                     false,
                     false,
-                    cx.listener(move |v, _, w, cx| v.revoke_access(&review, w, cx)),
+                    cx.listener(move |v, _, w, cx| v.confirm_change(&review, w, cx)),
                 ));
             card()
                 .gap_3()
-                .child(LiveRegion::new("revoke-review", question).text_color(rgb(WARNING)))
-                .child(LiveRegion::new("revoke-scope", "Only this permission will stop working. Other permissions and saved links stay in place.").text_sm())
+                .child(LiveRegion::new("change-review", question).text_color(rgb(WARNING)))
+                .child(LiveRegion::new("change-scope", scope).text_sm())
                 .child(controls)
         } else {
             v_flex()
                 .gap_3()
-                .when_some(self.revocation.as_ref(), |body, status| {
+                .when_some(self.machine_change.as_ref(), |body, status| {
                     let (text, color) = match status {
-                        Revocation::Pending(text) => (text, MUTED),
-                        Revocation::Confirmed(text) => (text, ACCENT),
-                        Revocation::Unconfirmed(text) => (text, WARNING),
+                        Change::Pending(text) => (text, MUTED),
+                        Change::Confirmed(text) => (text, ACCENT),
+                        Change::Unconfirmed(text) => (text, WARNING),
                     };
                     body.child(
-                        LiveRegion::new("revoke-status", text.clone())
+                        LiveRegion::new("change-status", text.clone())
                             .text_sm()
                             .text_color(rgb(color)),
                     )
                 })
-                .child(
-                    panel
-                        .links
-                        .render("Saved links from this machine", "No saved links.", cx),
-                )
                 .when(!pending, |body| {
-                    body.child(panel.grants.render(
+                    body.child(panel.links.render(
+                        "Saved links from this machine",
+                        "No saved links.",
+                        cx,
+                    ))
+                    .child(panel.grants.render(
                         "Permissions to access this machine",
                         "No current permissions.",
                         cx,
@@ -443,7 +535,7 @@ impl Spark {
                     .min_h_0()
                     .child(body)
                     .overflow_y_scrollbar()
-                    .id(if panel.review.is_some() { "revoke-scroll" } else { "machines-scroll" }),
+                    .id(if panel.review.is_some() { "change-scroll" } else { "machines-scroll" }),
             )
             .into_any_element()
     }
@@ -477,7 +569,7 @@ mod tests {
             "Permission 1 · Granted 2026-01-31 09:05:12 UTC"
         );
         assert_ne!(rows[0].detail, rows[1].detail);
-        assert_eq!(rows[1].revoke_id.as_deref(), Some("b"));
+        assert!(rows[1].target == Some(Target::Grant("b".into())));
         let mut first = grant("a", "North\nDesk");
         first["revoked_at"] = json!("2026-02-01T00:00:00Z");
         let refreshed = grants(json!({"tokens":[grant("b","North\nDesk"),first]})).unwrap();
@@ -498,7 +590,7 @@ mod tests {
         current["is_current"] = json!(true);
         let rows = grants(json!({"tokens":[current]})).unwrap();
         assert!(rows[0].detail.contains("Current connection"));
-        assert!(rows[0].revoke_id.is_none());
+        assert!(rows[0].target.is_none());
         current.as_object_mut().unwrap().remove("is_current");
         assert!(grants(json!({"tokens":[current]})).is_err());
         for id in [".", "..", "", "a\nb"] {
@@ -509,18 +601,18 @@ mod tests {
     #[test]
     fn revocation_requires_a_positive_receipt_for_the_selected_grant() {
         let review = Review {
-            id: "selected".into(),
+            target: Target::Grant("selected".into()),
             description: "Desk".into(),
         };
         let request = Api::offline()
-            .revoke_peer_token(&review.id)
+            .revoke_peer_token("selected")
             .build()
             .unwrap();
         assert_eq!(request.method(), reqwest::Method::POST);
         assert_eq!(request.url().path(), "/environment/tokens/selected/revoke");
         assert!(matches!(
             review.outcome(Ok(json!({"token_id":"selected","revoked":true}))),
-            Revocation::Confirmed(_)
+            Change::Confirmed(_)
         ));
         let http_error = |status| {
             Err(api::HttpError {
@@ -531,7 +623,7 @@ mod tests {
         };
         assert!(matches!(
             review.outcome(http_error(reqwest::StatusCode::FORBIDDEN)),
-            Revocation::Unconfirmed(msg) if msg == "Server rejected revocation · Desk."
+            Change::Unconfirmed(msg) if msg == "Server rejected revocation · Desk."
         ));
         for result in [
             Ok(json!({"token_id":"other","revoked":true})),
@@ -540,10 +632,8 @@ mod tests {
             Err(anyhow::anyhow!("selected")),
             http_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
         ] {
-            assert!(
-                matches!(review.outcome(result), Revocation::Unconfirmed(msg)
-                    if msg.starts_with("Revocation unconfirmed") && !msg.contains("selected"))
-            );
+            assert!(matches!(review.outcome(result), Change::Unconfirmed(msg)
+                    if msg.starts_with("Revocation unconfirmed") && !msg.contains("selected")));
         }
     }
 
@@ -558,49 +648,112 @@ mod tests {
                 let panel = v.machines.as_mut().unwrap();
                 let tokens = [grant("a", "Desk"), grant("b", "Desk")];
                 panel.grants.result = Some(Ok(grants(json!({"tokens":tokens})).unwrap()));
-                v.review_revocation("a", w, cx);
+                v.review_change(&Target::Grant("a".into()), w, cx);
                 assert!(v.machines.as_ref().unwrap().review.is_none());
                 v.machines.as_mut().unwrap().grants.read = None;
-                v.revocation = Some(Revocation::Confirmed("Desk".into()));
-                v.review_revocation("a", w, cx);
+                v.machine_change = Some(Change::Confirmed("Desk".into()));
+                v.review_change(&Target::Grant("a".into()), w, cx);
                 let cancelled = v.machines.as_ref().unwrap().review.clone().unwrap();
                 v.back_from_machines(w, cx);
-                assert!(v.revocation.is_none());
-                v.review_revocation("b", w, cx);
-                v.revoke_access(&cancelled, w, cx);
-                assert!(v.revocation.is_none());
+                assert!(v.machine_change.is_none());
+                v.review_change(&Target::Grant("b".into()), w, cx);
+                v.confirm_change(&cancelled, w, cx);
+                assert!(v.machine_change.is_none());
                 let review = v.machines.as_ref().unwrap().review.clone().unwrap();
                 v.refresh_machines(cx);
-                v.revoke_access(&review, w, cx);
-                assert!(v.revocation.is_none());
-                v.revocation = Some(Revocation::Pending("Desk".into()));
+                v.confirm_change(&review, w, cx);
+                assert!(v.machine_change.is_none());
+                let rows =
+                    links(json!({"environment_id":"here","links":[link("a","Desk")]})).unwrap();
+                let target = rows[0].target.clone().unwrap();
+                let panel = v.machines.as_mut().unwrap();
+                panel.links.result = Some(Ok(rows));
+                v.review_change(&target, w, cx);
+                assert!(v.machines.as_ref().unwrap().review.is_none());
+                v.machines.as_mut().unwrap().links.read = None;
+                v.review_change(&target, w, cx);
+                let old = v.machines.as_ref().unwrap().review.clone().unwrap();
+                v.back_from_machines(w, cx);
+                v.review_change(&target, w, cx);
+                v.confirm_change(&old, w, cx);
+                assert!(v.machine_change.is_none());
+                assert!(v.machines.as_ref().unwrap().review.is_some());
+
+                v.machine_change = Some(Change::Pending("Desk".into()));
                 v.open_overview(w, cx);
                 v.open_machines(w, cx);
                 assert!(v.machines.as_ref().unwrap().grants.read.is_none());
-                assert!(matches!(v.revocation, Some(Revocation::Pending(_))));
-                v.revocation = Some(Revocation::Unconfirmed("Desk".into()));
+                assert!(v.machines.as_ref().unwrap().links.read.is_none());
+                assert!(matches!(v.machine_change, Some(Change::Pending(_))));
+                v.machine_change = Some(Change::Unconfirmed("Desk".into()));
                 v.refresh_machines(cx);
                 assert!(v.machines.as_ref().unwrap().grants.read.is_some());
+                assert!(v.machines.as_ref().unwrap().links.read.is_some());
             });
         });
     }
 
+    fn link(id: &str, label: &str) -> Value {
+        json!({"environment_id":id,"label":label,
+            "origin":"https://example.test","cert_sha256":"a".repeat(64),"created_at":"2026-01-31T09:05:12Z"})
+    }
+
+    #[test]
+    fn removal_checks_the_whole_link_and_server_before_deleting_by_id() {
+        let data = json!({"environment_id":"here","links":[link("east","Desk"),link("lab/a","")]});
+        let review = Review {
+            target: links(data.clone()).unwrap().pop().unwrap().target.unwrap(),
+            description: "Lab".into(),
+        };
+        assert!(review.still_listed(Ok(data.clone())));
+        assert!(!review.still_listed(Err(anyhow::anyhow!("offline"))));
+        for (path, value) in [
+            ("/environment_id", json!("elsewhere")),
+            ("/links/1/environment_id", json!("west")),
+            ("/links/1/label", json!("lab/a")),
+            ("/links/1/origin", json!("https://other.test")),
+            ("/links/1/cert_sha256", json!("b".repeat(64))),
+            ("/links/1/created_at", json!("2026-01-31T09:05:12.123Z")),
+            ("/links/0", link("lab/a", "")),
+            ("/links", json!([])),
+        ] {
+            let mut changed = data.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(!review.still_listed(Ok(changed)), "{path}");
+        }
+        for id in ["", ".", "..", "here", " a", "a\nb"] {
+            assert!(links(json!({"environment_id":"here","links":[link(id,"Desk")]})).is_err());
+        }
+        let req = Api::offline().remove_link("lab/a").build().unwrap();
+        assert_eq!(req.method(), reqwest::Method::DELETE);
+        assert_eq!(req.url().path(), "/environments/links/lab%2Fa");
+        assert!(matches!(
+            review.outcome(Ok(json!({"environment_id":"lab/a","removed":true}))),
+            Change::Confirmed(_)
+        ));
+        for result in [
+            Ok(json!({"environment_id":"east","removed":true})),
+            Ok(json!({"environment_id":"lab/a","removed":false})),
+            Ok(json!({"environment_id":"lab/a"})),
+            Err(anyhow::anyhow!("secret")),
+        ] {
+            assert!(matches!(review.outcome(result), Change::Unconfirmed(msg)
+                if msg.starts_with("Removal unconfirmed") && !msg.contains("secret")));
+        }
+    }
+
     #[test]
     fn saved_links_distinguish_matching_labels_without_showing_addresses() {
-        let link = |id: &str, label: &str| {
-            json!({"environment_id":id,"label":label,
-            "origin":"https://example.test","cert_sha256":"fixture","created_at":"2026-01-31T09:05:12Z"})
-        };
         let rows = links(json!({
             "environment_id":"here",
             "links":[link("east","Desk"),link("west\u{200e}","Desk"),link("north","")]
         }))
         .unwrap();
         assert_eq!(rows[0].name, "Desk");
-        assert_eq!(rows[0].detail, "Added 2026-01-31 09:05:12 UTC · east");
-        assert!(rows[1].detail.ends_with(r" · west\u{200e}"));
-        assert_eq!(rows[2].name, "north");
-        assert_eq!(rows[2].detail, "Added 2026-01-31 09:05:12 UTC");
+        assert_eq!(rows[0].detail, "ID east · Added 2026-01-31 09:05:12 UTC");
+        assert!(rows[1].detail.starts_with(r"ID west\u{200e}"));
+        assert_eq!(rows[2].name, "Unnamed machine");
+        assert_eq!(rows[2].detail, "ID north · Added 2026-01-31 09:05:12 UTC");
         assert!(links(json!({"environment_id":"here"})).is_err());
     }
 
