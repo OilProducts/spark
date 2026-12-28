@@ -112,6 +112,12 @@ fn configure_focus_rings(theme: &mut Theme) {
 
 fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
     app.run(move |cx| {
+        // gpui-component caches the available fonts when it initializes the theme.
+        if !fonts.is_empty() {
+            cx.text_system()
+                .add_fonts(fonts.into_iter().map(Into::into).collect())
+                .expect("Load browser fonts");
+        }
         gpui_component::init(cx);
         slash::bind_keys(cx);
         cx.bind_keys([gpui::KeyBinding::new(
@@ -121,13 +127,6 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
         )]);
         configure_focus_rings(Theme::global_mut(cx));
         Theme::change(ThemeMode::Dark, None, cx);
-        if !fonts.is_empty() {
-            cx.text_system()
-                .add_fonts(fonts.into_iter().map(Into::into).collect())
-                .expect("Load browser fonts");
-            Theme::global_mut(cx).font_family = "DejaVu Sans".into();
-            Theme::global_mut(cx).mono_font_family = "DejaVu Sans Mono".into();
-        }
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
         cx.open_window(
