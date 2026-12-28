@@ -110,6 +110,22 @@ fn configure_focus_rings(theme: &mut Theme) {
     }
 }
 
+fn configure_light_code(theme: &mut Theme) {
+    // Fenced code uses the muted surface. Keep GPUI's other syntax and font styles.
+    if let Some(highlight) = &mut std::rc::Rc::make_mut(&mut theme.light_theme).highlight {
+        let syntax = &mut highlight.syntax;
+        for (style, color) in [
+            (&mut syntax.comment, gpui_component::sky_800()),
+            (&mut syntax.attribute, gpui_component::amber_800()),
+            (&mut syntax.link_uri, gpui_component::slate_700()),
+        ] {
+            if let Some(style) = style {
+                style.color = Some(color);
+            }
+        }
+    }
+}
+
 fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
     app.run(move |cx| {
         gpui_component::init(cx);
@@ -120,6 +136,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
             Some("BrowsePath > Input"),
         )]);
         configure_focus_rings(Theme::global_mut(cx));
+        configure_light_code(Theme::global_mut(cx));
         Theme::change(ThemeMode::Dark, None, cx);
         if !fonts.is_empty() {
             cx.text_system()
