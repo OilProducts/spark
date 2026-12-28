@@ -11,6 +11,7 @@ use crate::ui::colored_note as note;
 use gpui::{AnyElement, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
+use spark_common::settings::Appearance;
 
 use super::*;
 
@@ -249,6 +250,39 @@ impl Spark {
             if !running.is_empty() {
                 body = body.child(self.render_chat_section("Running now", &running, true, cx));
             }
+        }
+
+        if !self.overview.choosing {
+            let mut row = h_flex()
+                .flex_shrink_0()
+                .flex_wrap()
+                .gap_1p5()
+                .child(ui::colored_heading("Appearance", colors.muted));
+            for (label, choice) in [
+                ("Light", Appearance::Light),
+                ("Dark", Appearance::Dark),
+                ("System", Appearance::System),
+            ] {
+                let selected = self.preferences.appearance() == &choice;
+                let state = if selected { ", selected" } else { "" };
+                row = row.child(
+                    colors
+                        .action_button(
+                            format!("appearance-{label}"),
+                            if selected {
+                                format!("✓ {label}")
+                            } else {
+                                label.to_owned()
+                            },
+                            format!("Appearance, {label}{state}"),
+                            selected,
+                            !self.can_choose_appearance(),
+                            cx.listener(move |v, _, _, cx| v.choose_appearance(choice.clone(), cx)),
+                        )
+                        .aria_selected(selected),
+                );
+            }
+            body = body.child(row);
         }
 
         v_flex()

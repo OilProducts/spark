@@ -482,6 +482,10 @@ impl Spark {
         .detach();
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
+        cx.observe_window_appearance(window, |view, window, cx| {
+            view.preferences.sync_appearance(window.appearance(), cx)
+        })
+        .detach();
         cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
         #[cfg(all(target_os = "linux", feature = "dictation"))]
@@ -1949,10 +1953,7 @@ impl Render for Spark {
         }
         let sidebar = self.sidebar(window, cx).into_any_element();
 
-        // Unmigrated panels still mix inherited text with fixed dark cards.
-        let dark_body = |panel: gpui::Div| panel.bg(rgb(ui::WORKSPACE)).text_color(rgb(ui::TEXT));
         let mut panel = div()
-            .when(!visible.is_chat(), dark_body)
             .flex()
             .flex_col()
             .flex_1()

@@ -1,9 +1,10 @@
-//! Preview-only preferences. Both controls replace the same revisioned section.
+//! Preview-only preferences. All controls replace the same revisioned section.
 use super::{Api, Spark, api, sidebar};
-use gpui::{Context, Task};
+use gpui::{App, Context, Task, WindowAppearance};
+use gpui_component::{Theme, ThemeMode};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use spark_common::settings::ClientPreferences;
+use spark_common::settings::{Appearance, ClientPreferences};
 
 #[cfg(not(target_family = "wasm"))]
 fn identity(api: &Api) -> Option<String> {
@@ -46,6 +47,8 @@ impl Preferences {
             && !view.revision.is_empty()
             && view.stored.validate().is_ok()
             && json!(view.stored) == p["stored"]
+            && p["effective"]["appearance"]
+                == json!(view.stored.appearance.clone().unwrap_or_default())
             && p["effective"]["show_thinking"] == view.stored.show_thinking.unwrap_or(true)
             && p["effective"].get("chat_project_order") == Some(&p["stored"]["chat_project_order"]))
         .then_some(view)
@@ -60,6 +63,8 @@ pub(super) struct State {
     pub saving: bool,
     pub moved: Option<(gpui::FocusHandle, String)>,
     receipt: Option<Result<Preferences, &'static str>>,
+    // Keep the last confirmed display choices if a refresh invalidates the revision.
+    appearance: Option<Appearance>,
     show: bool,
     pub keys: Vec<String>,
     pub epoch: u64,
@@ -67,6 +72,11 @@ pub(super) struct State {
 }
 
 impl State {
+    pub fn appearance(&self) -> &Appearance {
+        // The API reports System for null. Only an explicit System follows the OS.
+        self.appearance.as_ref().unwrap_or(&Appearance::Dark)
+    }
+
     pub fn busy(&self) -> bool {
         self.saving || self.reading.is_some()
     }
@@ -77,9 +87,39 @@ impl State {
             ..Default::default()
         }
     }
+
+    pub fn sync_appearance(&self, system: WindowAppearance, cx: &mut App) {
+        let mode = match self.appearance() {
+            Appearance::Light => ThemeMode::Light,
+            Appearance::Dark => ThemeMode::Dark,
+            Appearance::System => system.into(),
+        };
+        if Theme::global(cx).mode != mode {
+            Theme::change(mode, None, cx);
+        }
+    }
 }
 
 impl Spark {
+    pub(super) fn can_choose_appearance(&self) -> bool {
+        self.overview_visible()
+            && !self.overview.choosing
+            && !self.disconnected
+            && self.preferences.view.is_some()
+            && !self.preferences.busy()
+    }
+
+    pub(super) fn choose_appearance(&mut self, choice: Appearance, cx: &mut Context<Self>) {
+        if self.can_choose_appearance()
+            && let Some(view) = &self.preferences.view
+            && view.stored.appearance.as_ref() != Some(&choice)
+        {
+            let mut desired = view.stored.clone();
+            desired.appearance = Some(choice);
+            self.save_preferences(desired, cx);
+        }
+    }
+
     pub(super) fn can_reorder(&self) -> bool {
         self.can_create() && self.preferences.view.is_some() && !self.preferences.busy()
     }
@@ -114,7 +154,7 @@ impl Spark {
         }
         let Some(client) = self.preferences.client.clone() else {
             self.preferences.notice =
-                Some("No preview identity. Thinking changes last this session. Order unavailable.");
+                Some("No preview identity. Thinking is local. Order and appearance unavailable.");
             self.sync_thinking(cx);
             return;
         };
@@ -124,13 +164,14 @@ impl Spark {
                 .await
                 .ok()
                 .and_then(|data| Preferences::read(data, &client));
-            this.update(cx, |v, cx| {
+            this.update_in(cx, |v, window, cx| {
                 let prefs = &mut v.preferences;
                 prefs.reading = None;
                 let unchanged = prefs.view == result;
                 prefs.view = result;
                 prefs.notice = if let Some(view) = &prefs.view {
                     prefs.keys = view.stored.chat_project_order.clone().unwrap_or_default();
+                    prefs.appearance = view.stored.appearance.clone();
                     prefs.show = view.stored.show_thinking.unwrap_or(true);
                     match prefs.receipt.take() {
                         Some(Ok(saved)) if saved != *view => {
@@ -147,6 +188,7 @@ impl Spark {
                 } else {
                     Some("Preferences unavailable. Thinking changes are local. Refresh Overview.")
                 };
+                prefs.sync_appearance(window.appearance(), cx);
                 v.sync_thinking(cx);
                 cx.notify();
             })
@@ -185,6 +227,7 @@ impl Spark {
             return;
         };
         let moving = desired.chat_project_order != view.stored.chat_project_order;
+        let appearance = desired.appearance != view.stored.appearance;
         let revision = view.revision.clone();
         let api = self.api.clone();
         prefs.epoch += 1;
@@ -192,6 +235,8 @@ impl Spark {
         prefs.saving = true;
         prefs.notice = Some(if moving {
             "Saving project order…"
+        } else if appearance {
+            "Saving appearance…"
         } else {
             "Saving thinking preference…"
         });
@@ -220,16 +265,26 @@ impl Spark {
                     "expected_revision": revision,
                     "value": {"client_id": client, "preferences": desired}
                 });
-                api::json(api.patch_settings(patch))
-                    .await
+                let result = api::json(api.patch_settings(patch)).await;
+                let status = result
+                    .as_ref()
+                    .err()
+                    .and_then(api::http_error)
+                    .map(|e| e.status.as_u16());
+                let message = match status {
+                    Some(409) => "Preferences changed. Change not saved. Check current settings.",
+                    Some(400 | 401 | 403 | 404 | 422) => {
+                        "Preference change rejected. Check current settings."
+                    }
+                    _ if moving => "Order not confirmed. Check the list.",
+                    _ if appearance => "Appearance not confirmed. Check Overview.",
+                    _ => "Thinking preference not confirmed. Check the toggle.",
+                };
+                result
                     .ok()
                     .and_then(|data| Preferences::read(data, &client))
                     .filter(|saved| saved.revision != revision && saved.stored == desired)
-                    .ok_or(if moving {
-                        "Order not confirmed. Check the list."
-                    } else {
-                        "Thinking preference not confirmed. Check the toggle."
-                    })
+                    .ok_or(message)
             };
             this.update(cx, |v, cx| {
                 v.preferences.saving = false;
@@ -250,6 +305,26 @@ impl Spark {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn only_explicit_system_tracks_window_changes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let mut prefs = State::default();
+            for (choice, dark_on_light, dark_on_dark) in [
+                (None, true, true),
+                (Some(Appearance::System), false, true),
+                (Some(Appearance::Light), false, false),
+                (Some(Appearance::Dark), true, true),
+            ] {
+                prefs.appearance = choice;
+                prefs.sync_appearance(WindowAppearance::Light, cx);
+                assert_eq!(Theme::global(cx).is_dark(), dark_on_light);
+                prefs.sync_appearance(WindowAppearance::VibrantDark, cx);
+                assert_eq!(Theme::global(cx).is_dark(), dark_on_dark);
+            }
+        });
+    }
+
     #[test]
     fn preference_replacement_requires_a_complete_matching_snapshot() {
         let stored = ClientPreferences {
@@ -258,7 +333,7 @@ mod tests {
         };
         let mut data = json!({"preferences":{
             "scope":"client", "client_id":"gpui-example", "revision":"r1",
-            "stored":stored, "effective":{"chat_project_order":null,"show_thinking":true}
+            "stored":stored, "effective":{"appearance":"system","chat_project_order":null,"show_thinking":true}
         }});
         let read = |v: &Value| Preferences::read(v.clone(), "gpui-example");
         assert_eq!(read(&data).unwrap().stored, stored);
@@ -268,17 +343,31 @@ mod tests {
             ("revision", json!("")),
             (
                 "effective",
-                json!({"chat_project_order":["old"],"show_thinking":true}),
+                json!({"appearance":"system","chat_project_order":["old"],"show_thinking":true}),
             ),
             (
                 "effective",
-                json!({"chat_project_order":null,"show_thinking":false}),
+                json!({"appearance":"system","chat_project_order":null,"show_thinking":false}),
+            ),
+            (
+                "effective",
+                json!({"appearance":"dark","chat_project_order":null,"show_thinking":true}),
+            ),
+            (
+                "effective",
+                json!({"chat_project_order":null,"show_thinking":true}),
             ),
             ("stored", json!({"show_thinking":false})),
         ] {
             let mut invalid = data.clone();
             invalid["preferences"][field] = bad;
             assert!(read(&invalid).is_none());
+        }
+        for mode in [Appearance::Light, Appearance::Dark, Appearance::System] {
+            data["preferences"]["stored"]["appearance"] = json!(mode);
+            assert!(read(&data).is_none());
+            data["preferences"]["effective"]["appearance"] = json!(mode);
+            assert_eq!(read(&data).unwrap().stored.appearance, Some(mode));
         }
         let key = r#"["/Lake","timestamp"]"#;
         for field in ["stored", "effective"] {
