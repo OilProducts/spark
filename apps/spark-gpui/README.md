@@ -33,9 +33,13 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 
 Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. **Refresh** reads both lists locally. Spark does not contact peers or check whether a link still works.
 
+Choose **Remove…** beside a saved link. Check the machine ID and time added, then select **Remove saved link**. This server forgets the connection, which can interrupt work sent to that machine. Permissions on both machines stay in place. To revoke access on the other machine, open Machines there.
+
+Before removal Spark checks that the server ID and saved link still match. The server deletes by machine ID alone. It cannot distinguish a replacement with identical listed details or protect a link replaced between that check and deletion.
+
 Choose **Revoke…** beside one permission. Check the name, permission number and grant time, then select **Revoke access**. **Cancel** or Escape returns to the list without making a change. Revocation leaves other permissions and saved links in place. The current connection cannot revoke itself.
 
-After confirmation you can leave Machines and reopen it to see the result. It stays visible until you start another review. If revocation is unconfirmed, check the updated list before trying again. The client never retries the write automatically.
+After confirmation you can leave Machines and reopen it to see the result. It stays visible until you start another review. If removal or revocation is unconfirmed, check the updated list before trying again. The client never retries the write automatically.
 
 ### Runtime paths
 

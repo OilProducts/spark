@@ -189,6 +189,12 @@ impl Api {
             .get(self.base.join("environments/links").unwrap())
     }
 
+    pub fn remove_link(&self, id: &str) -> RequestBuilder {
+        let mut url = self.base.join("environments/links").unwrap();
+        url.path_segments_mut().unwrap().push(id);
+        self.client.delete(url)
+    }
+
     pub fn link_projects(&self, id: &str) -> Result<RequestBuilder> {
         ensure!(!matches!(id, "" | "." | ".."), "Invalid machine ID.");
         let mut url = self.base.join("environments/links").unwrap();
