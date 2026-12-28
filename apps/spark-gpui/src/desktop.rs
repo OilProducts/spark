@@ -19,8 +19,15 @@ use std::{path::PathBuf, sync::OnceLock, time::Duration};
 pub(super) static RESTART: OnceLock<PathBuf> = OnceLock::new();
 
 fn installation() -> Result<Installation> {
-    let root = Installation::from_env()?.root.with_file_name("spark-gpui");
-    Ok(Installation::new(&root, &root))
+    let system = Installation::from_env()?;
+    let root = system.root.with_file_name("spark-gpui");
+    Ok(Installation {
+        launcher: system.launcher.with_file_name("spark-gpui.desktop"),
+        icon_theme: system.icon_theme,
+        app_name: "Spark GPUI",
+        app_id: "spark-gpui",
+        ..Installation::new(&root, &root)
+    })
 }
 
 pub(super) fn install() -> Result<()> {
@@ -31,7 +38,7 @@ pub(super) fn install() -> Result<()> {
         validate_staged_pair,
     )?;
     println!(
-        "Installed Spark GPUI {SPARK_VERSION}. Set a separate SPARK_HOME and run {}",
+        "Installed Spark GPUI {SPARK_VERSION}. Open Spark GPUI from Applications or run {}",
         summary.current_desktop.display()
     );
     Ok(())

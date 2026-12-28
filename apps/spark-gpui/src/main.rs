@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(windows, feature = "desktop", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 #![cfg_attr(target_family = "wasm", no_main)]
 
 mod acp_sign_in;
@@ -16,7 +20,7 @@ mod controls;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod desktop;
 mod diagram;
-#[cfg(all(target_os = "linux", feature = "dictation"))]
+#[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
 mod dictation;
 mod favorites;
 mod graph;
@@ -159,7 +163,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
         }
         gpui_component::init(cx);
         slash::bind_keys(cx);
-        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         if let Some(home) = &api.home {
             dictation::init(home, cx);
         }
@@ -173,7 +177,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
         Theme::change(ThemeMode::Dark, None, cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
-        cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Spark".into()),
@@ -190,8 +194,11 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
                 attachments::web::watch(window, cx, view.downgrade());
                 cx.new(|cx| Root::new(view, window, cx))
             },
-        )
-        .detach_and_log_err(cx);
+        );
+        #[cfg(target_family = "wasm")]
+        window.detach_and_log_err(cx);
+        #[cfg(not(target_family = "wasm"))]
+        native::open_window(window, cx);
         cx.activate(true);
     });
 }
@@ -411,7 +418,7 @@ struct Spark {
     drafts: HashMap<String, Draft>,
     keys: keys::HeldKeys,
     slash: slash::Picker,
-    #[cfg(all(target_os = "linux", feature = "dictation"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
     dictation: dictation::State,
     composer: Entity<TextareaState>,
     compact_caption: bool,
@@ -521,7 +528,7 @@ impl Spark {
         }
         cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
-        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         dictation::watch(window, cx);
         let mut this = Self {
             reads: Default::default(),
@@ -587,7 +594,7 @@ impl Spark {
             api,
             keys: Default::default(),
             slash: Default::default(),
-            #[cfg(all(target_os = "linux", feature = "dictation"))]
+            #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
             dictation: Default::default(),
             composer,
             compact_caption: false,
@@ -618,7 +625,7 @@ impl Spark {
                 for workspace in view.workspaces.values() {
                     workspace.update(cx, |peer, _| {
                         peer.live = None;
-                        #[cfg(all(target_os = "linux", feature = "dictation"))]
+                        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
                         peer.dictation.leave_draft();
                     });
                 }
@@ -1133,7 +1140,7 @@ impl Spark {
 
     /// Reset only active-chat state while preserving valid window-wide state.
     fn reset_chat_state(&mut self, cx: &mut Context<Self>) {
-        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         self.dictation.leave_draft();
         self.chat_epoch += 1;
         self.slash.reset(false);
@@ -1839,10 +1846,10 @@ impl Spark {
     }
 
     fn dictating(&self) -> bool {
-        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         return self.dictation.active();
 
-        #[cfg(not(all(target_os = "linux", feature = "dictation")))]
+        #[cfg(not(all(not(target_family = "wasm"), feature = "dictation")))]
         false
     }
 
@@ -2071,7 +2078,7 @@ impl Render for Spark {
                     "space" => "space",
                     // Keep a held shortcut blocked even if the paired view
                     // is suspended before key-up. Ordinary typing still repeats.
-                    #[cfg(all(target_os = "linux", feature = "dictation"))]
+                    #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
                     "m" if dictation::shortcut(e.keystroke.modifiers) => {
                         return view.keys.block("m", true, cx);
                     }
@@ -2338,7 +2345,7 @@ impl Render for Spark {
                         .border_color(colors.border)
                         .child(self.mode_row(cx))
                         .child(self.file_rows(draft, short, cx));
-                    #[cfg(all(target_os = "linux", feature = "dictation"))]
+                    #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
                     let composer = composer
                         .on_key_down(cx.listener(Self::dictation_key))
                         .child(self.dictation_row(cx));

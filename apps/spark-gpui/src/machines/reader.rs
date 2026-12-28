@@ -456,7 +456,7 @@ impl Spark {
 
     pub(super) fn suspend(&mut self, cx: &mut Context<Self>) {
         self.peer_on_resume = None;
-        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         self.dictation.leave_draft();
         self.suspended = true;
         self.live = None;

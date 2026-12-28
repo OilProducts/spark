@@ -1,7 +1,7 @@
 //! The native window either owns a loopback server or attaches to one explicitly.
 use crate::api::Api;
 use anyhow::{Context, Result, ensure};
-use spark_common::paths::{Environment, ProcessEnvironment, normalize_path_with_env};
+use spark_common::paths::{Environment, ProcessEnvironment};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 fn owner_shell(env: &impl Environment) -> Result<()> {
@@ -34,24 +34,26 @@ fn target(env: &impl Environment) -> Result<(PathBuf, Option<SocketAddr>)> {
     } else {
         None
     };
-    ensure!(
-        env.get_var("SPARK_HOME")
-            .is_some_and(|s| !s.trim().is_empty()),
-        "Set SPARK_HOME to a separate development directory"
-    );
     let home = spark_common::settings::resolve_data_dir(env)?;
-    if attach.is_none() {
+    if !cfg!(feature = "desktop") {
         ensure!(
-            home != normalize_path_with_env("~/.spark", env)?,
-            "Use a development SPARK_HOME separate from ~/.spark"
+            env.get_var("SPARK_HOME")
+                .is_some_and(|s| !s.trim().is_empty()),
+            "Set SPARK_HOME to a separate development directory"
         );
+        if attach.is_none() {
+            ensure!(
+                home != spark_common::paths::normalize_path_with_env("~/.spark", env)?,
+                "Use a development SPARK_HOME separate from ~/.spark"
+            );
+        }
     }
     Ok((home, attach))
 }
 
 pub fn run() -> Result<()> {
     let env = ProcessEnvironment;
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     match std::env::args_os()
         .nth(1)
         .as_deref()
@@ -64,54 +66,37 @@ pub fn run() -> Result<()> {
             println!("spark-desktop {}", spark_http::SPARK_VERSION);
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
         Some("--install") => {
             owner_shell(&env)?;
             return crate::desktop::install();
         }
+        #[cfg(not(target_os = "linux"))]
+        Some("--install") => anyhow::bail!("--install is only available on Linux"),
         _ => {}
     }
-    let (home, attach) = target(&env)?;
+    let launch = target(&env);
+    #[cfg(target_os = "linux")]
+    if env.is_set("GPUI_HEADLESS")
+        || (env.get_var_os("DISPLAY").is_none() && env.get_var_os("WAYLAND_DISPLAY").is_none())
+    {
+        // A headless GPUI window would run indefinitely with no way to close it.
+        launch?;
+        anyhow::bail!("Spark GPUI needs an X11 or Wayland display");
+    }
+    let (home, attach) = launch.inspect_err(startup_error)?;
+    #[cfg(feature = "desktop")]
+    spark_common::gui_path::hydrate_process_path();
     let runtime = tokio::runtime::Runtime::new()?;
     // GPUI polls its own tasks inside one long-lived block_on poll. A shared Tokio
     // budget would stall every UI read after enough switches or file chunks.
     let result: Result<()> = runtime.block_on(tokio::task::unconstrained(async {
-        if let Some(addr) = attach {
-            crate::run(
-                gpui_platform::application(),
-                Api::local(&home, addr)?,
-                vec![],
-            );
-            return Ok(());
-        }
-
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-        let addr = listener.local_addr()?;
-        let mut settings = spark_server::resolve_server_settings_with_executable_path(
-            &Default::default(),
-            &env,
-            None,
-        )?;
-        settings.connections.server_host = Some(addr.ip().to_string());
-        settings.connections.server_port = Some(addr.port());
-        settings.connections.client_api_base_url = Some(spark_http::listener_url(addr));
-        // Keep startup local even if sharing was enabled in a previous session.
-        let (app, _, sharing, _) =
-            spark_http::build_served_app(settings, addr, None, true, None, |agent_api| {
-                // Initialization rewrites bundled assets. Only do it under the home lock.
-                spark_server::initialize_runtime_with_options(&Default::default(), &env)?;
-                spark_agent_adapter::configure_codex_spark_home(&home)?;
-                spark_agent_adapter::configure_agent_api(agent_api)
-            })
-            .map_err(anyhow::Error::msg)?;
-        let sharing = std::sync::Arc::new(tokio::sync::Mutex::new(sharing));
-        let mut api = Api::local(&home, addr)?;
-        api.sharing = Some(sharing.clone());
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(spark_http::serve(listener, app, async move {
-            let _ = stopped.await;
-            sharing.lock().await.shutdown().await;
-        }));
+        let (api, server) = start(home, attach, stopped)
+            .await
+            .inspect_err(startup_error)?;
         crate::run(gpui_platform::application(), api, vec![]);
+        let Some(server) = server else { return Ok(()) };
         let _ = stop.send(());
         // Bound both sharing shutdown and waiting for open SSE connections.
         tokio::time::timeout(Duration::from_secs(3), server)
@@ -129,6 +114,115 @@ pub fn run() -> Result<()> {
         return Err(std::process::Command::new(path).exec().into());
     }
     result
+}
+
+async fn start(
+    home: PathBuf,
+    attach: Option<SocketAddr>,
+    stopped: tokio::sync::oneshot::Receiver<()>,
+) -> Result<(Api, Option<tokio::task::JoinHandle<std::io::Result<()>>>)> {
+    if let Some(addr) = attach {
+        return Ok((Api::local(&home, addr)?, None));
+    }
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    let mut settings = spark_server::resolve_server_settings_with_executable_path(
+        &Default::default(),
+        &ProcessEnvironment,
+        None,
+    )?;
+    settings.connections.server_host = Some(addr.ip().to_string());
+    settings.connections.server_port = Some(addr.port());
+    settings.connections.client_api_base_url = Some(spark_http::listener_url(addr));
+    // Keep startup local even if sharing was enabled in a previous session.
+    let (app, _, sharing, _) =
+        spark_http::build_served_app(settings, addr, None, true, None, |agent_api| {
+            // Initialization rewrites bundled assets. Only do it under the home lock.
+            spark_server::initialize_runtime_with_options(
+                &Default::default(),
+                &ProcessEnvironment,
+            )?;
+            spark_agent_adapter::configure_codex_spark_home(&home)?;
+            spark_agent_adapter::configure_agent_api(agent_api)
+        })
+        .map_err(anyhow::Error::msg)?;
+    let sharing = std::sync::Arc::new(tokio::sync::Mutex::new(sharing));
+    let mut api = Api::local(&home, addr)?;
+    api.sharing = Some(sharing.clone());
+    let server = tokio::spawn(spark_http::serve(listener, app, async move {
+        let _ = stopped.await;
+        sharing.lock().await.shutdown().await;
+    }));
+    Ok((api, Some(server)))
+}
+
+pub(super) fn open_window<T: 'static>(window: gpui::Task<Result<T>>, cx: &mut gpui::App) {
+    cx.spawn(async move |_| {
+        if let Err(error) = window.await {
+            // There is no window to close. Never strand the server holding the home lock.
+            eprintln!("Could not open Spark: {error:#}");
+            std::process::exit(1);
+        }
+    })
+    .detach();
+}
+
+fn startup_error(error: &anyhow::Error) {
+    use gpui::{prelude::*, *};
+    if !cfg!(feature = "desktop") {
+        return;
+    }
+    struct StartupError(String);
+    impl Render for StartupError {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .bg(rgb(0x18181b))
+                .text_color(rgb(0xf4f4f5))
+                .p_5()
+                .child(gpui::text!(self.0.clone()))
+        }
+    }
+    let message = format!("Spark GPUI could not start. {error:#}");
+    let app = gpui_platform::application();
+    // On Linux the initial connection panics for an unreachable display.
+    // Request it explicitly so the original startup error still reaches main.
+    #[cfg(target_os = "linux")]
+    let app = app.with_windowing(WindowingRequest::Headless);
+    app.with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            #[cfg(target_os = "linux")]
+            let display =
+                cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+            cx.spawn(async move |cx| {
+                #[cfg(target_os = "linux")]
+                if let Err(error) = display.await {
+                    eprintln!("Could not connect to display: {error:#}");
+                    return cx.update(|cx| cx.quit());
+                }
+                let bounds = cx.update(|cx| Bounds::centered(None, size(px(500.), px(180.)), cx));
+                let window = cx.open_window(
+                    WindowOptions {
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Spark GPUI".into()),
+                            ..Default::default()
+                        }),
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        app_id: Some("spark-gpui".into()),
+                        ..Default::default()
+                    },
+                    move |_, cx| cx.new(|_| StartupError(message)),
+                );
+                match window.await {
+                    Ok(_) => cx.update(|cx| cx.activate(true)),
+                    Err(error) => {
+                        eprintln!("Could not open startup error: {error:#}");
+                        cx.update(|cx| cx.quit());
+                    }
+                }
+            })
+            .detach();
+        });
 }
 
 #[cfg(test)]
@@ -160,14 +254,19 @@ mod tests {
                     .contains("owner shell")
             );
         }
-        assert!(target(&[("HOME".into(), "/tmp/test".into())]).is_err());
-        assert!(
-            target(&[
-                ("HOME".into(), "/tmp/test".into()),
-                ("SPARK_HOME".into(), "~/.spark".into())
-            ])
-            .is_err()
-        );
+        let user = || ("HOME".to_string(), "/tmp/test".to_string());
+        for result in [
+            target(&[user()]),
+            target(&[user(), ("SPARK_HOME".into(), "~/.spark".into())]),
+        ] {
+            if cfg!(feature = "desktop") {
+                let expected =
+                    spark_common::paths::normalize_path_with_env("~/.spark", &[user()]).unwrap();
+                assert_eq!(result.unwrap(), (expected, None));
+            } else {
+                assert!(result.is_err());
+            }
+        }
         assert_eq!(
             target(&[("SPARK_HOME".into(), "/tmp/test-profile".into())])
                 .unwrap()

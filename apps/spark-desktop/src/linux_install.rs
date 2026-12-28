@@ -67,6 +67,8 @@ pub(crate) struct Installation {
     pub versions_dir: PathBuf,
     pub current_link: PathBuf,
     pub launcher: PathBuf,
+    pub app_name: &'static str,
+    pub app_id: &'static str,
     pub icon_theme: PathBuf,
     pub cli: PathBuf,
     pub legacy_managed_cli: PathBuf,
@@ -210,6 +212,8 @@ impl Installation {
             versions_dir: root.join("versions"),
             current_link: root.join("current"),
             launcher: data.join("applications/spark-desktop.desktop"),
+            app_name: "Spark",
+            app_id: DESKTOP_BIN,
             icon_theme: data.join("icons/hicolor"),
             cli: home.join(".local/bin/spark"),
             legacy_managed_cli: root.join("bin/spark"),
@@ -293,7 +297,7 @@ impl Installation {
         }
 
         // Verify ownership and directory/symlink invariants BEFORE mutating disk.
-        let entry = desktop_entry(&self.current_desktop())?;
+        let entry = self.desktop_entry()?;
         let previous_launcher = self.read_managed_or_absent_launcher(&entry)?;
         let previous_current = self.validate_install_slots()?;
         match fs::symlink_metadata(&self.cli) {
@@ -366,7 +370,7 @@ impl Installation {
 
         let version_dir = self.activate_staged_dir(staging, expected_version)?;
         let _ = self.ensure_icon();
-        if let Ok(entry) = desktop_entry(&self.current_desktop()) {
+        if let Ok(entry) = self.desktop_entry() {
             if self.read_managed_or_absent_launcher(&entry).is_ok() {
                 let _ = spark_storage::write_atomic(&self.launcher, entry);
             }
@@ -580,8 +584,19 @@ impl Installation {
             })
     }
 
+    fn desktop_entry(&self) -> io::Result<String> {
+        let exec = escape_desktop_exec_path(&self.current_desktop())?;
+        let name = self.app_name;
+        let id = self.app_id;
+        Ok(format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec=\"{exec}\"\nIcon={id}\nStartupWMClass={id}\nTerminal=false\nCategories=Development;\n"
+        ))
+    }
+
     pub(crate) fn ensure_icon(&self) -> io::Result<()> {
-        let icon = self.icon_theme.join("256x256/apps/spark-desktop.png");
+        let icon = self
+            .icon_theme
+            .join(format!("256x256/apps/{}.png", self.app_id));
         match fs::symlink_metadata(&icon) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 spark_storage::write_atomic(&icon, include_bytes!("../icons/128x128@2x.png"))
@@ -982,13 +997,6 @@ fn escape_desktop_exec_path(path: &Path) -> io::Result<String> {
         .replace('`', "\\`")
         .replace('%', "%%")
         .replace('\\', "\\\\"))
-}
-
-pub(crate) fn desktop_entry(desktop_binary: &Path) -> io::Result<String> {
-    let exec = escape_desktop_exec_path(desktop_binary)?;
-    Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Spark\nExec=\"{exec}\"\nIcon=spark-desktop\nStartupWMClass=spark-desktop\nTerminal=false\nCategories=Development;\n"
-    ))
 }
 
 fn legacy_appimage_desktop_entry(image: &Path, extracted: bool) -> io::Result<String> {

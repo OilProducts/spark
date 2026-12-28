@@ -1,0 +1,81 @@
+name: GPUI desktop packages
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - apps/spark-gpui/package-*.sh
+      - apps/spark-gpui/bundle.json
+      - apps/spark-gpui/Cargo.*
+      - .github/workflows/gpui-desktop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: GPUI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        if: runner.os != 'Linux'
+        with:
+          node-version: 22
+      - name: Install native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxcb1-dev libxkbcommon-x11-dev libfontconfig-dev
+      - name: Verify native dictation libraries
+        shell: bash
+        run: bash apps/spark-desktop/prepare-sherpa.sh "${{ matrix.target }}"
+      - name: Bundle GPUI and matching CLI
+        shell: bash
+        run: bash apps/spark-gpui/package-desktop.sh "${{ matrix.target }}"
+      - name: Check the Linux launcher in a temporary home
+        if: runner.os == 'Linux'
+        run: |
+          export HOME="$(mktemp -d)"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          tar -C "$HOME" -xzf target/gpui-native/spark-gpui-desktop-*.tar.gz
+          "$HOME/spark/spark-desktop" --install
+          grep -Fx 'Name=Spark GPUI' "$XDG_DATA_HOME/applications/spark-gpui.desktop"
+          test -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/spark-gpui.png"
+          for display in "" ":9876"; do
+            status=0
+            DISPLAY="$display" WAYLAND_DISPLAY="" SPARK_API_BASE_URL=invalid \
+              timeout 10s "$HOME/spark/spark-desktop" 2>error.log || status=$?
+            test "$status" = 1
+            grep -F "Use a loopback address" error.log
+          done
+          test ! -e "$HOME/.spark"
+      - name: Check the Mac app and microphone permission
+        if: runner.os == 'macOS'
+        run: |
+          cd "target/gpui-native/${{ matrix.target }}/release/bundle/macos/Spark GPUI.app/Contents"
+          test -x MacOS/spark-gpui
+          test -x MacOS/spark
+          plutil -extract NSMicrophoneUsageDescription raw Info.plist
+      - name: Check the Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          $installer = Get-Item 'target/gpui-native/*/release/bundle/nsis/*.exe'
+          $files = 7z l $installer.FullName
+          if (!($files -match 'spark-gpui\.exe$') -or !($files -match 'spark\.exe$')) { throw 'Missing desktop or CLI' }

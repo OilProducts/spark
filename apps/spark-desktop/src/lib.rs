@@ -20,7 +20,7 @@ use updater::{
 
 pub mod desktop_core;
 mod dictation;
-pub mod gui_path;
+pub use spark_common::gui_path;
 #[cfg(target_os = "linux")]
 pub mod linux_install;
 pub mod updater;

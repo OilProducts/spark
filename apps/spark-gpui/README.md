@@ -18,7 +18,7 @@ Use Rust 1.101 or newer and the GPUI platform build dependencies. On Ubuntu the 
 SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --manifest-path apps/spark-gpui/Cargo.toml
 ```
 
-The window starts Spark’s server on a private loopback port and stops it on close. No browser build is needed. Use an explicit, separate development home. Startup refuses the default `~/.spark` location, a busy home and managed agent sessions. Keep this disposable example outside any data you want to retain through a `cargo clean`.
+The window starts Spark’s server on a private loopback port and stops it on close. No browser build is needed. For this development build use an explicit, separate home. Startup refuses the default `~/.spark` location, a busy home and managed agent sessions. Keep this disposable example outside any data you want to retain through a `cargo clean`.
 
 On Linux, if local agents need the matching `spark` CLI, use this launch instead. From the repository root in an owner shell with `SPARK_API_BASE_URL` unset, build both binaries from the same checkout into one native debug directory.
 
@@ -47,28 +47,29 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 - For Claude Code, **Unset** normally bypasses permission checks. **Default** explicitly selects the CLI’s default mode. Spark automatically allows ordinary tool requests from the CLI. Chat Plan mode takes precedence over this setting.
 - Save checks the revision and verifies the complete stored settings on readback. A conflict or unconfirmed save leaves your draft open. Use **Recheck** before trying again. If settings changed, discard and reopen to edit the latest values. Unsupported settings require repair on the server.
 
-### Install and update a Linux desktop preview
+### Install Spark GPUI with its matching CLI
 
-For an updatable debug build on x86-64 GNU/Linux, run `./apps/spark-gpui/package-linux.sh --desktop` at the repository root. Extract the printed archive into an empty directory. In an owner shell with `SPARK_API_BASE_URL` unset, run the following from that directory.
+Close any Spark server using the same home before you start the installed app. **Desktop builds open your existing Spark data by default** (`SPARK_HOME` or `~/.spark`). A newer build can upgrade the database beyond what the older app can open. Use matching versions or set a separate `SPARK_HOME` for testing. The launcher, binaries and CLI stay separate from Spark Desktop. Leave `SPARK_API_BASE_URL` unset to host the server here.
 
-```sh
-./spark/spark-desktop --install
-SPARK_HOME="$HOME/.spark-gpui-dev" "${XDG_DATA_HOME:-$HOME/.local/share}/spark-gpui/spark/current/spark-desktop"
-```
+Run `bash apps/spark-gpui/package-desktop.sh` from the repository root on the target OS. This builds a release package with offline dictation. See the [package checks](../../.github/workflows/gpui-desktop.yml) for the native libraries and build commands. Mac and Windows builds use Node and the Tauri CLI to bundle the compiled binaries. These test packages have no distribution signing or notarization.
 
-The preview keeps its versions, CLI and launcher files under the separate `spark-gpui` directory. Use the command above to start it. The desktop and CLI report the workspace version with `--version`.
+- **Linux x64 (GNU)** — Extract the printed archive into an empty directory and run `./spark/spark-desktop --install` there. Open **Spark GPUI** from Applications. The pair lives under `${XDG_DATA_HOME:-$HOME/.local/share}/spark-gpui/spark/current/`.
+- **macOS (Apple silicon or Intel)** — Open the DMG and drag Spark GPUI into Applications. Pass the target triple as an argument to build for the other Mac architecture with the matching toolchain and libraries.
+- **Windows x64** — Build in Git Bash with the MSVC toolchain and run the generated NSIS installer.
 
-In **Overview → Machines**, choose **Check this desktop for updates**. Local updates require an installed preview running its own server. To enable them, build with `SPARK_GPUI_UPDATE_URL` pointing at an HTTPS release manifest and `SPARK_GPUI_UPDATE_PUBKEY` set to a dedicated base64-encoded Minisign public key file. Use a separate feed and key for GPUI. There is no default feed. Use the Spark release format with a newer `version`, a `platforms.linux-x86_64-tar` entry and the matching signed version in the signature’s trusted comment. Debug builds also accept HTTP test fixtures on 127.0.0.1.
+### Desktop updates
+
+In **Overview → Machines**, choose **Check this desktop for updates**. Local updates require an installed Linux preview running its own server. To enable them, build with `SPARK_GPUI_UPDATE_URL` pointing at an HTTPS release manifest and `SPARK_GPUI_UPDATE_PUBKEY` set to a dedicated base64-encoded Minisign public key file. Use a separate feed and key for GPUI. There is no default feed. Use the Spark release format with a newer `version`, a `platforms.linux-x86_64-tar` entry and the matching signed version in the signature’s trusted comment. Debug builds also accept HTTP test fixtures on 127.0.0.1.
 
 On either client, choose **Check for updates** beside a saved link to check a directly paired desktop that supports updates. The home server must support linked workspaces. The paired desktop uses its own updater. This preview does not accept remote update commands.
 
 Check the machine and versions before choosing **Install and restart**. Save drafts first. If Spark reports active sessions, cancel or explicitly confirm interruption. A paired restart can disconnect the request. Spark checks the installed version for up to 90 seconds without repeating the install. If the result is uncertain, check that machine before trying again.
 
-### Offline dictation on Linux
+### Offline dictation
 
-Add `--features dictation` to the native command above. Linux builds with this feature need ALSA development headers and sherpa-onnx 2.0.4. Its build script can download native libraries even with Cargo offline. To use local libraries, set `SHERPA_ONNX_LIB_DIR` to the verified static bundle’s `lib` directory before building. See the [desktop checksums](../spark-desktop/prepare-sherpa.sh).
+Desktop packages include dictation. For a development build add `--features dictation` to the native command above. Linux builds with this feature need ALSA development headers and sherpa-onnx 2.0.4. Its build script can download native libraries even with Cargo offline. To use local libraries, set `SHERPA_ONNX_LIB_DIR` to the verified static bundle’s `lib` directory before building. See the [desktop checksums](../spark-desktop/prepare-sherpa.sh).
 
-Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M** in the composer starts or stops dictation. If the model is missing, choose **Download 466 MiB** to install [NVIDIA Parakeet v3](../../docs/installation-and-releases.md#local-voice-dictation) under this launch’s `SPARK_HOME/models`. Allow about 1.1 GiB free during setup. The download continues across chats. Its result stays visible when you return to the composer. Choose **Start dictation** again after setup to use the default microphone.
+Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M** (**⌘+Shift+M** on Mac) in the composer starts or stops dictation. If the model is missing, choose **Download 466 MiB** to install [NVIDIA Parakeet v3](../../docs/installation-and-releases.md#local-voice-dictation) under this launch’s `SPARK_HOME/models`. Allow about 1.1 GiB free during setup. The download continues across chats. Its result stays visible when you return to the composer. Choose **Start dictation** again after setup to use the default microphone.
 
 **Stop** or the 60-second limit transcribes locally into the current selection. Edit the draft before sending. **Cancel** or Escape in the composer discards the recording or pending result, as does leaving the chat, losing the connection or hiding the window. Audio stays in memory and recognition runs on this device even in a paired workspace. Only sending the draft shares the text. A short phrase followed by prolonged silence can return “No speech detected.” Your draft stays editable. The browser and default native build have no dictation controls.
 
