@@ -7,6 +7,17 @@ use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, Url};
 use serde_json::Value;
 
+#[derive(Clone, Copy)]
+pub enum LinkedRead<'a> {
+    Environment,
+    Chats,
+    Transcript {
+        id: &'a str,
+        project: &'a str,
+        before: Option<&'a str>,
+    },
+}
+
 #[derive(Clone)]
 pub struct Api {
     client: Client,
@@ -187,6 +198,37 @@ impl Api {
     pub fn environment_links(&self) -> RequestBuilder {
         self.client
             .get(self.base.join("environments/links").unwrap())
+    }
+
+    pub fn environment(&self) -> RequestBuilder {
+        self.client.get(self.base.join("environment").unwrap())
+    }
+
+    pub fn linked_read(&self, machine: &str, read: LinkedRead) -> Result<RequestBuilder> {
+        let segment =
+            |id: &str| !matches!(id.trim(), "" | "." | "..") && !id.contains(char::is_control);
+        ensure!(segment(machine));
+        let mut url = self.base.join("environments/links")?;
+        url.path_segments_mut()
+            .unwrap()
+            .extend([machine, "proxy", "workspace", "api", ""]);
+        Ok(match read {
+            LinkedRead::Environment => self.client.get(url.join("environment")?),
+            LinkedRead::Chats => self.client.get(url.join("projects/conversations")?),
+            LinkedRead::Transcript {
+                id,
+                project,
+                before,
+            } => {
+                ensure!(segment(id));
+                let mut url = url.join("conversations")?;
+                url.path_segments_mut().unwrap().push(id);
+                self.client
+                    .get(url)
+                    .query(&[("project_path", project)])
+                    .query(&[("before", before)])
+            }
+        })
     }
 
     pub fn remove_link(&self, id: &str) -> RequestBuilder {

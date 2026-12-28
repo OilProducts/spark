@@ -95,6 +95,7 @@ pub(super) struct PeerChat {
 
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
+    pub(super) read_only: bool,
     scroller: Entity<MessageScrollerState>,
     pub(super) epoch: u64,
     pub(super) sent: Option<Sent>,
@@ -126,6 +127,7 @@ impl Transcript {
         // Programmatic scrolling and late text measurements notify the scroller.
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
         Self {
+            read_only: false,
             scroller,
             epoch: 0,
             sent: None,
@@ -459,6 +461,7 @@ impl Transcript {
         streaming: bool,
         cx: &Context<Self>,
     ) -> TextView {
+        let read_only = self.read_only;
         TextView::new(state)
             .selectable(true)
             .stream_fade(streaming)
@@ -471,14 +474,19 @@ impl Transcript {
                     .plugin(crate::math::Math::Inline)
                     .plugin(crate::math::Math::Display),
             )
-            .link(|link, _| safe_http_url(link.url.as_ref()).map(|u| link.clone().url(u)))
+            .link(move |link, _| {
+                if read_only {
+                    return None;
+                }
+                safe_http_url(link.url.as_ref()).map(|u| link.clone().url(u))
+            })
             .on_link_click(|url, _, _, cx| {
                 if let Some(safe) = safe_http_url(url.as_ref()) {
                     cx.open_url(&safe);
                 }
             })
             .code_block_actions(move |block, _, cx| {
-                render_code_actions(block.lang(), block.code(), enable_copy, cx)
+                render_code_actions(block.lang(), block.code(), enable_copy, read_only, cx)
             })
     }
 
@@ -895,7 +903,9 @@ impl Transcript {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(heading);
-                let heading = if let Some(peer) = target {
+                let heading = if let Some(peer) = target
+                    && !self.read_only
+                {
                     let epoch = self.epoch;
                     let open = |peer: PeerChat| {
                         cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
@@ -1087,7 +1097,7 @@ impl Render for Transcript {
         if !theme.is_dark() {
             root = root.bg(theme.background).text_color(theme.foreground);
         }
-        if self.has_thinking {
+        if self.has_thinking && !self.read_only {
             // Another window can hide the row containing keyboard focus.
             if !self.show_thinking
                 && window
@@ -1264,7 +1274,7 @@ impl Transcript {
                         .text_color(theme.muted_foreground)
                         .child(meta),
                 )
-                .child(actions);
+                .children((!self.read_only).then_some(actions));
 
             if let Some(render_img) = image {
                 card = card.child(
@@ -2416,11 +2426,13 @@ fn render_code_actions(
     lang: Option<SharedString>,
     code: SharedString,
     enable_copy: bool,
+    read_only: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = transcript_colors(theme).muted;
-    let diagram = lang.as_deref() == Some("mermaid") && enable_copy;
+    // The window owns the dialog, so it could outlive a remote snapshot.
+    let diagram = !read_only && lang.as_deref() == Some("mermaid") && enable_copy;
 
     h_flex()
         .items_center()
@@ -3136,6 +3148,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn snapshot_keeps_code_and_copy_without_local_controls(cx: &mut TestAppContext) {
+        let (view, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        for read_only in [false, true] {
+            view.update(&mut cx, |t, _| t.read_only = read_only);
+            set_owned(
+                &view,
+                &[
+                    json!({"id":"u","role":"user","kind":"message","status":"complete",
+                    "attachments":[{"id":"att-print","filename":"print.png","media_type":"image/png","size_bytes":32}]}),
+                    json!({"id":"a","role":"assistant","status":"complete"}),
+                ],
+                &[
+                    json!({"id":"r","turn_id":"a","order":1,"kind":"reasoning","content":"Checking."}),
+                    json!({"id":"s","turn_id":"a","order":2,"kind":"assistant_message",
+                    "content":"```mermaid\ngraph TD; A-->B\n```"}),
+                ],
+                true,
+                &mut cx,
+            );
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("\"Copy\""));
+            for label in [
+                "View diagram",
+                "Show thinking",
+                "Preview print.png",
+                SAVE_LABEL,
+            ] {
+                assert_eq!(tree.contains(label), !read_only, "{label}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn streams_rich_markdown_safely_and_toggles_thinking_and_tools(cx: &mut TestAppContext) {
         let (transcript, mut cx) = mount(cx);
         let turns = vec![
@@ -3740,6 +3787,14 @@ mod tests {
         assert!(tree.contains("Message from Remote · West ridge"));
         assert!(tree.contains("Message sent to Remote · West ridge"));
         assert!(!tree.contains("Open Remote"));
+
+        t.update(&mut cx, |t, cx| {
+            t.read_only = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let snapshot = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(!snapshot.contains("Open Guide @blue-sky"));
     }
 
     #[test]

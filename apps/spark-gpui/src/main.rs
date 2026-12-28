@@ -955,7 +955,7 @@ impl Spark {
         self.discovery = None;
         self.peers_dirty = false;
         self.trigger_issues_dirty = false;
-        self.open_live(None, None, cx);
+        self.open_live(None, cx);
         cx.notify();
     }
 
@@ -974,19 +974,18 @@ impl Spark {
         })
     }
 
+    fn resumable_history(&self) -> Option<(&str, history::HistoryIdentity, u64)> {
+        let id = self.active.as_deref()?;
+        let identity = self.history_identity(id)?;
+        let revision = self.history.cursor_revision?;
+        (!self.disconnected && self.history.generation.as_ref() == Some(&identity.generation))
+            .then_some((id, identity, revision))
+    }
+
     fn stash_active_history(&mut self) {
-        if self.disconnected || !self.history.loaded() || self.history.cursor_revision.is_none() {
-            return;
-        }
-        let Some(id) = self.active.as_deref() else {
+        let Some((id, identity, _)) = self.resumable_history() else {
             return;
         };
-        let Some(identity) = self.history_identity(id) else {
-            return;
-        };
-        if self.history.generation.as_deref() != Some(identity.generation.as_str()) {
-            return;
-        }
         let id = id.to_owned();
         let history = std::mem::take(&mut self.history);
         self.history_cache.put(id, identity, history);
@@ -1023,12 +1022,7 @@ impl Spark {
         self.older = None;
     }
 
-    fn open_live(
-        &mut self,
-        conversation_cursor: Option<(&str, u64)>,
-        summary_cursor: Option<(&str, u64)>,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_live(&mut self, conversation_cursor: Option<(String, u64)>, cx: &mut Context<Self>) {
         // A replacement subscription may have missed the probe's completion.
         if let Some(s) = &mut self.acp_sign_in
             && s.phase == acp_sign_in::Phase::Checking
@@ -1036,14 +1030,16 @@ impl Spark {
             s.invalidate();
         }
         self.live_epoch += 1;
-        self.awaiting_live_sync = summary_cursor.is_some();
+        self.awaiting_live_sync = self.summary_generation.is_some();
         let epoch = self.live_epoch;
         let scope = self.active.clone();
         let request = self.api.live(
             self.selected()
                 .map(|(id, chat)| (id, chat.project_path.as_str())),
-            conversation_cursor,
-            summary_cursor,
+            conversation_cursor.as_ref().map(|(g, r)| (g.as_str(), *r)),
+            self.summary_generation
+                .as_deref()
+                .map(|g| (g, self.summary_revision)),
         );
         // Replacing the task closes the old SSE subscription and its in-flight page.
         self.live = Some(cx.spawn(async move |this, cx| {
@@ -1088,15 +1084,7 @@ impl Spark {
         self.reset_chat_state(cx);
         self.error = None;
         let conversation_cursor = self.restore_cached_history(cx);
-        let summary_cursor = self
-            .summary_generation
-            .clone()
-            .map(|g| (g, self.summary_revision));
-        self.open_live(
-            conversation_cursor.as_ref().map(|(g, r)| (g.as_str(), *r)),
-            summary_cursor.as_ref().map(|(g, r)| (g.as_str(), *r)),
-            cx,
-        );
+        self.open_live(conversation_cursor, cx);
         cx.notify();
     }
 
@@ -1896,6 +1884,36 @@ fn sync_active_questions(
 impl Render for Spark {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = ui::colors(cx);
+        let frame = div()
+            .size_full()
+            .flex()
+            // Focus can move while Enter or Space is held. Only the
+            // original press may arm a click or reach the composer.
+            .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
+                let key = match e.keystroke.key.as_str() {
+                    "enter" => "enter",
+                    "space" => "space",
+                    _ => return,
+                };
+                if (key == "enter" && view.dictating())
+                    || w.context_stack().iter().any(|k| {
+                        k.contains("Dictation")
+                            || k.contains("Transcript")
+                            || k.contains("ModelPicker")
+                            || k.contains("QuestionPanel")
+                    })
+                {
+                    view.keys.hold(key, cx);
+                }
+            }))
+            .capture_key_up(cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
+                view.keys.release(&e.keystroke.key);
+            }))
+            .text_color(colors.fg)
+            .bg(colors.workspace);
+        if let Some(reader) = self.machine_reader(cx) {
+            return frame.child(reader);
+        }
         let visible = self.visible_panel();
         if !visible.is_chat() {
             self.clear_sent(cx);
@@ -2256,35 +2274,7 @@ impl Render for Spark {
                 }
             }
         }
-        div()
-            .size_full()
-            .flex()
-            // Focus can move while Enter or Space is held. Only the
-            // original press may arm a click or reach the composer.
-            .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
-                let key = match e.keystroke.key.as_str() {
-                    "enter" => "enter",
-                    "space" => "space",
-                    _ => return,
-                };
-                if (key == "enter" && view.dictating())
-                    || w.context_stack().iter().any(|k| {
-                        k.contains("Dictation")
-                            || k.contains("Transcript")
-                            || k.contains("ModelPicker")
-                            || k.contains("QuestionPanel")
-                    })
-                {
-                    view.keys.hold(key, cx);
-                }
-            }))
-            .capture_key_up(cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
-                view.keys.release(&e.keystroke.key);
-            }))
-            .text_color(colors.fg)
-            .bg(colors.workspace)
-            .child(sidebar)
-            .child(panel)
+        frame.child(sidebar).child(panel)
     }
 }
 

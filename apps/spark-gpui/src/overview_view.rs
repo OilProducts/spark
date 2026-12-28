@@ -615,11 +615,13 @@ fn running_chats(chats: &HashMap<String, Chat>) -> Vec<(&str, &Chat)> {
 }
 
 fn sort_chats(list: &mut [(&str, &Chat)]) {
-    list.sort_by(|(aid, a), (bid, b)| {
-        time_key(&b.updated_at)
-            .cmp(time_key(&a.updated_at))
-            .then_with(|| aid.cmp(bid))
-    });
+    list.sort_by(|a, b| chat_order(*a, *b));
+}
+
+pub(super) fn chat_order((aid, a): (&str, &Chat), (bid, b): (&str, &Chat)) -> std::cmp::Ordering {
+    time_key(&b.updated_at)
+        .cmp(time_key(&a.updated_at))
+        .then_with(|| aid.cmp(bid))
 }
 
 fn recent_chats<'a>(
