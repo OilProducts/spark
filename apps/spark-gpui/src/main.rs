@@ -262,6 +262,7 @@ struct Draft {
     questions: questions::Questions,
     other_questions: HashMap<String, questions::Questions>,
     text: String,
+    selections: Vec<(std::ops::Range<usize>, bool)>,
     // A lost HTTP reply can follow a committed send. Reuse its ID on retry.
     retry: Option<(Value, String, Option<mode::Mode>)>,
 }
@@ -664,7 +665,11 @@ impl Spark {
         if let Some(previous) = self.active.replace(id.clone())
             && let Some(draft) = self.drafts.get_mut(&previous)
         {
-            draft.text = self.composer.read(cx).value().to_string();
+            let input = self.composer.read(cx);
+            draft.text = input.text().to_string();
+            if !draft.text.is_empty() {
+                draft.selections = input.selections();
+            }
             if draft.blank.is_some()
                 && draft.send.is_none()
                 && draft.saving_model.is_none()
@@ -676,9 +681,24 @@ impl Spark {
                 self.drafts.remove(&previous);
             }
         }
-        let text = std::mem::take(&mut self.drafts.entry(id).or_default().text);
-        self.composer
-            .update(cx, |input, cx| input.set_value(text, window, cx));
+        let draft = self.drafts.entry(id).or_default();
+        let selections = std::mem::take(&mut draft.selections);
+        self.composer.update(cx, |input, cx| {
+            // A completed send or command may have cleared the draft while away.
+            let restore = !draft.text.is_empty();
+            input.set_value(std::mem::take(&mut draft.text), window, cx);
+            if restore {
+                input.set_selections(selections, cx);
+                // GPUI scrolls against the previous draft's layout. Let the new
+                // layout clamp the caret row into view instead.
+                if let Some(height) = input.line_height() {
+                    let row = input
+                        .display_map()
+                        .offset_to_display_row(input.cursor(), false);
+                    input.set_scroll_offset(gpui::point(px(0.), -height * row as f32), cx);
+                }
+            }
+        });
         // set_value is silent. File operations may have finished while away.
         self.track_draft_mode(cx);
         self.switch_chat(cx);
@@ -2478,6 +2498,58 @@ mod nav_tests {
     }
 
     #[gpui::test]
+    fn switching_drafts_resumes_each_edit(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.select("a".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    s.set_value("🌲 trail", w, cx);
+                    s.set_selected_range(4..4, cx);
+                });
+                v.select("b".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, "Map", w, cx);
+                });
+                v.select("a".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, " lake", w, cx);
+                    assert_eq!(s.value(), "🌲 lake trail");
+                    s.set_selected_range_with_direction(5..9, true, cx);
+                });
+                v.select("b".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, " notes", w, cx);
+                    assert_eq!(s.value(), "Map notes");
+                });
+                v.select("a".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    assert!(s.is_selection_reversed());
+                    s.replace_text_in_range(None, "ridge", w, cx);
+                    assert_eq!(s.value(), "🌲 ridge trail");
+                    s.replace_and_mark_text_in_range(None, "山", None, w, cx);
+                    assert!(s.is_composing());
+                });
+                // A background completion consumed B's text while A was active.
+                v.drafts.get_mut("b").unwrap().text.clear();
+                v.select("b".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    assert!(!s.is_composing());
+                    s.replace_text_in_range(None, "New", w, cx);
+                    assert_eq!(s.value(), "New");
+                });
+                v.select("a".into(), w, cx);
+                assert!(!v.composer.read(cx).is_composing());
+                assert_eq!(v.composer.read(cx).value(), "🌲 ridge山 trail");
+                v.live = None;
+            });
+        });
+    }
+
+    #[gpui::test]
     fn chat_load_keeps_keyboard_navigation_and_respects_user_focus(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let mut slot = None;
@@ -2498,6 +2570,10 @@ mod nav_tests {
                     chat.metadata.settings_revision = Some(0);
                     chat.metadata.chat_mode = Some(mode::Mode::Chat);
                     v.select(id.into(), w, cx);
+                    if id == "b" {
+                        // Lay out the empty composer before restoring the long draft.
+                        v.history.generation = Some("db".into());
+                    }
                     v.live = None;
                 });
             });
@@ -2520,7 +2596,8 @@ mod nav_tests {
         select(&mut cx, "a");
         cx.update(load);
         cx.run_until_parked();
-        cx.simulate_input("draft");
+        let draft = "line\n".repeat(15) + "draft";
+        cx.simulate_input(&draft);
 
         select(&mut cx, "b");
         select(&mut cx, "a");
@@ -2547,7 +2624,12 @@ mod nav_tests {
             load(w, cx);
         });
         cx.run_until_parked();
-        cx.update(|w, cx| assert!(app.read(cx).composer.focus_handle(cx).is_focused(w)));
+        cx.update(|w, cx| {
+            let composer = app.read(cx).composer.read(cx);
+            assert!(composer.focus_handle(cx).is_focused(w));
+            assert_eq!(composer.cursor(), draft.len());
+            assert!(composer.visible_row_range().unwrap().contains(&15));
+        });
 
         // A reset can unmount a focused mode row while a cached chat catches up.
         cx.update(|w, cx| {
@@ -2575,7 +2657,7 @@ mod nav_tests {
         cx.update(|w, cx| {
             assert!(chosen.is_focused(w));
             assert!(!app.read(cx).composer.focus_handle(cx).is_focused(w));
-            assert_eq!(app.read(cx).composer.read(cx).value(), "draft");
+            assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), draft);
         });
     }
 
