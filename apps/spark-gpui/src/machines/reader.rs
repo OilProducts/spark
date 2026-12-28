@@ -67,10 +67,9 @@ impl Reading {
                         })?
                     })
                     .await;
-                let _ = this.update_in(cx, |v, w, cx| {
+                let _ = this.update(cx, |v, cx| {
                     if let Some(page @ Page::Transcript(_)) = v.reader_page(&target) {
                         *page = Page::Failed(message.into());
-                        v.picker_focus.focus(w, cx);
                         cx.notify();
                     }
                 });
@@ -638,17 +637,21 @@ mod tests {
         }
         for id in [".", "..", "", "a\tb"] {
             assert!(api.linked_read(id, LinkedRead::Chats).is_err());
-            assert!(
-                api.linked_read(
-                    "west",
-                    LinkedRead::Transcript {
-                        id,
-                        project: "/x",
-                        before: None
-                    }
-                )
-                .is_err()
-            );
+            for read in [
+                LinkedRead::Transcript {
+                    id,
+                    project: "/x",
+                    before: None,
+                },
+                LinkedRead::Live {
+                    id,
+                    project: "/x",
+                    generation: "db",
+                    revision: 1,
+                },
+            ] {
+                assert!(api.linked_read("west", read).is_err());
+            }
         }
     }
 
@@ -777,6 +780,12 @@ mod tests {
         chat.receive(changes("1", "2", json!([turn, segment])), cx)
             .unwrap();
         chat.receive(text.clone(), cx).unwrap();
+        assert_eq!(chat.history.ordered_segments()[0]["content"], "Writing");
+        let mut thinking = text.clone();
+        thinking["cursor"]["value"] = json!(2);
+        thinking["payload"] = json!({"type":"stream_delta","conversation_id":"a","turn_id":"t",
+            "stream_sequence":2,"base_revision":2,"delta_kind":"thinking","active":true});
+        chat.receive(thinking, cx).unwrap();
         assert_eq!(chat.history.ordered_segments()[0]["content"], "Writing");
         let older = json!({"kind":"turn","id":"older","conversation_id":"a","revision":"1",
             "position":"1","deleted":false,"payload":{"id":"older","role":"user","content":"First"}});
