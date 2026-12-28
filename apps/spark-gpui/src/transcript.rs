@@ -433,6 +433,25 @@ impl Transcript {
         CachedText { state, _sub: sub }
     }
 
+    fn markdown_style(theme: &Theme) -> TextViewStyle {
+        let mut table = StyleRefinement::default();
+        table.overflow.x = Some(Overflow::Scroll);
+        let mut code_block = StyleRefinement::default();
+        code_block.overflow.x = Some(Overflow::Scroll);
+        let mut style = TextViewStyle {
+            is_dark: theme.is_dark(),
+            ..TextViewStyle::default()
+        }
+        .table(table)
+        .code_block(code_block);
+        // Code in a quote or other muted container otherwise inherits low-contrast text.
+        if !theme.is_dark() {
+            style.inline_code.color = Some(theme.foreground);
+            style.code_block.text.color = Some(theme.foreground);
+        }
+        style
+    }
+
     fn text_view(
         &self,
         state: &Entity<TextViewState>,
@@ -440,21 +459,10 @@ impl Transcript {
         streaming: bool,
         cx: &Context<Self>,
     ) -> TextView {
-        let mut table = StyleRefinement::default();
-        table.overflow.x = Some(Overflow::Scroll);
-        let mut code_block = StyleRefinement::default();
-        code_block.overflow.x = Some(Overflow::Scroll);
-        let style = TextViewStyle {
-            is_dark: cx.theme().is_dark(),
-            ..TextViewStyle::default()
-        }
-        .table(table)
-        .code_block(code_block);
-
         TextView::new(state)
             .selectable(true)
             .stream_fade(streaming)
-            .style(style)
+            .style(Self::markdown_style(cx.theme()))
             .markdown_extensions(
                 MarkdownExtensions::default()
                     .parser_revision(2)
@@ -2759,6 +2767,7 @@ mod tests {
 
         cx.update(|cx| {
             gpui_component::init(cx);
+            crate::configure_light_code(Theme::global_mut(cx));
             for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
                 Theme::change(mode, None, cx);
                 let theme = cx.theme();
@@ -2772,6 +2781,14 @@ mod tests {
                     );
                 };
                 check(theme.muted_foreground, text.card);
+                let style = Transcript::markdown_style(theme);
+                let muted = theme.muted_foreground;
+                check(style.inline_code.color.unwrap_or(muted), theme.accent);
+                check(style.code_block.text.color.unwrap_or(muted), theme.muted);
+                for name in ["comment", "comment.doc", "attribute", "link_uri"] {
+                    let style = theme.highlight_theme.style(name).unwrap();
+                    check(style.color.unwrap(), theme.muted);
+                }
                 for bg in [theme.background, theme.muted, theme.accent] {
                     for fg in [
                         theme.foreground,
