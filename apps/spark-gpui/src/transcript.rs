@@ -88,6 +88,7 @@ enum ToolOutput {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PeerChat {
+    pub machine: Option<String>,
     pub id: String,
     pub path: String,
     pub handle: String,
@@ -1493,17 +1494,31 @@ fn peer_message(peer: &Value, source: Option<&str>, content: String) -> RowKind 
             None => format!("Remote · {sender}"),
         };
     }
-    let target = (!remote
-        && peer["conversation_kind"] == "chat"
-        && !id.is_empty()
-        && !path.is_empty()
-        && !handle.trim().is_empty()
-        && source.is_none_or(|s| s == id))
-    .then(|| PeerChat {
-        id: id.into(),
-        path: path.into(),
-        handle: handle.into(),
-    });
+    // Remote deliveries use handle@machine as their source. Never infer a
+    // destination from display text or try a remote ID on the local server.
+    let target = (|| {
+        let (machine, bare, expected) = if remote {
+            let machine = peer["environment_id"].as_str()?;
+            let (bare, suffix) = handle.split_once('@')?;
+            if suffix != machine || !crate::api::valid_segment(machine) {
+                return None;
+            }
+            (Some(machine.to_owned()), bare, handle)
+        } else {
+            (None, handle, id)
+        };
+        (peer["conversation_kind"] == "chat"
+            && crate::api::valid_segment(id)
+            && !path.trim().is_empty()
+            && !bare.trim().is_empty()
+            && source.is_none_or(|s| s == expected))
+        .then(|| PeerChat {
+            machine,
+            id: id.into(),
+            path: path.into(),
+            handle: bare.into(),
+        })
+    })();
     RowKind::Peer {
         target,
         sender,
@@ -3752,7 +3767,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn peer_actions_require_local_identities_in_both_directions(cx: &mut TestAppContext) {
+    fn peer_actions_require_matching_identities_in_both_directions(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
         let peer = json!({"conversation_id":"b", "project_path":"/east", "conversation_kind":"chat",
@@ -3772,10 +3787,30 @@ mod tests {
         let mut remote = peer.clone();
         remote["environment_id"] = json!("west");
         remote["environment_label"] = json!("West ridge");
+        assert!(matches!(
+            peer_message(&remote, None, String::new()),
+            RowKind::Peer { target: None, .. }
+        ));
+        remote["conversation_handle"] = json!("blue-sky@west");
+        for source in ["b", "blue-sky@east"] {
+            assert!(matches!(
+                peer_message(&remote, Some(source), String::new()),
+                RowKind::Peer { target: None, .. }
+            ));
+        }
+        let RowKind::Peer {
+            target: Some(address),
+            ..
+        } = peer_message(&remote, None, String::new())
+        else {
+            panic!()
+        };
+        assert_eq!(address.machine.as_deref(), Some("west"));
+        assert_eq!(address.handle, "blue-sky");
         let turn = json!({"id":"t", "role":"user","inbox_events":[
             {"id":"one","kind":"thread.message","source":"b",
              "payload":{"sender":peer, "message":"![Map](https://example.invalid/map.png)"}},
-            {"id":"two","kind":"thread.message","source":"b",
+            {"id":"two","kind":"thread.message","source":"blue-sky@west",
              "payload":{"sender":remote, "message":"Remote"}},
             {"id":"three","kind":"thread.message","source":"other",
              "payload":{"sender":peer, "message":"Mismatched sender"}}
@@ -3796,7 +3831,7 @@ mod tests {
         assert_eq!(tree.matches("Open Guide @blue-sky").count(), 2);
         assert!(tree.contains("Message from Remote · West ridge"));
         assert!(tree.contains("Message sent to Remote · West ridge"));
-        assert!(!tree.contains("Open Remote"));
+        assert_eq!(tree.matches("Open Remote · West ridge").count(), 2);
 
         t.update(&mut cx, |t, cx| {
             t.read_only = true;
@@ -3805,6 +3840,7 @@ mod tests {
         cx.run_until_parked();
         let snapshot = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         assert!(!snapshot.contains("Open Guide @blue-sky"));
+        assert!(!snapshot.contains("Open Remote"));
     }
 
     #[test]

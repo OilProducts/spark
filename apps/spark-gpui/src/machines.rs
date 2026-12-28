@@ -187,6 +187,7 @@ pub(super) struct Machines {
     review: Option<Rc<Review>>,
     projects: Option<Projects>,
     reader: Option<reader::Reader>,
+    opening_peer: Option<Task<()>>,
 }
 
 struct Projects {
@@ -489,8 +490,7 @@ impl Spark {
         if self
             .machines
             .as_mut()
-            .and_then(|p| p.reader.take())
-            .is_some()
+            .is_some_and(|p| p.reader.take().is_some() || p.opening_peer.take().is_some())
         {
             self.picker_focus.focus(w, cx);
             self.refresh_machines(cx);
