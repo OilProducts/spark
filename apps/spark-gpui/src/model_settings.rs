@@ -484,19 +484,20 @@ impl Spark {
 
     pub(super) fn model_button(&self, scope: PickerScope, cx: &mut Context<Self>) -> Button {
         let label = self.model_label(scope);
-        Button::new(match scope {
+        let id = match scope {
             PickerScope::Workspace => "workspace-model",
             PickerScope::Utility => "utility-model",
             PickerScope::Chat => "choose-model",
-        })
-        .small()
-        .ghost()
-        .flex_initial()
-        .min_w_24()
-        .disabled(self.models_locked(scope))
-        .accessibility_label(label.clone())
-        .child(div().min_w_0().truncate().child(label))
-        .on_click(cx.listener(move |view, _, window, cx| view.open_models(scope, window, cx)))
+        };
+        ui::colors(cx)
+            .panel_button(id, self.models_locked(scope))
+            .small()
+            .ghost()
+            .flex_initial()
+            .min_w_24()
+            .accessibility_label(label.clone())
+            .child(div().min_w_0().truncate().child(label))
+            .on_click(cx.listener(move |view, _, window, cx| view.open_models(scope, window, cx)))
     }
 
     pub(super) fn models_locked(&self, scope: PickerScope) -> bool {
