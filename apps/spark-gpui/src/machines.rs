@@ -18,8 +18,8 @@ enum Target {
     Grant(String),
 }
 
-// A peer can supply both labels and link IDs. Keep formatting that could break
-// or reorder a row visible in the window and its accessible name.
+// Keep formatting that could break or reorder a peer label visible
+// in the window and its accessible name.
 fn visible(text: &str) -> String {
     let mut out = String::new();
     for c in text.trim().chars() {
@@ -50,17 +50,17 @@ fn links(data: Value) -> Result<Vec<Row>> {
         environment_id: server,
         links,
     } = serde_json::from_value(data)?;
-    let valid = |id: &str| {
-        !matches!(id, "" | "." | "..") && id.trim() == id && !id.contains(char::is_control)
-    };
-    ensure!(valid(&server));
+    // URL path segments can lose dot segments, tabs and newlines.
+    let addressable = |id: &str| !matches!(id, "." | "..") && !id.contains(char::is_control);
+    ensure!(!server.is_empty() && server.trim() == server && addressable(&server));
     let mut ids = std::collections::HashSet::new();
     links
         .into_iter()
         .map(|link| {
             let id = &link.environment_id;
             ensure!(
-                valid(id)
+                !id.is_empty()
+                    && id.trim() == id
                     && id != &server
                     && ids.insert(id.clone())
                     && !link.origin.trim().is_empty()
@@ -70,18 +70,24 @@ fn links(data: Value) -> Result<Vec<Row>> {
             } else {
                 visible(&link.label)
             };
-            let detail = format!(
+            let mut detail = format!(
                 "ID {} · Added {}",
-                visible(id),
+                id.escape_default(),
                 triggers::utc(&link.created_at)?
             );
+            let target = if addressable(id) {
+                Some(Target::Link {
+                    server: server.clone(),
+                    link,
+                })
+            } else {
+                detail.push_str(" · Cannot remove this ID safely");
+                None
+            };
             Ok(Row {
                 name,
                 detail,
-                target: Some(Target::Link {
-                    server: server.clone(),
-                    link,
-                }),
+                target,
             })
         })
         .collect()
@@ -721,7 +727,7 @@ mod tests {
             *changed.pointer_mut(path).unwrap() = value;
             assert!(!review.still_listed(Ok(changed)), "{path}");
         }
-        for id in ["", ".", "..", "here", " a", "a\nb"] {
+        for id in ["", "here", " a"] {
             assert!(links(json!({"environment_id":"here","links":[link(id,"Desk")]})).is_err());
         }
         let req = Api::offline().remove_link("lab/a").build().unwrap();
@@ -743,15 +749,30 @@ mod tests {
     }
 
     #[test]
+    fn unaddressable_ids_only_disable_their_own_removal() {
+        for id in [".", "..", "a\nb"] {
+            let data = json!({"environment_id":"here","links":[link(id,"Desk"),link("ab","Desk")]});
+            let rows = links(data.clone()).unwrap();
+            assert!(rows[0].target.is_none());
+            assert!(rows[0].detail.contains("Cannot remove"));
+            let review = Review {
+                target: rows[1].target.clone().unwrap(),
+                description: "Desk".into(),
+            };
+            assert!(review.still_listed(Ok(data)));
+        }
+    }
+
+    #[test]
     fn saved_links_distinguish_matching_labels_without_showing_addresses() {
         let rows = links(json!({
             "environment_id":"here",
-            "links":[link("east","Desk"),link("west\u{200e}","Desk"),link("north","")]
+            "links":[link("east","Desk"),link("east\u{200d}","Desk"),link("north","")]
         }))
         .unwrap();
         assert_eq!(rows[0].name, "Desk");
         assert_eq!(rows[0].detail, "ID east · Added 2026-01-31 09:05:12 UTC");
-        assert!(rows[1].detail.starts_with(r"ID west\u{200e}"));
+        assert!(rows[1].detail.starts_with(r"ID east\u{200d}"));
         assert_eq!(rows[2].name, "Unnamed machine");
         assert_eq!(rows[2].detail, "ID north · Added 2026-01-31 09:05:12 UTC");
         assert!(links(json!({"environment_id":"here"})).is_err());
