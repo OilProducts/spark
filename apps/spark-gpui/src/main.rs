@@ -423,6 +423,10 @@ impl Spark {
             |view, _, event: &transcript::ToggleThinking, cx| view.toggle_thinking(event.0, cx),
         )
         .detach();
+        cx.subscribe(&transcript, |view, _, _: &transcript::ToolOpened, cx| {
+            view.load_tool_outputs(cx)
+        })
+        .detach();
         cx.subscribe_in(&transcript, window, |view, _, peer, window, cx| {
             view.open_peer(peer, window, cx)
         })
@@ -913,6 +917,7 @@ impl Spark {
         self.slash.reset(false);
         self.instructions_epoch += 1;
         self.clear_sent(cx);
+        self.transcript.update(cx, |t, _| t.close_tools());
         self.history = History::default();
         self.history_syncing = false;
         self.sync_progress(cx);
@@ -1358,6 +1363,7 @@ impl Spark {
                                 Some(self.history.cursor_revision.map_or(w, |old| old.max(w)));
                         }
                         if std::mem::take(&mut self.history_syncing) {
+                            self.load_tool_outputs(cx);
                             let segments = self.history.ordered_segments();
                             sync_active_questions(
                                 self.active.as_deref(),
@@ -1520,6 +1526,27 @@ impl Spark {
         }
         self.transcript.update(cx, |view, cx| {
             view.set(&turns, &segments, &self.history.workflows, reset, cx)
+        });
+        self.load_tool_outputs(cx);
+    }
+
+    fn load_tool_outputs(&self, cx: &mut Context<Self>) {
+        // As with attachments, wait for the server to confirm the cached chat.
+        if !self.history_ready() || self.disconnected {
+            return;
+        }
+        let Some((id, chat)) = self.selected() else {
+            return;
+        };
+        self.transcript.update(cx, |t, cx| {
+            t.load_tool_outputs(
+                &self.history,
+                |segment| {
+                    let request = self.api.tool_output(id, &chat.project_path, segment);
+                    async move { api::json(request).await.and_then(api::parse_tool_output) }
+                },
+                cx,
+            );
         });
     }
 
