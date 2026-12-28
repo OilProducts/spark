@@ -38,9 +38,15 @@ impl Spark {
         let changing = self.board.changing_in(&self.board.project_path);
         let notice = self.board.notice().map(|(err, msg)| (err, msg.to_owned()));
 
+        let header_scroll = window
+            .use_state(cx, |_, _| gpui::ScrollHandle::new())
+            .read(cx)
+            .clone();
         let header = v_flex()
-            .h_auto()
+            .id("board-header")
             .max_h(gpui::relative(0.44))
+            .overflow_y_scroll()
+            .track_scroll(&header_scroll)
             .flex_shrink_0()
             .max_w(px(680.))
             .gap_1p5()
@@ -195,9 +201,11 @@ impl Spark {
             })
             .when_some(notice, |c, (is_err, n)| {
                 c.child(note(if is_err { colors.error } else { colors.warning }, n))
-            })
-            .overflow_y_scrollbar()
-            .id("board-header");
+            });
+        // Reveal keyboard focus without overlaying a scrollbar on Close.
+        let header = gpui_base::ScrollBounce::new("board-header-focus", &header_scroll, header)
+            .enabled(false)
+            .scroll_wheel(false);
 
         let pinned_reply = if !show_chooser
             && let Page::Topic(id) = page
