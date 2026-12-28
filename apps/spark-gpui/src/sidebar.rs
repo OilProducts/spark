@@ -353,6 +353,9 @@ impl Spark {
             .when_some(self.preferences.notice, |col, notice| {
                 col.child(
                     div()
+                        .id("preference-notice")
+                        .role(gpui::Role::Status)
+                        .aria_label(notice)
                         .px_3()
                         .text_xs()
                         .whitespace_normal()
@@ -1883,6 +1886,34 @@ mod tests {
             assert_eq!(h.disclosure_clicks, 1);
             assert_eq!(h.manage_clicks, 1);
         });
+    }
+
+    #[gpui::test]
+    fn preference_notice_updates_and_clears_as_a_status(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (app, cx) = cx.add_window_view(|w, cx| {
+            let mut app = Spark::new(crate::Api::offline(), w, cx);
+            app.live = None;
+            app
+        });
+        cx.simulate_accessibility_activation();
+
+        for notice in [Some("Saving appearance…"), Some("Save failed"), None] {
+            app.update(cx, |app, cx| {
+                app.preferences.notice = notice;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let mut statuses = nodes
+                .values()
+                .filter(|node| node["aria"]["role"] == "Status")
+                .map(|node| node["aria"]["label"].as_str().unwrap());
+            assert_eq!(statuses.next(), notice);
+            assert!(statuses.next().is_none());
+        }
     }
 
     #[gpui::test]
