@@ -55,6 +55,10 @@ impl Api {
     }
 }
 
+fn valid_segment(id: &str) -> bool {
+    !matches!(id.trim(), "" | "." | "..") && !id.contains(char::is_control)
+}
+
 fn conversation_feed(
     mut request: RequestBuilder,
     id: &str,
@@ -220,14 +224,36 @@ impl Api {
         self.client.get(self.base.join("environment").unwrap())
     }
 
-    pub fn linked_read(&self, machine: &str, read: LinkedRead) -> Result<RequestBuilder> {
-        let segment =
-            |id: &str| !matches!(id.trim(), "" | "." | "..") && !id.contains(char::is_control);
-        ensure!(segment(machine));
+    fn linked_base(&self, machine: &str) -> Result<Url> {
+        ensure!(valid_segment(machine));
         let mut url = self.base.join("environments/links")?;
         url.path_segments_mut()
             .unwrap()
             .extend([machine, "proxy", "workspace", "api", ""]);
+        Ok(url)
+    }
+
+    pub fn linked_turn(
+        &self,
+        machine: &str,
+        id: &str,
+        revision: &str,
+        body: Value,
+    ) -> Result<RequestBuilder> {
+        ensure!(valid_segment(id) && !revision.is_empty());
+        let mut url = self.linked_base(machine)?.join("conversations")?;
+        url.path_segments_mut()
+            .unwrap()
+            .extend([id, "turns", "existing"]);
+        Ok(self
+            .client
+            .post(url)
+            .header("X-Spark-Link-Revision", revision)
+            .json(&body))
+    }
+
+    pub fn linked_read(&self, machine: &str, read: LinkedRead) -> Result<RequestBuilder> {
+        let url = self.linked_base(machine)?;
         Ok(match read {
             LinkedRead::Environment => self.client.get(url.join("environment")?),
             LinkedRead::Chats => self.client.get(url.join("projects/conversations")?),
@@ -237,7 +263,7 @@ impl Api {
                 generation,
                 revision,
             } => {
-                ensure!(segment(id));
+                ensure!(valid_segment(id));
                 conversation_feed(
                     self.client.get(url.join("live/events")?),
                     id,
@@ -250,7 +276,7 @@ impl Api {
                 project,
                 before,
             } => {
-                ensure!(segment(id));
+                ensure!(valid_segment(id));
                 let mut url = url.join("conversations")?;
                 url.path_segments_mut().unwrap().push(id);
                 self.client

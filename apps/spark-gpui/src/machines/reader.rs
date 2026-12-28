@@ -1,6 +1,8 @@
 //! One saved machine, with live updates only for the selected chat.
 use super::*;
 use api::LinkedRead;
+mod reply;
+pub(crate) use reply::LinkedDrafts;
 
 pub(super) struct Reader {
     target: Rc<Target>,
@@ -23,6 +25,7 @@ struct Reading {
     _live: Task<()>,
     earlier: Option<Task<()>>,
     caught_up: bool,
+    destination: Option<reply::Destination>,
 }
 
 const UNVERIFIED: &str = "Could not verify this chat. Retry to reload the list.";
@@ -52,6 +55,7 @@ impl Reading {
                 view
             }),
             caught_up: false,
+            destination: None,
             earlier: None,
             _live: cx.spawn(async move |this, cx| {
                 let message = target
@@ -292,17 +296,15 @@ impl Target {
         message
     }
 
-    async fn snapshot(&self, api: &Api, read: LinkedRead<'_>) -> Result<Batch> {
+    async fn snapshot(&self, api: &Api, read: LinkedRead<'_>) -> Result<(Batch, bool)> {
         let Target::Link { server, link } = self else {
             anyhow::bail!("Choose a saved link.")
         };
         self.verify(api).await?;
         check_descriptor(&get(api.environment()).await?, server)?;
         let id = &link.environment_id;
-        check_descriptor(
-            &get(api.linked_read(id, LinkedRead::Environment)?).await?,
-            id,
-        )?;
+        let remote = get(api.linked_read(id, LinkedRead::Environment)?).await?;
+        check_descriptor(&remote, id)?;
         let request = api
             .linked_read(id, read)
             .map_err(|_| anyhow::anyhow!("Invalid chat ID."))?;
@@ -314,7 +316,9 @@ impl Target {
                 "Unexpected chat. Retry to reload the list."
             );
         }
-        serde_json::from_value(data).map_err(|_| anyhow::anyhow!("Invalid chat snapshot."))
+        let batch =
+            serde_json::from_value(data).map_err(|_| anyhow::anyhow!("Invalid chat snapshot."))?;
+        Ok((batch, remote["existing_chat_turns"] == true))
     }
 }
 
@@ -364,7 +368,7 @@ impl Spark {
         let target = Rc::new(target);
         let api = self.api.clone();
         let request = target.clone();
-        let task = cx.spawn(async move |this, cx| {
+        let task = cx.spawn_in(w, async move |this, cx| {
             let read = match &selection {
                 Some(sel) => LinkedRead::Transcript {
                     id: &sel.id,
@@ -374,15 +378,30 @@ impl Spark {
                 None => LinkedRead::Chats,
             };
             let result = request.snapshot(&api, read).await;
-            let _ = this.update(cx, |v, cx| {
-                let Some(page) = v.reader_page(&request) else {
+            let _ = this.update_in(cx, |v, w, cx| {
+                let Some(reader) = v
+                    .machines
+                    .as_mut()
+                    .and_then(|p| p.reader.as_mut())
+                    .filter(|r| Rc::ptr_eq(&request, &r.target))
+                else {
                     return;
                 };
-                *page = match result {
+                reader.page = match result {
                     Err(error) => Page::Failed(error.to_string()),
-                    Ok(batch) => match selection {
+                    Ok((batch, can_send)) => match selection {
                         Some(sel) => Reading::open(sel, batch, request, api, cx)
-                            .map(Page::Transcript)
+                            .map(|mut chat| {
+                                if can_send {
+                                    chat.destination = v.linked_drafts.open(
+                                        &reader.target,
+                                        &chat.selection,
+                                        w,
+                                        cx,
+                                    );
+                                }
+                                Page::Transcript(chat)
+                            })
                             .unwrap_or_else(|_| Page::Failed(UNVERIFIED.into())),
                         None => chats(batch)
                             .map(Page::Chats)
@@ -438,7 +457,7 @@ impl Spark {
                 chat.earlier = None;
                 match result {
                     Err(error) => *page = Page::Failed(error.to_string()),
-                    Ok(batch) => {
+                    Ok((batch, _)) => {
                         if chat.prepend(batch, cx).is_err() {
                             *page = Page::Failed(UNVERIFIED.into());
                         }
@@ -495,7 +514,7 @@ impl Spark {
                 div().flex_1().min_w_0().child(
                     LiveRegion::new(
                         "remote-identity",
-                        format!("Read-only · {status} · {}", reader.identity),
+                        format!("Remote · {status} · {}", reader.identity),
                     )
                     .text_sm()
                     .max_h(px(72.))
@@ -533,7 +552,7 @@ impl Spark {
                     list = list.child(
                         colors.action_card(
                             format!("remote-{i}"),
-                            format!("Read {}", chat.label(&chat.chat.title)),
+                            format!("Open {}", chat.label(&chat.chat.title)),
                             false,
                             false,
                             v_flex()
@@ -589,6 +608,7 @@ impl Spark {
                             }),
                     )
                     .child(transcript.clone())
+                    .child(self.linked_composer(reader, chat, cx))
                     .into_any_element()
             }
         };
@@ -738,14 +758,24 @@ mod tests {
             view = Some(spark.clone());
             Root::new(spark, w, cx)
         });
-        window
-            .update(cx, |_, w, cx| {
-                view.unwrap().update(cx, |v, cx| check_feed(v, w, cx));
+        let view = view.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        let target = view.update(&mut cx, check_feed);
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Read-only · Sending requires a workspace chat"));
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.back_from_machines(w, cx);
+                assert!(v.reader_page(&target).is_none());
+                v.live = None;
+                v.machines = None;
             })
-            .unwrap();
+        });
     }
 
-    fn check_feed(v: &mut Spark, w: &mut Window, cx: &mut Context<Spark>) {
+    fn check_feed(v: &mut Spark, cx: &mut Context<Spark>) -> Rc<Target> {
         let target = Rc::new(
             links(json!({"environment_id":"here","links":[{
                 "environment_id":"west","label":"Studio","origin":"https://example.test",
@@ -842,6 +872,8 @@ mod tests {
         }
         chat.receive(valid, cx).unwrap();
         assert_eq!(chat.label, r"Ridge\u{a}route @hill · /Atlas");
+        // Keep this simulated stream open while the accessibility tree renders.
+        chat._live = Task::ready(());
         v.machines = Some(Machines::default());
         v.machines.as_mut().unwrap().reader = Some(Reader {
             target: target.clone(),
@@ -849,9 +881,7 @@ mod tests {
             page: Page::Transcript(chat),
         });
         assert!(v.reader_page(&Rc::new((*target).clone())).is_none());
-        v.back_from_machines(w, cx);
-        assert!(v.reader_page(&target).is_none());
-        v.live = None;
-        v.machines = None;
+        cx.notify();
+        target
     }
 }

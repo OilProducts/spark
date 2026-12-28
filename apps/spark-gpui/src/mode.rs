@@ -669,7 +669,8 @@ fn model_failure(error: &anyhow::Error) -> &'static str {
     }
 }
 
-const UNCONFIRMED: &str = "Send unconfirmed. Retry the unchanged draft to reuse its turn ID.";
+pub(super) const UNCONFIRMED: &str =
+    "Send unconfirmed. Retry the unchanged draft to reuse its turn ID.";
 const UNKNOWN_MODE: &str = "Mode change unconfirmed. Check the saved mode before retrying.";
 
 fn failure(error: &anyhow::Error, turn: bool) -> &'static str {

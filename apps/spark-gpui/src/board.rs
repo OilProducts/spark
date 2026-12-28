@@ -125,6 +125,7 @@ pub(super) struct Link {
     pub environment_id: String,
     pub label: String,
     pub origin: String,
+    pub link_revision: Option<String>,
     pub created_at: String,
     cert_sha256: Option<String>,
 }
