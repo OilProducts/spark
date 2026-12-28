@@ -1,7 +1,7 @@
 //! Shared native and Wasm ACP sign-in panel for a registered signed-out agent.
 
 use crate::acp_sign_in::{Action, Phase, SignIn};
-use crate::ui::{BORDER, MUTED, TEXT, WARNING, action, card, heading, note, scroll_box, section};
+use crate::ui::{colored_heading, colored_note, scroll_box};
 use gpui::AnyElement;
 use gpui_component::{h_flex, v_flex};
 
@@ -33,6 +33,7 @@ fn cancel_a11y(id: &str) -> String {
 
 impl Spark {
     pub(super) fn acp_sign_in_panel(&self, s: &SignIn, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let epoch = s.epoch;
         let target = format!("acp:{}", s.id);
         let who = agent_label(&s.name, &s.id);
@@ -56,7 +57,7 @@ impl Spark {
                 h_flex()
                     .gap_1()
                     .when(matches!(s.phase, Phase::Choose | Phase::Finished), |row| {
-                        row.child(action(
+                        row.child(colors.action_button(
                             format!("acp-recheck:{epoch}"),
                             "Recheck",
                             format!("Recheck {target} and return to Models & accounts"),
@@ -65,7 +66,7 @@ impl Spark {
                             run(Action::Recheck),
                         ))
                     })
-                    .child(action(
+                    .child(colors.action_button(
                         format!("acp-back:{epoch}"),
                         "Back",
                         if s.revealed.is_some() {
@@ -85,20 +86,21 @@ impl Spark {
             .w_full()
             .min_w_0()
             .gap_2p5()
-            .child(section("Agent", vec![who.clone()]));
+            .child(colors.section("Agent", vec![who.clone()]));
         if let Some(msg) = s.notice
             && s.phase != Phase::Choose
         {
-            body = body.child(section("Status", vec![msg.to_owned()]));
+            body = body.child(colors.section("Status", vec![msg.to_owned()]));
         }
 
         match s.phase {
             Phase::Choose if s.revealed.is_some() => {
                 let i = s.revealed.unwrap();
                 let m = &s.methods[i];
-                let mut item = card()
-                    .child(heading(format!("{}. {}", i + 1, m.name), TEXT))
-                    .child(note(WARNING, TERMINAL_WARNING));
+                let mut item = colors
+                    .card()
+                    .child(colored_heading(format!("{}. {}", i + 1, m.name), colors.fg))
+                    .child(colored_note(colors.warning, TERMINAL_WARNING));
                 if let Some(cmd) = s.command(i) {
                     // Plain text only. Never add the command to an accessibility label.
                     item = item
@@ -108,10 +110,9 @@ impl Spark {
                                 .min_w_0()
                                 .text_xs()
                                 .whitespace_normal()
-                                .text_color(rgb(TEXT))
                                 .child(cmd),
                         )
-                        .child(h_flex().child(action(
+                        .child(h_flex().child(colors.action_button(
                             format!("acp-copy:{epoch}:{i}"),
                             "Copy command",
                             method_a11y("Copy terminal command", i + 1, &m.name),
@@ -120,36 +121,36 @@ impl Spark {
                             run(Action::Copy(i)),
                         )));
                 } else {
-                    item = item.child(section("Unavailable", vec![UNSAFE_COMMAND_NOTE.to_owned()]));
+                    item = item
+                        .child(colors.section("Unavailable", vec![UNSAFE_COMMAND_NOTE.to_owned()]));
                 }
                 body = body.child(item);
                 if let Some(msg) = s.notice {
-                    body = body.child(section("Status", vec![msg.into()]));
+                    body = body.child(colors.section("Status", vec![msg.into()]));
                 }
             }
             Phase::Choose => {
                 if s.methods.is_empty() {
-                    body = body.child(section(
+                    body = body.child(colors.section(
                         "No sign-in methods offered",
                         vec![NO_METHOD_NOTE.to_owned()],
                     ));
                 } else {
-                    body = body.child(heading("Sign-in methods", MUTED));
+                    body = body.child(colored_heading("Sign-in methods", colors.muted));
                     for (ix, m) in s.methods.iter().enumerate() {
                         let n = ix + 1;
                         let title = format!("{n}. {}", m.name);
-                        let mut item = card().child(
+                        let mut item = colors.card().child(
                             div()
                                 .min_w_0()
                                 .text_sm()
                                 .whitespace_normal()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT))
                                 .child(title),
                         );
                         if m.terminal.is_some() {
-                            item = item.child(note(WARNING, TERMINAL_WARNING));
-                            item = item.child(h_flex().child(action(
+                            item = item.child(colored_note(colors.warning, TERMINAL_WARNING));
+                            item = item.child(h_flex().child(colors.action_button(
                                 format!("acp-reveal:{epoch}:{ix}"),
                                 "Show command",
                                 format!(
@@ -162,8 +163,8 @@ impl Spark {
                             )));
                         } else {
                             item = item
-                                .child(note(MUTED, INTERACTIVE_NOTE))
-                                .child(h_flex().child(action(
+                                .child(colored_note(colors.muted, INTERACTIVE_NOTE))
+                                .child(h_flex().child(colors.action_button(
                                     format!("acp-start:{epoch}:{ix}"),
                                     "Sign in",
                                     format!(
@@ -180,31 +181,31 @@ impl Spark {
                 }
             }
             Phase::Checking => {
-                body = body.child(section(
+                body = body.child(colors.section(
                     "Checking sign-in",
                     vec![format!("Checking the latest reported methods for {who}…")],
                 ));
             }
             Phase::Waiting => {
-                body = body.child(section(
+                body = body.child(colors.section(
                     "Sign-in in progress",
                     vec![INTERACTIVE_NOTE.to_owned(), CANCEL_WARNING.to_owned()],
                 ));
             }
             Phase::CancelSent => {
-                body = body.child(section(
+                body = body.child(colors.section(
                     "Waiting for sign-in result",
                     vec!["The agent may have finished before cancellation.".into()],
                 ));
             }
             Phase::Cancelling => {
-                body = body.child(section(
+                body = body.child(colors.section(
                     "Cancelling sign-in",
                     vec![format!("Cancelling pending sign-ins for {target}…")],
                 ));
             }
             Phase::Finished => {
-                body = body.child(section(
+                body = body.child(colors.section(
                     "Sign-in result",
                     vec![
                         s.result
@@ -218,6 +219,8 @@ impl Spark {
         v_flex()
             .id("acp-sign-in-panel")
             .track_focus(&self.picker_focus)
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -242,8 +245,8 @@ impl Spark {
                         .justify_end()
                         .pt_2()
                         .border_t_1()
-                        .border_color(rgb(BORDER))
-                        .child(action(
+                        .border_color(colors.border)
+                        .child(colors.action_button(
                             format!("acp-cancel:{epoch}"),
                             format!("Cancel all for {target}"),
                             cancel_a11y(&s.id),
