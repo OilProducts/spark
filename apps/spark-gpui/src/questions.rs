@@ -422,6 +422,8 @@ impl Spark {
                 .gap_2()
                 .rounded_xl()
                 .bg(c.composer)
+                .border_1()
+                .border_color(c.border)
                 .child(
                     div()
                         .min_h_0()
@@ -583,6 +585,8 @@ impl Spark {
             .p_4()
             .rounded_xl()
             .bg(c.composer)
+            .border_1()
+            .border_color(c.border)
             .child(
                 div()
                     .max_h((window.viewport_size().height * 0.48).min(px(292.)))
