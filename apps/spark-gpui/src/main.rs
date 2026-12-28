@@ -357,6 +357,7 @@ struct Spark {
     // home and several peers have identical project paths and chat IDs.
     workspaces: HashMap<std::sync::Arc<api::Workspace>, Entity<Spark>>,
     suspended: bool,
+    peer_on_resume: Option<transcript::PeerChat>,
     machine_change: Option<machines::Change>,
     usage: Option<usage::Usage>,
     page: BasePage,
@@ -538,6 +539,7 @@ impl Spark {
             linked_drafts: Default::default(),
             workspaces: Default::default(),
             suspended: false,
+            peer_on_resume: None,
             machine_change: None,
             usage: None,
             page: BasePage::Overview,
@@ -631,34 +633,57 @@ impl Spark {
         if !self.chat_visible() || !self.history.loaded() || self.disconnected {
             return;
         }
+        if peer.machine.is_some() {
+            if self.api.remote.is_some() {
+                cx.emit(peer.clone());
+            } else {
+                self.follow_peer(peer.clone(), window, cx);
+            }
+        } else {
+            self.select_peer(peer, window, cx);
+        }
+    }
+
+    fn select_peer(
+        &mut self,
+        peer: &transcript::PeerChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.deleting_chat(&peer.id)
-            && self.chats.get(&peer.id).is_some_and(|chat| {
-                chat.local() && chat.project_path == peer.path && chat.handle == peer.handle
-            })
+            && self
+                .chats
+                .get(&peer.id)
+                .is_some_and(|chat| peer.matches(chat))
         {
             self.sidebar.reveal(&peer.path);
             self.select(peer.id.clone(), window, cx);
             cx.notify();
         } else {
-            window.push_notification(
-                Notification::new()
-                    .id::<transcript::PeerChat>()
-                    .content(|_, _, _| {
-                        let message = "Peer chat unavailable.";
-                        div()
-                            .id("peer-unavailable")
-                            .role(gpui::Role::Status)
-                            .aria_label(message)
-                            .text_sm()
-                            .child(message)
-                            .into_any_element()
-                    }),
-                cx,
-            );
+            Self::peer_unavailable(window, cx);
         }
     }
 
+    fn peer_unavailable(window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(
+            Notification::new()
+                .id::<transcript::PeerChat>()
+                .content(|_, _, _| {
+                    let message = "Peer chat unavailable.";
+                    div()
+                        .id("peer-unavailable")
+                        .role(gpui::Role::Status)
+                        .aria_label(message)
+                        .text_sm()
+                        .child(message)
+                        .into_any_element()
+                }),
+            cx,
+        );
+    }
+
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.peer_on_resume = None;
         let switching = self.active.as_ref() != Some(&id);
         let keep_overlay = matches!(self.overlay, Some(Overlay::Board | Overlay::Inbox));
         if !keep_overlay && !self.chat_visible() {
@@ -828,6 +853,7 @@ impl Spark {
     /// or confirmation while preserving the underlying base page (including the
     /// Triggers inspector), drafts, board state, and an active ACP sign-in.
     fn leave_overlays(&mut self, cx: &mut Context<Self>) {
+        self.peer_on_resume = None;
         self.adding = None;
         self.harnesses = None;
         if self
@@ -1023,6 +1049,7 @@ impl Spark {
     /// Full window resynchronization: resets workspace and active-chat state
     /// and opens a cursorless live stream for a full snapshot.
     fn connect(&mut self, cx: &mut Context<Self>) {
+        self.peer_on_resume = None;
         self.history_cache.clear();
         self.reset_chat_state(cx);
         self.error = None;
@@ -1187,7 +1214,18 @@ impl Spark {
 
     /// Refresh cursorless workspace and active-chat resources after a live
     /// stream has subscribed on the server, closing the switch/reconnect gap.
-    fn refresh_after_subscribe(&mut self, cx: &mut Context<Self>) {
+    fn refresh_after_subscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(peer) = self.peer_on_resume.take()
+            && self.overview_visible()
+            && !window.has_active_dialog(cx)
+        {
+            let epoch = self.live_epoch;
+            self.select_peer(&peer, window, cx);
+            if self.live_epoch != epoch {
+                // The new chat subscription will refresh its own resources.
+                return;
+            }
+        }
         self.usage_changed(None, cx);
         self.load_projects(cx);
         self.load_preferences(cx);
@@ -1388,7 +1426,7 @@ impl Spark {
                     self.history_cache.clear();
                 } else if batch.rows.is_empty() {
                     if initial_sync {
-                        self.refresh_after_subscribe(cx);
+                        self.refresh_after_subscribe(window, cx);
                         cx.notify();
                     }
                     return Ok(());
@@ -1488,7 +1526,7 @@ impl Spark {
                     self.select(id, window, cx);
                 }
                 if (initial_sync || snapshot) && !self.awaiting_live_sync {
-                    self.refresh_after_subscribe(cx);
+                    self.refresh_after_subscribe(window, cx);
                 }
                 cx.notify();
             }
@@ -2014,6 +2052,9 @@ impl Render for Spark {
             .size_full()
             .flex()
             .capture_action(keys::escape_composition)
+            // Handle Escape across the entire workspace, including the sidebar
+            // and the link lookup. A nested workspace gets the first chance.
+            .on_key_down(cx.listener(Self::handle_panel_escape))
             // Focus can move while Enter or Space is held. Only the
             // original press may arm a click or reach the composer.
             .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
@@ -2400,12 +2441,7 @@ impl Render for Spark {
                 }
             }
         }
-        // The sidebar can have focus while a panel is open. Give the active
-        // workspace the first chance to handle Escape before returning home.
-        frame
-            .on_key_down(cx.listener(Self::handle_panel_escape))
-            .child(sidebar)
-            .child(panel)
+        frame.child(sidebar).child(panel)
     }
 }
 
@@ -2548,6 +2584,7 @@ mod nav_tests {
                     .update(cx, |s, cx| s.set_value("Keep this", w, cx));
                 v.history.generation = Some("db".into());
                 let mut peer = transcript::PeerChat {
+                    machine: None,
                     id: "a".into(),
                     path: "/west".into(),
                     handle: "blue-sky".into(),
@@ -2578,6 +2615,46 @@ mod nav_tests {
                 assert_eq!(v.composer.read(cx).value(), "Other draft");
                 assert!(v.error.is_none());
             });
+        });
+    }
+
+    #[gpui::test]
+    fn remote_peer_never_uses_a_matching_home_chat(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.receive(chat_frame("conversations.snapshot", 10), w, cx)
+                    .unwrap();
+                v.page = BasePage::Chat;
+                v.history.generation = Some("db".into());
+                let peer = transcript::PeerChat {
+                    machine: Some("west".into()),
+                    id: "a".into(),
+                    path: "/east".into(),
+                    handle: "blue-sky".into(),
+                };
+                v.open_peer(&peer, w, cx);
+                assert!(v.suspended && v.machine_reader(cx).is_some());
+                assert!(v.active.is_none());
+            });
+            // Dispatch before the lookup task has a chance to run.
+            w.draw(cx).clear(cx);
+            assert!(app.read(cx).picker_focus.is_rendered(w));
+            assert!(w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx));
+            app.update(cx, |v, cx| {
+                assert!(!v.suspended && v.machine_reader(cx).is_none());
+                assert!(v.active.is_none());
+            });
+            w.remove_window();
         });
     }
 

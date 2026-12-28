@@ -139,16 +139,14 @@ impl Questions {
                     && non_empty_str(q, "question").is_some()
                     && non_empty_str(q, "id").is_some_and(|id| ids.insert(id))
                     && q.get("allow_other").is_none_or(Value::is_boolean)
-                    && match q["question_type"].as_str() {
-                        Some("FREEFORM") => q
-                            .get("options")
-                            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
-                        Some("MULTIPLE_CHOICE") => q["options"].as_array().is_some_and(|opts| {
-                            !opts.is_empty()
-                                && opts.iter().all(|o| non_empty_str(o, "label").is_some())
-                        }),
-                        _ => false,
-                    }
+                    && q.get("options").is_none_or(|v| {
+                        v.as_array().is_some_and(|opts| {
+                            opts.iter().all(|o| non_empty_str(o, "label").is_some())
+                        })
+                    })
+                    && (q["question_type"] == "FREEFORM"
+                        || (q["question_type"] == "MULTIPLE_CHOICE"
+                            && q["options"].as_array().is_some_and(|opts| !opts.is_empty())))
             }))
         .then_some(questions)
     }
@@ -290,14 +288,12 @@ impl Spark {
             let masked = qs.iter().any(|q| !public_question(q));
             while pending.fields.len() < count {
                 let i = pending.fields.len();
-                let placeholder = if pending.request["questions"][i]["options"]
-                    .as_array()
-                    .is_some_and(|a| !a.is_empty())
-                {
-                    "Or enter another answer"
-                } else {
-                    "Type your answer"
-                };
+                let placeholder =
+                    if pending.request["questions"][i]["question_type"] == "MULTIPLE_CHOICE" {
+                        "Or enter another answer"
+                    } else {
+                        "Type your answer"
+                    };
                 let field = cx.new(|cx| {
                     InputState::new(window, cx)
                         .placeholder(placeholder)
@@ -344,6 +340,13 @@ impl Spark {
                         continue;
                     };
                     let detail = non_empty_str(opt, "description").unwrap_or_default();
+                    if !detail.is_empty() {
+                        details.push(format!("{label} — {detail}"));
+                    }
+                    // Free-text prompts can carry option descriptions as hints.
+                    if q["question_type"] != "MULTIPLE_CHOICE" {
+                        continue;
+                    }
                     let chosen = pending.selected.get(&i) == Some(&j);
                     let choice = target.clone();
                     let field = pending.fields[i].clone();
@@ -370,32 +373,35 @@ impl Spark {
                             }
                         }),
                     ));
-                    if !detail.is_empty() {
-                        details.push(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted)
-                                .child(format!("{label} — {detail}")),
-                        );
-                    }
                 }
-                if q["options"].as_array().is_some_and(|opts| !opts.is_empty()) {
+                if q["question_type"] == "MULTIPLE_CHOICE" {
                     block = block.child(options);
                 }
                 if free_text(q) {
-                    let purpose = if q["allow_other"] == true {
-                        "Other answer"
+                    let label = if q["question_type"] == "MULTIPLE_CHOICE" {
+                        format!("{title}. {prompt} · Other answer")
                     } else {
-                        "Answer"
+                        let mut label = format!("{title}. {prompt} · Answer");
+                        for hint in &details {
+                            label.push_str(". ");
+                            label.push_str(hint);
+                        }
+                        label
                     };
                     block = block.child(
                         Input::new(&pending.fields[i])
                             .small()
-                            .aria_label(format!("{title}. {prompt} · {purpose}"))
+                            .aria_label(label)
                             .readonly(disabled),
                     );
                 }
-                body = body.child(block.children(details));
+                body = body.child(
+                    block.children(
+                        details
+                            .into_iter()
+                            .map(|hint| div().text_xs().text_color(c.muted).child(hint)),
+                    ),
+                );
             }
             let ready = answered == count;
             let status = pending.error.clone().unwrap_or_else(|| {
@@ -1385,6 +1391,11 @@ mod tests {
                 json!(pending.answers(cx)),
                 json!({"path":"Other","notes":"Water"})
             );
+            // The Claude adapter includes option descriptions alongside the
+            // comma-separated answer requested in a multi-select prompt.
+            pending.request["questions"][1]["options"] = json!([{"label":"Blue"},{"label":"Gold"}]);
+            pending.fields[1].update(cx, |s, cx| s.set_value("Blue, Gold", w, cx));
+            assert_eq!(json!(pending.answers(cx))["notes"], "Blue, Gold");
             pending.fields[1].update(cx, |s, cx| s.set_value("   ", w, cx));
             assert_eq!(pending.answers(cx), None);
         });
@@ -1519,6 +1530,7 @@ mod tests {
             json!({"is_secret":false,"isSecret":true}),
             json!({"isSecret":"true"}),
             json!({"allow_other":1}),
+            json!({"question_type":"FREEFORM","options":[{"label":""}]}),
             json!({"question_type":"MULTIPLE_CHOICE","options":[]}),
         ] {
             let mut bad = segment.clone();

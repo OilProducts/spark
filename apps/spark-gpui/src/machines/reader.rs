@@ -1,6 +1,16 @@
 //! One saved machine. Older servers retain the chat reader.
 use super::*;
 use api::LinkedRead;
+use transcript::PeerChat;
+
+impl gpui::EventEmitter<PeerChat> for Spark {}
+
+impl PeerChat {
+    pub(crate) fn matches(&self, chat: &Chat) -> bool {
+        chat.local() && chat.project_path == self.path && chat.handle == self.handle
+    }
+}
+
 mod reply;
 pub(crate) use reply::LinkedDrafts;
 
@@ -347,6 +357,71 @@ impl Target {
 }
 
 impl Spark {
+    // Only home resolves links, including when the message is in a paired
+    // workspace. Replacing the panel drops any unfinished lookup.
+    pub(crate) fn follow_peer(&mut self, peer: PeerChat, w: &mut Window, cx: &mut Context<Self>) {
+        if self.api.remote.is_some() || w.has_active_dialog(cx) {
+            return;
+        }
+        if matches!(self.machine_change, Some(Change::Pending(_))) {
+            return Self::peer_unavailable(w, cx);
+        }
+        let Some(machine) = peer.machine.clone() else {
+            return;
+        };
+        let from_remote = if let Some(active) = self.mounted_workspace() {
+            active.update(cx, |v, cx| v.suspend(cx));
+            true
+        } else {
+            self.suspend(cx);
+            false
+        };
+        let lookup = self.api.environment_links();
+        let opening = cx.spawn_in(w, async move |this, cx| {
+            let links = get(lookup).await.and_then(link_snapshot);
+            let _ = this.update_in(cx, |v, w, cx| {
+                if let Ok(snapshot) = links {
+                    if from_remote && snapshot.server.as_ref() == Some(&machine) {
+                        v.machines = None;
+                        v.resume_peer(peer, w, cx);
+                        return;
+                    }
+                    for row in snapshot.rows {
+                        if let Some(Target::Link { server, link }) = row.target
+                            && link.environment_id == machine
+                        {
+                            let target = Target::Link { server, link };
+                            let identity =
+                                format!("ID {} · {}", machine.escape_default(), row.name);
+                            v.read_machine(target, identity, None, Some(peer), w, cx);
+                            return;
+                        }
+                    }
+                }
+                v.back_from_machines(w, cx);
+                Self::peer_unavailable(w, cx);
+            });
+        });
+        self.machines = Some(Machines {
+            opening_peer: Some(opening),
+            ..Default::default()
+        });
+        self.picker_focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn resume_peer(&mut self, peer: PeerChat, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave_overlays(cx);
+        self.page = BasePage::Overview;
+        if self.suspended {
+            self.resume_workspace(cx);
+        }
+        // Wait for this machine's fresh summaries, even if its old sidebar
+        // still has a chat with the same ID.
+        self.peer_on_resume = Some(peer);
+        self.picker_focus.focus(w, cx);
+    }
+
     pub(super) fn switch_machine(
         &mut self,
         target: &Target,
@@ -369,7 +444,7 @@ impl Spark {
         panel.projects = None;
         panel.invite = None;
         self.suspend(cx);
-        self.read_machine(target.clone(), identity, None, w, cx);
+        self.read_machine(target.clone(), identity, None, None, w, cx);
     }
 
     pub(crate) fn mounted_workspace(&self) -> Option<&Entity<Spark>> {
@@ -380,6 +455,9 @@ impl Spark {
     }
 
     pub(super) fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.peer_on_resume = None;
+        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        self.dictation.leave_draft();
         self.suspended = true;
         self.live = None;
         self.live_epoch += 1;
@@ -415,12 +493,14 @@ impl Spark {
         target: Target,
         identity: String,
         selection: Option<Rc<Selection>>,
+        peer_chat: Option<PeerChat>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(panel) = &mut self.machines else {
             return;
         };
+        panel.opening_peer = None;
         let chat = selection.is_some();
         let target = Rc::new(target);
         let api = self.api.clone();
@@ -448,17 +528,49 @@ impl Spark {
                     Err(error) => Page::Failed(error.to_string()),
                     Ok((_, Access::Workspace(api))) => {
                         let key = api.remote.clone().unwrap();
-                        let peer = v
-                            .workspaces
-                            .entry(key)
-                            .or_insert_with(|| cx.new(|cx| Spark::new(api, w, cx)));
+                        let peer = v.workspaces.entry(key).or_insert_with(|| {
+                            let workspace = cx.new(|cx| Spark::new(api, w, cx));
+                            cx.subscribe_in(
+                                &workspace,
+                                w,
+                                |home, source, chat: &PeerChat, w, cx| {
+                                    if home.mounted_workspace() == Some(source) {
+                                        home.follow_peer(chat.clone(), w, cx);
+                                    }
+                                },
+                            )
+                            .detach();
+                            workspace
+                        });
                         peer.update(cx, |peer, cx| {
-                            if peer.suspended {
+                            if let Some(chat) = peer_chat {
+                                peer.resume_peer(chat, w, cx);
+                            } else if peer.suspended {
                                 peer.resume_workspace(cx);
                             }
                             peer.picker_focus.focus(w, cx);
                         });
                         Page::Workspace(peer.clone())
+                    }
+                    Ok((batch, _)) if peer_chat.is_some() => {
+                        // Older servers still use the list's verified selection.
+                        let peer = peer_chat.unwrap();
+                        let selected = chats(batch).ok().and_then(|list| {
+                            list.into_iter()
+                                .find(|s| s.id == peer.id && peer.matches(&s.chat))
+                        });
+                        if let Some(sel) = selected {
+                            let name = reader.identity.clone();
+                            return v.read_machine(
+                                (*request).clone(),
+                                name,
+                                Some(sel),
+                                None,
+                                w,
+                                cx,
+                            );
+                        }
+                        Page::Failed("Peer chat unavailable.".into())
                     }
                     Ok((batch, access)) => match selection {
                         Some(sel) => Reading::open(sel, batch, request, api, cx)
@@ -542,8 +654,28 @@ impl Spark {
     }
 
     pub(crate) fn machine_reader(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let reader = self.machines.as_ref()?.reader.as_ref()?;
+        let panel = self.machines.as_ref()?;
         let colors = ui::colors(cx);
+        if panel.opening_peer.is_some() {
+            return Some(
+                h_flex()
+                    .self_start()
+                    .track_focus(&self.picker_focus)
+                    .gap_3()
+                    .p_3()
+                    .child(colors.action_button(
+                        "return-local".into(),
+                        "Return",
+                        "Return to local Machines",
+                        false,
+                        false,
+                        cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
+                    ))
+                    .child(LiveRegion::new("peer-lookup", "Checking saved links…"))
+                    .into_any_element(),
+            );
+        }
+        let reader = panel.reader.as_ref()?;
         let open = |selection: Option<Rc<Selection>>| {
             let request = reader.target.clone();
             cx.listener(move |v, _: &(), w, cx| {
@@ -554,6 +686,7 @@ impl Spark {
                         (*request).clone(),
                         active.identity.clone(),
                         selection.clone(),
+                        None,
                         w,
                         cx,
                     );
@@ -600,7 +733,6 @@ impl Spark {
                     v_flex()
                         .id("remote-workspace")
                         .size_full()
-                        .on_key_down(cx.listener(Self::handle_panel_escape))
                         .child(
                             header
                                 .px_3()
@@ -705,7 +837,6 @@ impl Spark {
             v_flex()
                 .id("machine-reader")
                 .track_focus(&self.picker_focus)
-                .on_key_down(cx.listener(Self::handle_panel_escape))
                 .size_full()
                 .gap_3()
                 .p_4()

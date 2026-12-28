@@ -348,6 +348,7 @@ impl Spark {
                 if v.usage.is_none() && !v.chat_visible() && !v.overview_visible() {
                     v.open_overview(w, cx);
                 }
+                v.peer_on_resume = None;
                 v.overview.choosing = false;
                 v.picker_focus.focus(w, cx);
                 v.refresh_usage(cx);
