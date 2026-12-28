@@ -11,7 +11,7 @@ pub(super) struct Invite {
 }
 
 impl Invite {
-    fn parse(server: &str, raw: &str) -> Option<Self> {
+    pub(super) fn parse(server: &str, raw: &str) -> Option<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Data {
@@ -64,17 +64,16 @@ impl Invite {
         })
     }
 
+    pub(super) fn matches(&self, id: &str, pin: &str) -> bool {
+        self.id == id && self.pin == pin
+    }
+
     pub fn destination(&self) -> String {
         format!("{} (ID {})", self.name, self.id.escape_default())
     }
 
     pub async fn submit(&self, api: &Api) -> Change {
-        let read = api.environment_links().header("Cache-Control", "no-cache");
-        if !api::json(read)
-            .await
-            .and_then(link_snapshot)
-            .is_ok_and(|s| s.server.as_ref() == Some(&self.server))
-        {
+        if !same_server(api, &self.server).await {
             return Change::Unconfirmed(
                 "Invite not sent. Could not verify this server. Refresh and check its ID.".into(),
             );
@@ -93,13 +92,13 @@ impl Invite {
         // Pairing can succeed before the server saves the link or replies.
         let message = match status {
             Some(400 | 422) => {
-                "Could not verify the invite or the other machine. Check its identity and request a fresh invite."
+                "Could not verify the invite or the other machine. Check its ID and make sure both machines run compatible Spark versions. Then request a fresh invite."
             }
             Some(401 | 403) => {
                 "Connection rejected. Check permissions and request a fresh invite. Invites expire and work only once."
             }
             _ => {
-                "Connection unconfirmed. Check saved links here and permissions on the other machine before trying again."
+                "Connection unconfirmed. Check that Spark is sharing on the same network. Check saved links here and permissions there before trying again."
             }
         };
         Change::Unconfirmed(message.into())
@@ -107,8 +106,12 @@ impl Invite {
 }
 
 impl Machines {
-    fn invite_server(&self) -> Option<&str> {
-        if self.review.is_some() || self.reader.is_some() || self.links.read.is_some() {
+    pub(super) fn invite_server(&self) -> Option<&str> {
+        if self.sharing.is_some()
+            || self.review.is_some()
+            || self.reader.is_some()
+            || self.links.read.is_some()
+        {
             return None;
         }
         self.links.result.as_ref()?.as_ref().ok()?.server.as_deref()

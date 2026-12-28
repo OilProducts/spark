@@ -1,6 +1,7 @@
 //! Saved links and permissions on this server. Neither list checks a peer.
 mod invite;
 mod reader;
+mod sharing;
 pub(crate) use reader::LinkedDrafts;
 
 use super::*;
@@ -50,6 +51,13 @@ fn visible(text: &str) -> String {
 struct Snapshot {
     server: Option<String>,
     rows: Vec<Row>,
+}
+
+async fn same_server(api: &Api, server: &str) -> bool {
+    api::json(api.environment_links().header("Cache-Control", "no-cache"))
+        .await
+        .and_then(link_snapshot)
+        .is_ok_and(|s| s.server.as_deref() == Some(server))
 }
 
 fn links(data: Value) -> Result<Vec<Row>> {
@@ -175,6 +183,7 @@ pub(super) struct Machines {
     links: Listing,
     grants: Listing,
     invite: Option<Entity<InputState>>,
+    sharing: Option<sharing::Sharing>,
     review: Option<Rc<Review>>,
     projects: Option<Projects>,
     reader: Option<reader::Reader>,
@@ -189,6 +198,7 @@ struct Projects {
 enum Review {
     Remove(Removal),
     Connect(invite::Invite),
+    Sharing { server: String, enable: bool },
 }
 
 struct Removal {
@@ -279,7 +289,11 @@ impl Machines {
             Target::Link { .. } => &self.links,
             Target::Grant(_) => &self.grants,
         };
-        if self.reader.is_some() || self.review.is_some() || list.read.is_some() {
+        if self.sharing.is_some()
+            || self.reader.is_some()
+            || self.review.is_some()
+            || list.read.is_some()
+        {
             return None;
         }
         let rows = &list.result.as_ref()?.as_ref().ok()?.rows;
@@ -298,7 +312,7 @@ impl Listing {
         };
         let mut lines = vec![format!("{label} {id}")];
         if snapshot.rows.is_empty() {
-            lines.push("Create an invite on the other machine in Settings → System → Machines. For manual pairing use the CLI (spark environment link add).".into());
+            lines.push("On the other machine, open Machines → Network sharing to create an invite. For manual pairing use the CLI (spark environment link add).".into());
         }
         Some(lines)
     }
@@ -491,6 +505,14 @@ impl Spark {
         {
             self.picker_focus.focus(w, cx);
             cx.notify();
+        } else if self
+            .machines
+            .as_mut()
+            .and_then(|p| p.sharing.take())
+            .is_some()
+        {
+            self.picker_focus.focus(w, cx);
+            self.refresh_machines(cx);
         } else {
             self.open_overview(w, cx);
         }
@@ -584,8 +606,18 @@ impl Spark {
         }
         let review = panel.review.take().unwrap();
         let api = self.api.clone();
-        *panel = Machines::default();
+        if let Some(page) = &mut panel.sharing {
+            page.issued = None;
+        } else {
+            *panel = Machines::default();
+        }
         self.machine_change = Some(Change::Pending(match review.as_ref() {
+            Review::Sharing { enable, .. } => if *enable {
+                "Starting sharing…"
+            } else {
+                "Stopping sharing…"
+            }
+            .into(),
             Review::Connect(invite) => format!("Connecting to {}…", invite.destination()),
             Review::Remove(removal) => {
                 let pending = match removal.target {
@@ -601,6 +633,7 @@ impl Spark {
             let outcome = match review.as_ref() {
                 Review::Remove(removal) => removal.submit(&api).await,
                 Review::Connect(invite) => invite.submit(&api).await,
+                Review::Sharing { server, enable } => sharing::change(&api, server, *enable).await,
             };
             let _ = this.update(cx, |v, cx| {
                 v.machine_change = Some(outcome);
@@ -622,6 +655,10 @@ impl Spark {
         panel.review = None;
         panel.invite = None;
         panel.projects = None;
+        if let Some(sharing) = panel.sharing.as_mut() {
+            sharing.refresh(&self.api, cx);
+            return;
+        }
         // The panel owns both tasks. Refresh or navigation cancels obsolete reads.
         let read = |request,
                     parse: fn(Value) -> Result<Snapshot>,
@@ -650,15 +687,46 @@ impl Spark {
         let colors = ui::colors(cx);
         let panel = self.machines.as_ref().unwrap();
         let pending = matches!(self.machine_change, Some(Change::Pending(_)));
+        let note = if panel.sharing.is_some() {
+            "Sharing lets other machines connect to this server on your network."
+        } else {
+            "Show projects asks one machine for its registered paths. Each pairing grants a separate permission."
+        };
         let header = h_flex()
+            .flex_wrap()
             .gap_2()
             .child(
                 div()
                     .flex_1()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Machines"),
+                    .child(if panel.sharing.is_some() {
+                        "Network sharing"
+                    } else {
+                        "Machines"
+                    }),
             )
+            .when(panel.sharing.is_some() && panel.review.is_none(), |r| {
+                r.child(colors.action_button(
+                    "sharing-back".into(),
+                    "Back",
+                    "Back to machines",
+                    false,
+                    false,
+                    cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
+                ))
+            })
+            .when_some(panel.invite_server(), |r, server| {
+                let server = server.to_owned();
+                r.child(colors.action_button(
+                    "open-sharing".into(),
+                    "Network sharing",
+                    "Network sharing on this server",
+                    false,
+                    self.disconnected,
+                    cx.listener(move |v, _, w, cx| v.open_sharing(&server, w, cx)),
+                ))
+            })
             .child(colors.action_button(
                 "machines-refresh".into(),
                 "Refresh",
@@ -680,6 +748,27 @@ impl Spark {
             ));
         let body = if let Some(review) = panel.review.clone() {
             let (verb, cancel, scope, question) = match review.as_ref() {
+                Review::Sharing {
+                    server,
+                    enable: true,
+                } => (
+                    "Turn on sharing",
+                    "Cancel sharing change",
+                    "Paired machines can open projects and run tasks here. On supported desktop builds they can also install signed updates and restart Spark. This saves the sharing setting.",
+                    format!(
+                        "Share this server (ID {}) on your network?",
+                        server.escape_default()
+                    ),
+                ),
+                Review::Sharing {
+                    server,
+                    enable: false,
+                } => (
+                    "Turn off sharing",
+                    "Cancel sharing change",
+                    "Network sharing connections will close. Saved permissions stay in place for the next time you turn sharing on.",
+                    format!("Stop sharing this server (ID {})?", server.escape_default()),
+                ),
                 Review::Connect(invite) => (
                     "Connect",
                     "Cancel connection",
@@ -752,6 +841,9 @@ impl Spark {
                     )
                 })
                 .when(!pending, |body| {
+                    if let Some(sharing) = &panel.sharing {
+                        return body.child(sharing.render(cx));
+                    }
                     body.when_some(panel.links.server_lines(), |body, lines| {
                         body.child(colors.section("This server", lines))
                     })
@@ -787,7 +879,11 @@ impl Spark {
                     .flex_shrink_0()
                     .gap_1()
                     .child(header)
-                    .child(LiveRegion::new("machines-note", "Show projects asks one machine for its registered paths. Each pairing grants a separate permission.").text_xs().text_color(colors.muted)),
+                    .child(
+                        LiveRegion::new("machines-note", note)
+                            .text_xs()
+                            .text_color(colors.muted),
+                    ),
             )
             .child(
                 div()
@@ -797,7 +893,13 @@ impl Spark {
                     .min_h_0()
                     .child(body)
                     .overflow_y_scrollbar()
-                    .id(if panel.review.is_some() { "change-scroll" } else { "machines-scroll" }),
+                    .id(if panel.review.is_some() {
+                        "change-scroll"
+                    } else if panel.sharing.is_some() {
+                        "sharing-scroll"
+                    } else {
+                        "machines-scroll"
+                    }),
             )
             .into_any_element()
     }
