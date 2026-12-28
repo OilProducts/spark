@@ -6,87 +6,100 @@ use futures_util::future::{Either, select};
 
 #[derive(Clone)]
 pub(super) enum Desktop {
-    Paired(Target),
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    Paired(Rc<Target>),
+    #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
     Here,
 }
 
 #[derive(Clone)]
-pub(super) struct Offer {
+pub(crate) struct Offer {
     desktop: Desktop,
     current: String,
     version: String,
     active: usize,
+    pub(super) notes: Option<String>,
 }
 
 pub(super) enum Outcome {
     Message(Change),
     Review(Offer),
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
-    Restart,
 }
 
 impl Desktop {
     fn name(&self) -> String {
         match self {
-            Self::Paired(Target::Link { link, .. }) => format!(
-                "{} · ID {}",
-                visible(&link.label),
-                link.environment_id.escape_default()
-            ),
-            Self::Paired(Target::Grant(_)) => unreachable!(),
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
+            Self::Paired(target) => {
+                let Target::Link { link, .. } = target.as_ref() else {
+                    unreachable!()
+                };
+                format!(
+                    "{} · ID {}",
+                    visible(&link.label),
+                    link.environment_id.escape_default()
+                )
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             Self::Here => "this GPUI window".to_owned(),
         }
     }
 
     async fn check(&self, api: &Api) -> Result<Outcome> {
-        let (current, version) = match self {
+        let (current, status) = match self {
             Self::Paired(target) => {
                 let (link, current) = paired(api, target).await?;
-                let status = api::json(api.linked_update(link, None)?).await?;
-                ensure!(status["current_version"] == current);
-                match status["state"]["kind"].as_str() {
-                    Some("up_to_date") => (current, None),
-                    Some("available") => {
-                        let next = status["state"]["version"]
-                            .as_str()
-                            .context("Missing version")?;
-                        ensure!(
-                            !next.is_empty()
-                                && next != current
-                                && next.trim() == next
-                                && !next.contains(formatting)
-                        );
-                        (current, Some(next.to_owned()))
-                    }
-                    Some("unconfigured") => return Ok(self.unavailable()),
-                    _ => bail!("Update check failed"),
-                }
+                (current, api::json(api.linked_update(link, None)?).await?)
             }
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             Self::Here => {
-                if !desktop::configured() {
+                let Some(updater) = &api.updater else {
                     return Ok(self.unavailable());
-                }
-                (
-                    spark_http::SPARK_VERSION.to_owned(),
-                    desktop::check().await?,
-                )
+                };
+                let status = match updater(spark_http::DesktopUpdateAction::Check {}).await {
+                    Ok(status) => status,
+                    Err(spark_http::DesktopUpdateError::Busy) => {
+                        return Ok(Outcome::Message(Change::Unconfirmed(
+                            "A desktop update is already in progress.".into(),
+                        )));
+                    }
+                    Err(_) => bail!("Desktop update check failed"),
+                };
+                (spark_http::SPARK_VERSION.to_owned(), status)
             }
         };
-        Ok(match version {
-            Some(version) => Outcome::Review(Offer {
-                desktop: self.clone(),
-                current,
-                version,
-                active: 0,
-            }),
-            None => Outcome::Message(Change::Confirmed(format!(
+        ensure!(status["current_version"] == current);
+        let state = &status["state"];
+        Ok(match state["kind"].as_str() {
+            Some("up_to_date") => Outcome::Message(Change::Confirmed(format!(
                 "Spark {} is up to date on {}.",
                 visible(&current),
                 self.name()
             ))),
+            Some("available") => {
+                let next = state["version"].as_str().context("Missing version")?;
+                ensure!(
+                    !next.is_empty()
+                        && next != current
+                        && next.trim() == next
+                        && !next.contains(formatting)
+                );
+                let notes = state["notes"]
+                    .as_str()
+                    .and_then(|s| {
+                        s.lines()
+                            .map(|line| line.trim().trim_start_matches('#').trim())
+                            .find(|line| !line.is_empty())
+                    })
+                    .map(|line| visible(&line.chars().take(180).collect::<String>()));
+                Outcome::Review(Offer {
+                    desktop: self.clone(),
+                    current,
+                    version: next.to_owned(),
+                    active: 0,
+                    notes,
+                })
+            }
+            Some("unconfigured") => self.unavailable(),
+            _ => bail!("Update check failed"),
         })
     }
 
@@ -175,19 +188,13 @@ impl Offer {
 
     async fn install(&self, api: &Api, executor: &gpui::BackgroundExecutor) -> Result<Outcome> {
         let force = self.active > 0;
-        let active = match &self.desktop {
+        let blocked = match &self.desktop {
             Desktop::Paired(target) => {
                 let (link, current) = paired(api, target).await?;
                 ensure!(current == self.current);
                 let request = api.linked_update(link, Some((&self.version, force)))?;
                 match api::json_with_timeout(request, 600).await {
-                    Ok(reply) if reply["kind"] == "blocked_by_active_work" => {
-                        let n = reply["active_work"]["active_sessions"]
-                            .as_u64()
-                            .context("Missing count")?;
-                        ensure!(n > 0 && !force);
-                        usize::try_from(n)?
-                    }
+                    Ok(reply) if reply["kind"] == "blocked_by_active_work" => reply,
                     Err(e) if api::http_error(&e).is_some_and(|e| e.status.is_client_error()) => {
                         return Ok(Outcome::Message(Change::Unconfirmed(format!(
                             "Update rejected on {}. Check for updates again.",
@@ -219,16 +226,30 @@ impl Offer {
                     }
                 }
             }
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             Desktop::Here => {
-                let home = api.home.clone().context("Missing home")?;
-                let count = desktop::update(home, &self.version, force).await?;
-                if count == 0 {
-                    return Ok(Outcome::Restart);
+                let updater = api.updater.as_ref().context("Updates unavailable")?;
+                let result = updater(spark_http::DesktopUpdateAction::Install {
+                    expected_version: self.version.clone(),
+                    force_with_active_work: force,
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("Desktop update failed"))?;
+                if result["kind"] == "restarting" {
+                    return Ok(Outcome::Message(Change::Pending(
+                        "Restarting Spark…".into(),
+                    )));
                 }
-                count
+                ensure!(result["kind"] == "blocked_by_active_work");
+                result
             }
         };
+        let active = usize::try_from(
+            blocked["active_work"]["active_sessions"]
+                .as_u64()
+                .context("Missing count")?,
+        )?;
+        ensure!(active > 0 && !force);
         Ok(Outcome::Review(Self {
             active,
             ..self.clone()
@@ -258,8 +279,10 @@ impl Spark {
         }
         match &desktop {
             Desktop::Paired(target) if panel.listed(target).is_none() => return,
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             Desktop::Here if self.api.sharing.is_none() => return,
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+            Desktop::Here => self.update_notice = None,
             _ => {}
         }
         let name = desktop.name();
@@ -304,10 +327,113 @@ impl Spark {
                 offer.desktop.name()
             )),
             Outcome::Message(message) => message,
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
-            Outcome::Restart => return w.remove_window(),
         });
         self.refresh_machines(cx);
+    }
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+impl Spark {
+    pub(crate) fn watch_updates(&self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.api.updater.is_none() {
+            return;
+        }
+        // Linux activates the pair first. Close the window and drain the server before exec,
+        // regardless of whether a peer or this window requested the restart.
+        #[cfg(target_os = "linux")]
+        cx.spawn_in(_window, async move |this, cx| {
+            desktop::RESTART.wait().await;
+            let _ = this.update_in(cx, |_, w, _| w.remove_window());
+        })
+        .detach();
+
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let notice = match Desktop::Here.check(&api).await {
+                Ok(Outcome::Review(offer)) => Ok(offer),
+                Ok(_) => return,
+                Err(_) => Err(()),
+            };
+            let _ = this.update(cx, |v, cx| {
+                v.update_notice = Some(notice);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.update_notice.as_ref()?;
+        if !self.overview_visible() && !self.chat_visible() {
+            return None;
+        }
+        let colors = ui::colors(cx);
+        let (label, button, url) = match notice {
+            Ok(offer) => (
+                format!("Spark {} is available", offer.version),
+                "Review update",
+                desktop::notes_url(&offer.version),
+            ),
+            Err(()) => (
+                "Could not check for desktop updates.".to_owned(),
+                "Check again",
+                None,
+            ),
+        };
+        let busy = self.disconnected || matches!(self.machine_change, Some(Change::Pending(_)));
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .p_2()
+                .child(LiveRegion::new("desktop-notice", label).text_sm())
+                .child(colors.action_button(
+                    "review-desktop".into(),
+                    button,
+                    button,
+                    true,
+                    busy,
+                    cx.listener(|v, _, w, cx| {
+                        if w.has_active_dialog(cx)
+                            || v.disconnected
+                            || matches!(v.machine_change, Some(Change::Pending(_)))
+                        {
+                            return;
+                        }
+                        let Some(notice) = v.update_notice.take() else {
+                            return;
+                        };
+                        v.open_overview(w, cx);
+                        v.open_machines(w, cx);
+                        match notice {
+                            Ok(offer) => v.show_review(Review::Update(offer), w, cx),
+                            Err(()) => v.check_desktop(Desktop::Here, w, cx),
+                        }
+                    }),
+                ))
+                .when_some(url, |bar, url| {
+                    bar.child(colors.action_button(
+                        "release-notes".into(),
+                        "Release notes",
+                        "Open release notes",
+                        false,
+                        false,
+                        move |_, _, cx| cx.open_url(&url),
+                    ))
+                })
+                .child(colors.action_button(
+                    "dismiss-desktop".into(),
+                    "Later",
+                    "Dismiss update notice",
+                    false,
+                    false,
+                    cx.listener(|v, _, _, cx| {
+                        v.update_notice = None;
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        )
     }
 }
 
@@ -351,12 +477,13 @@ fn updates_keep_exclusive_control_until_confirmation_or_completion(cx: &mut gpui
             };
             let target = snapshot().rows[0].target.clone().unwrap();
             panel.links.result = Some(Ok(snapshot()));
-            let desktop = Desktop::Paired(target.clone());
+            let desktop = Desktop::Paired(Rc::new(target.clone()));
             let offer = Offer {
                 desktop: desktop.clone(),
                 current: "1.0.0".into(),
                 version: "1.1.0".into(),
                 active: 0,
+                notes: None,
             };
             v.check_desktop(desktop, w, cx);
             for active in [0, 2] {

@@ -134,9 +134,12 @@ async fn start(
     settings.connections.server_host = Some(addr.ip().to_string());
     settings.connections.server_port = Some(addr.port());
     settings.connections.client_api_base_url = Some(spark_http::listener_url(addr));
-    // Keep startup local even if sharing was enabled in a previous session.
+    #[cfg(feature = "desktop")]
+    let updater = crate::desktop::updater(&home);
+    #[cfg(not(feature = "desktop"))]
+    let updater = None;
     let (app, _, sharing, _) =
-        spark_http::build_served_app(settings, addr, None, true, None, |agent_api| {
+        spark_http::build_served_app(settings, addr, None, true, updater.clone(), |agent_api| {
             // Initialization rewrites bundled assets. Only do it under the home lock.
             spark_server::initialize_runtime_with_options(
                 &Default::default(),
@@ -146,8 +149,13 @@ async fn start(
             spark_agent_adapter::configure_agent_api(agent_api)
         })
         .map_err(anyhow::Error::msg)?;
-    let sharing = std::sync::Arc::new(tokio::sync::Mutex::new(sharing));
     let mut api = Api::local(&home, addr)?;
+    #[cfg(feature = "desktop")]
+    {
+        api.updater = updater;
+        sharing.start_if_enabled().await;
+    }
+    let sharing = std::sync::Arc::new(tokio::sync::Mutex::new(sharing));
     api.sharing = Some(sharing.clone());
     let server = tokio::spawn(spark_http::serve(listener, app, async move {
         let _ = stopped.await;

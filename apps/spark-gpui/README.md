@@ -59,9 +59,11 @@ Run `bash apps/spark-gpui/package-desktop.sh` from the repository root on the ta
 
 ### Desktop updates
 
-In **Overview → Machines**, choose **Check this desktop for updates**. Local updates require an installed Linux preview running its own server. To enable them, build with `SPARK_GPUI_UPDATE_URL` pointing at an HTTPS release manifest and `SPARK_GPUI_UPDATE_PUBKEY` set to a dedicated base64-encoded Minisign public key file. Use a separate feed and key for GPUI. There is no default feed. Use the Spark release format with a newer `version`, a `platforms.linux-x86_64-tar` entry and the matching signed version in the signature’s trusted comment. Debug builds also accept HTTP test fixtures on 127.0.0.1.
+A configured desktop checks for updates on launch. Choose **Review update**, **Release notes** (for GitHub release feeds) or **Later**. For a manual check, open **Overview → Machines → Check this desktop for updates**.
 
-On either client, choose **Check for updates** beside a saved link to check a directly paired desktop that supports updates. The home server must support linked workspaces. The paired desktop uses its own updater. This preview does not accept remote update commands.
+The app must host its own server. On Linux use the installed pair. On macOS put **Spark GPUI.app** in a writable Applications folder. Windows uses the NSIS installer. To configure updates, build with a separate HTTPS release manifest in `SPARK_GPUI_UPDATE_URL` and a dedicated base64-encoded Minisign public key file in `SPARK_GPUI_UPDATE_PUBKEY`. There is no default feed. Use the Spark release format with a newer version and sign that version in the signature’s trusted comment. The platform keys are `linux-x86_64-tar`, `darwin-aarch64`, `darwin-x86_64` and `windows-x86_64`. Use the Linux tarball, the matching Mac `.app.tar.gz` or the Windows NSIS executable. Debug builds also accept HTTP test fixtures on 127.0.0.1.
+
+On either client, choose **Check for updates** beside a saved link to check a directly paired desktop. The home server must support linked workspaces. The paired desktop uses its own update feed and key. **Existing paired machines can also install signed updates and restart this desktop** when updates are configured. Revoke access for machines you no longer trust.
 
 Check the machine and versions before choosing **Install and restart**. Save drafts first. If Spark reports active sessions, cancel or explicitly confirm interruption. A paired restart can disconnect the request. Spark checks the installed version for up to 90 seconds without repeating the install. If the result is uncertain, check that machine before trying again.
 
@@ -85,7 +87,7 @@ On the connecting machine, paste the invite into **Machines** and choose **Revie
 
 Connecting shares this server’s name and ID with the other machine and lets you open projects and run tasks there. It replaces any saved link to that ID. It does not give the other machine access here. If the result is uncertain, check the links here and permissions there before using another invite.
 
-**Turn off sharing** closes network connections and keeps permissions. Revoke unwanted access separately. The native preview always starts its own server with sharing inactive. Choose **Start sharing** to resume. Other hosts can start sharing from the saved setting. When attached to a server that requires native confirmation, turn sharing on in the app hosting that server.
+**Turn off sharing** closes network connections and keeps permissions. Revoke unwanted access separately. The desktop build restores saved sharing on launch, including after an update. Development builds without the desktop feature start with sharing inactive. If sharing is saved but inactive, choose **Start sharing** to resume. When attached to a server that requires native confirmation, turn sharing on in the app hosting that server.
 
 Check the machine ID on the saved link and choose **Open workspace**. The remote header shows the machine name and ID. Check it before working, especially if both machines have projects with the same names.
 

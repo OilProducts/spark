@@ -69,7 +69,9 @@ jobs:
       - name: Check the Mac app and microphone permission
         if: runner.os == 'macOS'
         run: |
-          cd "target/gpui-native/${{ matrix.target }}/release/bundle/macos/Spark GPUI.app/Contents"
+          bundle="target/gpui-native/${{ matrix.target }}/release/bundle/macos"
+          tar -xzf "$bundle/Spark GPUI.app.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/Spark GPUI.app/Contents"
           test -x MacOS/spark-gpui
           test -x MacOS/spark
           plutil -extract NSMicrophoneUsageDescription raw Info.plist
