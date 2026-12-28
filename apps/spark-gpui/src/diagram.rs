@@ -128,8 +128,9 @@ fn preview(source: &str, dark: bool) -> Option<RenderImage> {
     let config = RenderConfig {
         svg_theme: Some(SvgThemeConfig {
             name: Some(if dark { "github-dark" } else { "github-light" }.into()),
-            line: dark.then(|| "#94acd3".into()),
-            border: dark.then(|| "#7286a5".into()),
+            // Thin strokes fade at display size. Use github-light's foreground on white.
+            line: Some(if dark { "#94acd3" } else { "#1f2328" }.into()),
+            border: Some(if dark { "#7286a5" } else { "#1f2328" }.into()),
             surface: dark.then(|| "#273342".into()),
             ..Default::default()
         }),
