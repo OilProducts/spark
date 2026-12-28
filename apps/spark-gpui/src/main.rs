@@ -412,8 +412,10 @@ impl Spark {
                 view.mode_focus.focus(window, cx);
                 // GPUI suppresses refresh inside the focus-lost draw pass.
                 window.defer(cx, |window, _| window.refresh());
-            } else if view.visible_panel().restores_picker_focus()
-                && target.as_ref() == Some(&view.picker_focus)
+            } else if (view.visible_panel().restores_picker_focus()
+                && target.as_ref() == Some(&view.picker_focus))
+                // A reset can unmount the entire focused chat body.
+                || (view.chat_visible() && !view.history.loaded() && view.picker_focus.is_rendered(window))
             {
                 view.picker_focus.focus(window, cx);
             }
@@ -616,15 +618,14 @@ impl Spark {
             }
         }
         let text = std::mem::take(&mut self.drafts.entry(id).or_default().text);
-        self.composer.update(cx, |input, cx| {
-            input.set_value(text, window, cx);
-            if self.chat_visible() {
-                input.focus(window, cx);
-            }
-        });
+        self.composer
+            .update(cx, |input, cx| input.set_value(text, window, cx));
         // set_value is silent. File operations may have finished while away.
         self.track_draft_mode(cx);
         self.switch_chat(cx);
+        if self.chat_visible() {
+            self.return_from_panel(window, cx);
+        }
     }
 
     fn selected(&self) -> Option<(&str, &Chat)> {
@@ -751,8 +752,39 @@ impl Spark {
         }
     }
 
+    fn composer_draft(&self) -> Option<(&str, &Draft)> {
+        let (id, _) = self.selected()?;
+        let draft = self.drafts.get(id)?;
+        // Keep focus (and the Enter key-up) through /new's initial live window.
+        (draft.blank.is_some() || self.history.loaded()).then_some((id, draft))
+    }
+
+    fn reload_button(window: &mut Window, cx: &mut Context<Self>) -> Button {
+        let reload = window
+            .use_keyed_state("reload-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        Button::new("reload")
+            .small()
+            .label("Reload")
+            .track_focus(&reload)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if view.chat_visible()
+                    && let Some(d) = view.active.as_ref().and_then(|id| view.drafts.get_mut(id))
+                {
+                    d.error = None;
+                    d.stop_error = None;
+                }
+                view.connect(cx);
+                // The retry can finish before the button unmounts. Preserve other controls.
+                if view.chat_visible() && reload.is_focused(window) {
+                    view.return_from_panel(window, cx);
+                }
+            }))
+    }
+
     fn return_from_panel(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.chat_visible() && self.selected().is_some() {
+        if self.chat_visible() && self.composer_draft().is_some() {
             self.composer.update(cx, |s, cx| s.focus(w, cx));
         } else {
             self.picker_focus.focus(w, cx);
@@ -1472,8 +1504,8 @@ impl Spark {
                     }
                     let first_load = !self.history.loaded();
                     self.history.merge(id, batch, reset)?;
-                    if first_load && self.chat_visible() && window.focused(cx).is_none() {
-                        self.composer.update(cx, |s, cx| s.focus(window, cx));
+                    if first_load && self.chat_visible() && self.picker_focus.is_focused(window) {
+                        self.return_from_panel(window, cx);
                     }
                     self.history_syncing = false;
                     self.sync_progress(cx);
@@ -1937,36 +1969,24 @@ impl Render for Spark {
             .as_ref()
             .filter(|_| visible != Panel::Overview))
         {
-            panel =
-                panel.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_6()
-                        .py_2()
-                        .text_sm()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_color(rgb(0xffab99))
-                                .child(error.clone()),
-                        )
-                        .child(Button::new("reload").small().label("Reload").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                if view.chat_visible()
-                                    && let Some(d) =
-                                        view.active.as_ref().and_then(|id| view.drafts.get_mut(id))
-                                {
-                                    d.error = None;
-                                    d.stop_error = None;
-                                }
-                                view.connect(cx);
-                            }),
-                        )),
-                );
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_6()
+                    .py_2()
+                    .text_sm()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(rgb(0xffab99))
+                            .child(error.clone()),
+                    )
+                    .child(Self::reload_button(window, cx)),
+            );
         }
         match visible {
             Panel::Browse => {
@@ -2024,11 +2044,7 @@ impl Render for Spark {
                 );
                 if let Some(questions) = self.question_panel(window, cx) {
                     panel = panel.child(transcript).child(questions);
-                } else if let Some((id, _)) = self.selected()
-                    && let Some(draft) = self.drafts.get(id)
-                    // Keep focus (and the Enter key-up) through /new's initial live window.
-                    && (draft.blank.is_some() || self.history.loaded())
-                {
+                } else if let Some((id, draft)) = self.composer_draft() {
                     let epoch = self.slash.epoch;
                     let completing = self.completion(cx).is_some();
                     let (action, hint) = if draft.send.is_some() {
@@ -2163,11 +2179,8 @@ impl Render for Spark {
                         empty = empty.child("Loading conversation…");
                     }
                     panel = panel.child(empty);
-                    // A retained but unmounted input blocks GPUI's unfocused Tab navigation.
-                    use gpui::Focusable as _;
-                    if self.composer.focus_handle(cx).is_focused(window) {
-                        window.blur(cx);
-                    }
+                    // Keep Tab inside GPUI's Root while the composer is absent, including on web.
+                    panel = panel.child(div().track_focus(&self.picker_focus));
                 }
             }
         }
@@ -2373,37 +2386,48 @@ mod nav_tests {
         let select = |cx: &mut gpui::VisualTestContext, id: &str| {
             cx.update(|w, cx| {
                 app.update(cx, |v, cx| {
-                    v.chats.entry(id.into()).or_default().project_path = "/east".into();
+                    let chat = v.chats.entry(id.into()).or_default();
+                    chat.project_path = "/east".into();
+                    chat.scope = "workspace".into();
+                    chat.metadata.revision = 1;
+                    chat.metadata.settings_revision = Some(0);
+                    chat.metadata.chat_mode = Some(mode::Mode::Chat);
                     v.select(id.into(), w, cx);
                     v.live = None;
                 });
             });
             cx.run_until_parked();
         };
-        let load = |cx: &mut gpui::VisualTestContext| {
+        let load = |w: &mut Window, cx: &mut App| {
+            app.update(cx, |v, cx| {
+                v.receive(chat_frame("conversation.window", 1), w, cx)
+                    .unwrap();
+            });
+        };
+        let tab = |cx: &mut gpui::VisualTestContext, key| {
+            // GPUI web must consume Tab or the browser moves focus off the canvas.
             cx.update(|w, cx| {
-                app.update(cx, |v, cx| {
-                    v.receive(chat_frame("conversation.window", 1), w, cx)
-                        .unwrap();
-                });
+                assert!(w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
             });
             cx.run_until_parked();
         };
 
         select(&mut cx, "a");
-        load(&mut cx);
+        cx.update(load);
+        cx.run_until_parked();
         cx.simulate_input("draft");
+
         select(&mut cx, "b");
+        select(&mut cx, "a");
         app.update(&mut cx, |v, cx| {
-            assert_eq!(v.drafts["a"].text, "draft");
             v.disconnected = true;
             v.error = Some("Load failed".into());
             cx.notify();
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("tab shift-tab");
+        tab(&mut cx, "tab");
+        tab(&mut cx, "shift-tab");
         cx.update(|w, cx| {
-            // Cancel the offline subscription before the executor runs.
             let enter = gpui::Keystroke::parse("enter").unwrap();
             w.dispatch_keystroke(enter.clone(), cx);
             w.dispatch_event(
@@ -2414,13 +2438,35 @@ mod nav_tests {
                 assert!(v.error.is_none() && !v.disconnected);
                 assert!(v.live.take().is_some());
             });
+            // The retry can succeed before the loading frame draws.
+            load(w, cx);
         });
         cx.run_until_parked();
+        cx.update(|w, cx| assert!(app.read(cx).composer.focus_handle(cx).is_focused(w)));
 
-        select(&mut cx, "a");
-        cx.simulate_keystrokes("tab");
+        // A reset can unmount a focused mode row while a cached chat catches up.
+        cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                v.summary_generation = Some("db".into());
+                v.history_syncing = true;
+                v.mode_focus.focus(w, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                assert!(v.mode_focus.is_rendered(w));
+                v.receive(chat_frame("conversation.reset", 1), w, cx)
+                    .unwrap();
+                v.live = None;
+            });
+        });
+        cx.run_until_parked();
+        tab(&mut cx, "shift-tab");
         let chosen = cx.update(|w, cx| w.focused(cx).unwrap());
-        load(&mut cx);
+        cx.update(load);
+        cx.run_until_parked();
         cx.update(|w, cx| {
             assert!(chosen.is_focused(w));
             assert!(!app.read(cx).composer.focus_handle(cx).is_focused(w));
