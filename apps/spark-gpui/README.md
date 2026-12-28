@@ -50,11 +50,13 @@ Choose **Start dictation** in a chat. If the model is missing, choose **Download
 
 Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists locally without contacting peers.
 
-Choose **Read chats** beside a saved link for a read-only snapshot. Check the machine ID in the header. **Refresh** updates the list. Choose a chat to read it, **Earlier** for older messages, and **Chats** to reload the list. This view omits sending, answers, attachment actions, external links, full tool output requests and changes to preferences or read receipts. You can copy Mermaid source. Diagram previews are available only in local chats.
+Choose **Read chats** beside a saved link for a read-only list. Check the machine ID in the header. **Refresh** updates the list. Choose a chat to follow it. **Live** appears after Spark catches up from the opening snapshot. **Earlier** loads older messages while updates continue. **Chats** stops following and reloads the list. This view omits sending, answers, attachment actions, external links, full tool output requests and changes to preferences or read receipts. You can copy Mermaid source. Diagram previews are available only in local chats.
 
 **Return** or Escape cancels the read and resumes local updates. Local drafts stay in this window. Already submitted work can finish on this machine. You can leave the reader even if the local server is offline. In that case Overview offers **Reload** to reconnect.
 
-Spark checks both authenticated machine identities and API versions on each read. A snapshot stays visible until the next read, when Spark checks access again. If a read fails, including **Earlier**, **Retry** reloads the chat list on the same machine. If the link changed, return to Machines and check the new entry.
+Spark checks both machine identities and API versions on list and transcript reads. It checks the saved link again when the stream opens. Forgetting or changing a link elsewhere can leave an open stream running until the next read. Revoking permission on the remote machine can look like a lost connection.
+
+If a read fails, the chat is deleted or reset, or the stream ends, Spark closes the transcript. **Retry** reloads the list on the same machine. Spark never reconnects automatically. If the link changed, return to Machines and check the new entry.
 
 Choose **Show projects** beside a saved link to ask that machine for its registered paths. Check the ID when names match. This list shows a snapshot and does not open projects or check compatibility. **Cancel lookup** stops waiting, **Retry lookup** asks again and **Hide projects** closes the list. Choosing another machine or refreshing closes the previous list.
 

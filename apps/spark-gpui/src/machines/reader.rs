@@ -1,4 +1,4 @@
-//! One checked snapshot at a time. No remote live subscription or profile.
+//! One saved machine, with live updates only for the selected chat.
 use super::*;
 use api::LinkedRead;
 
@@ -9,7 +9,7 @@ pub(super) struct Reader {
 }
 
 enum Page {
-    Checking { _read: Task<()> },
+    Checking { _read: Task<()>, chat: bool },
     Failed(String),
     Chats(Vec<Rc<Selection>>),
     Transcript(Box<Reading>),
@@ -19,18 +19,134 @@ struct Reading {
     selection: Rc<Selection>,
     history: History,
     transcript: Entity<Transcript>,
+    _live: Task<()>,
+    earlier: Option<Task<()>>,
+    caught_up: bool,
 }
 
+const UNVERIFIED: &str = "Could not verify this chat. Retry to reload the list.";
+const CLOSED: &str = "Live connection lost. Check access and retry.";
+
 impl Reading {
-    fn append(&mut self, batch: Batch, cx: &mut App) -> Result<()> {
+    fn open(
+        selection: Rc<Selection>,
+        batch: Batch,
+        target: Rc<Target>,
+        api: Api,
+        cx: &mut Context<Spark>,
+    ) -> Result<Box<Self>> {
+        selection.verify_page(&batch)?;
+        let revision = batch.watermark.parse()?;
+        let mut history = History::default();
+        history.merge(&selection.id, batch, true)?;
+        history.cursor_revision = Some(revision);
+        let follow = selection.clone();
+        let chat = Box::new(Self {
+            selection,
+            history,
+            transcript: cx.new(|cx| {
+                let mut view = Transcript::new(cx);
+                view.read_only = true;
+                view
+            }),
+            caught_up: false,
+            earlier: None,
+            _live: cx.spawn(async move |this, cx| {
+                let message = target
+                    .follow(&api, &follow, revision, |frame| {
+                        this.update(cx, |v, cx| {
+                            let Some(Page::Transcript(chat)) = v.reader_page(&target) else {
+                                anyhow::bail!("Reader closed");
+                            };
+                            let opening = !chat.caught_up;
+                            chat.receive(frame, cx)?;
+                            if opening {
+                                cx.notify();
+                            }
+                            Ok(())
+                        })?
+                    })
+                    .await;
+                let _ = this.update_in(cx, |v, w, cx| {
+                    if let Some(page @ Page::Transcript(_)) = v.reader_page(&target) {
+                        *page = Page::Failed(message.into());
+                        v.picker_focus.focus(w, cx);
+                        cx.notify();
+                    }
+                });
+            }),
+        });
+        chat.show(true, cx);
+        Ok(chat)
+    }
+
+    fn prepend(&mut self, batch: Batch, cx: &mut App) -> Result<()> {
         self.selection.verify_page(&batch)?;
-        let reset = !self.history.loaded();
+        // An earlier page can observe a newer watermark. Only the stream
+        // delivers all intervening changes and can advance the live cursor.
         self.history.merge(&self.selection.id, batch, true)?;
+        self.show(false, cx);
+        Ok(())
+    }
+
+    fn receive(&mut self, mut frame: Value, cx: &mut App) -> Result<()> {
+        let sel = &self.selection;
+        ensure!(
+            frame["resource"]["kind"] == "conversation"
+                && frame["resource"]["id"] == sel.id
+                && frame["project_path"] == sel.chat.project_path
+        );
+        let payload = frame["payload"].take();
+        match frame["type"].as_str() {
+            Some("conversation.changes") => {
+                let from: u64 = payload["from_revision"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .parse()?;
+                let batch: Batch = serde_json::from_value(payload)?;
+                let watermark = batch.watermark.parse()?;
+                ensure!(self.history.cursor_revision == Some(from) && watermark >= from);
+                for row in &batch.rows {
+                    let revision: u64 = row.revision.parse()?;
+                    ensure!(revision > from && revision <= watermark);
+                }
+                if batch.rows.iter().any(|r| r.kind == "conversation") {
+                    sel.verify_page(&batch)?;
+                }
+                let changed = !batch.rows.is_empty();
+                self.history.merge(&sel.id, batch, false)?;
+                self.history.cursor_revision = Some(watermark);
+                self.caught_up = true;
+                if changed {
+                    self.show(false, cx);
+                }
+            }
+            Some("conversation.stream_delta") => {
+                ensure!(
+                    self.caught_up
+                        && payload["conversation_id"] == sel.id
+                        && frame["cursor"]["kind"] == "conversation_stream_sequence"
+                        && payload["stream_sequence"].is_u64()
+                        && frame["cursor"]["value"] == payload["stream_sequence"]
+                );
+                if let Some(segment) = self.history.delta(&payload)
+                    && !self
+                        .transcript
+                        .update(cx, |t, cx| t.update_stream(segment, cx))
+                {
+                    self.show(false, cx);
+                }
+            }
+            _ => anyhow::bail!("Unexpected live event or reset"),
+        }
+        Ok(())
+    }
+
+    fn show(&self, reset: bool, cx: &mut App) {
         let (turns, segments) = self.history.ordered();
         self.transcript.update(cx, |view, cx| {
             view.set(&turns, &segments, &self.history.workflows, reset, cx)
         });
-        Ok(())
     }
 }
 
@@ -60,6 +176,7 @@ impl Selection {
             batch.generation == self.generation
                 && rows.next().is_none()
                 && row.id == self.id
+                && row.conversation_id == self.id
                 && !row.deleted
                 && row.payload["project_path"] == self.chat.project_path
                 && row.payload["handle"] == self.chat.handle
@@ -124,6 +241,48 @@ async fn get(request: reqwest::RequestBuilder) -> Result<Value> {
 }
 
 impl Target {
+    async fn follow(
+        &self,
+        api: &Api,
+        sel: &Selection,
+        revision: u64,
+        mut apply: impl FnMut(Value) -> Result<()>,
+    ) -> &'static str {
+        let Target::Link { link, .. } = self else {
+            return UNVERIFIED;
+        };
+        let read = LinkedRead::Live {
+            id: &sel.id,
+            project: &sel.chat.project_path,
+            generation: &sel.generation,
+            revision,
+        };
+        let Ok(request) = api.linked_read(&link.environment_id, read) else {
+            return UNVERIFIED;
+        };
+        let Ok(response) = request.header("Cache-Control", "no-cache").send().await else {
+            return CLOSED;
+        };
+        match response.status().as_u16() {
+            200 => (),
+            401 | 403 => return "Access denied. Return and check permissions.",
+            404 => return "Machine or chat unavailable. Return and refresh Machines.",
+            502 => return "Could not confirm the machine. Return and check the saved link.",
+            _ => return CLOSED,
+        }
+        // The snapshot just checked the saved link. The proxy can repair
+        // it during connection, so check again before applying any events.
+        if self.verify(api).await.is_err() {
+            return "Could not verify the saved link. Return and check Machines.";
+        }
+        let mut message = CLOSED;
+        let _ = api::read_events(response, |frame| {
+            apply(frame).inspect_err(|_| message = UNVERIFIED)
+        })
+        .await;
+        message
+    }
+
     async fn snapshot(&self, api: &Api, read: LinkedRead<'_>) -> Result<Batch> {
         let Target::Link { server, link } = self else {
             anyhow::bail!("Choose a saved link.")
@@ -192,52 +351,30 @@ impl Spark {
         let Some(panel) = &mut self.machines else {
             return;
         };
-        // A control belongs to one rendered page. Keep the transcript and
-        // its scroll position only when prepending to that same chat.
-        let previous = panel.reader.take();
-        let reading = selection.map(|selection| match previous.map(|r| r.page) {
-            Some(Page::Transcript(chat)) if Rc::ptr_eq(&chat.selection, &selection) => chat,
-            _ => Box::new(Reading {
-                selection,
-                history: History::default(),
-                transcript: cx.new(|cx| {
-                    let mut view = Transcript::new(cx);
-                    view.read_only = true;
-                    view
-                }),
-            }),
-        });
+        let chat = selection.is_some();
         let target = Rc::new(target);
         let api = self.api.clone();
         let request = target.clone();
         let task = cx.spawn(async move |this, cx| {
-            let read = match &reading {
-                Some(chat) => LinkedRead::Transcript {
-                    id: &chat.selection.id,
-                    project: &chat.selection.chat.project_path,
-                    before: chat.history.before.as_deref(),
+            let read = match &selection {
+                Some(sel) => LinkedRead::Transcript {
+                    id: &sel.id,
+                    project: &sel.chat.project_path,
+                    before: None,
                 },
                 None => LinkedRead::Chats,
             };
             let result = request.snapshot(&api, read).await;
             let _ = this.update(cx, |v, cx| {
-                let Some(reader) = v
-                    .machines
-                    .as_mut()
-                    .and_then(|m| m.reader.as_mut())
-                    .filter(|r| Rc::ptr_eq(&request, &r.target))
-                else {
+                let Some(page) = v.reader_page(&request) else {
                     return;
                 };
-                reader.page = match result {
+                *page = match result {
                     Err(error) => Page::Failed(error.to_string()),
-                    Ok(batch) => match reading {
-                        Some(mut chat) => match chat.append(batch, cx) {
-                            Ok(()) => Page::Transcript(chat),
-                            Err(_) => Page::Failed(
-                                "Could not verify this chat. Retry to reload the list.".into(),
-                            ),
-                        },
+                    Ok(batch) => match selection {
+                        Some(sel) => Reading::open(sel, batch, request, api, cx)
+                            .map(Page::Transcript)
+                            .unwrap_or_else(|_| Page::Failed(UNVERIFIED.into())),
                         None => chats(batch)
                             .map(Page::Chats)
                             .unwrap_or_else(|_| Page::Failed("Invalid chat list.".into())),
@@ -249,8 +386,58 @@ impl Spark {
         panel.reader = Some(Reader {
             target,
             identity,
-            page: Page::Checking { _read: task },
+            page: Page::Checking { _read: task, chat },
         });
+        self.picker_focus.focus(w, cx);
+        cx.notify();
+    }
+
+    // A new Rc is issued on every navigation, even when reopening the same ID.
+    fn reader_page(&mut self, target: &Rc<Target>) -> Option<&mut Page> {
+        let reader = self.machines.as_mut()?.reader.as_mut()?;
+        Rc::ptr_eq(target, &reader.target).then_some(&mut reader.page)
+    }
+
+    fn read_earlier(&mut self, target: Rc<Target>, w: &mut Window, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let Some(Page::Transcript(chat)) = self.reader_page(&target) else {
+            return;
+        };
+        let Some(before) = chat.history.before.clone() else {
+            return;
+        };
+        if chat.earlier.is_some() {
+            return;
+        }
+        let sel = chat.selection.clone();
+        chat.earlier = Some(cx.spawn(async move |this, cx| {
+            let result = target
+                .snapshot(
+                    &api,
+                    LinkedRead::Transcript {
+                        id: &sel.id,
+                        project: &sel.chat.project_path,
+                        before: Some(&before),
+                    },
+                )
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let Some(page) = v.reader_page(&target) else {
+                    return;
+                };
+                let Page::Transcript(chat) = page else { return };
+                chat.earlier = None;
+                match result {
+                    Err(error) => *page = Page::Failed(error.to_string()),
+                    Ok(batch) => {
+                        if chat.prepend(batch, cx).is_err() {
+                            *page = Page::Failed(UNVERIFIED.into());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
         self.picker_focus.focus(w, cx);
         cx.notify();
     }
@@ -277,6 +464,12 @@ impl Spark {
         let list_button = |id: &str, label: &'static str, description: &'static str| {
             colors.action_button(id.into(), label, description, false, false, open(None))
         };
+        let status = match &reader.page {
+            Page::Transcript(chat) if chat.caught_up => "Live",
+            Page::Transcript(_) => "Connecting…",
+            Page::Chats(_) => "Snapshot",
+            _ => "Chats",
+        };
         let mut header = h_flex()
             .w_full()
             .flex_shrink_0()
@@ -293,7 +486,7 @@ impl Spark {
                 div().flex_1().min_w_0().child(
                     LiveRegion::new(
                         "remote-identity",
-                        format!("Read-only snapshot · {}", reader.identity),
+                        format!("Read-only · {status} · {}", reader.identity),
                     )
                     .text_sm()
                     .max_h(px(72.))
@@ -302,7 +495,10 @@ impl Spark {
                 ),
             );
         let body = match &reader.page {
-            Page::Checking { .. } => {
+            Page::Checking { chat, .. } => {
+                if *chat {
+                    header = header.child(list_button("chats", "Chats", "Back to chats"));
+                }
                 LiveRegion::new("remote-check", "Checking access… Return to cancel.")
                     .into_any_element()
             }
@@ -347,8 +543,11 @@ impl Spark {
                     selection: sel,
                     history,
                     transcript,
+                    earlier,
+                    ..
                 } = &**chat;
                 header = header.child(list_button("chats", "Chats", "Back to chats"));
+                let target = reader.target.clone();
                 v_flex()
                     .flex_1()
                     .min_h_0()
@@ -366,11 +565,17 @@ impl Spark {
                             .when(history.before.is_some(), |row| {
                                 row.child(colors.action_button(
                                     "older".into(),
-                                    "Earlier",
+                                    if earlier.is_some() {
+                                        "Loading…"
+                                    } else {
+                                        "Earlier"
+                                    },
                                     "Read earlier messages",
                                     false,
-                                    false,
-                                    open(Some(sel.clone())),
+                                    earlier.is_some(),
+                                    cx.listener(move |v, _, w, cx| {
+                                        v.read_earlier(target.clone(), w, cx)
+                                    }),
                                 ))
                             }),
                     )
@@ -404,6 +609,15 @@ mod tests {
         for (kind, path) in [
             (LinkedRead::Environment, "environment"),
             (LinkedRead::Chats, "projects/conversations"),
+            (
+                LinkedRead::Live {
+                    id: "a/b?#",
+                    project: "/East & West",
+                    generation: "db+",
+                    revision: 42,
+                },
+                "live/events?conversation_id=a%2Fb%3F%23&conversation_project_path=%2FEast+%26+West&conversation_generation=db%2B&conversation_revision=42",
+            ),
             (
                 LinkedRead::Transcript {
                     id: "a/b?#",
@@ -458,14 +672,16 @@ mod tests {
         }
     }
 
+    fn summary() -> Value {
+        json!({"kind":"conversation","id":"a","conversation_id":"a","revision":"1","deleted":false,
+            "payload":{"title":"Map","scope":"workspace","project_path":"/Atlas","created_at":"today",
+                "updated_at":"today","handle":"hill","preview":"","running":false,"needs_attention":false,"metadata":{}}})
+    }
+
     #[test]
     fn same_chat_id_is_insufficient_after_a_reset_or_replacement() {
-        let data = json!({"generation":"db","rows":[{
-            "kind":"conversation","id":"a","conversation_id":"a","revision":"1","deleted":false,
-            "payload":{"title":"Map","scope":"workspace","project_path":"/Atlas","created_at":"today",
-                "updated_at":"today","handle":"hill","preview":"","running":false,"needs_attention":false,"metadata":{}}
-        }]});
-        let row = &data["rows"][0];
+        let row = summary();
+        let data = json!({"generation":"db","rows":[row]});
         let list =
             |rows| chats(serde_json::from_value(json!({"generation":"db","rows":rows})).unwrap());
         assert!(list(json!([row, row])).is_err());
@@ -497,5 +713,118 @@ mod tests {
             *other.pointer_mut(field).unwrap() = json!("changed");
             assert!(check(other).is_err(), "{field}");
         }
+    }
+
+    #[gpui::test]
+    fn only_contiguous_changes_advance_the_selected_live_chat(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let window = cx.add_window(|w, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            spark.update(cx, |v, _| v.live = None);
+            view = Some(spark.clone());
+            Root::new(spark, w, cx)
+        });
+        window
+            .update(cx, |_, w, cx| {
+                view.unwrap().update(cx, |v, cx| check_feed(v, w, cx));
+            })
+            .unwrap();
+    }
+
+    fn check_feed(v: &mut Spark, w: &mut Window, cx: &mut Context<Spark>) {
+        let target = Rc::new(
+            links(json!({"environment_id":"here","links":[{
+                "environment_id":"west","label":"Studio","origin":"https://example.test",
+                "created_at":"2026-01-31T09:05:12Z"
+            }]}))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .target
+            .unwrap(),
+        );
+        let row = summary();
+        let page = |revision, rows| {
+            serde_json::from_value(json!({"generation":"db","watermark":revision,"rows":rows}))
+                .unwrap()
+        };
+        let sel = chats(page("1", json!([row]))).unwrap().pop().unwrap();
+        let mut chat = Reading::open(
+            sel,
+            page("1", json!([row])),
+            target.clone(),
+            Api::offline(),
+            cx,
+        )
+        .unwrap();
+        let changes = |start, end, rows| {
+            json!({"type":"conversation.changes",
+                    "resource":{"kind":"conversation","id":"a"},"project_path":"/Atlas",
+                    "payload":{"generation":"db","from_revision":start,"watermark":end,"rows":rows}})
+        };
+        let mut text = json!({"type":"conversation.stream_delta","resource":{"kind":"conversation","id":"a"},
+                    "project_path":"/Atlas","cursor":{"kind":"conversation_stream_sequence","value":1},
+                    "payload":{"conversation_id":"a","turn_id":"t","segment_id":"s","stream_sequence":1,
+                        "delta_kind":"segment_text","text":"Writing"}});
+        assert!(chat.receive(text.clone(), cx).is_err());
+        chat.receive(changes("1", "1", json!([])), cx).unwrap();
+        assert!(chat.caught_up && chat.transcript.read(cx).read_only);
+        let turn = json!({"kind":"turn","id":"t","conversation_id":"a","revision":"2","position":"2",
+                    "deleted":false,"payload":{"id":"t","role":"assistant","status":"streaming"}});
+        let mut segment = json!({"kind":"segment","id":"s","conversation_id":"a","revision":"2",
+                    "deleted":false,"payload":{"id":"s","turn_id":"t","order":1,"kind":"assistant_message","content":"Start"}});
+        chat.receive(changes("1", "2", json!([turn, segment])), cx)
+            .unwrap();
+        chat.receive(text.clone(), cx).unwrap();
+        assert_eq!(chat.history.ordered_segments()[0]["content"], "Writing");
+        let older = json!({"kind":"turn","id":"older","conversation_id":"a","revision":"1",
+            "position":"1","deleted":false,"payload":{"id":"older","role":"user","content":"First"}});
+        chat.prepend(page("7", json!([row, segment, older])), cx)
+            .unwrap();
+        assert_eq!(chat.history.ordered_turns()[0]["content"], "First");
+        assert_eq!(chat.history.ordered_segments()[0]["content"], "Writing");
+        segment["revision"] = json!("3");
+        segment["payload"]["status"] = json!("complete");
+        segment["payload"]["content"] = json!("Done");
+        chat.receive(changes("2", "3", json!([segment])), cx)
+            .unwrap();
+        chat.receive(text.clone(), cx).unwrap();
+        assert_eq!(chat.history.ordered_segments()[0]["content"], "Done");
+        text["payload"]["conversation_id"] = json!("other");
+        assert!(chat.receive(text, cx).is_err());
+
+        let mut update = row;
+        update["revision"] = json!("4");
+        let valid = changes("3", "4", json!([update]));
+        for (path, value) in [
+            ("/resource/kind", json!("conversations")),
+            ("/resource/id", json!("other")),
+            ("/project_path", json!("/other/Atlas")),
+            ("/type", json!("conversation.reset")),
+            ("/payload/generation", json!("new")),
+            ("/payload/from_revision", json!("2")),
+            ("/payload/watermark", json!("2")),
+            ("/payload/rows/0/revision", json!("5")),
+            ("/payload/rows/0/deleted", json!(true)),
+            ("/payload/rows/0/payload/handle", json!("replacement")),
+        ] {
+            let mut invalid = valid.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            assert!(chat.receive(invalid, cx).is_err(), "{path}");
+            assert_eq!(chat.history.cursor_revision, Some(3));
+        }
+        chat.receive(valid, cx).unwrap();
+        v.machines = Some(Machines::default());
+        v.machines.as_mut().unwrap().reader = Some(Reader {
+            target: target.clone(),
+            identity: "Studio".into(),
+            page: Page::Transcript(chat),
+        });
+        assert!(v.reader_page(&Rc::new((*target).clone())).is_none());
+        v.back_from_machines(w, cx);
+        assert!(v.reader_page(&target).is_none());
+        v.live = None;
+        v.machines = None;
     }
 }
