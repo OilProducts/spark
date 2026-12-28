@@ -1404,6 +1404,15 @@ mod tests {
     fn losing_a_question_keeps_tab_in_the_chat_without_typing_into_the_draft(
         cx: &mut gpui::TestAppContext,
     ) {
+        check_question_navigation(cx, "request");
+    }
+
+    #[gpui::test]
+    fn unsupported_question_keeps_tab_in_the_chat(cx: &mut gpui::TestAppContext) {
+        check_question_navigation(cx, "");
+    }
+
+    fn check_question_navigation(cx: &mut gpui::TestAppContext, request_id: &str) {
         use gpui::Focusable as _;
         cx.update(gpui_component::init);
         let mut slot = None;
@@ -1416,7 +1425,7 @@ mod tests {
                 v.chats.entry("a".into()).or_default();
                 v.history.generation = Some("db".into());
                 v.drafts.entry("a".into()).or_default().questions.sync(&[&json!({
-                    "id":"one","request_user_input":{"status":"pending","request_id":"request",
+                    "id":"one","request_user_input":{"status":"pending","request_id":request_id,
                     "questions":[{"id":"q","question":"Where?","is_secret":true,"question_type":"FREEFORM"}]}
                 })]);
                 v.composer.update(cx, |s, cx| s.set_value("draft", w, cx));
@@ -1429,19 +1438,23 @@ mod tests {
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         cx.update(|w, cx| {
-            let v = app.read(cx);
-            assert!(v.picker_focus.is_focused(w));
-            v.drafts["a"].questions.fields[0]
-                .focus_handle(cx)
-                .focus(w, cx);
+            let focus = &app.read(cx).picker_focus;
+            assert!(focus.is_focused(w) && focus.is_rendered(w));
         });
-        cx.run_until_parked();
-        app.update(&mut cx, |v, cx| {
-            v.disconnected = true;
-            v.error = Some("Live connection closed".into());
-            cx.notify();
-        });
-        cx.run_until_parked();
+        if !request_id.is_empty() {
+            cx.update(|w, cx| {
+                app.read(cx).drafts["a"].questions.fields[0]
+                    .focus_handle(cx)
+                    .focus(w, cx);
+            });
+            cx.run_until_parked();
+            app.update(&mut cx, |v, cx| {
+                v.disconnected = true;
+                v.error = Some("Live connection closed".into());
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
         cx.simulate_keystrokes("x");
         for key in ["tab", "shift-tab"] {
             cx.update(|w, cx| {
