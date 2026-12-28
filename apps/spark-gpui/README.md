@@ -193,6 +193,10 @@ The editor checks the saved text before writing and reads it back afterward. A c
 
 The window and browser preview start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
 
+Scroll to **Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. The preview starts in Dark and applies the choice saved for this preview identity when preferences load. Only **System** follows changes to your desktop or browser appearance. With no saved choice the preview stays Dark.
+
+If a save is unconfirmed, use **Refresh** to check the selection. A failed read keeps the last appearance in use and disables changes until preferences load again.
+
 **Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The **New** indicator tracks unseen Inbox activity for this session. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
 **Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
