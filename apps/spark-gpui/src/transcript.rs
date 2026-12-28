@@ -792,15 +792,10 @@ impl Transcript {
                         if !file.diff.is_empty() {
                             let diff = gpui::StyledText::new(file.diff.clone())
                                 .with_highlights(diff_highlights(&file.diff, theme));
-                            item = item.child(
-                                block()
-                                    .id("diff")
-                                    .max_h(px(240.))
-                                    .overflow_scroll()
-                                    .role(gpui::Role::Label)
-                                    .aria_value(file.diff.clone())
-                                    .child(diff),
-                            );
+                            item = item.child(ToolScroll {
+                                block: block().max_h(px(240.)).child(diff),
+                                value: file.diff.clone(),
+                            });
                         }
                         col = col.child(item);
                     }
@@ -815,14 +810,13 @@ impl Transcript {
                     };
                     // ponytail: lay out the full text on demand. Page it if large outputs stall the view.
                     if let Some(out) = text.filter(|o| !o.is_empty()) {
-                        col = col.child(
-                            block()
-                                .id("output")
+                        col = col.child(ToolScroll {
+                            block: block()
                                 .max_h(px(200.))
-                                .overflow_scroll()
                                 .text_color(theme.muted_foreground)
-                                .child(gpui::text!(out)),
-                        );
+                                .child(out.clone()),
+                            value: out,
+                        });
                     }
                     if let Some(notice) = notice {
                         col = col.child(
@@ -996,6 +990,8 @@ impl Render for Transcript {
         .min_h_0()
         .w_full()
         .with_row_style(StyleRefinement::default().pb_2())
+        // Keep Jump to latest in the margin, clear of the last line of a focused panel.
+        .with_jump_button_style(StyleRefinement::default().mr_auto())
         // Supply the one required icon locally, including in the browser.
         .with_jump_button_renderer(|button| {
             button.icon(gpui_component::Icon::default().data(
@@ -2028,6 +2024,73 @@ fn tool_files(tool: &Value) -> Vec<ToolFile> {
     files
 }
 
+// Each open result and file already has its own element scope. Keep scroll
+// state there so closing a row releases it along with the displayed text.
+#[derive(IntoElement)]
+struct ToolScroll {
+    block: gpui::Div,
+    value: SharedString,
+}
+
+impl gpui::RenderOnce for ToolScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_base::A11yDisabledExt as _;
+
+        let scroll = window
+            .use_state(cx, |_, _| gpui::ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let overflowing =
+            |s: &gpui::ScrollHandle| s.max_offset().y > px(0.) || s.max_offset().x > px(0.);
+        let tab_stop = overflowing(&scroll);
+        let measured = scroll.clone();
+        let view = window.current_view();
+        let primary = cx.theme().primary;
+        self.block
+            .on_children_prepainted(move |_, w, _| {
+                // Layout knows which boxes actually need a tab stop, even
+                // after resizing or replacing a preview with the full output.
+                if tab_stop != overflowing(&measured) {
+                    w.request_animation_frame();
+                }
+            })
+            .id("tool-text")
+            .overflow_scroll()
+            .track_scroll(&scroll)
+            .role(gpui::Role::Label)
+            .aria_value(self.value)
+            .tab_index(0)
+            .tab_stop(tab_stop)
+            .focus_visible(move |s| s.border_color(primary))
+            .on_any_mouse_down(|_, w, _| w.prevent_default())
+            .on_key_down(move |event, _, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.modified() {
+                    return;
+                }
+                let mut offset = scroll.offset();
+                let step = px(32.);
+                let page = (scroll.bounds().size.height - step).max(step);
+                match key.key.as_str() {
+                    "up" => offset.y += step,
+                    "down" => offset.y -= step,
+                    "left" => offset.x += step,
+                    "right" => offset.x -= step,
+                    "pageup" => offset.y += page,
+                    "pagedown" => offset.y -= page,
+                    "home" => offset.y = px(0.),
+                    "end" => offset.y = -scroll.max_offset().y,
+                    _ => return,
+                }
+                scroll.set_offset(offset);
+                cx.notify(view);
+                cx.stop_propagation();
+            })
+            // Reveal the focused box in the transcript just like a button.
+            .a11y_disabled(false)
+    }
+}
+
 // Providers also send bare hunks and partial patches. Color the literal text
 // like the shipping DiffBlock, without requiring a complete unified diff.
 fn diff_highlights(
@@ -2360,6 +2423,59 @@ mod tests {
         check(&mut cx, true, true);
         press(&mut cx, "enter");
         check(&mut cx, true, false);
+    }
+
+    #[gpui::test]
+    fn keyboard_scrolls_each_long_tool_panel(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let turns = [json!({"id":"a","role":"assistant","status":"complete"})];
+        let mut tool = json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{
+            "title":"Check route", "output":"Start",
+            "file_changes":[{"path":"short","diff":"+a"},{"path":"long","diff":"+new\n".repeat(50)}]
+        }});
+        set_owned(&t, &turns, std::slice::from_ref(&tool), true, &mut cx);
+        cx.update(|w, cx| w.focus_next(cx));
+
+        // Observe the real offsets after layout without adding hooks to the view.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _sub = cx.update(|_, cx| {
+            cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
+        });
+        t.update(&mut cx, |t, cx| t.toggle_tool("s", cx));
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        tool["tool_call"]["output"] = json!("Stop\n".repeat(40));
+        t.update(&mut cx, |t, cx| assert!(t.update_stream(&tool, cx)));
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let panels: Vec<_> = rx
+            .try_iter()
+            .filter(|s| s.max_offset().y > px(0.))
+            .collect();
+        let [diff, output] = panels.as_slice() else {
+            panic!("{} long panels", panels.len())
+        };
+        let top = |s: &gpui::ScrollHandle| -s.offset().y;
+        cx.update(|w, cx| w.focus_next(cx)); // skips the short patch
+        cx.simulate_keystrokes("end");
+        assert_eq!(top(diff), diff.max_offset().y);
+        assert_eq!(top(output), px(0.));
+        cx.update(|w, cx| w.focus_next(cx));
+        cx.simulate_keystrokes("ctrl-end");
+        assert_eq!(top(output), px(0.));
+        cx.simulate_keystrokes("down");
+        let line = top(output);
+        assert!(line > px(0.));
+        cx.simulate_keystrokes("pagedown");
+        assert!(top(output) > line * 2.);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(top(output), line);
+        cx.simulate_keystrokes("up");
+        assert_eq!(top(output), px(0.));
+        cx.update(|w, cx| w.focus_prev(cx));
+        assert_eq!(top(diff), diff.max_offset().y);
+        cx.simulate_keystrokes("home");
+        assert_eq!(top(diff), px(0.));
     }
 
     #[test]
