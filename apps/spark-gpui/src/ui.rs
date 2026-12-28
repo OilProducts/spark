@@ -39,7 +39,6 @@ pub(super) struct Colors {
     outline: Hsla,
 }
 
-// Fixed-dark panels keep using the free helpers until their roots follow the theme.
 fn dark() -> Colors {
     Colors {
         workspace: rgb(WORKSPACE).into(),
@@ -92,10 +91,6 @@ pub(super) fn colors(cx: &App) -> Colors {
     }
 }
 
-pub(super) fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
-    colored_note(rgb(color).into(), text)
-}
-
 pub(super) fn colored_note(color: Hsla, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .min_w_0()
@@ -106,28 +101,12 @@ pub(super) fn colored_note(color: Hsla, text: impl Into<SharedString>) -> impl I
         .child(text.into())
 }
 
-pub(super) fn heading(title: impl Into<SharedString>, color: u32) -> impl IntoElement {
-    colored_heading(title, rgb(color).into())
-}
-
 pub(super) fn colored_heading(title: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
     div()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
         .child(title.into())
-}
-
-pub(super) fn card() -> gpui::Div {
-    dark().card()
-}
-
-pub(super) fn section(title: &'static str, lines: Vec<String>) -> impl IntoElement {
-    dark().section(title, lines)
-}
-
-pub(super) fn card_btn(id: String, focused: bool) -> Button {
-    dark().card_btn(id, focused)
 }
 
 pub(super) fn scroll_box(id: String, body: impl IntoElement) -> AnyElement {
@@ -343,7 +322,14 @@ fn workspace_composer_and_panel_contrast_through_theme_changes(cx: &mut gpui::Te
             };
             check_contrast(c.workspace, c.workspace.blend(theme.ring.opacity(0.5)), 3.0);
             let check = |bg, fg| check_contrast(bg, fg, 4.5);
-            for fg in [c.fg, theme.foreground, c.accent, c.error, c.muted] {
+            for fg in [
+                c.fg,
+                theme.foreground,
+                c.accent,
+                c.error,
+                c.warning,
+                c.muted,
+            ] {
                 check(c.workspace, fg);
             }
             for bg in [c.composer, c.drag] {
@@ -375,6 +361,7 @@ fn workspace_composer_and_panel_contrast_through_theme_changes(cx: &mut gpui::Te
             check_contrast(c.composer, c.composer.blend(theme.ring.opacity(0.5)), 3.0);
             check(c.accent, c.on_accent);
             check(c.border, c.fg);
+            check(c.border, c.accent);
         }
     });
 }
