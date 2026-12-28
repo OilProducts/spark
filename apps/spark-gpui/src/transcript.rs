@@ -793,7 +793,8 @@ impl Transcript {
                             let diff = gpui::StyledText::new(file.diff.clone())
                                 .with_highlights(diff_highlights(&file.diff, theme));
                             item = item.child(ToolScroll {
-                                block: block().max_h(px(240.)).child(diff),
+                                height: px(240.),
+                                block: block().child(diff),
                                 value: file.diff.clone(),
                             });
                         }
@@ -811,8 +812,8 @@ impl Transcript {
                     // ponytail: lay out the full text on demand. Page it if large outputs stall the view.
                     if let Some(out) = text.filter(|o| !o.is_empty()) {
                         col = col.child(ToolScroll {
+                            height: px(200.),
                             block: block()
-                                .max_h(px(200.))
                                 .text_color(theme.muted_foreground)
                                 .child(out.clone()),
                             value: out,
@@ -991,7 +992,7 @@ impl Render for Transcript {
         .w_full()
         .with_row_style(StyleRefinement::default().pb_2())
         // Keep Jump to latest in the margin, clear of the last line of a focused panel.
-        .with_jump_button_style(StyleRefinement::default().mr_auto())
+        .with_jump_button_style(StyleRefinement::default().ml_2().mr_auto())
         // Supply the one required icon locally, including in the browser.
         .with_jump_button_renderer(|button| {
             button.icon(gpui_component::Icon::default().data(
@@ -2028,6 +2029,7 @@ fn tool_files(tool: &Value) -> Vec<ToolFile> {
 // state there so closing a row releases it along with the displayed text.
 #[derive(IntoElement)]
 struct ToolScroll {
+    height: gpui::Pixels,
     block: gpui::Div,
     value: SharedString,
 }
@@ -2040,13 +2042,23 @@ impl gpui::RenderOnce for ToolScroll {
             .use_state(cx, |_, _| gpui::ScrollHandle::new())
             .read(cx)
             .clone();
-        let overflowing =
-            |s: &gpui::ScrollHandle| s.max_offset().y > px(0.) || s.max_offset().x > px(0.);
+        // GPUI 0.3 can inflate max_offset for content above the window.
+        // Measure the single text child with the box's symmetric insets instead.
+        let overflowing = |s: &gpui::ScrollHandle| {
+            s.bounds_for_item(0).is_some_and(|text| {
+                let panel = s.bounds();
+                let inset = text.top() - panel.top();
+                (text.bottom() + inset - panel.bottom()).round() > px(0.)
+            })
+        };
         let tab_stop = overflowing(&scroll);
         let measured = scroll.clone();
         let view = window.current_view();
         let primary = cx.theme().primary;
+        // List rows render during prepaint, inside the transcript’s clip above the composer.
+        let available = window.content_mask().bounds.size.height;
         self.block
+            .max_h(self.height.min(available))
             .on_children_prepainted(move |_, w, _| {
                 // Layout knows which boxes actually need a tab stop, even
                 // after resizing or replacing a preview with the full output.
@@ -2068,25 +2080,27 @@ impl gpui::RenderOnce for ToolScroll {
                 if key.modifiers.modified() {
                     return;
                 }
-                let mut offset = scroll.offset();
+                let old = scroll.offset();
+                let max = scroll.max_offset().y;
                 let step = px(32.);
                 let page = (scroll.bounds().size.height - step).max(step);
-                match key.key.as_str() {
-                    "up" => offset.y += step,
-                    "down" => offset.y -= step,
-                    "left" => offset.x += step,
-                    "right" => offset.x -= step,
-                    "pageup" => offset.y += page,
-                    "pagedown" => offset.y -= page,
-                    "home" => offset.y = px(0.),
-                    "end" => offset.y = -scroll.max_offset().y,
+                let y = match key.key.as_str() {
+                    "up" => old.y + step,
+                    "down" => old.y - step,
+                    "pageup" => old.y + page,
+                    "pagedown" => old.y - page,
+                    "home" => px(0.),
+                    "end" => -max,
                     _ => return,
                 }
-                scroll.set_offset(offset);
-                cx.notify(view);
+                .clamp(-max, px(0.));
+                if y != old.y {
+                    scroll.set_offset(gpui::point(old.x, y));
+                    cx.notify(view);
+                }
                 cx.stop_propagation();
             })
-            // Reveal the focused box in the transcript just like a button.
+            // Registers the box with gpui-base so Tab scrolls it into view.
             .a11y_disabled(false)
     }
 }
@@ -2436,6 +2450,7 @@ mod tests {
         set_owned(&t, &turns, std::slice::from_ref(&tool), true, &mut cx);
         cx.update(|w, cx| w.focus_next(cx));
 
+        let heading = cx.update(|w, cx| w.focused(cx).unwrap());
         // Observe the real offsets after layout without adding hooks to the view.
         let (tx, rx) = std::sync::mpsc::channel();
         let _sub = cx.update(|_, cx| {
@@ -2448,14 +2463,13 @@ mod tests {
         t.update(&mut cx, |t, cx| assert!(t.update_stream(&tool, cx)));
         cx.update(|w, cx| w.simulate_next_frame(cx));
         cx.run_until_parked();
-        let panels: Vec<_> = rx
-            .try_iter()
-            .filter(|s| s.max_offset().y > px(0.))
-            .collect();
-        let [diff, output] = panels.as_slice() else {
-            panic!("{} long panels", panels.len())
+        let panels: Vec<_> = rx.try_iter().collect();
+        let [short, diff, output] = panels.as_slice() else {
+            panic!("{} panels", panels.len())
         };
         let top = |s: &gpui::ScrollHandle| -s.offset().y;
+        cx.simulate_click(diff.bounds().center(), gpui::Modifiers::none());
+        assert_eq!(cx.update(|w, cx| w.focused(cx).unwrap()), heading);
         cx.update(|w, cx| w.focus_next(cx)); // skips the short patch
         cx.simulate_keystrokes("end");
         assert_eq!(top(diff), diff.max_offset().y);
@@ -2463,7 +2477,11 @@ mod tests {
         cx.update(|w, cx| w.focus_next(cx));
         cx.simulate_keystrokes("ctrl-end");
         assert_eq!(top(output), px(0.));
-        cx.simulate_keystrokes("down");
+        cx.update(|w, cx| {
+            w.dispatch_keystroke(gpui::Keystroke::parse("pageup").unwrap(), cx);
+            assert_eq!(top(output), px(0.));
+            w.dispatch_keystroke(gpui::Keystroke::parse("down").unwrap(), cx);
+        });
         let line = top(output);
         assert!(line > px(0.));
         cx.simulate_keystrokes("pagedown");
@@ -2476,6 +2494,21 @@ mod tests {
         assert_eq!(top(diff), diff.max_offset().y);
         cx.simulate_keystrokes("home");
         assert_eq!(top(diff), px(0.));
+
+        let window = cx.update(|w, _| w.window_handle());
+        cx.simulate_window_resize(window, gpui::size(px(650.), px(146.)));
+        cx.run_until_parked();
+        let visible =
+            |s: &gpui::ScrollHandle| s.bounds().top() >= px(0.) && s.bounds().bottom() <= px(146.);
+        cx.simulate_keystrokes("tab");
+        assert!(visible(output));
+        cx.simulate_keystrokes("shift-tab");
+        assert!(visible(diff));
+        // The short patch above the viewport is still skipped on the way back.
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        assert!(short.bounds().bottom() <= px(0.));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(cx.update(|w, cx| w.focused(cx).unwrap()), heading);
     }
 
     #[test]
