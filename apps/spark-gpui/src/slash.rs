@@ -186,6 +186,7 @@ impl Spark {
     pub(super) fn slash_enabled(&self, cx: &App) -> bool {
         let input = self.composer.read(cx);
         self.chat_visible()
+            && !self.dictating()
             && self.history_ready()
             && self.selected().is_some_and(|(id, c)| {
                 !self.chat_write_pending(id)

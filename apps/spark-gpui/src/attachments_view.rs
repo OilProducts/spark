@@ -11,7 +11,7 @@ fn remove_a11y(pos: usize, total: usize, file: &Attachment) -> String {
 }
 
 impl Spark {
-    fn draft_locked(&self, draft: &Draft) -> bool {
+    pub(crate) fn draft_locked(&self, draft: &Draft) -> bool {
         draft.send.is_some()
             || self
                 .active
