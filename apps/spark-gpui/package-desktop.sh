@@ -2,7 +2,8 @@
 # Use Spark's existing icons, microphone permissions and installer tool.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-target=${1:-$(rustc --print host-tuple)}
+host=$(rustc --print host-tuple)
+target=${1:-$host}
 ext=
 case "$target" in
   x86_64-unknown-linux-gnu) exec bash apps/spark-gpui/package-linux.sh --desktop ;;
@@ -17,11 +18,14 @@ build=(cargo build --locked --release --target "$target")
 "${build[@]}" --manifest-path apps/spark-gpui/Cargo.toml --features desktop
 CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd)
 bin="$CARGO_TARGET_DIR/$target/release"
-version=$("$bin/spark$ext" --version)
-[[ $("$bin/spark-gpui$ext" --version) == "spark-desktop ${version#spark }" ]] || {
-  echo "Desktop and CLI versions differ" >&2
-  exit 1
-}
+# A Mac cross-build can't assume the host can run the other architecture.
+if [[ $target == "$host" ]]; then
+  version=$("$bin/spark$ext" --version)
+  [[ $("$bin/spark-gpui$ext" --version) == "spark-desktop ${version#spark }" ]] || {
+    echo "Desktop and CLI versions differ" >&2
+    exit 1
+  }
+fi
 
 cd apps/spark-desktop
 stage=$(mktemp -d .gpui.XXXXXXXX)
