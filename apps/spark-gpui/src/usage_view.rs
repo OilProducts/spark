@@ -54,7 +54,7 @@ const BUNDLED_SKILLS: &[(&str, &str)] = &[
     ),
     (
         "simplicity-audit",
-        "Check findings or a codebase area for simpler invariants.",
+        "Check whether findings or a codebase area have a simpler design.",
     ),
     ("takeover", "Transfer responsibility between conversations."),
     ("triage", "Sort incoming messages and requests by priority."),

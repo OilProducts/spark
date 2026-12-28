@@ -46,7 +46,7 @@ export const bundledSkills = [
     { name: 'pr-evidence', description: 'Capture and review screenshots, video and test results for a pull request.' },
     { name: 'pr-pipeline', description: 'Coordinate a multi-PR effort across parallel branches and worktrees.' },
     { name: 'research-and-evaluation', description: 'Compare options and test the recommendation against evidence.' },
-    { name: 'simplicity-audit', description: 'Check findings or a codebase area for simpler invariants.' },
+    { name: 'simplicity-audit', description: 'Check whether findings or a codebase area have a simpler design.' },
     { name: 'takeover', description: 'Transfer responsibility between conversations.' },
     { name: 'triage', description: 'Sort incoming messages and requests by priority.' },
     { name: 'verify', description: 'Check a result before relying on it.' },
