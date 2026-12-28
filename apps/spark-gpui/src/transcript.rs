@@ -604,6 +604,7 @@ impl Transcript {
                 };
                 let action = if expanded { "Collapse" } else { "Expand" };
                 let heading = tool_summary(title);
+                let shortened = heading != *title;
                 let mut command = tool_summary(detail);
                 if command == heading {
                     command.clear();
@@ -625,6 +626,7 @@ impl Transcript {
                 };
                 let accessible_toggle = toggle(id.clone());
                 let header = gpui_base::Button::new("toggle")
+                    .debug_selector(|| "tool-toggle".into())
                     .on_any_mouse_down(|_, w, _| w.prevent_default())
                     .accessibility_label(label)
                     .items_start()
@@ -653,8 +655,8 @@ impl Transcript {
                     }))
                     .child({
                         let text = div().min_w_0().text_color(theme.muted_foreground);
-                        if expanded && title != detail {
-                            text.child(gpui::text!(title.clone()))
+                        if expanded && !shortened && title != detail {
+                            text.child(heading)
                         } else {
                             text.truncate().child(heading)
                         }
@@ -676,6 +678,10 @@ impl Transcript {
                     .gap_1()
                     .child(header);
                 if expanded {
+                    // Screen readers can skip a button's children. Put omitted text in the body.
+                    if shortened && title != detail {
+                        col = col.child(div().text_xs().child(gpui::text!(title.clone())));
+                    }
                     if !detail.is_empty() {
                         col = col.child(
                             div()
@@ -2118,9 +2124,10 @@ mod tests {
         let turns = ["a", "b"].map(|id| json!({"id":id,"role":"assistant","status":"complete"}));
         // Older rows may store a command only in the title.
         let long = format!("North {}", "é".repeat(114));
+        let full_title = format!("{long} last word");
         let tools = [
             json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{
-                "id":"call-1","title":format!("{long} last word"),"output":"3 km"}}),
+                "id":"call-1","title":full_title,"output":"3 km"}}),
             json!({"id":"e","turn_id":"b","kind":"tool_call","tool_call":{
                 "id":"call-1","title":"Measure","command":"East\nCheck route","status":"failed",
                 "output":"No route","output_truncated":true}}),
@@ -2134,7 +2141,10 @@ mod tests {
             let nodes = parsed["nodes"].as_object().unwrap();
             assert_eq!(tree.contains("Showing truncated preview."), east);
             assert_eq!(tree.contains("Check route"), east);
-            assert_eq!(tree.contains("last word"), north);
+            assert_eq!(
+                nodes.values().any(|n| n["aria"]["value"] == full_title),
+                north
+            );
             for (label, output, expanded) in [
                 (format!("{long}…").as_str(), "3 km", north),
                 ("Measure, East…, Failed", "No route", east),
@@ -2144,7 +2154,10 @@ mod tests {
                 assert!(
                     nodes.values().any(|n| {
                         let a = &n["aria"];
-                        a["role"] == "Button" && a["label"] == label && a["expanded"] == expanded
+                        a["role"] == "Button"
+                            && a["label"] == label
+                            && a["expanded"] == expanded
+                            && n["children"].is_null()
                     }),
                     "{label} expanded={expanded}"
                 );
@@ -2379,7 +2392,10 @@ mod tests {
                 turns[0].clone(),
                 json!({"id":"a","role":"assistant","status":"complete"}),
             ],
-            &[json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{"title":"Run"}})],
+            &[
+                json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{
+                "title":"Run\nList files","command":"Run\nList files"}}),
+            ],
             true,
             &mut cx,
         );
@@ -2409,6 +2425,18 @@ mod tests {
         });
         cx.simulate_keystrokes("shift-enter");
         assert_eq!(composer.read_with(&cx, |input, _| input.value()), "abcd\n");
+
+        // Clicking the heading reveals the full command once and keeps the draft focused.
+        #[cfg(debug_assertions)]
+        {
+            let heading = cx.debug_bounds("tool-toggle").unwrap();
+            cx.simulate_click(heading.center(), gpui::Modifiers::none());
+            cx.simulate_keystrokes("e");
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert_eq!(tree.matches("List files").count(), 1);
+            assert_eq!(composer.read_with(&cx, |input, _| input.value()), "abcd\ne");
+        }
     }
 
     #[gpui::test]
