@@ -2229,6 +2229,76 @@ mod nav_tests {
     }
 
     #[gpui::test]
+    fn failed_window_keeps_the_previous_transcript_hidden_until_reload(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, _| {
+                v.live = None;
+                for id in ["a", "b"] {
+                    v.chats.entry(id.into()).or_default().project_path = "/east".into();
+                }
+            });
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+
+        for (id, turns, fail) in [("a", 1, false), ("b", 2, true), ("b", 2, false)] {
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
+                    if v.disconnected {
+                        v.connect(cx);
+                    } else {
+                        v.select(id.into(), w, cx);
+                    }
+                    v.live = None;
+                    let mut rows = vec![json!({
+                        "kind":"conversation","id":id,"conversation_id":id,"revision":"1",
+                        "deleted":false,"payload":{"project_path":"/east"}
+                    })];
+                    for turn in 1..=turns {
+                        let position = (!fail || turn < turns).then(|| turn.to_string());
+                        rows.push(json!({
+                            "kind":"turn","id":turn.to_string(),"conversation_id":id,"revision":"1",
+                            "deleted":false,"position":position,
+                            "payload":{"id":turn.to_string(),"role":"user","content":id}
+                        }));
+                    }
+                    let frame = json!({
+                        "type":"conversation.window","resource":{"id":id},"project_path":"/east",
+                        "payload":{"generation":"db","older_cursor":"older","rows":rows}
+                    });
+                    let result = v.receive(frame, w, cx);
+                    if fail {
+                        // Simulate open_live reporting the rejected frame.
+                        let error = result.unwrap_err().to_string();
+                        assert_eq!(error, "Missing turn position");
+                        v.error = Some(error);
+                        v.disconnected = true;
+                        cx.notify();
+                    } else {
+                        result.unwrap();
+                    }
+                })
+            });
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert_eq!(tree.contains("\"Reload\""), fail);
+            assert_eq!(
+                tree.matches("\"Copy\"").count(),
+                if fail { 0 } else { turns }
+            );
+            assert_eq!(tree.contains("\"Load earlier\""), !fail);
+        }
+    }
+
+    #[gpui::test]
     fn peer_navigation_checks_current_chat_identity_and_preserves_drafts(
         cx: &mut gpui::TestAppContext,
     ) {
