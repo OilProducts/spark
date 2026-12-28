@@ -3,16 +3,15 @@
 //! and provides per-request multiline human replies where Enter inserts a newline.
 
 use crate::attention::AttentionItem;
-use crate::ui::{ACCENT, MUTED, WARNING, note};
+use crate::ui::colored_note;
 use gpui::{AnyElement, SharedString};
 use gpui_component::{h_flex, scroll::ScrollableElement as _, v_flex};
 
 use super::*;
 
-const ERROR: u32 = 0xffab99;
-
 impl Spark {
     pub(super) fn inbox_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let loading = self.inbox.read.is_some();
         let has_failure = self.inbox.failure.is_some();
         let (mut active, snoozed): (Vec<&AttentionItem>, Vec<&AttentionItem>) = self
@@ -72,24 +71,24 @@ impl Spark {
                     ),
             )
             .when(self.disconnected, |c| {
-                c.child(note(
-                    ERROR,
+                c.child(colored_note(
+                    colors.error,
                     "Disconnected from Spark. Inbox status cannot be confirmed until reconnected.",
                 ))
             })
             .when_some(self.inbox.failure.as_ref(), |c, f| {
-                c.child(note(ERROR, f.clone()))
+                c.child(colored_note(colors.error, f.clone()))
             })
             .when_some(self.inbox.notice.as_ref(), |c, n| {
-                c.child(note(WARNING, n.clone()))
+                c.child(colored_note(colors.warning, n.clone()))
             });
 
         let mut list = v_flex().flex_1().min_h_0().max_w(px(640.)).gap_3();
 
         if active.is_empty() && snoozed.is_empty() {
             if !has_failure && !self.disconnected {
-                list = list.child(note(
-                    MUTED,
+                list = list.child(colored_note(
+                    colors.muted,
                     if loading || self.inbox.items.is_none() {
                         "Checking Inbox…"
                     } else {
@@ -99,7 +98,7 @@ impl Spark {
             }
         } else {
             for (ix, item) in active.iter().enumerate() {
-                list = list.child(self.render_inbox_row(ix, item, false, cx));
+                list = list.child(self.render_inbox_row(ix, item, false, &colors, cx));
             }
             if !snoozed.is_empty() {
                 list = list.child(
@@ -107,17 +106,25 @@ impl Spark {
                         .pt_2()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(MUTED))
+                        .text_color(colors.muted)
                         .child(format!("Snoozed ({})", snoozed.len())),
                 );
                 for (ix, item) in snoozed.iter().enumerate() {
-                    list = list.child(self.render_inbox_row(active.len() + ix, item, true, cx));
+                    list = list.child(self.render_inbox_row(
+                        active.len() + ix,
+                        item,
+                        true,
+                        &colors,
+                        cx,
+                    ));
                 }
             }
         }
 
         v_flex()
             .id("inbox-panel")
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -137,6 +144,7 @@ impl Spark {
         ix: usize,
         item: &AttentionItem,
         is_snoozed: bool,
+        colors: &ui::Colors,
         cx: &Context<Self>,
     ) -> AnyElement {
         let is_request = item.kind == "user_request";
@@ -210,20 +218,17 @@ impl Spark {
             .gap_2()
             .p_3()
             .rounded_xl()
-            .bg(rgb(0x26282f))
+            .bg(colors.composer)
             .border_1()
-            .border_color(rgb(0x424653))
+            .border_color(colors.border)
             .child(
                 v_flex()
                     .gap_0p5()
-                    .child(note(
-                        if is_request { ACCENT } else { WARNING },
-                        if is_request {
-                            "Request for you"
-                        } else {
-                            "Chat waiting for your answer"
-                        },
-                    ))
+                    .child(if is_request {
+                        colored_note(colors.accent, "Request for you")
+                    } else {
+                        colored_note(colors.warning, "Chat waiting for your answer")
+                    })
                     .child(
                         div()
                             .text_sm()
@@ -231,7 +236,9 @@ impl Spark {
                             .whitespace_normal()
                             .child(title),
                     )
-                    .when(!meta.is_empty(), |col| col.child(note(MUTED, meta))),
+                    .when(!meta.is_empty(), |col| {
+                        col.child(colored_note(colors.muted, meta))
+                    }),
             )
             .child(div().text_sm().whitespace_normal().child(ask.to_owned()))
             .child(actions);
@@ -256,7 +263,7 @@ impl Spark {
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
-                                .child(note(MUTED, "Enter inserts a new line."))
+                                .child(colored_note(colors.muted, "Enter inserts a new line."))
                                 .child(
                                     h_flex()
                                         .gap_2()
