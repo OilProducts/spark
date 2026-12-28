@@ -412,7 +412,7 @@ ui=$(apps/spark-gpui/package-web.sh) &&
     serve --host 127.0.0.1 --port 8048 --ui-dir "$ui"
 ```
 
-Open [Spark GPUI](http://127.0.0.1:8048/assets/spark-gpui/index.html). The regular client stays at `/`. Both use the same session. If prompted, sign in with the private token from `target/gpui-home/runtime/owner.token` or use the server's one-time local link.
+Open [Spark GPUI](http://127.0.0.1:8048/assets/spark-gpui/index.html). The regular client stays at `/`. Both use the same session. If prompted, sign in with the private token from `target/gpui-home/runtime/owner.token` or use the server's one-time local link and reload the GPUI page.
 
 If Spark restarts while the page is open, choose **Reload** inside GPUI and sign in again. This keeps your drafts. Reloading the browser page discards drafts.
 

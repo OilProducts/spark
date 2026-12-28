@@ -12,7 +12,8 @@ export function parse(hash) {
     } catch {
         return null
     }
-    if (view === 'triggers') return { view, id, project, env }
+    if (view === 'triggers') return project === '' ? { view, env } : { view, id, project, env }
+    if ((view === 'missions' || view === 'roles') && project === '') return null
     if (view === 'missions' && id) return { view: 'chats', id, project, env }
     if (view === 'roles' || view === 'missions') return { view: 'project', project, env }
     if (view === 'home') view = 'chats'
@@ -35,7 +36,7 @@ export function watch(wake) {
     pending = history.state?.spark ?? link ?? {}
     addEventListener('hashchange', () => {
         pending = parse(location.hash) ?? {}
-        wake()
+        wake(!!pending.view && !pending.env)
     })
 }
 

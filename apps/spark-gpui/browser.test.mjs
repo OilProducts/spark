@@ -9,6 +9,9 @@ test('links use the shipping view names and distinguish project, item and machin
     assert.deepEqual(parse('#/missions/print'), { view: 'chats', id: 'print', project: null, env: null })
     assert.equal(parse('#/missions/%ZZ'), null)
     assert.equal(parse('#/unknown'), null)
+    assert.equal(parse('#/roles/artist?project='), null)
+    assert.equal(parse('#/missions/print?project='), null)
+    assert.deepEqual(parse('#/triggers/print?project='), { view: 'triggers', env: null })
     assert.deepEqual(parse('#/triggers/print%20run?project=%2FA%26B&env=studio'), {
         view: 'triggers', id: 'print run', project: '/A&B', env: 'studio',
     })
