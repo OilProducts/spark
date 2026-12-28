@@ -660,6 +660,7 @@ impl Transcript {
                 id,
                 title,
                 detail,
+                files,
                 status,
                 output,
                 truncated,
@@ -675,7 +676,10 @@ impl Transcript {
                 let action = if expanded { "Collapse" } else { "Expand" };
                 let heading = tool_summary(title);
                 let shortened = heading != *title;
-                let mut command = tool_summary(detail);
+                let mut command = match files.first() {
+                    Some(file) if detail.is_empty() => tool_summary(&file.label),
+                    _ => tool_summary(detail),
+                };
                 if command == heading {
                     command.clear();
                 }
@@ -754,23 +758,51 @@ impl Transcript {
                     if shortened && title != detail {
                         col = col.child(div().text_xs().child(gpui::text!(title.clone())));
                     }
+                    let block = || {
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .rounded_md()
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border)
+                            .px_2p5()
+                            .py_1p5()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_xs()
+                    };
                     if !detail.is_empty() {
                         col = col.child(
-                            div()
+                            block()
                                 .id("detail")
-                                .w_full()
-                                .min_w_0()
                                 .overflow_x_scroll()
-                                .rounded_md()
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .px_2p5()
-                                .py_1p5()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_xs()
                                 .child(gpui::text!(detail.clone())),
                         );
+                    }
+                    for (i, file) in files.iter().enumerate() {
+                        let mut item = v_flex()
+                            .id(("file", i))
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(gpui::text!(file.label.clone()));
+                        // ponytail: lay out each reported patch on expansion. Page it if large diffs stall the view.
+                        if !file.diff.is_empty() {
+                            let diff = gpui::StyledText::new(file.diff.clone())
+                                .with_highlights(diff_highlights(&file.diff, theme));
+                            item = item.child(
+                                block()
+                                    .id("diff")
+                                    .max_h(px(240.))
+                                    .overflow_scroll()
+                                    .role(gpui::Role::Label)
+                                    .aria_value(file.diff.clone())
+                                    .child(diff),
+                            );
+                        }
+                        col = col.child(item);
                     }
                     let preview = || output.clone().map(SharedString::from);
                     let (text, notice) = match tool.as_ref().map(|read| &read.output) {
@@ -784,20 +816,10 @@ impl Transcript {
                     // ponytail: lay out the full text on demand. Page it if large outputs stall the view.
                     if let Some(out) = text.filter(|o| !o.is_empty()) {
                         col = col.child(
-                            div()
+                            block()
                                 .id("output")
-                                .w_full()
-                                .min_w_0()
                                 .max_h(px(200.))
                                 .overflow_scroll()
-                                .rounded_md()
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .px_2p5()
-                                .py_1p5()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(gpui::text!(out)),
                         );
@@ -1290,6 +1312,7 @@ enum RowKind {
         id: String,
         title: String,
         detail: String,
+        files: Vec<ToolFile>,
         status: String,
         output: Option<String>,
         truncated: bool,
@@ -1684,13 +1707,6 @@ fn build_all_rows(
                     "tool_call" => {
                         if let Some(tc) = seg.get("tool_call") {
                             let detail = opt_s(tc, "command")
-                                .or_else(|| {
-                                    tc.get("file_paths")
-                                        .and_then(Value::as_array)
-                                        .and_then(|a| a.first())
-                                        .and_then(Value::as_str)
-                                        .map(str::to_string)
-                                })
                                 .or_else(|| opt_s(tc, "summary"))
                                 .or_else(|| opt_s(tc, "progress"))
                                 .unwrap_or_default();
@@ -1702,6 +1718,7 @@ fn build_all_rows(
                                     id: sid,
                                     title: opt_s(tc, "title").unwrap_or_else(|| "Tool".into()),
                                     detail,
+                                    files: tool_files(tc),
                                     status: opt_s(tc, "status")
                                         .unwrap_or_else(|| "completed".into()),
                                     output: opt_s(tc, "output"),
@@ -1956,6 +1973,89 @@ fn filter_visible_rows(all: &[Row], show_thinking: bool, live_thinking: bool) ->
         out.push(next);
     }
     out
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ToolFile {
+    label: SharedString,
+    diff: SharedString,
+}
+
+fn tool_files(tool: &Value) -> Vec<ToolFile> {
+    let mut files = Vec::new();
+    let mut named = HashSet::new();
+    // Keep every patch in order, including repeated edits to the same file.
+    for change in tool["file_changes"].as_array().into_iter().flatten() {
+        let (Some(path), Some(diff)) = (change["path"].as_str(), change["diff"].as_str()) else {
+            continue;
+        };
+        named.insert(path);
+        let mut label = match s(change, "kind") {
+            "add" => "Added ",
+            "delete" => "Deleted ",
+            "update" => "Updated ",
+            "move" => "Moved ",
+            _ => "",
+        }
+        .to_owned();
+        if let Some(from) = change["move_from"].as_str().filter(|p| !p.is_empty()) {
+            named.insert(from);
+            label.push_str(from);
+            label.push_str(" → ");
+        }
+        label.push_str(path);
+        if change["truncated"] == true {
+            label.push_str(" · Preview truncated");
+        }
+        files.push(ToolFile {
+            label: label.into(),
+            diff: diff.to_owned().into(),
+        });
+    }
+    for path in tool["file_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !path.is_empty() && named.insert(path) {
+            files.push(ToolFile {
+                label: path.to_owned().into(),
+                diff: SharedString::default(),
+            });
+        }
+    }
+    files
+}
+
+// Providers also send bare hunks and partial patches. Color the literal text
+// like the shipping DiffBlock, without requiring a complete unified diff.
+fn diff_highlights(
+    diff: &str,
+    theme: &gpui_component::ThemeColor,
+) -> impl Iterator<Item = (std::ops::Range<usize>, gpui::HighlightStyle)> {
+    let mut in_hunk = !diff.lines().any(|line| line.starts_with("@@"));
+    let mut offset = 0;
+    diff.split_inclusive('\n').filter_map(move |line| {
+        let start = offset;
+        offset += line.len();
+        if line.starts_with("diff ") {
+            in_hunk = false;
+        }
+        let color = if line.starts_with("@@") {
+            in_hunk = true;
+            theme.muted_foreground
+        } else if !in_hunk {
+            theme.muted_foreground
+        } else if line.starts_with('+') {
+            theme.success
+        } else if line.starts_with('-') {
+            theme.danger
+        } else {
+            return None;
+        };
+        Some((start..offset, color.into()))
+    })
 }
 
 // Keep visual and spoken headings short. Expansion exposes the full text.
@@ -2262,6 +2362,77 @@ mod tests {
         check(&mut cx, true, false);
     }
 
+    #[test]
+    fn patch_colors_distinguish_headers_and_edits() {
+        let theme = gpui_component::ThemeColor::dark();
+        let muted = theme.muted_foreground;
+        let colors = |diff: &'static str| {
+            diff_highlights(diff, &theme)
+                .map(|(range, style)| (&diff[range], style.color.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            colors("-旧\n+new"),
+            [("-旧\n", theme.danger), ("+new", theme.success)]
+        );
+        assert_eq!(
+            colors("--- file\n@@\n same\n---旧\n+new\ndiff next\n+++ file"),
+            [
+                ("--- file\n", muted),
+                ("@@\n", muted),
+                ("---旧\n", theme.danger),
+                ("+new\n", theme.success),
+                ("diff next\n", muted),
+                ("+++ file", muted)
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn expanded_tools_show_reported_files_and_literal_patches(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant","status":"complete"})];
+        let diff = "@@\n-旧\n+![track](https://example.invalid/map)\n context  \n";
+        let mut tool = json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{
+            "title":"Edit maps","command":"trail update","output":"Done.",
+            "file_paths":["old.md","new.md","extra.md","extra.md"],
+            "file_changes":[{"kind":"move","path":"new.md","move_from":"old.md","diff":diff},
+                {"kind":"delete","path":"west.md","truncated":true,"diff":""},
+                {"kind":"update","path":"new.md","diff":"-a\n+b"}]
+        }});
+        let tree = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+        };
+        set_owned(&t, &turns, std::slice::from_ref(&tool), true, &mut cx);
+        assert!(!tree(&mut cx).contains("new.md"));
+        t.update(&mut cx, |t, cx| t.toggle_tool("s", cx));
+        let open = tree(&mut cx);
+        assert!(open.contains("Moved old.md → new.md"));
+        assert!(open.contains("Deleted west.md") && open.contains("Preview truncated"));
+        assert!(open.contains("Updated new.md") && open.contains("Done."));
+        assert_eq!(open.matches("extra.md").count(), 1);
+        assert_eq!(open.matches("old.md").count(), 1);
+        assert_eq!(open.matches("new.md").count(), 2);
+        let has_label = |tree: &str, text: &str| {
+            let data: Value = serde_json::from_str(tree).unwrap();
+            data["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|n| n["aria"]["value"] == text)
+        };
+        assert!(has_label(&open, diff) && has_label(&open, "-a\n+b"));
+        assert!(has_label(&open, "trail update"));
+        tool["tool_call"] = json!({"title":"Read maps","file_paths":["east.md","south.md"]});
+        set_owned(&t, &turns, &[tool], false, &mut cx);
+        let updated = tree(&mut cx);
+        assert!(updated.contains("Collapse Read maps, east.md"));
+        assert!(has_label(&updated, "east.md") && has_label(&updated, "south.md"));
+        assert!(!updated.contains("new.md"));
+    }
+
     #[gpui::test]
     fn window_loads_tool_output_on_open_and_after_sync(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
@@ -2447,7 +2618,8 @@ mod tests {
         let (transcript, mut cx) = mount(cx);
         let turn = json!({"id":"a","role":"assistant","status":"streaming"});
         let mut thinking = json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":"First"});
-        let mut tool = json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{"id":"call","output":"old"}});
+        let mut tool = json!({"id":"s","turn_id":"a","kind":"tool_call","tool_call":{
+            "id":"call","output":"old","file_changes":[{"path":"east.md","diff":"-a\n+b"}]}});
         let mut answer = json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"streaming","content":"Start"});
         transcript.update(&mut cx, |t, cx| {
             t.set(
