@@ -2070,7 +2070,9 @@ impl Render for Spark {
                     // Keep a held shortcut blocked even if the paired view
                     // is suspended before key-up. Ordinary typing still repeats.
                     #[cfg(all(target_os = "linux", feature = "dictation"))]
-                    "m" => return view.keys.block("m", true, cx),
+                    "m" if dictation::shortcut(e.keystroke.modifiers) => {
+                        return view.keys.block("m", true, cx);
+                    }
                     _ => return,
                 };
                 if (key == "enter" && view.dictating())

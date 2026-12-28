@@ -72,6 +72,10 @@ impl State {
     }
 }
 
+pub(super) fn shortcut(mods: gpui::Modifiers) -> bool {
+    mods.shift && (mods.control || mods.platform) && !mods.alt
+}
+
 pub(super) fn watch(window: &mut Window, cx: &mut Context<Spark>) {
     cx.observe_self(|v, _| {
         if !matches!(v.dictation, State::Idle) && !v.can_dictate() {
@@ -298,7 +302,7 @@ impl Spark {
             "escape" if !mods.modified() && !e.is_held && self.dictation.dismissible() => {
                 self.dismiss_dictation(w, cx);
             }
-            "m" if mods.shift && (mods.control || mods.platform) && !mods.alt => {
+            "m" if shortcut(mods) => {
                 if !e.is_held {
                     if self.dictating() {
                         self.stop_dictation(w, cx);
@@ -473,7 +477,8 @@ mod tests {
         .unwrap();
         let api = Api::offline().workspace(&link, "db".into()).unwrap();
         let (view, mut cx) = composer_for(api, cx);
-        cx.simulate_input("Notes");
+        cx.simulate_keystrokes("shift-m shift-m");
+        cx.simulate_input(" notes");
         let clip = recording(&view, &mut cx);
         cx.simulate_keystrokes("ctrl-shift-m");
         assert_eq!(clip.try_recv(), Ok(()));
@@ -481,7 +486,7 @@ mod tests {
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
                 v.finish_dictation(Ok(Some("today".into())), w, cx);
-                assert_eq!(v.composer.read(cx).value(), "Notes edited today");
+                assert_eq!(v.composer.read(cx).value(), "MM notes edited today");
                 assert!(!v.send_pending("a"));
                 assert!(v.api.home.is_none() && v.api.sharing.is_none());
             })
@@ -502,7 +507,7 @@ mod tests {
             view.update(cx, |v, cx| {
                 v.finish_dictation(Err("No speech detected. Try again.".into()), w, cx);
                 assert!(matches!(v.dictation, State::Failed(_)));
-                assert_eq!(v.composer.read(cx).value(), "Notes edited today");
+                assert_eq!(v.composer.read(cx).value(), "MM notes edited today");
             })
         });
         cx.simulate_keystrokes("escape");
