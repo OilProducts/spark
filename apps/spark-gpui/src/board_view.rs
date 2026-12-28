@@ -906,10 +906,12 @@ fn host_summary(access: Option<&Access>, stale: bool, refreshing: bool) -> Optio
     if refreshing {
         return Some(format!("{host} · Refreshing… · Posting paused"));
     }
-    let perm = if access.can_post {
-        "Can post"
-    } else {
+    let perm = if !access.can_post {
         "Read-only"
+    } else if access.binding.is_some() {
+        "Host checks each post"
+    } else {
+        "Can post"
     };
     Some(format!("{host} · {perm}"))
 }
@@ -936,6 +938,27 @@ pub(super) fn readable_utc(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_board_defers_posting_permission_to_the_host() {
+        let mut shared = Access {
+            board_key: "pine:/maps".into(),
+            binding: Some(board::Host {
+                environment_id: "pine".into(),
+                project_path: "/maps".into(),
+            }),
+            can_post: true,
+        };
+        assert_eq!(
+            host_summary(Some(&shared), false, false).unwrap(),
+            "Hosted by pine · /maps · Host checks each post"
+        );
+        shared.can_post = false;
+        assert_eq!(
+            host_summary(Some(&shared), false, false).unwrap(),
+            "Hosted by pine · /maps · Read-only"
+        );
+    }
 
     #[test]
     fn formats_board_host_destination_utc_and_duplicate_project_paths() {
