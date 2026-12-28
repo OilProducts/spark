@@ -728,7 +728,7 @@ impl Spark {
             self.schedule.leave(cx);
         }
         match self.overlay.take() {
-            Some(Overlay::Board) => self.board.hide(),
+            Some(Overlay::Board) => self.board.cancel_read(),
             Some(Overlay::Inbox) => {
                 self.inbox.replying = None;
                 self.inbox.notice = None;

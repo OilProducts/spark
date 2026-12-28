@@ -2,7 +2,7 @@
 //! host/permission display, topic list/search/paging, thread reading/paging, and
 //! deliberate new-topic/reply forms where Enter inserts a newline.
 
-use crate::board::{Access, Editor, Page, Topic};
+use crate::board::{Access, Editor, Inspection, Page, Topic};
 use crate::sidebar::{order_projects, project_label};
 use crate::ui::{ACCENT, MUTED, WARNING, note};
 use gpui::{AnyElement, SharedString};
@@ -416,7 +416,7 @@ impl Spark {
                 "Wait for the pending post or Board trigger save.",
             ));
         }
-        form.child(
+        form = form.child(
             h_flex()
                 .gap_2()
                 .child(
@@ -439,8 +439,69 @@ impl Spark {
                             cx.listener(move |v, _, w, cx| v.board_page(Page::List, epoch, w, cx)),
                         ),
                 ),
-        )
-        .into_any_element()
+        );
+        if !b.loading
+            && b.error.is_none()
+            && let Some(link) = b.selected_link()
+        {
+            let label = match b.inspection {
+                Inspection::Closed => "Show projects",
+                Inspection::Loading => "Cancel lookup",
+                Inspection::Paths(_) => "Hide projects",
+                Inspection::Failed(_) => "Retry lookup",
+            };
+            form = form.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("board-show-projects")
+                            .small()
+                            .label(label)
+                            .accessibility_label(format!("{label} on {}", link.environment_id))
+                            .disabled(!self.can_share_board())
+                            .on_click(cx.listener(move |v, _, _, cx| v.toggle_projects(epoch, cx))),
+                    )
+                    .child(note(MUTED, format!("Projects on {}", link.label))),
+            );
+            match &b.inspection {
+                Inspection::Closed => {}
+                Inspection::Loading => form = form.child(note(MUTED, "Loading projects…")),
+                Inspection::Failed(error) => form = form.child(note(ERROR, error.clone())),
+                Inspection::Paths(paths) if paths.is_empty() => {
+                    form = form.child(note(MUTED, "No registered projects on this machine."));
+                }
+                Inspection::Paths(paths) => {
+                    form = form.child(note(MUTED, "Choose a path to fill in Host project."));
+                    for (index, path) in paths.iter().enumerate() {
+                        let path = path.clone();
+                        form = form.child(
+                            Button::new(("board-host-project", index))
+                                .small()
+                                .w_full()
+                                .h_auto()
+                                .py_2()
+                                .justify_start()
+                                .accessibility_label(format!(
+                                    "Use {path} on {}",
+                                    link.environment_id
+                                ))
+                                .disabled(!self.can_share_board())
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .child(path.clone()),
+                                )
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.use_project_path(epoch, &path, w, cx)
+                                })),
+                        );
+                    }
+                }
+            }
+        }
+        form.into_any_element()
     }
 
     fn render_topic_list(&self, epoch: u64, project_text: &str, cx: &Context<Self>) -> AnyElement {
