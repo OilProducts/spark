@@ -562,7 +562,7 @@ impl ModelPicker {
     }
 
     pub(super) fn repairing(&self) -> bool {
-        self.scope != PickerScope::Chat && !self.original.validation_errors.is_empty()
+        self.original.needs_reset(self.scope)
     }
 
     pub(super) fn can_save(&self, discovery: Option<&ModelDiscovery>) -> bool {
@@ -610,6 +610,15 @@ fn note_line(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
         .whitespace_normal()
         .text_color(rgb(color))
         .child(text.into())
+}
+
+fn model_status(id: &'static str, color: u32, text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(gpui::Role::Status)
+        .aria_label(text.clone())
+        .child(note_line(color, text))
 }
 
 impl Spark {
@@ -709,13 +718,7 @@ impl Spark {
             .when(utility, |b| {
                 b.child(note_line(WARNING, UTILITY_PRIVACY_NOTE))
             })
-            .child(
-                div()
-                    .id("model-summary")
-                    .role(gpui::Role::Status)
-                    .aria_label(summary.clone())
-                    .child(note_line(MUTED, summary)),
-            );
+            .child(model_status("model-summary", MUTED, summary));
 
         if utility {
             let enabled = picker.draft.is_some();
@@ -754,14 +757,14 @@ impl Spark {
             body = body.child(row);
         }
 
-        if !picker.original.validation_errors.is_empty() {
-            body = body.child(note_line(
+        if picker.draft == picker.original.stored && !picker.original.validation_errors.is_empty() {
+            body = body.child(model_status(
+                "model-warning",
                 ERROR,
-                "The current model is invalid. Check your model settings.",
+                "Spark can’t use the saved model right now. Choose another or check its provider.",
             ));
-        }
-        if let Some(warn) = selection_warning(picker, discovery, eff_meta) {
-            body = body.child(note_line(WARNING, warn));
+        } else if let Some(warn) = selection_warning(picker, discovery, eff_meta) {
+            body = body.child(model_status("model-warning", WARNING, warn));
         }
         // Search, provider/model list, and deliberate custom native entry (hidden while Utility is Off).
         if !utility || picker.draft.is_some() {
@@ -828,13 +831,7 @@ impl Spark {
             if self.favorites.session_only {
                 let notice =
                     "Local storage unavailable. Pins and recent models stay in this window only.";
-                body = body.child(
-                    div()
-                        .id("model-storage-notice")
-                        .role(gpui::Role::Status)
-                        .aria_label(notice)
-                        .child(note_line(WARNING, notice)),
-                );
+                body = body.child(model_status("model-storage-notice", WARNING, notice));
             }
             body = body.child(self.listed_models(
                 picker,
@@ -977,18 +974,12 @@ impl Spark {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
-                .child(
-                    div()
-                        .id("model-summary")
-                        .role(gpui::Role::Status)
-                        .aria_label(note)
-                        .child(note_line(WARNING, note)),
-                )
+                .child(model_status("model-summary", WARNING, note))
         } else {
             self.model_choices(picker, stale, cx)
         };
         if stale {
-            body = body.child(note_line(ERROR, UTILITY_STALE_NOTE));
+            body = body.child(model_status("model-stale", ERROR, UTILITY_STALE_NOTE));
         }
 
         // Explicit actions: optional Reset (Chat/Workspace), Cancel, Save.

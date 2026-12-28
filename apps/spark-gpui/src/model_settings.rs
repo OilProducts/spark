@@ -120,8 +120,10 @@ impl ModelSettingsView {
     // Both workspace sections must come from the same document.
     fn utility(data: &Value) -> Option<Self> {
         let view = Self::workspace(&data["utility_models"])?;
-        (data["models"]["scope"] == "workspace" && data["models"]["revision"] == view.revision)
-            .then_some(view)
+        (data["models"]["scope"] == "workspace"
+            && data["models"]["revision"] == view.revision
+            && (view.validation_errors.is_empty() || view.stored.is_none()))
+        .then_some(view)
     }
 
     fn workspace(value: &Value) -> Option<Self> {
@@ -137,10 +139,10 @@ impl ModelSettingsView {
         let errors = value["validation_errors"].as_array()?;
         let group = Self::valid_group(stored);
         if !errors.is_empty() {
-            // Even a valid ACP default can fail a temporary harness probe.
-            // Require invalid fields as well as explicit permission to clear.
+            // A readable workspace default can fail an ACP probe. Keep the
+            // typed choice editable without treating it as a working model.
             if stored.is_null()
-                || group.is_some()
+                || (group.is_some() && *stored != json!(group))
                 || !effective.is_null()
                 || !value.get("repair_defaults")?.is_null()
                 || !errors
@@ -153,9 +155,9 @@ impl ModelSettingsView {
             return Some(Self {
                 revision: revision.into(),
                 source: "workspace".into(),
-                stored: None,
+                stored: group,
                 effective: None,
-                validation_errors: vec!["Invalid model settings".into()],
+                validation_errors: vec!["Model unavailable".into()],
             });
         }
         if value.get("repair_defaults").is_some() || *stored != json!(group) || effective != stored
@@ -178,6 +180,10 @@ impl ModelSettingsView {
             return None;
         }
         Some(group)
+    }
+
+    pub(super) fn needs_reset(&self, scope: PickerScope) -> bool {
+        scope != PickerScope::Chat && self.stored.is_none() && !self.validation_errors.is_empty()
     }
 
     fn confirms_workspace(&self, expected_revision: &str, group: &Option<ModelSettings>) -> bool {
@@ -222,6 +228,7 @@ pub(super) fn choice_label(group: &ModelSettings) -> String {
 }
 
 const UNCONFIRMED: &str = "Model change unconfirmed. Check settings before retrying.";
+const REJECTED: &str = "Model change rejected. Check the model and provider access.";
 const CONFLICT: &str = "Model change not saved. Settings changed. Reopen the picker to review.";
 const REOPEN: &str = "Model settings changed. Reopen the picker to review the current choice.";
 
@@ -429,7 +436,7 @@ impl Spark {
         if scope == PickerScope::Workspace && self.workspace_settings_failed {
             return "Workspace default · Unavailable".into();
         }
-        if scope != PickerScope::Chat && settings.is_some_and(|s| !s.validation_errors.is_empty()) {
+        if settings.is_some_and(|s| s.needs_reset(scope)) {
             return if scope == PickerScope::Utility {
                 "Utility model · Review reset"
             } else {
@@ -533,7 +540,10 @@ impl Spark {
             self.picker = Some(picker);
             if self.error.as_deref() == Some(REOPEN)
                 || (scope != PickerScope::Chat
-                    && matches!(self.error.as_deref(), Some(UNCONFIRMED | CONFLICT)))
+                    && matches!(
+                        self.error.as_deref(),
+                        Some(UNCONFIRMED | CONFLICT | REJECTED)
+                    ))
             {
                 self.error = None;
             }
@@ -752,10 +762,10 @@ impl Spark {
     ) {
         let error = result.err().map(|error| {
             if scope != PickerScope::Chat {
-                if api::http_error(&error).is_some_and(|e| e.status.as_u16() == 409) {
-                    CONFLICT.into()
-                } else {
-                    UNCONFIRMED.into()
+                match api::http_error(&error).map(|e| e.status.as_u16()) {
+                    Some(409) => CONFLICT.into(),
+                    Some(400 | 401 | 403 | 404 | 422) => REJECTED.into(),
+                    _ => UNCONFIRMED.into(),
                 }
             } else if blank {
                 "Model change not confirmed. Check this draft and project.".into()
@@ -882,17 +892,43 @@ mod tests {
             bad[key] = value;
             assert!(read(&bad).is_none(), "{key}");
         }
+        for stored in [
+            json!({"provider":"codex"}),
+            json!({"provider":"CODEX","model":"oak"}),
+        ] {
+            let view = read(&invalid_section(stored)).unwrap();
+            assert!(view.needs_reset(PickerScope::Workspace));
+        }
         let repair = read(&section).unwrap();
         assert!(!format!("{repair:?}").contains("private"));
         assert!(!repair.confirms_workspace("old", &None));
         let mut unset = section;
-        unset.as_object_mut().unwrap().remove("repair_defaults");
         unset["validation_errors"] = json!([]);
         unset["stored"] = Value::Null;
+        assert!(read(&unset).is_none());
+        unset.as_object_mut().unwrap().remove("repair_defaults");
         let unset = read(&unset).unwrap();
         assert_ne!(repair, unset);
         assert!(unset.confirms_workspace("old", &None));
         assert!(!unset.confirms_workspace("one", &None));
+    }
+
+    #[test]
+    fn unavailable_acp_default_can_still_be_replaced_or_cleared() {
+        let choice = ModelSettings {
+            provider: Some("acp:trail".into()),
+            ..Default::default()
+        };
+        let section = invalid_section(json!(choice));
+        let data = json!({"models":section,"utility_models":section});
+        let view = ModelSettingsView::parse(data.clone(), true).unwrap();
+        assert!(!view.confirms_workspace("old", &Some(choice.clone())));
+        assert!(view.effective.is_none());
+        assert!(!format!("{view:?}").contains("private"));
+        let picker = ModelPicker::new(PickerScope::Workspace, &view);
+        assert!(!picker.repairing());
+        assert_eq!(picker.draft, Some(choice));
+        assert!(ModelSettingsView::utility(&data).is_none());
     }
 
     #[gpui::test]
@@ -938,13 +974,55 @@ mod tests {
                     v.apply_workspace_settings(Ok(newer.clone()), Some(newer), None, cx);
                     v.save_model(None, w, cx);
                     assert!(v.saving_workspace_model.is_none());
-                    v.close_models(cx);
+                    if scope == PickerScope::Workspace {
+                        assert!(v.picker.is_none());
+                        assert_eq!(v.error.as_deref(), Some(REOPEN));
+                    } else {
+                        assert!(v.picker.is_some());
+                        v.close_models(cx);
+                    }
                 }
+                v.apply_workspace_settings(
+                    Err(anyhow::anyhow!("unavailable")),
+                    Some(utility),
+                    None,
+                    cx,
+                );
+                assert!(v.models_locked(PickerScope::Workspace));
+                assert!(!v.models_locked(PickerScope::Utility));
                 v.apply_workspace_settings(Err(anyhow::anyhow!("unavailable")), None, None, cx);
                 assert!(
                     v.models_locked(PickerScope::Workspace)
                         && v.models_locked(PickerScope::Utility)
                 );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn model_save_reports_rejection_without_exposing_server_details(cx: &mut gpui::TestAppContext) {
+        let view = ModelSettingsView::workspace(&invalid_section(json!({}))).unwrap();
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.error = None;
+                let scope = PickerScope::Workspace;
+                for (code, message) in [(400, REJECTED), (409, CONFLICT), (500, UNCONFIRMED)] {
+                    v.apply_workspace_settings(Ok(view.clone()), None, None, cx);
+                    v.open_models(scope, w, cx);
+                    assert!(v.error.is_none());
+                    v.save_model(None, w, cx);
+                    assert!(v.saving_workspace_model.is_some());
+                    let error = api::HttpError {
+                        status: reqwest::StatusCode::from_u16(code).unwrap(),
+                        detail: "private probe error".into(),
+                    };
+                    v.finish_model_save(scope, None, false, Err(error.into()), cx);
+                    assert_eq!(v.error.as_deref(), Some(message));
+                }
             });
         });
     }

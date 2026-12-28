@@ -268,9 +268,9 @@ Save checks the workspace revision and response, closes the picker, and refreshe
 
 ### Resetting invalid model settings
 
-In **Overview**, choose **Review reset** beside an invalid workspace default or utility model. **Cancel** or Escape leaves the file unchanged. **Save reset** removes the entire selected section, including any unrecognized fields. Clearing the workspace default leaves chats that inherit it without a model. Clearing the utility model turns automatic titles off. Neither action changes chat overrides or sends a message. Reopen the picker to choose a new model.
+In **Overview**, choose **Review reset** beside an invalid workspace default or utility model. The workspace default is also in the chat header. **Cancel** or Escape leaves the file unchanged. **Save reset** removes the entire selected section, including any unrecognized fields. Clearing the workspace default leaves chats that inherit it without a model. Clearing the utility model turns automatic titles off. Neither action changes chat overrides or sends a message. Reopen the picker to choose a new model.
 
-Reset requires invalid stored fields and an explicit reset from the server. If settings are unavailable, check the file or the agent connection and use **Refresh**.
+Reset requires invalid stored fields and an explicit reset from the server. If Spark can read the workspace default but its provider is unavailable, the usual picker still lets you replace it or choose **Clear default**. For unavailable settings, check the file or agent connection and use **Refresh**.
 
 ### Model choices
 
