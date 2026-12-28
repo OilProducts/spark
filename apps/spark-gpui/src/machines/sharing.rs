@@ -183,8 +183,7 @@ impl Sharing {
             .when(status.enabled || status.active, |row| {
                 row.child(toggle(false, "Turn off sharing…"))
             });
-        let warning =
-            "Invite only trusted machines. They can open projects and run tasks on this server.";
+        let warning = "Invite only trusted machines. They can open projects and run tasks here. On configured desktops they can also install signed updates and restart Spark.";
         let mut card = card
             .child(LiveRegion::new("sharing-status", summary))
             .child(LiveRegion::new("sharing-access", warning).text_sm())

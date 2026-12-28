@@ -932,6 +932,8 @@ mod tests {
         link.link_revision = Some("first".into());
         let api = home.workspace(&link, "db".into()).unwrap();
         assert!(api.home.is_none() && api.sharing.is_none());
+        #[cfg(feature = "desktop")]
+        assert!(api.updater.is_none());
         for (build, path) in [
             (api.live(None, None, None), "live/events"),
             (

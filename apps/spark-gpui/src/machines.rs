@@ -4,6 +4,8 @@ mod reader;
 mod sharing;
 mod update;
 pub(crate) use reader::LinkedDrafts;
+#[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+pub(crate) use update::Offer;
 
 use super::*;
 use board::Inspection;
@@ -390,7 +392,7 @@ impl Listing {
                                     }),
                                 ));
                                 let r = r.when(matches!(&target, Target::Link { link, .. } if link.link_revision.as_deref().is_some_and(|s| !s.trim().is_empty())), |r| {
-                                    let target = target.clone();
+                                    let target = Rc::new(target.clone());
                                     r.child(colors.action_button(
                                         format!("machine-update-{i}"),
                                         "Check for updates",
@@ -818,6 +820,10 @@ impl Spark {
                     )
                 }
             };
+            let notes = match review.as_ref() {
+                Review::Update(offer) => offer.notes.clone(),
+                _ => None,
+            };
             let controls = h_flex()
                 .flex_wrap()
                 .gap_2()
@@ -841,6 +847,9 @@ impl Spark {
                 .card()
                 .gap_3()
                 .child(LiveRegion::new("change-review", question).text_color(colors.warning))
+                .when_some(notes, |card, notes| {
+                    card.child(div().text_sm().child(gpui::text!(notes)))
+                })
                 .child(LiveRegion::new("change-scope", scope).text_sm())
                 .child(controls)
         } else {
@@ -862,7 +871,7 @@ impl Spark {
                     if let Some(sharing) = &panel.sharing {
                         return body.child(sharing.render(cx));
                     }
-                    #[cfg(all(target_os = "linux", feature = "desktop"))]
+                    #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
                     let body =
                         body.when(self.api.sharing.is_some() && desktop::installed(), |body| {
                             body.child(colors.action_button(

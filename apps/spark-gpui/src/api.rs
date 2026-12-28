@@ -40,6 +40,8 @@ pub struct Api {
     base: Url,
     #[cfg(not(target_family = "wasm"))]
     pub(super) home: Option<std::path::PathBuf>,
+    #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+    pub(super) updater: Option<spark_http::DesktopUpdater>,
     #[cfg(not(target_family = "wasm"))]
     pub(super) sharing: Option<std::sync::Arc<tokio::sync::Mutex<spark_http::LanShareRuntime>>>,
 }
@@ -59,6 +61,8 @@ impl Api {
             remote: None,
             home: Some(home.to_owned()),
             sharing: None,
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+            updater: None,
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -99,6 +103,8 @@ impl Api {
             remote: None,
             home: None,
             sharing: None,
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+            updater: None,
             // Let tests build requests, but fail before any I/O on this HTTP origin.
             client: Client::builder().https_only(true).build().unwrap(),
             base: Url::parse("http://127.0.0.1:0/").unwrap(),
@@ -130,6 +136,8 @@ impl Api {
             home: None,
             #[cfg(not(target_family = "wasm"))]
             sharing: None,
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+            updater: None,
         })
     }
 

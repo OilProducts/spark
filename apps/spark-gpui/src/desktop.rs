@@ -1,6 +1,7 @@
-//! Optional Linux package. Keep its binaries, launcher, CLI and signing key
+//! Optional desktop package. Keep its binaries, launcher, CLI and signing key
 //! independent of the shipping installation.
 // This shared 2021-edition file also includes the shipping app’s command handlers.
+#[cfg(target_os = "linux")]
 #[allow(dead_code, clippy::collapsible_if)]
 #[rustfmt::skip]
 #[path = "../../spark-desktop/src/linux_install.rs"]
@@ -8,16 +9,30 @@ mod linux_install;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(target_os = "linux")]
 use linux_install::{Installation, validate_staged_pair};
 use minisign_verify::{PublicKey, Signature};
 use reqwest::{Client, Url};
 use semver::Version;
 use serde::Deserialize;
-use spark_http::SPARK_VERSION;
-use std::{path::PathBuf, sync::OnceLock, time::Duration};
+use serde_json::{Value, json};
+use spark_http::{
+    DesktopUpdateAction as Action, DesktopUpdateError as Error, DesktopUpdater, SPARK_VERSION,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::Mutex;
 
-pub(super) static RESTART: OnceLock<PathBuf> = OnceLock::new();
+#[path = "../../spark-desktop/src/update_helpers.rs"]
+mod helpers;
 
+#[cfg(unix)]
+pub(super) static RESTART: tokio::sync::SetOnce<PathBuf> = tokio::sync::SetOnce::const_new();
+
+#[cfg(target_os = "linux")]
 fn installation() -> Result<Installation> {
     let system = Installation::from_env()?;
     let root = system.root.with_file_name("spark-gpui");
@@ -30,6 +45,7 @@ fn installation() -> Result<Installation> {
     })
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn install() -> Result<()> {
     let path = std::env::current_exe()?;
     let summary = installation()?.install_from_directory(
@@ -44,6 +60,7 @@ pub(super) fn install() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn managed() -> Result<Installation> {
     let pair = installation()?;
     let exe = std::env::current_exe()?;
@@ -53,12 +70,18 @@ fn managed() -> Result<Installation> {
 }
 
 pub(super) fn installed() -> bool {
-    managed().is_ok()
+    #[cfg(target_os = "linux")]
+    return cfg!(target_arch = "x86_64") && managed().is_ok();
+    #[cfg(target_os = "macos")]
+    return app_bundle().is_ok();
+    #[cfg(windows)]
+    return cfg!(target_arch = "x86_64");
 }
 
 #[derive(Deserialize)]
 struct Release {
     version: String,
+    notes: Option<String>,
     platforms: std::collections::HashMap<String, Package>,
 }
 
@@ -98,25 +121,46 @@ async fn download(url: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn release() -> Result<Option<(String, Package, PublicKey)>> {
+struct Upgrade {
+    version: String,
+    notes: Option<String>,
+    package: Package,
+}
+
+const FEED: Option<&str> = option_env!("SPARK_GPUI_UPDATE_URL");
+
+async fn release() -> Result<Option<(Upgrade, PublicKey)>> {
     let key = PublicKey::decode(&decode(
         option_env!("SPARK_GPUI_UPDATE_PUBKEY").context("Missing key")?,
     )?)?;
-    let url = option_env!("SPARK_GPUI_UPDATE_URL").context("Missing update feed")?;
+    let url = FEED.context("Missing update feed")?;
     let bytes = download(url, 1024 * 1024).await?;
-    Ok(upgrade(&bytes, SPARK_VERSION)?.map(|(version, package)| (version, package, key)))
+    Ok(upgrade(&bytes, SPARK_VERSION)?.map(|release| (release, key)))
 }
 
-fn upgrade(bytes: &[u8], current: &str) -> Result<Option<(String, Package)>> {
+#[cfg(target_os = "linux")]
+const TARGET: &str = "linux-x86_64-tar";
+#[cfg(windows)]
+const TARGET: &str = "windows-x86_64";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const TARGET: &str = "darwin-x86_64";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const TARGET: &str = "darwin-aarch64";
+
+fn upgrade(bytes: &[u8], current: &str) -> Result<Option<Upgrade>> {
     let mut feed: Release = serde_json::from_slice(bytes)?;
     if Version::parse(&feed.version)? <= Version::parse(current)? {
         return Ok(None);
     }
     let package = feed
         .platforms
-        .remove("linux-x86_64-tar")
-        .context("No Linux package")?;
-    Ok(Some((feed.version, package)))
+        .remove(TARGET)
+        .context("No package for this desktop")?;
+    Ok(Some(Upgrade {
+        version: feed.version,
+        notes: feed.notes,
+        package,
+    }))
 }
 
 fn verify_archive(key: &PublicKey, signature: &str, version: &str, archive: &[u8]) -> Result<()> {
@@ -131,48 +175,174 @@ fn verify_archive(key: &PublicKey, signature: &str, version: &str, archive: &[u8
     Ok(())
 }
 
-pub(super) async fn check() -> Result<Option<String>> {
-    managed()?;
-    Ok(release().await?.map(|(version, _, _)| version))
+pub(super) fn notes_url(version: &str) -> Option<String> {
+    helpers::release_url_from_endpoints(&[FEED?.to_owned()], version)
 }
 
-pub(super) fn configured() -> bool {
-    option_env!("SPARK_GPUI_UPDATE_URL").is_some_and(|s| !s.trim().is_empty())
-        && option_env!("SPARK_GPUI_UPDATE_PUBKEY").is_some_and(|s| !s.trim().is_empty())
+async fn check() -> Result<Value> {
+    Ok(match release().await? {
+        Some((offer, _)) => json!({"kind":"available", "version":offer.version,
+            "notes":offer.notes, "release_url":notes_url(&offer.version)}),
+        None => json!({"kind":"up_to_date"}),
+    })
 }
 
-fn active(home: &std::path::Path) -> Result<usize> {
+pub(super) fn updater(home: &Path) -> Option<DesktopUpdater> {
+    if !FEED.is_some_and(|s| !s.trim().is_empty())
+        || !option_env!("SPARK_GPUI_UPDATE_PUBKEY").is_some_and(|s| !s.trim().is_empty())
+        || !installed()
+    {
+        return None;
+    }
+    let home = home.to_owned();
+    // The shipping client reads the last check when it opens a paired desktop.
+    let status = Arc::new(Mutex::new(json!({"kind":"idle"})));
+    Some(Arc::new(move |action| {
+        let status = status.clone();
+        let home = home.clone();
+        Box::pin(async move {
+            let mut state = status.try_lock_owned().map_err(|_| Error::Busy)?;
+            #[cfg(unix)]
+            if RESTART.get().is_some() {
+                return Err(Error::Busy);
+            }
+            // Installation must keep the lock even if a requesting peer disconnects.
+            tokio::spawn(async move { respond(&mut state, home, action).await })
+                .await
+                .map_err(|_| Error::Failed)?
+        })
+    }))
+}
+
+async fn respond(state: &mut Value, home: PathBuf, action: Action) -> Result<Value, Error> {
+    let failed = |error: anyhow::Error| {
+        // A native error may contain local paths or download URLs.
+        eprintln!("Desktop update failed: {error:#}");
+        Error::Failed
+    };
+    match action {
+        Action::Status {} => (),
+        Action::Check {} => {
+            *state = json!({"kind":"idle"});
+            *state = check().await.map_err(failed)?;
+        }
+        Action::Install {
+            expected_version,
+            force_with_active_work,
+        } => {
+            if state["kind"] != "available" || state["version"] != expected_version {
+                return Err(Error::StaleVersion);
+            }
+            let Some(count) = update(home, &expected_version, force_with_active_work)
+                .await
+                .map_err(failed)?
+            else {
+                *state = json!({"kind":"idle"});
+                return Err(Error::StaleVersion);
+            };
+            if count > 0 {
+                return Ok(
+                    json!({"kind":"blocked_by_active_work","active_work":{"active_sessions":count}}),
+                );
+            }
+            *state = json!({"kind":"restarting"});
+            return Ok(state.clone());
+        }
+    }
+    Ok(json!({"current_version":SPARK_VERSION, "state":state}))
+}
+
+fn active(home: &Path) -> Result<usize> {
     Ok(spark_storage::StateDatabase::open_shared(home)?
         .read(|tx| Ok(tx.unsettled_conversations()?.len()))?)
 }
 
-pub(super) async fn update(home: PathBuf, expected: &str, force: bool) -> Result<usize> {
+// None means the feed no longer offers the confirmed release. Otherwise return the blocking session count.
+async fn update(home: PathBuf, expected: &str, force: bool) -> Result<Option<usize>> {
     if !force {
         let path = home.clone();
         let count = tokio::task::spawn_blocking(move || active(&path)).await??;
         if count > 0 {
-            return Ok(count);
+            return Ok(Some(count));
         }
     }
-    let (version, package, key) = release().await?.context("Update no longer available")?;
-    ensure!(version == expected);
+    let Some((offer, key)) = release().await?.filter(|(o, _)| o.version == expected) else {
+        return Ok(None);
+    };
+    let Upgrade {
+        version, package, ..
+    } = offer;
     let archive = download(&package.url, 512 * 1024 * 1024).await?;
     tokio::task::spawn_blocking(move || {
         verify_archive(&key, &decode(&package.signature)?, &version, &archive)?;
-        let pair = managed()?;
         if !force {
             let count = active(&home)?;
             if count > 0 {
-                return Ok(count);
+                return Ok(Some(count));
             }
         }
-        let dir = pair.apply_update_archive(&archive, &version, validate_staged_pair)?;
-        RESTART
-            .set(dir.join("spark-desktop"))
-            .map_err(|_| anyhow::anyhow!("Restart already requested"))?;
-        Ok(0)
+        apply(&archive, &version)?;
+        Ok(Some(0))
     })
     .await?
+}
+
+#[cfg(target_os = "linux")]
+fn apply(archive: &[u8], version: &str) -> Result<()> {
+    let dir = managed()?.apply_update_archive(archive, version, validate_staged_pair)?;
+    restart(dir.join("spark-desktop"))
+}
+
+#[cfg(unix)]
+fn restart(path: PathBuf) -> Result<()> {
+    RESTART
+        .set(path)
+        .map_err(|_| anyhow::anyhow!("Restart already requested"))
+}
+
+#[cfg(windows)]
+fn apply(archive: &[u8], _: &str) -> Result<()> {
+    helpers::launch_windows_installer(archive)?;
+    // The NSIS installer waits for Spark to exit and relaunches it after installation.
+    std::process::exit(0)
+}
+
+#[cfg(target_os = "macos")]
+fn app_bundle() -> Result<PathBuf> {
+    use rustix::fs::{Access, access};
+    let exe = std::env::current_exe()?;
+    let bundle = exe.ancestors().nth(3).context("Missing app bundle")?;
+    ensure!(
+        bundle.extension().is_some_and(|ext| ext == "app")
+            && exe == bundle.join("Contents/MacOS/spark-gpui")
+    );
+    access(
+        bundle.parent().context("Missing install directory")?,
+        Access::WRITE_OK | Access::EXEC_OK,
+    )?;
+    Ok(bundle.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn apply(archive: &[u8], version: &str) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use std::process::Command;
+    let app = app_bundle()?;
+    let staging = tempfile::tempdir_in(app.parent().context("Missing install directory")?)?;
+    tar::Archive::new(flate2::read::GzDecoder::new(archive)).unpack(staging.path())?;
+    let next = staging.path().join("Spark GPUI.app");
+    let bin = next.join("Contents/MacOS");
+    for (name, label) in [("spark-gpui", "spark-desktop"), ("spark", "spark")] {
+        let check = Command::new(bin.join(name)).arg("--version").output()?;
+        ensure!(
+            check.status.success()
+                && std::str::from_utf8(&check.stdout)?.trim() == format!("{label} {version}")
+        );
+    }
+    // One filesystem exchange keeps the previous app in place if activation fails.
+    renameat_with(CWD, &next, CWD, &app, RenameFlags::EXCHANGE)?;
+    drop(staging);
+    restart(app)
 }
 
 #[cfg(test)]
@@ -180,8 +350,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_newer_linux_package_is_offered() -> Result<()> {
-        let feed = br#"{"version":"1.10.0","platforms":{"linux-x86_64-tar":{"url":"test","signature":"test"}}}"#;
+    fn only_a_newer_matching_package_is_offered() -> Result<()> {
+        let feed =
+            json!({"version":"1.10.0","platforms":{(TARGET):{"url":"test","signature":"test"}}})
+                .to_string();
+        let feed = feed.as_bytes();
         assert!(upgrade(feed, "1.9.0")?.is_some());
         assert!(upgrade(feed, "1.10.0")?.is_none());
         assert!(upgrade(feed, "2.0.0")?.is_none());
@@ -204,6 +377,33 @@ m9W3rJaiDxux+BIR7lFy/bNcHd+XHyqXTfa3EcVJ8r4VyRAIEz12SBiRl0yanAJwy9Zk2cM0EcarxrK6
         assert!(verify_archive(&key, signature, "1.2.3", b"changed").is_err());
         assert!(verify_archive(&other, signature, "1.2.3", b"archive").is_err());
         assert!(verify_archive(&key, signature, "1.2.4", b"archive").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn status_and_install_refer_to_the_same_offer() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let mut state = json!({"kind":"available","version":"1.2.3"});
+        let home = tempfile::tempdir()?;
+        let status = runtime
+            .block_on(respond(
+                &mut state,
+                home.path().to_owned(),
+                Action::Status {},
+            ))
+            .unwrap();
+        assert_eq!(
+            status,
+            json!({"current_version":SPARK_VERSION,"state":state})
+        );
+        let action = Action::Install {
+            expected_version: "1.2.2".into(),
+            force_with_active_work: true,
+        };
+        assert!(matches!(
+            runtime.block_on(respond(&mut state, home.path().to_owned(), action)),
+            Err(Error::StaleVersion)
+        ));
         Ok(())
     }
 
@@ -234,10 +434,19 @@ m9W3rJaiDxux+BIR7lFy/bNcHd+XHyqXTfa3EcVJ8r4VyRAIEz12SBiRl0yanAJwy9Zk2cM0EcarxrK6
             },
         )?;
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let mut state = json!({"kind":"available","version":"1.2.3"});
+        let action = Action::Install {
+            expected_version: "1.2.3".into(),
+            force_with_active_work: false,
+        };
+        let result = runtime
+            .block_on(respond(&mut state, home.path().to_owned(), action))
+            .unwrap();
         assert_eq!(
-            runtime.block_on(update(home.path().to_owned(), "1.2.3", false))?,
-            1
+            result,
+            json!({"kind":"blocked_by_active_work","active_work":{"active_sessions":1}})
         );
+        assert_eq!(state["version"], "1.2.3");
         Ok(())
     }
 }

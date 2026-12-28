@@ -17,7 +17,7 @@ mod browse;
 mod browse_view;
 mod connect;
 mod controls;
-#[cfg(all(target_os = "linux", feature = "desktop"))]
+#[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
 mod desktop;
 mod diagram;
 #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
@@ -372,6 +372,8 @@ struct Spark {
     suspended: bool,
     peer_on_resume: Option<transcript::PeerChat>,
     machine_change: Option<machines::Change>,
+    #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+    update_notice: Option<machines::Offer>,
     usage: Option<usage::Usage>,
     page: BasePage,
     overlay: Option<Overlay>,
@@ -552,6 +554,8 @@ impl Spark {
             suspended: false,
             peer_on_resume: None,
             machine_change: None,
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+            update_notice: None,
             usage: None,
             page: BasePage::Overview,
             overlay: None,
@@ -634,6 +638,8 @@ impl Spark {
             .detach();
             #[cfg(target_family = "wasm")]
             favorites::watch(cx);
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+            this.watch_updates(window, cx);
         }
         this.connect(cx);
         this
@@ -2129,6 +2135,10 @@ impl Render for Spark {
         let sidebar = self.sidebar(window, cx).into_any_element();
 
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
+        #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+        if let Some(banner) = self.update_banner(cx) {
+            panel = panel.child(banner);
+        }
         if self.show_chat_header()
             && let Some((id, chat)) = self.selected()
         {

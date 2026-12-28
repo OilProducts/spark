@@ -7142,6 +7142,7 @@ dependencies = [
  "mmdflux",
  "reqwest",
  "resvg",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
