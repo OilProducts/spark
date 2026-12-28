@@ -31,9 +31,11 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 
 ### Runtime paths
 
-Open **Overview → Runtime paths** to edit the server’s UI directory and project roots. Only serve UI files you trust. Enter one absolute server path per line for project roots. Clear a field for defaults. **Save** writes the workspace settings for the next server start. The paths in use stay visible, including command-line and environment overrides that may take precedence again.
+Open **Overview → Runtime paths** to edit the server’s UI directory and project roots. Enter one absolute server path per line for roots, or use `~/` for the server’s home directory. Clear a field for defaults. **Save** writes the workspace settings for the next server start. Command-line and environment overrides may take precedence again.
 
-**Done** and Escape keep your draft in this window. **Discard** reloads the server’s settings. If the workspace revision changed, copy any edits you need before discarding. The server validates paths for its own operating system. The preview preserves the legacy runs directory and refuses incomplete or invalid sections and stored paths that cannot be represented one per line.
+Use only trusted UI files. A UI directory without `index.html` can prevent the server from starting, even if Save succeeded. To recover, start the server with `--ui-dir` pointing to a valid directory and correct the stored setting.
+
+**Done** and Escape keep drafts in this window. Unrelated settings changes leave edits intact. If runtime paths changed elsewhere, copy any edits you need before using **Discard** to restore the latest verified values. Save and Discard are unavailable during a refresh or disconnection. The server validates paths for its own operating system. The preview preserves the legacy runs directory and refuses incomplete or invalid sections and stored paths that cannot be represented one per line.
 
 ### Agent environment and diagnostics
 

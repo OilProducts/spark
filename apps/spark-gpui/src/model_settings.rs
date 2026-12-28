@@ -273,8 +273,8 @@ impl Spark {
                 .ok()
                 .and_then(|d| harnesses::Agents::parse(json!({"agents": d["agents"]})));
             let default = data.and_then(|data| ModelSettingsView::parse(data, true));
-            let _ = this.update(cx, |view, cx| {
-                view.apply_runtime(paths, cx);
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.apply_runtime(paths, window, cx);
                 view.apply_workspace_settings(default, utility, agents, cx)
             });
         }));
