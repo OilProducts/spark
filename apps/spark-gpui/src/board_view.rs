@@ -4,13 +4,12 @@
 
 use crate::board::{Access, Editor, Inspection, Page, Topic};
 use crate::sidebar::{order_projects, project_label};
-use crate::ui::{ACCENT, MUTED, WARNING, note};
+use crate::ui::colored_note as note;
 use gpui::{AnyElement, SharedString};
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const ERROR: u32 = 0xffab99;
 const MAX_SHORT_CHARS: usize = 160;
 const MAX_BODY_BYTES: usize = 16_384;
 
@@ -20,6 +19,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let editor = self.board_editor(window, cx);
         let epoch = self.board.epoch;
         let page = self.board.page;
@@ -175,26 +175,26 @@ impl Spark {
                             })),
                     )
                     .when_some(host_text.as_ref(), |row, host| {
-                        row.child(note(MUTED, host.clone()))
+                        row.child(note(colors.muted, host.clone()))
                     })
                     .when(host_text.is_none() && loading && has_project, |row| {
-                        row.child(note(MUTED, "Checking board…"))
+                        row.child(note(colors.muted, "Checking board…"))
                     }),
             )
             .when(self.disconnected, |c| {
                 c.child(note(
-                    ERROR,
+                    colors.error,
                     "Disconnected from Spark. Board data may be stale and posting is disabled.",
                 ))
             })
             .when_some(self.board.error.as_ref(), |c, err| {
-                c.child(note(ERROR, err.clone()))
+                c.child(note(colors.error, err.clone()))
             })
             .when_some(self.board.change_error(), |c, msg| {
-                c.child(note(ERROR, msg.clone()))
+                c.child(note(colors.error, msg.clone()))
             })
             .when_some(notice, |c, (is_err, n)| {
-                c.child(note(if is_err { ERROR } else { WARNING }, n))
+                c.child(note(if is_err { colors.error } else { colors.warning }, n))
             });
 
         let pinned_reply = if !show_chooser
@@ -235,7 +235,7 @@ impl Spark {
         let body = if show_chooser {
             self.render_project_chooser(false, cx)
         } else if changing {
-            note(MUTED, "Changing board membership…").into_any_element()
+            note(colors.muted, "Changing board membership…").into_any_element()
         } else {
             match page {
                 Page::Sharing => self.render_sharing(epoch, cx),
@@ -253,6 +253,8 @@ impl Spark {
 
         v_flex()
             .id("board-panel")
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -274,10 +276,12 @@ impl Spark {
     }
 
     pub(super) fn render_project_chooser(&self, disabled: bool, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let projects = order_projects(&self.projects);
-        let mut list = v_flex().gap_1p5();
+        // Overview also embeds this chooser on its still-dark panel.
+        let mut list = v_flex().bg(colors.workspace).gap_1p5();
         if projects.is_empty() {
-            list = list.child(note(MUTED, "No registered projects available."));
+            list = list.child(note(colors.muted, "No registered projects available."));
         }
         for project in projects {
             let mut heading = project_label(project).to_owned();
@@ -296,6 +300,12 @@ impl Spark {
             } else {
                 "New chat in"
             };
+            let disabled = disabled || (!board && !project.folder_exists);
+            let path_color = if selected {
+                Theme::global(cx).button_primary_foreground
+            } else {
+                colors.muted
+            };
             let a11y = format!("{action} {heading} ({path})");
             list = list.child(
                 Button::new(SharedString::from(format!("board-proj:{path}")))
@@ -306,14 +316,20 @@ impl Spark {
                     .justify_start()
                     .when(!selected, |b| b.ghost())
                     .when(selected, |b| b.primary())
-                    .disabled(disabled || (!board && !project.folder_exists))
+                    .disabled(disabled)
                     .accessibility_label(a11y)
                     .child(
                         v_flex()
                             .w_full()
                             .min_w_0()
-                            .child(div().text_sm().whitespace_normal().child(heading))
-                            .child(note(if selected { 0x33353d } else { MUTED }, path.clone())),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .when(disabled, |d| d.text_color(colors.muted))
+                                    .child(heading),
+                            )
+                            .child(note(path_color, path.clone())),
                     )
                     .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
                         if board {
@@ -332,6 +348,7 @@ impl Spark {
     }
 
     fn render_sharing(&self, epoch: u64, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let b = &self.board;
         let host = b.access.as_ref().and_then(|a| a.binding.as_ref());
         let leave = host.is_some();
@@ -359,7 +376,7 @@ impl Spark {
                     }),
             )
             .child(note(
-                MUTED,
+                colors.muted,
                 if leave {
                     "Local topics will return. No posts move or get deleted."
                 } else {
@@ -367,7 +384,7 @@ impl Spark {
                 },
             ))
             .child(note(
-                WARNING,
+                colors.warning,
                 "Switching boards disables follows. Recheck them before enabling them again.",
             ));
         let machine = b
@@ -375,15 +392,15 @@ impl Spark {
             .filter(|_| !b.loading && b.error.is_none());
         if let Some(join) = b.join() {
             if b.loading {
-                form = form.child(note(MUTED, "Checking linked machines…"));
+                form = form.child(note(colors.muted, "Checking linked machines…"));
             } else if b.error.is_none() {
                 if b.links.is_empty() {
                     form = form.child(note(
-                        MUTED,
+                        colors.muted,
                         "Link a machine in Spark Settings first, then refresh.",
                     ));
                 } else {
-                    form = form.child(note(MUTED, "Choose a host machine"));
+                    form = form.child(note(colors.muted, "Choose a host machine"));
                 }
                 for link in &b.links {
                     let selected = join.selected.as_ref() == Some(link);
@@ -415,12 +432,12 @@ impl Spark {
                 None => "Host project".into(),
             };
             form = form
-                .child(note(MUTED, label.clone()))
+                .child(note(colors.muted, label.clone()))
                 .child(Input::new(&join.project).aria_label(format!("{label} · name, ID or path")));
         }
         if b.writing_in(&b.project_path) || self.schedule.saving_board_in(&b.project_path) {
             form = form.child(note(
-                MUTED,
+                colors.muted,
                 "Wait for the pending post or Board trigger save.",
             ));
         }
@@ -463,17 +480,20 @@ impl Spark {
                             .disabled(!self.can_share_board())
                             .on_click(cx.listener(move |v, _, _, cx| v.toggle_projects(epoch, cx))),
                     )
-                    .child(note(MUTED, format!("Projects on {}", link.label))),
+                    .child(note(colors.muted, format!("Projects on {}", link.label))),
             );
             match &b.inspection {
                 Inspection::Closed => {}
-                Inspection::Loading => form = form.child(note(MUTED, "Loading projects…")),
-                Inspection::Failed(error) => form = form.child(note(ERROR, error.clone())),
+                Inspection::Loading => form = form.child(note(colors.muted, "Loading projects…")),
+                Inspection::Failed(error) => form = form.child(note(colors.error, error.clone())),
                 Inspection::Paths(paths) if paths.is_empty() => {
-                    form = form.child(note(MUTED, "No registered projects on this machine."));
+                    form = form.child(note(
+                        colors.muted,
+                        "No registered projects on this machine.",
+                    ));
                 }
                 Inspection::Paths(paths) => {
-                    form = form.child(note(MUTED, "Choose a path to fill in Host project."));
+                    form = form.child(note(colors.muted, "Choose a path to fill in Host project."));
                     for (index, path) in paths.iter().enumerate() {
                         let path = path.clone();
                         form = form.child(
@@ -507,6 +527,7 @@ impl Spark {
     }
 
     fn render_topic_list(&self, epoch: u64, project_text: &str, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let loading = self.board.loading;
         let search_val = self.board.search.read(cx).value();
         let search_too_long = search_val.trim().chars().count() > MAX_SHORT_CHARS;
@@ -548,15 +569,15 @@ impl Spark {
                         }),
                 )
                 .when(search_too_long, |c| {
-                    c.child(note(ERROR, "Search up to 160 characters."))
+                    c.child(note(colors.error, "Search up to 160 characters."))
                 });
         }
 
         if loading && self.board.topics.is_empty() {
-            col = col.child(note(MUTED, "Loading topics…"));
+            col = col.child(note(colors.muted, "Loading topics…"));
         } else if self.board.topics.is_empty() {
             col = col.child(note(
-                MUTED,
+                colors.muted,
                 if self.disconnected {
                     "Disconnected — unable to confirm board topics."
                 } else if self.board.error.is_some() {
@@ -598,6 +619,7 @@ impl Spark {
         editor: Option<&Editor>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let mut col = v_flex().gap_2().child(
             div()
                 .text_base()
@@ -608,7 +630,7 @@ impl Spark {
             col = col.child(self.render_editor(ed, epoch, None, project_text, host_text, cx));
         } else {
             col = col.child(note(
-                MUTED,
+                colors.muted,
                 if self.board.loading {
                     "Checking board permissions…"
                 } else {
@@ -620,12 +642,13 @@ impl Spark {
     }
 
     fn render_topic_thread(&self, topic_id: u64, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let loading = self.board.loading;
         let mut col = v_flex().gap_2p5();
         let Some(thread) = self.board.visible_thread(topic_id) else {
             return col
                 .child(note(
-                    MUTED,
+                    colors.muted,
                     if loading {
                         "Loading messages…"
                     } else if self.disconnected {
@@ -643,9 +666,9 @@ impl Spark {
                     .gap_1p5()
                     .p_3()
                     .rounded_xl()
-                    .bg(rgb(0x26282f))
+                    .bg(colors.composer)
                     .border_1()
-                    .border_color(rgb(0x424653))
+                    .border_color(colors.border)
                     .child(
                         div()
                             .text_base()
@@ -654,7 +677,7 @@ impl Spark {
                             .child(thread.topic.subject.clone()),
                     )
                     .child(note(
-                        MUTED,
+                        colors.muted,
                         format!(
                             "Topic ID {} · {} · {}",
                             thread.topic.id,
@@ -699,11 +722,11 @@ impl Spark {
                     .gap_1()
                     .p_3()
                     .rounded_lg()
-                    .bg(rgb(0x23252c))
+                    .bg(colors.composer)
                     .border_1()
-                    .border_color(rgb(0x33353d))
+                    .border_color(colors.divider)
                     .child(note(
-                        MUTED,
+                        colors.muted,
                         format!(
                             "{} · {}",
                             display_author(&reply.author),
@@ -731,6 +754,7 @@ impl Spark {
         host_text: Option<&str>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let posting = self.board.target_posting();
         let read_only = self.board.access.as_ref().is_some_and(|a| !a.can_post);
         let input_readonly = posting || read_only;
@@ -762,12 +786,12 @@ impl Spark {
             .gap_1p5()
             .p_3()
             .rounded_xl()
-            .bg(rgb(0x26282f))
+            .bg(colors.composer)
             .border_1()
-            .border_color(rgb(0x424653))
+            .border_color(colors.border)
             .when(read_only, |f| {
                 f.child(note(
-                    WARNING,
+                    colors.warning,
                     "This board is read-only. Your draft is preserved below.",
                 ))
             })
@@ -775,7 +799,7 @@ impl Spark {
                 f.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(ACCENT))
+                        .text_color(colors.accent)
                         .truncate()
                         .child(format!("Replying to #{} “{}”", topic.id, topic.subject)),
                 )
@@ -783,7 +807,7 @@ impl Spark {
 
         if let Some(subject) = &editor.subject {
             form = form
-                .child(note(MUTED, "Subject"))
+                .child(note(colors.muted, "Subject"))
                 .child(
                     Input::new(subject)
                         .aria_label(format!("Subject for {target_desc}"))
@@ -791,14 +815,14 @@ impl Spark {
                 )
                 .when(subject_bad, |f| {
                     f.child(note(
-                        ERROR,
+                        colors.error,
                         "Use a single line of at most 160 characters for the subject.",
                     ))
                 });
         }
 
         form.when(reply_to.is_none(), |form| {
-            form.child(note(MUTED, "Message"))
+            form.child(note(colors.muted, "Message"))
         })
         .child(
             Textarea::new(&editor.message)
@@ -806,7 +830,7 @@ impl Spark {
                 .readonly(input_readonly),
         )
         .when(body_too_large, |f| {
-            f.child(note(ERROR, "Use at most 16 KiB for your message."))
+            f.child(note(colors.error, "Use at most 16 KiB for your message."))
         })
         .child(
             h_flex()
@@ -814,7 +838,7 @@ impl Spark {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(note(MUTED, "Enter inserts a new line."))
+                .child(note(colors.muted, "Enter inserts a new line."))
                 .child(
                     Button::new(if reply_to.is_some() {
                         "board-post-reply"
@@ -871,7 +895,7 @@ fn render_topic_row(topic: &Topic, epoch: u64, cx: &Context<Spark>) -> AnyElemen
                         .whitespace_normal()
                         .child(topic.subject.clone()),
                 )
-                .child(note(MUTED, meta)),
+                .child(note(ui::colors(cx).muted, meta)),
         )
         .into_any_element()
 }
