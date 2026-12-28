@@ -2,20 +2,20 @@
 use crate::board_view::project_display;
 use crate::graph_view::chat_full;
 use crate::triggers::{Invalid, Trigger};
-use crate::ui::{ACCENT, MUTED, WARNING, card, card_btn, heading, note, section};
+use crate::ui::{colored_heading as heading, colored_note as note};
 use gpui::AnyElement;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-fn status_badge(t: &Trigger) -> (u32, &'static str) {
+fn status_badge(colors: &ui::Colors, t: &Trigger) -> (gpui::Hsla, &'static str) {
     if let Some(problem) = t.problem {
-        (WARNING, problem)
+        (colors.warning, problem)
     } else if t.enabled {
-        (ACCENT, "Enabled")
+        (colors.accent, "Enabled")
     } else {
-        (MUTED, "Disabled")
+        (colors.muted, "Disabled")
     }
 }
 
@@ -28,8 +28,7 @@ fn trigger_timing(t: &Trigger) -> Option<String> {
     }
 }
 
-fn title(t: &Trigger) -> impl IntoElement {
-    let (color, badge) = status_badge(t);
+fn title(t: &Trigger, (color, badge): (gpui::Hsla, &'static str)) -> impl IntoElement {
     h_flex()
         .flex_wrap()
         .justify_between()
@@ -54,8 +53,7 @@ fn row_meta(t: &Trigger, projects: &[Project]) -> String {
     )
 }
 
-fn row_a11y(t: &Trigger, projects: &[Project]) -> String {
-    let (_, badge) = status_badge(t);
+fn row_a11y(t: &Trigger, projects: &[Project], badge: &str) -> String {
     let kind = if t.protected { "System" } else { "Custom" };
     format!(
         "Inspect trigger {} · {kind} · {badge} · {}",
@@ -90,6 +88,7 @@ fn refresh_a11y(status: Option<&str>, invalid: &[Invalid], projects: &[Project])
 
 impl Spark {
     pub(super) fn triggers_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let status = self.triggers_status();
         use schedule::{Action, Page};
         use trigger_editor::on_action;
@@ -101,7 +100,7 @@ impl Spark {
             (_, Some(t)) => format!(
                 "Back to all triggers · {} · {} · {}",
                 t.title,
-                status_badge(t).1,
+                status_badge(&colors, t).1,
                 row_meta(t, &self.projects)
             ),
             (Some((path, id)), None) => {
@@ -139,10 +138,10 @@ impl Spark {
                     .is_some_and(|t| t.schedule.is_some()))
         {
             header = header.child(
-                Button::new("schedule-open")
+                colors
+                    .panel_button("schedule-open", status.is_some())
                     .xsmall()
                     .label(if has_selected { "Edit" } else { "New schedule" })
-                    .disabled(status.is_some())
                     .on_click(on_action(
                         epoch,
                         if has_selected {
@@ -156,11 +155,11 @@ impl Spark {
         }
         if !editing && !has_selected {
             header = header.child(
-                Button::new("new-board-reply")
+                colors
+                    .panel_button("new-board-reply", status.is_some())
                     .xsmall()
                     .label("New Board reply trigger")
                     .accessibility_label("New Board reply trigger")
-                    .disabled(status.is_some())
                     .on_click(on_action(epoch, Action::NewBoard, cx)),
             );
         }
@@ -212,6 +211,8 @@ impl Spark {
         };
         v_flex()
             .id("triggers-panel")
+            .bg(colors.workspace)
+            .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -219,9 +220,9 @@ impl Spark {
             .p_3()
             .gap_2p5()
             .child(header)
-            .when_some(notice, |c, msg| c.child(note(WARNING, msg)))
-            .when_some(blocker, |c, msg| c.child(note(WARNING, msg)))
-            .when_some(status, |c, msg| c.child(note(WARNING, msg)))
+            .when_some(notice, |c, msg| c.child(note(colors.warning, msg)))
+            .when_some(blocker, |c, msg| c.child(note(colors.warning, msg)))
+            .when_some(status, |c, msg| c.child(note(colors.warning, msg)))
             .child(
                 div()
                     .flex_1()
@@ -242,21 +243,23 @@ impl Spark {
     }
 
     fn render_trigger_list(&self, status: Option<&'static str>, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let mut col = v_flex().w_full().gap_3();
 
         if !self.triggers.invalid.is_empty() {
-            let mut box_ = card()
-                .border_color(rgb(WARNING))
-                .child(heading("Some triggers couldn't be loaded", WARNING));
+            let mut box_ = colors
+                .card()
+                .border_color(colors.warning)
+                .child(heading("Some triggers couldn't be loaded", colors.warning));
             for inv in &self.triggers.invalid {
-                box_ = box_.child(note(MUTED, invalid_label(inv, &self.projects)));
+                box_ = box_.child(note(colors.muted, invalid_label(inv, &self.projects)));
             }
             col = col.child(box_);
         }
 
         if self.triggers.items.is_empty() {
             if status.is_none() && self.triggers.invalid.is_empty() {
-                col = col.child(card().child(note(MUTED, "No triggers yet.")));
+                col = col.child(colors.card().child(note(colors.muted, "No triggers yet.")));
             }
             return col.into_any_element();
         }
@@ -270,22 +273,26 @@ impl Spark {
             }
             let mut group = v_flex().w_full().gap_1p5();
             if grouped {
-                group = group.child(heading(format!("{kind} ({})", rows.len()), MUTED));
+                group = group.child(heading(format!("{kind} ({})", rows.len()), colors.muted));
             }
             for t in rows {
                 let key = t.key.clone();
+                let badge = status_badge(&colors, t);
                 let info = v_flex()
                     .w_full()
                     .min_w_0()
                     .gap_0p5()
-                    .child(title(t))
-                    .child(note(MUTED, row_meta(t, &self.projects)))
-                    .when_some(trigger_timing(t), |c, text| c.child(note(MUTED, text)));
+                    .child(title(t, badge))
+                    .child(note(colors.muted, row_meta(t, &self.projects)))
+                    .when_some(trigger_timing(t), |c, text| {
+                        c.child(note(colors.muted, text))
+                    });
                 group =
                     group.child(
-                        card_btn(format!("trigger-row:{}:{}", key.0, key.1), false)
+                        colors
+                            .card_btn(format!("trigger-row:{}:{}", key.0, key.1), false)
                             .p_2p5()
-                            .accessibility_label(row_a11y(t, &self.projects))
+                            .accessibility_label(row_a11y(t, &self.projects, badge.1))
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 v.open_triggers(Some(key.clone()), w, cx)
                             }))
@@ -303,12 +310,14 @@ impl Spark {
         status: Option<&'static str>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let Some(t) = self.triggers.current() else {
-            return card()
-                .border_color(rgb(WARNING))
-                .child(heading("Trigger unavailable", WARNING))
+            return colors
+                .card()
+                .border_color(colors.warning)
+                .child(heading("Trigger unavailable", colors.warning))
                 .child(note(
-                    MUTED,
+                    colors.muted,
                     format!(
                         "ID {} in {} is no longer available or could not be loaded.",
                         selected_key.1,
@@ -338,12 +347,14 @@ impl Spark {
             // Keep the destination inside the focus bounds when tabbing back from history.
             let full = chat_full(chat_id, &self.chats, &self.projects);
             let (open_key, open_id) = (t.key.clone(), chat_id.to_owned());
-            card_btn(format!("trigger-open:{chat_id}"), false)
+            colors
+                .card_btn(format!("trigger-open:{chat_id}"), false)
                 .accessibility_label(format!(
                     "Open target chat {full} for trigger {} ({} · {project})",
                     t.title, t.key.1
                 ))
                 .disabled(open_disabled)
+                .when(open_disabled, |b| b.text_color(colors.muted))
                 .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
                     if event.click_count() == 1 {
                         v.open_trigger_chat(open_key.clone(), open_id.clone(), w, cx);
@@ -354,8 +365,8 @@ impl Spark {
                         .w_full()
                         .min_w_0()
                         .gap_1p5()
-                        .child(heading("Target chat", MUTED))
-                        .child(note(ACCENT, full))
+                        .child(heading("Target chat", colors.muted))
+                        .child(note(colors.accent, full))
                         .child(div().text_sm().child("Open chat →")),
                 )
                 .into_any_element()
@@ -365,17 +376,20 @@ impl Spark {
             } else {
                 "Not bound to a local chat."
             };
-            section("Target chat", vec![reason.into()]).into_any_element()
+            colors
+                .section("Target chat", vec![reason.into()])
+                .into_any_element()
         };
 
-        let summary_card = card()
-            .child(title(t))
-            .child(note(MUTED, kind))
-            .child(note(MUTED, format!("Project: {project}")))
-            .child(note(MUTED, format!("ID: {}", t.key.1)))
-            .child(note(MUTED, format!("Source: {}", t.source)));
+        let summary_card = colors
+            .card()
+            .child(title(t, status_badge(&colors, t)))
+            .child(note(colors.muted, kind))
+            .child(note(colors.muted, format!("Project: {project}")))
+            .child(note(colors.muted, format!("ID: {}", t.key.1)))
+            .child(note(colors.muted, format!("Source: {}", t.source)));
 
-        let status_card = section(
+        let status_card = colors.section(
             "Status",
             vec![
                 format!("Last triggered: {}", t.last.as_deref().unwrap_or("Never")),
@@ -405,7 +419,7 @@ impl Spark {
             .child(summary_card)
             .child(target_card)
             .child(status_card)
-            .child(section("Recent history", history))
+            .child(colors.section("Recent history", history))
             .into_any_element()
     }
 }
@@ -448,12 +462,29 @@ mod tests {
         let east = mk_trigger("/tmp/atlas-east", "daily", "Morning check", false);
         let west = mk_trigger("/tmp/atlas-west", "daily", "Morning check", true);
 
-        let a11y_east = row_a11y(&east, &projects);
-        let a11y_west = row_a11y(&west, &projects);
+        let a11y_east = row_a11y(&east, &projects, "Enabled");
+        let a11y_west = row_a11y(&west, &projects, "Enabled");
         assert!(a11y_east.contains("Custom") && a11y_east.contains("/tmp/atlas-east"));
         assert!(a11y_west.contains("System") && a11y_west.contains("/tmp/atlas-west"));
         assert!(a11y_east.contains("ID: daily") && a11y_west.contains("ID: daily"));
         assert_ne!(a11y_east, a11y_west);
+    }
+
+    #[gpui::test]
+    fn status_badges_follow_the_theme(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let colors = &ui::colors(cx);
+                let mut t = mk_trigger("/tmp/atlas-east", "sync", "Trail sync", false);
+                assert_eq!(status_badge(colors, &t), (colors.accent, "Enabled"));
+                t.enabled = false;
+                assert_eq!(status_badge(colors, &t), (colors.muted, "Disabled"));
+                t.problem = Some("Not running");
+                assert_eq!(status_badge(colors, &t), (colors.warning, "Not running"));
+            }
+        });
     }
 
     #[test]
@@ -463,16 +494,11 @@ mod tests {
             display_name: "Trail Atlas".into(),
             ..Default::default()
         }];
-        let mut t = mk_trigger("/tmp/atlas-east", "sync", "Trail sync", false);
-        assert_eq!(status_badge(&t), (ACCENT, "Enabled"));
+        let t = mk_trigger("/tmp/atlas-east", "sync", "Trail sync", false);
         assert_eq!(
             trigger_timing(&t).as_deref(),
             Some("Next: 2026-12-27 00:15:00 UTC · Last: 2026-12-27 00:10:00 UTC")
         );
-        t.enabled = false;
-        assert_eq!(status_badge(&t), (MUTED, "Disabled"));
-        t.problem = Some("Not running");
-        assert_eq!(status_badge(&t), (WARNING, "Not running"));
 
         let invalid = vec![
             Invalid {

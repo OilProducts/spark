@@ -3,9 +3,9 @@ use crate::board_view::project_display;
 use crate::graph_view::{chat_full, chat_meta, chat_name};
 use crate::schedule::{Action, Editor, Kind, Page};
 use crate::sidebar::{order_projects, project_label};
-use crate::ui::{ACCENT, MUTED, WARNING, card, card_btn, heading, note};
+use crate::ui::{colored_heading as heading, colored_note as note};
 use gpui::AnyElement;
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{button::ButtonCustomVariant, h_flex, v_flex};
 
 use super::*;
 
@@ -29,11 +29,6 @@ pub(super) fn on_action(
             v.schedule_action(epoch, action.clone(), w, cx);
         }
     })
-}
-
-fn choice_btn(id: &'static str, active: bool) -> Button {
-    let btn = Button::new(id).xsmall();
-    if active { btn.primary() } else { btn.ghost() }
 }
 
 fn activation_effect(board: bool, enabled: bool) -> &'static str {
@@ -84,6 +79,7 @@ impl Spark {
     }
 
     fn render_schedule_projects(&self, epoch: u64, busy: bool, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let board = self.schedule.new_board;
         let mut col = v_flex()
             .w_full()
@@ -94,10 +90,10 @@ impl Spark {
                 } else {
                     "Choose project for new schedule"
                 },
-                MUTED,
+                colors.muted,
             ))
             .child(note(
-                MUTED,
+                colors.muted,
                 if board {
                     "The trigger file is saved in this project. Choose a local Board topic and chat in the same project."
                 } else {
@@ -113,9 +109,11 @@ impl Spark {
             let path = p.project_path.clone();
 
             col = col.child(
-                card_btn(format!("sched-proj:{path}"), false)
+                colors
+                    .card_btn(format!("sched-proj:{path}"), false)
                     .p_2p5()
                     .disabled(busy)
+                    .when(busy, |b| b.text_color(colors.muted))
                     .accessibility_label(format!(
                         "New {} in {label} ({path})",
                         if board {
@@ -138,7 +136,7 @@ impl Spark {
                                     .whitespace_normal()
                                     .child(label.to_owned()),
                             )
-                            .child(note(MUTED, path)),
+                            .child(note(colors.muted, path)),
                     ),
             );
         }
@@ -152,24 +150,28 @@ impl Spark {
         busy: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let project = project_display(&ed.path, &self.projects);
         let chats = self.schedule_chats(&ed.path);
         let mut col = v_flex()
             .w_full()
             .gap_2()
-            .child(heading(format!("Choose target chat in {project}"), MUTED))
+            .child(heading(
+                format!("Choose target chat in {project}"),
+                colors.muted,
+            ))
             .child(note(
-                MUTED,
+                colors.muted,
                 "Only local chats in this project can receive trigger deliveries.",
             ))
             .when(ed.chat.is_some(), |col| {
                 col.child(
                     h_flex().child(
-                        Button::new("sched-chat-clear")
+                        colors
+                            .panel_button("sched-chat-clear", busy)
                             .ghost()
                             .xsmall()
                             .label("Clear target chat")
-                            .disabled(busy)
                             .on_click(on_action(epoch, Action::Chat(None), cx)),
                     ),
                 )
@@ -177,8 +179,8 @@ impl Spark {
 
         if chats.is_empty() && self.triggers_status().is_none() {
             return col
-                .child(card().child(note(
-                    MUTED,
+                .child(colors.card().child(note(
+                    colors.muted,
                     "No local chats in this project yet. You can still save this trigger disabled.",
                 )))
                 .into_any_element();
@@ -190,9 +192,11 @@ impl Spark {
             let full = chat_full(id, &self.chats, &self.projects);
             let target_id = id.to_owned();
             col = col.child(
-                card_btn(format!("sched-chat:{id}"), selected)
+                colors
+                    .card_btn(format!("sched-chat:{id}"), selected)
                     .p_2p5()
                     .disabled(busy)
+                    .when(busy, |b| b.text_color(colors.muted))
                     .accessibility_label(format!(
                         "Select target chat {full}{}",
                         if selected { " (selected)" } else { "" }
@@ -216,9 +220,9 @@ impl Spark {
                                             .whitespace_normal()
                                             .child(chat_name(chat, id).to_owned()),
                                     )
-                                    .when(selected, |r| r.child(note(ACCENT, "Selected"))),
+                                    .when(selected, |r| r.child(note(colors.accent, "Selected"))),
                             )
-                            .child(note(MUTED, chat_meta(chat, id, &self.projects))),
+                            .child(note(colors.muted, chat_meta(chat, id, &self.projects))),
                     ),
             );
         }
@@ -232,6 +236,7 @@ impl Spark {
         busy: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let is_create = ed.id.is_none();
         let project = project_display(&ed.path, &self.projects);
         let blocked = busy || self.schedule_block().is_some();
@@ -248,15 +253,16 @@ impl Spark {
             Some(id) => format!("Custom {noun} · {project} · ID {id}"),
         };
 
-        let identity_card = card()
-            .child(heading(scope_line, MUTED))
+        let identity_card = colors
+            .card()
+            .child(heading(scope_line, colors.muted))
             .when(ed.protected, |c| {
                 c.child(note(
-                    MUTED,
+                    colors.muted,
                     "Only name and activation can change for system triggers.",
                 ))
             })
-            .child(heading("Name", MUTED))
+            .child(heading("Name", colors.muted))
             .child(
                 Input::new(&ed.name)
                     .aria_label(format!(
@@ -278,14 +284,22 @@ impl Spark {
         } else {
             "No chat selected. A local chat is required to enable delivery."
         });
-        let mut target_card = card().child(heading("Target chat", MUTED)).child(note(
-            if target.is_some() { ACCENT } else { WARNING },
-            destination.to_owned(),
-        ));
+        let mut target_card = colors
+            .card()
+            .child(heading("Target chat", colors.muted))
+            .child(note(
+                if target.is_some() {
+                    colors.accent
+                } else {
+                    colors.warning
+                },
+                destination.to_owned(),
+            ));
         if !ed.protected {
             target_card = target_card.child(
                 h_flex().child(
-                    Button::new("sched-choose-chat")
+                    colors
+                        .panel_button("sched-choose-chat", busy)
                         .ghost()
                         .small()
                         .label(if ed.chat.is_some() {
@@ -296,7 +310,6 @@ impl Spark {
                         .accessibility_label(format!(
                             "Choose target chat in {project} · {destination}"
                         ))
-                        .disabled(busy)
                         .on_click(on_action(epoch, Action::ChooseChat, cx)),
                 ),
             );
@@ -305,19 +318,22 @@ impl Spark {
         let source_card = if ed.board {
             self.render_board_fields(ed, &project, epoch, busy, cx)
         } else if ed.protected {
-            card()
-                .child(heading("Schedule (read-only)", MUTED))
-                .child(note(MUTED, ed.summary.clone()))
+            colors
+                .card()
+                .child(heading("Schedule (read-only)", colors.muted))
+                .child(note(colors.muted, ed.summary.clone()))
         } else {
             self.render_schedule_fields(ed, epoch, busy, cx)
         };
 
         let effect = activation_effect(ed.board, ed.enabled);
-        let activation_card = card()
-            .child(heading("Activation", MUTED))
+        let activation_card = colors
+            .card()
+            .child(heading("Activation", colors.muted))
             .child(
                 h_flex().child(
-                    Button::new("sched-toggle-enabled")
+                    colors
+                        .panel_button("sched-toggle-enabled", busy)
                         .small()
                         .label(if ed.enabled {
                             "✓ Enabled"
@@ -329,11 +345,17 @@ impl Spark {
                         } else {
                             "Disabled when saved. Toggle to enable"
                         })
-                        .disabled(busy)
                         .on_click(on_action(epoch, Action::Toggle, cx)),
                 ),
             )
-            .child(note(if ed.enabled { ACCENT } else { MUTED }, effect));
+            .child(note(
+                if ed.enabled {
+                    colors.accent
+                } else {
+                    colors.muted
+                },
+                effect,
+            ));
 
         let save_label = match (is_create, ed.board) {
             (true, true) => "Create trigger",
@@ -357,27 +379,28 @@ impl Spark {
             .flex_wrap()
             .gap_1p5()
             .child(
-                Button::new("sched-save")
+                colors
+                    .panel_button("sched-save", save_blocked)
                     .primary()
                     .small()
                     .label(save_label)
                     .accessibility_label(save_a11y)
-                    .disabled(save_blocked)
                     .on_click(on_action(epoch, Action::Save, cx)),
             )
             .child(
-                Button::new("sched-discard")
+                colors
+                    .panel_button("sched-discard", busy)
                     .ghost()
                     .small()
                     .label("Discard draft")
                     .accessibility_label(format!("Discard unsaved {noun} changes"))
-                    .disabled(busy)
                     .on_click(on_action(epoch, Action::Discard, cx)),
             )
             .when(!is_create && !ed.protected, |row| {
                 let id = ed.id.as_deref().unwrap_or_default();
                 row.child(
-                    Button::new("sched-delete")
+                    colors
+                        .panel_button("sched-delete", blocked)
                         .ghost()
                         .small()
                         .label("Delete…")
@@ -385,7 +408,6 @@ impl Spark {
                             "Review deletion of {noun} {} (ID {id} in {project})",
                             ed.original_name
                         ))
-                        .disabled(blocked)
                         .on_click(on_action(epoch, Action::Delete, cx)),
                 )
             });
@@ -399,15 +421,15 @@ impl Spark {
 
         if !ed.protected {
             col = col.child(
-                card()
-                    .child(heading("Private reminder (optional)", MUTED))
+                colors.card()
+                    .child(heading("Private reminder (optional)", colors.muted))
                     .child(
                         Textarea::new(&ed.reminder)
                             .aria_label("Optional private reminder note")
                             .readonly(busy),
                     )
                     .child(note(
-                        MUTED,
+                        colors.muted,
                         "Stored locally. Enter adds a line. The reminder goes to the chat when the trigger fires.",
                     )),
             );
@@ -424,16 +446,18 @@ impl Spark {
         busy: bool,
         cx: &Context<Self>,
     ) -> gpui::Div {
+        let colors = ui::colors(cx);
         let status = self.topic_status(ed, cx);
         let ready = self.topic_ready(ed, cx);
-        card()
+        colors
+            .card()
             .child(heading(
                 if ed.protected {
                     "Board topic ID (read-only)"
                 } else {
                     "Board topic ID"
                 },
-                MUTED,
+                colors.muted,
             ))
             .child(
                 Input::new(&ed.topic)
@@ -441,18 +465,21 @@ impl Spark {
                     .readonly(busy || ed.protected),
             )
             .child(note(
-                MUTED,
+                colors.muted,
                 "Use the topic number from this project’s local Board thread.",
             ))
-            .child(note(if ready { ACCENT } else { WARNING }, status.clone()))
+            .child(note(
+                if ready { colors.accent } else { colors.warning },
+                status.clone(),
+            ))
             .child(
                 h_flex().child(
-                    Button::new("sched-check-topic")
+                    colors
+                        .panel_button("sched-check-topic", busy)
                         .ghost()
                         .small()
                         .label("Check topic")
                         .accessibility_label(format!("Check topic in {project} · {status}"))
-                        .disabled(busy)
                         .on_click(on_action(epoch, Action::CheckTopic, cx)),
                 ),
             )
@@ -465,53 +492,63 @@ impl Spark {
         busy: bool,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        let mut c = card().child(heading("Schedule", MUTED)).child(
-            h_flex()
-                .flex_wrap()
-                .gap_1()
-                .child(
-                    choice_btn("sched-kind-interval", ed.kind == Kind::Interval)
-                        .label("Interval")
-                        .disabled(busy)
-                        .on_click(on_action(epoch, Action::Kind(Kind::Interval), cx)),
-                )
-                .child(
-                    choice_btn("sched-kind-once", ed.kind == Kind::Once)
-                        .label("Once")
-                        .disabled(busy)
-                        .on_click(on_action(epoch, Action::Kind(Kind::Once), cx)),
-                )
-                .child(
-                    choice_btn("sched-kind-weekly", ed.kind == Kind::Weekly)
-                        .label("Weekly")
-                        .disabled(busy)
-                        .on_click(on_action(epoch, Action::Kind(Kind::Weekly), cx)),
-                ),
-        );
+        let colors = ui::colors(cx);
+        let choice_btn = |id, active| {
+            let btn = colors.panel_button(id, busy).xsmall();
+            if active {
+                btn.primary()
+                    .when(busy, |b| b.bg(colors.accent).text_color(colors.on_accent))
+            } else {
+                btn.ghost()
+            }
+        };
+        let mut c = colors
+            .card()
+            .child(heading("Schedule", colors.muted))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
+                        choice_btn("sched-kind-interval", ed.kind == Kind::Interval)
+                            .label("Interval")
+                            .on_click(on_action(epoch, Action::Kind(Kind::Interval), cx)),
+                    )
+                    .child(
+                        choice_btn("sched-kind-once", ed.kind == Kind::Once)
+                            .label("Once")
+                            .on_click(on_action(epoch, Action::Kind(Kind::Once), cx)),
+                    )
+                    .child(
+                        choice_btn("sched-kind-weekly", ed.kind == Kind::Weekly)
+                            .label("Weekly")
+                            .on_click(on_action(epoch, Action::Kind(Kind::Weekly), cx)),
+                    ),
+            );
 
         match ed.kind {
             Kind::Once => {
                 c = c
-                    .child(heading("Run at (RFC3339 with Z or offset)", MUTED))
+                    .child(heading("Run at (RFC3339 with Z or offset)", colors.muted))
                     .child(
                         Input::new(&ed.once)
                             .aria_label("Run at timestamp in RFC3339 with Z or offset")
                             .readonly(busy),
                     )
                     .child(note(
-                        MUTED,
+                        colors.muted,
                         "Example 2046-06-01T09:00:00Z. Changing the time won’t repeat a completed one-off.",
                     ));
             }
             Kind::Interval => {
                 c = c
-                    .child(heading("Repeat every (seconds)", MUTED))
+                    .child(heading("Repeat every (seconds)", colors.muted))
                     .child(
                         Input::new(&ed.seconds)
                             .aria_label("Repeat interval in seconds")
                             .readonly(busy),
                     )
-                    .child(note(MUTED, "Measured from creation or the last firing. Enabling can run overdue work immediately."));
+                    .child(note(colors.muted, "Measured from creation or the last firing. Enabling can run overdue work immediately."));
             }
             Kind::Weekly => {
                 let mut days_row = h_flex().flex_wrap().gap_1();
@@ -524,27 +561,26 @@ impl Spark {
                                 "{full}: {}",
                                 if on { "selected" } else { "not selected" }
                             ))
-                            .disabled(busy)
                             .on_click(on_action(epoch, Action::Day(ix), cx)),
                     );
                 }
                 c = c
-                    .child(heading("Days", MUTED))
+                    .child(heading("Days", colors.muted))
                     .child(days_row)
-                    .child(heading("Time (HH:MM, 24-hour)", MUTED))
+                    .child(heading("Time (HH:MM, 24-hour)", colors.muted))
                     .child(
                         Input::new(&ed.clock)
                             .aria_label("Weekly time in 24-hour HH:MM")
                             .readonly(busy),
                     )
-                    .child(heading("Time zone (IANA, defaults to UTC)", MUTED))
+                    .child(heading("Time zone (IANA, defaults to UTC)", colors.muted))
                     .child(
                         Input::new(&ed.zone)
                             .aria_label("Weekly IANA time zone")
                             .readonly(busy),
                     )
                     .child(note(
-                        MUTED,
+                        colors.muted,
                         "Leave blank for UTC or enter a zone such as America/Denver.",
                     ));
             }
@@ -559,12 +595,15 @@ impl Spark {
         busy: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
+        let danger = Theme::global(cx).danger;
         let id = ed.id.as_deref().unwrap_or_default();
         let project = project_display(&ed.path, &self.projects);
         let blocked = busy || self.schedule_block().is_some();
 
-        card()
-            .border_color(rgb(WARNING))
+        colors
+            .card()
+            .border_color(colors.warning)
             .gap_2()
             .child(heading(
                 if ed.board {
@@ -572,7 +611,7 @@ impl Spark {
                 } else {
                     "Delete schedule?"
                 },
-                WARNING,
+                colors.warning,
             ))
             .child(
                 div()
@@ -581,19 +620,20 @@ impl Spark {
                     .whitespace_normal()
                     .child(ed.original_name.clone()),
             )
-            .child(note(MUTED, format!("Project: {project}")))
-            .child(note(MUTED, format!("ID: {id}")))
+            .child(note(colors.muted, format!("Project: {project}")))
+            .child(note(colors.muted, format!("ID: {id}")))
             .when(ed.board && !ed.summary.is_empty(), |c| {
-                c.child(note(MUTED, ed.summary.clone()))
+                c.child(note(colors.muted, ed.summary.clone()))
             })
-            .child(note(MUTED, delete_effect(ed.board)))
+            .child(note(colors.muted, delete_effect(ed.board)))
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
                     .pt_1()
                     .child(
-                        Button::new("sched-delete-keep")
+                        colors
+                            .panel_button("sched-delete-keep", busy)
                             .ghost()
                             .small()
                             .label(if ed.board {
@@ -606,12 +646,18 @@ impl Spark {
                             } else {
                                 "Keep schedule and return to editor"
                             })
-                            .disabled(busy)
                             .on_click(on_action(epoch, Action::Back, cx)),
                     )
                     .child(
-                        Button::new("sched-delete-confirm")
-                            .danger()
+                        colors
+                            .panel_button("sched-delete-confirm", blocked)
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .color(danger)
+                                    .foreground(colors.error)
+                                    .hover(danger.opacity(0.1))
+                                    .active(danger.opacity(0.05)),
+                            )
                             .small()
                             .label("Confirm delete")
                             .accessibility_label(confirm_delete_a11y(
@@ -621,7 +667,6 @@ impl Spark {
                                 &project,
                                 &ed.summary,
                             ))
-                            .disabled(blocked)
                             .on_click(on_action(epoch, Action::Confirm, cx)),
                     ),
             )
