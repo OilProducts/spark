@@ -1,0 +1,14 @@
+---
+name: focused-pr
+description: Use when a change fits in a single, focused pull request—whether the design is already settled or an open design choice still needs to be resolved before coding.
+---
+
+Take one focused repository change from scoping to verified delivery. Establish the user's goal, constraints, prior decisions, and delivery authority before starting, and keep the scope to a single independently reviewable pull request.
+
+1. Resolve open design choices first: when a consequential design decision is still open, frame the options and have an independent read-only conversation critique the chosen approach (using `delegate` or `council`) before writing code. Stop at the design if that is the requested deliverable. If the approach is already settled, go straight to implementation.
+2. Implement and verify in isolation: work on a dedicated branch (or Git worktree under `$SPARK_PROJECT_WORK_DIR/` when working concurrently with other branches), keeping one writer per worktree. Run the project's validation checks, exercise the outcome where users will encounter it, and capture pull-request proof with the `pr-evidence` skill when the change is user-visible, interactive, or performance-sensitive.
+3. Run independent review: start fresh read-only review chats with agents who did not implement the change (using `delegate`). For non-trivial changes, use two frontier models from different families when available, instructing each reviewer not to read other reviews, PR comments, or verdicts and not to delegate. Give each reviewer the goal, constraints, exact base and head commits, and evidence to check. Inspect the diff and validation output yourself too.
+4. Address findings with conceptual simplicity: when reviewers return substantive findings, use the `simplicity-audit` skill (in a separate read-only chat for structural issues) to check whether a simpler design removes the setup that allowed the problem rather than special-casing symptoms, or whether leaving the code as-is is better. Batch related fixes into one revision, refresh affected evidence, and ask the same reviewer chats to recheck until every required reviewer approves the same head commit.
+5. Deliver within authority: push, open, update, or merge only when authorized by the request; this skill grants no delivery authority beyond the user's request. Confirm the resulting commit, required checks, and post-merge state match the reviewed revision, then close with the outcome, commits, proof, and any remaining limits.
+
+Match the guard to the real risk, skip a step only when existing evidence already covers its purpose, and return to design when implementation or review disproves the approach. Never treat an uncompleted review or an approval on an earlier commit as sign-off. Keep durable working files under `$SPARK_PROJECT_WORK_DIR` rather than in the checkout.

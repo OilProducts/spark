@@ -37,20 +37,24 @@ const BUNDLED_SKILLS: &[(&str, &str)] = &[
         "Give another conversation a specific contribution to own.",
     ),
     (
+        "focused-pr",
+        "Deliver a single focused pull request with independent review.",
+    ),
+    (
         "pr-evidence",
         "Capture and review screenshots, video and test results for a pull request.",
+    ),
+    (
+        "pr-pipeline",
+        "Coordinate a multi-PR effort across parallel branches and worktrees.",
     ),
     (
         "research-and-evaluation",
         "Compare options and test the recommendation against evidence.",
     ),
     (
-        "software-change",
-        "Resolve a design question and deliver the change.",
-    ),
-    (
-        "software-delivery",
-        "Implement and verify an agreed change.",
+        "simplicity-audit",
+        "Check findings or a codebase area for simpler invariants.",
     ),
     ("takeover", "Transfer responsibility between conversations."),
     ("triage", "Sort incoming messages and requests by priority."),
@@ -350,10 +354,10 @@ mod tests {
 
     #[test]
     fn lists_all_bundled_skills_once() {
-        assert_eq!(BUNDLED_SKILLS.len(), 13);
+        assert_eq!(BUNDLED_SKILLS.len(), 14);
         let names: std::collections::BTreeSet<&str> =
             BUNDLED_SKILLS.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.len(), 14);
         assert!(!names.contains("How to use"));
         assert!(
             BUNDLED_SKILLS
