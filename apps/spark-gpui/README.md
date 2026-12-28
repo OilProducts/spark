@@ -29,6 +29,12 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 - For Claude Code, **Unset** normally bypasses permission checks. **Default** explicitly selects the CLI’s default mode. Spark automatically allows ordinary tool requests from the CLI. Chat Plan mode takes precedence over this setting.
 - Save checks the revision and verifies the complete stored settings on readback. A conflict or unconfirmed save leaves your draft open. Use **Recheck** before trying again. If settings changed, discard and reopen to edit the latest values. Unsupported settings require repair on the server.
 
+### Runtime paths
+
+Open **Overview → Runtime paths** to edit the server’s UI directory and project roots. Only serve UI files you trust. Enter one absolute server path per line for project roots. Clear a field for defaults. **Save** writes the workspace settings for the next server start. The paths in use stay visible, including command-line and environment overrides that may take precedence again.
+
+**Done** and Escape keep your draft in this window. **Discard** reloads the server’s settings. If the workspace revision changed, copy any edits you need before discarding. The server validates paths for its own operating system. The preview preserves the legacy runs directory and refuses incomplete or invalid sections and stored paths that cannot be represented one per line.
+
 ### Agent environment and diagnostics
 
 Open **Overview → Models & accounts → Environment**. Choose how ACP programs inherit the **server’s** environment. **Core only** passes a limited set including HOME and PATH. **All** can expose secrets, even during discovery immediately after Save. **None** omits inherited variables, so programs found through PATH can become unavailable. Registration variables and values supplied by Spark still apply. These settings affect new launches.

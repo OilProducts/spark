@@ -4,6 +4,8 @@ use attention::AttentionItem;
 
 #[derive(Default)]
 pub(super) struct Overview {
+    pub runtime: Option<runtime_paths::Snapshot>,
+    pub paths: Option<runtime_paths::Editor>,
     pub choosing: bool,
     pub expanded: bool,
     pub resume_board: bool,

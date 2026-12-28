@@ -266,6 +266,7 @@ impl Spark {
         let workspace = self.api.settings(None);
         self.settings_task = Some(cx.spawn(async move |this, cx| {
             let data = api::json(workspace).await;
+            let paths = data.as_ref().ok().and_then(runtime_paths::Snapshot::parse);
             let utility = data.as_ref().ok().and_then(ModelSettingsView::utility);
             let agents = data
                 .as_ref()
@@ -273,6 +274,7 @@ impl Spark {
                 .and_then(|d| harnesses::Agents::parse(json!({"agents": d["agents"]})));
             let default = data.and_then(|data| ModelSettingsView::parse(data, true));
             let _ = this.update(cx, |view, cx| {
+                view.apply_runtime(paths, cx);
                 view.apply_workspace_settings(default, utility, agents, cx)
             });
         }));
