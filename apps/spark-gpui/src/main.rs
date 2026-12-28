@@ -2071,7 +2071,12 @@ impl Render for Spark {
             Panel::Inbox => panel = panel.child(self.inbox_panel(cx)),
             Panel::Machines => panel = panel.child(self.machines_panel(cx)),
             Panel::Manage => panel = panel.child(self.management_panel(cx)),
-            Panel::Auth => panel = panel.child(div().mt_4().child(self.connect_panel(window, cx))),
+            Panel::Auth => {
+                panel = panel
+                    .bg(colors.workspace)
+                    .text_color(colors.fg)
+                    .child(div().mt_4().child(self.connect_panel(window, cx)));
+            }
             Panel::ModelPicker => {
                 if let Some(picker) = &self.picker {
                     panel = panel.child(

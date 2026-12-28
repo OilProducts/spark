@@ -8,15 +8,13 @@ use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const MUTED: u32 = 0xa0a4b2;
-const ERROR: u32 = 0xffab99;
-
 impl Spark {
     pub(super) fn connect_panel(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let c = ui::colors(cx);
         let auth = self.auth.as_mut().unwrap();
         let provider = auth.provider;
         let busy = auth.busy;
@@ -96,7 +94,7 @@ impl Spark {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("Device code:"))
+                    .child(div().text_xs().text_color(c.muted).child("Device code:"))
                     .child(
                         div()
                             .text_sm()
@@ -109,11 +107,10 @@ impl Spark {
         if has_login_url {
             body = body.child(
                 h_flex().child(
-                    Button::new("auth-open-url")
+                    c.panel_button("auth-open-url", disabled)
                         .primary()
                         .small()
                         .label("Open sign-in page")
-                        .disabled(disabled)
                         .on_click(cx.listener(|view, _, _, cx| view.open_login_url(cx))),
                 ),
             );
@@ -132,12 +129,14 @@ impl Spark {
                         ),
                     )
                     .child(
-                        Button::new("auth-submit-code")
-                            .primary()
-                            .small()
-                            .label("Submit code")
-                            .disabled(disabled || !valid_code(&input.read(cx).value()))
-                            .on_click(cx.listener(|view, _, _, cx| submit_claude_code(view, cx))),
+                        c.panel_button(
+                            "auth-submit-code",
+                            disabled || !valid_code(&input.read(cx).value()),
+                        )
+                        .primary()
+                        .small()
+                        .label("Submit code")
+                        .on_click(cx.listener(|view, _, _, cx| submit_claude_code(view, cx))),
                     ),
             );
         }
@@ -145,10 +144,9 @@ impl Spark {
         let mut actions = h_flex().flex_wrap().gap_2();
         if pending {
             actions = actions.child(
-                Button::new("auth-cancel")
+                c.panel_button("auth-cancel", disabled)
                     .small()
                     .label("Cancel sign-in")
-                    .disabled(disabled)
                     .on_click(cx.listener(|view, _, _, cx| view.auth_action(Action::Cancel, cx))),
             );
         } else {
@@ -159,19 +157,17 @@ impl Spark {
                 (Provider::Claude, false) => "Sign in to Claude",
             };
             actions = actions.child(
-                Button::new("auth-browser")
+                c.panel_button("auth-browser", disabled)
                     .small()
                     .when(!connected, |b| b.primary())
                     .label(start_label)
-                    .disabled(disabled)
                     .on_click(cx.listener(|view, _, _, cx| view.auth_action(Action::Browser, cx))),
             );
             if provider == Provider::Codex {
                 actions = actions.child(
-                    Button::new("auth-device")
+                    c.panel_button("auth-device", disabled)
                         .small()
                         .label("Use a device code")
-                        .disabled(disabled)
                         .on_click(
                             cx.listener(|view, _, _, cx| view.auth_action(Action::Device, cx)),
                         ),
@@ -179,7 +175,7 @@ impl Spark {
             }
         }
         actions = actions.child(
-            Button::new("auth-check")
+            c.panel_button("auth-check", disabled)
                 .ghost()
                 .small()
                 .label(if auth.error.is_some() {
@@ -187,7 +183,6 @@ impl Spark {
                 } else {
                     "Check connection"
                 })
-                .disabled(disabled)
                 .on_click(cx.listener(|view, _, _, cx| view.auth_action(Action::Status, cx))),
         );
         body = body.child(actions);
@@ -197,7 +192,7 @@ impl Spark {
                 div()
                     .text_xs()
                     .whitespace_normal()
-                    .text_color(rgb(MUTED))
+                    .text_color(c.muted)
                     .child(match provider {
                         Provider::Codex => {
                             "For Spark running in Docker or on another computer, use a device code."
@@ -212,7 +207,7 @@ impl Spark {
                 div()
                     .text_xs()
                     .whitespace_normal()
-                    .text_color(rgb(ERROR))
+                    .text_color(c.error)
                     .child(error),
             );
         }
@@ -225,9 +220,9 @@ impl Spark {
             .mb_3()
             .p_4()
             .rounded_xl()
-            .bg(rgb(0x26282f))
+            .bg(c.composer)
             .border_1()
-            .border_color(rgb(0x424653))
+            .border_color(c.border)
             .max_h(px(300.))
             .overflow_y_scroll()
             .child(body)
