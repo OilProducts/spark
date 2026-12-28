@@ -135,10 +135,17 @@ async fn blocking<T: Serialize + Send + 'static>(
 
 async fn list_links(State(state): State<HttpAppState>) -> ApiResult<Value> {
     blocking(move || {
-        Ok(json!({
-            "environment_id": state.conversation_store.environment_id(),
-            "links": environments::links(&state.settings)?,
-        }))
+        let environment_id = state.conversation_store.environment_id();
+        let links = EnvironmentRepository::new(&state.settings.data_dir)
+            .links_with_revisions(environment_id)?
+            .into_iter()
+            .map(|(link, revision)| {
+                let mut row = json!(link);
+                row["link_revision"] = json!(revision);
+                row
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({ "environment_id": environment_id, "links": links }))
     })
     .await
 }
@@ -470,6 +477,19 @@ async fn proxy_linked_environment(
             "No link to environment {environment_id:?}."
         ))));
     };
+    let existing_turn = request.method() == Method::POST
+        && path
+            .strip_prefix("workspace/api/conversations/")
+            .and_then(|rest| rest.strip_suffix("/turns/existing"))
+            .is_some_and(|id| !id.contains('/'));
+    if existing_turn {
+        let revision = link.revision(state.conversation_store.environment_id(), &token);
+        if header_bytes(request.headers().get("x-spark-link-revision")) != revision.as_bytes() {
+            return Err(
+                WorkspaceError::Conflict("The saved link changed. Check the link.".into()).into(),
+            );
+        }
+    }
     let client = proxy_client(link.cert_sha256.as_deref()).map_err(WorkspaceApiError)?;
     let (parts, body) = request.into_parts();
     let body = Arc::new(Mutex::new(Some(body)));
@@ -512,6 +532,10 @@ async fn proxy_linked_environment(
             .bearer_auth(&token)
             // Marks the call as relayed, so even a loopback peer checks the token.
             .header(header::FORWARDED, "by=spark-proxy");
+        if existing_turn {
+            // Older proxies never send this header. Bind the body to the checked link's target.
+            upstream = upstream.header("x-spark-link-target", &environment_id);
+        }
         for name in [
             header::CONTENT_TYPE,
             header::ACCEPT,
@@ -659,6 +683,7 @@ async fn environment(
     let mut descriptor: Value =
         serde_json::from_slice(&bytes).map_err(|error| internal(error.to_string()))?;
     descriptor["build_id"] = json!(build_id());
+    descriptor["existing_chat_turns"] = json!(true);
     if can_update {
         descriptor["desktop_updates"] = json!(true);
     }

@@ -328,6 +328,23 @@ pub struct EnvironmentLink {
     pub created_at: String,
 }
 
+impl EnvironmentLink {
+    /// Identifies a saved pairing without exposing the secret or its bearer lookup hash.
+    pub fn revision(&self, local_id: &str, token: &str) -> String {
+        hash(&serde_json::json!(["spark-link", local_id, self, token]).to_string())
+    }
+}
+
+fn read_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<EnvironmentLink> {
+    Ok(EnvironmentLink {
+        environment_id: row.get(0)?,
+        origin: row.get(1)?,
+        label: row.get(2)?,
+        cert_sha256: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
+
 /// Exact ids take precedence. A prefix and a label matching different links are ambiguous.
 pub fn resolve_link_id<'a>(
     selector: &str,
@@ -741,17 +758,22 @@ impl EnvironmentRepository {
                 "SELECT environment_id, origin, label, cert_sha256, created_at FROM environment_links \
                  ORDER BY created_at",
             )?;
-            let links = statement
-                .query_map([], |row| {
-                    Ok(EnvironmentLink {
-                        environment_id: row.get(0)?,
-                        origin: row.get(1)?,
-                        label: row.get(2)?,
-                        cert_sha256: row.get(3)?,
-                        created_at: row.get(4)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let links = statement.query_map([], read_link)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(links)
+        })
+    }
+
+    pub fn links_with_revisions(&self, local_id: &str) -> Result<Vec<(EnvironmentLink, String)>> {
+        self.database()?.read_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT environment_id, origin, label, cert_sha256, created_at, token FROM environment_links \
+                 ORDER BY created_at",
+            )?;
+            let links = statement.query_map([], |row| {
+                let link = read_link(row)?;
+                let revision = link.revision(local_id, &row.get::<_, String>(5)?);
+                Ok((link, revision))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(links)
         })
     }
@@ -764,18 +786,7 @@ impl EnvironmentRepository {
                  FROM environment_links WHERE environment_id = ?1",
             )?;
             Ok(statement
-                .query_row([environment_id], |row| {
-                    Ok((
-                        EnvironmentLink {
-                            environment_id: row.get(0)?,
-                            origin: row.get(1)?,
-                            label: row.get(2)?,
-                            cert_sha256: row.get(3)?,
-                            created_at: row.get(4)?,
-                        },
-                        row.get(5)?,
-                    ))
-                })
+                .query_row([environment_id], |row| Ok((read_link(row)?, row.get(5)?)))
                 .optional()?)
         })
     }

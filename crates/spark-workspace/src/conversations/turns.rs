@@ -57,6 +57,22 @@ impl WorkspaceConversationService {
         self.begin_turn(conversation_id, request, TurnStart::Send)
     }
 
+    pub fn send_existing_turn(
+        &self,
+        conversation_id: &str,
+        request: ConversationTurnRequest,
+        handle: &str,
+        created_at: &str,
+    ) -> WorkspaceResult<(Option<PreparedConversationTurn>, TurnAcceptance)> {
+        let lock = conversation_turn_lock(conversation_id);
+        let _lock = lock.lock().unwrap();
+        self.begin_turn(
+            conversation_id,
+            request,
+            TurnStart::Existing { handle, created_at },
+        )
+    }
+
     pub fn set_inbox_paused(&self, conversation_id: &str, paused: bool) -> WorkspaceResult<()> {
         let repository = self.repository();
         let project = repository
@@ -173,7 +189,10 @@ impl WorkspaceConversationService {
         request: ConversationTurnRequest,
         mode: TurnStart,
     ) -> WorkspaceResult<(Option<PreparedConversationTurn>, TurnAcceptance)> {
-        let project_path = self.chat_project_path(conversation_id, &request.project_path)?;
+        let project_path = match mode {
+            TurnStart::Existing { .. } => request.project_path.clone(),
+            _ => self.chat_project_path(conversation_id, &request.project_path)?,
+        };
         let (message, attachment_ids) = match mode {
             TurnStart::Queued(turn) => (
                 turn["content"].as_str().unwrap_or_default().to_string(),
@@ -222,6 +241,11 @@ impl WorkspaceConversationService {
         }
         let mut snapshot = match head {
             Some(snapshot) => snapshot,
+            None if matches!(mode, TurnStart::Existing { .. }) => {
+                return Err(WorkspaceError::NotFound(
+                    "The selected chat no longer exists.".into(),
+                ));
+            }
             None => self.new_chat_snapshot(conversation_id, &project_path)?,
         };
         let actual_project_path =
@@ -260,6 +284,24 @@ impl WorkspaceConversationService {
             if let Some(acceptance) =
                 self.existing_acceptance(conversation_id, client_turn_id, &request_sha256)?
             {
+                // A replay skips admission. Check the selected chat even on this read-only path.
+                if let TurnStart::Existing { handle, created_at } = mode {
+                    let row = self
+                        .store
+                        .database()
+                        .read(|read| read.conversation_row(conversation_id))?;
+                    if !row.and_then(|row| row.payload).is_some_and(|chat| {
+                        chat["scope"] == "workspace"
+                            && chat["project_path"] == project_path
+                            && chat["handle"] == handle
+                            && chat["created_at"] == created_at
+                            && chat["metadata"]["revision"].as_i64().unwrap_or(0) > 0
+                    }) {
+                        return Err(WorkspaceError::Conflict(
+                            "The selected chat changed.".into(),
+                        ));
+                    }
+                }
                 return Ok((None, acceptance));
             }
         }
@@ -335,7 +377,7 @@ impl WorkspaceConversationService {
             admission: match mode {
                 TurnStart::Now => Admission::Start,
                 TurnStart::Send if compact => Admission::Start,
-                TurnStart::Send => Admission::Send,
+                TurnStart::Send | TurnStart::Existing { .. } => Admission::Send,
                 TurnStart::Queued(_) => Admission::StartQueued,
                 TurnStart::Inbox(_) => Admission::Deliver,
             },
@@ -385,6 +427,16 @@ impl WorkspaceConversationService {
                     ))
                 }
             },
+            TurnStart::Existing { handle, created_at } => {
+                let (commit, accepted) = repository.accept_existing_message(
+                    conversation_id,
+                    &project_path,
+                    handle,
+                    created_at,
+                    input,
+                )?;
+                (commit, accepted, message)
+            }
             _ => {
                 let (commit, accepted) =
                     repository.accept_message(conversation_id, &project_path, input)?;
@@ -614,6 +666,10 @@ enum TurnStart<'a> {
     Now,
     /// A new turn, or into the running turn, or queued behind it.
     Send,
+    Existing {
+        handle: &'a str,
+        created_at: &'a str,
+    },
     /// This queued message, as the next turn.
     Queued(&'a Value),
     /// The inbox's pending events through this sequence number.
