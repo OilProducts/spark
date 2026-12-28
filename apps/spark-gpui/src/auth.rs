@@ -159,11 +159,12 @@ impl SignIn {
 
 impl Spark {
     pub(super) fn auth_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("provider-sign-in")
+        let disabled = self.picker.is_some() || self.auth.is_some() || self.disconnected;
+        ui::colors(cx)
+            .panel_button("provider-sign-in", disabled)
             .small()
             .ghost()
             .label("Provider sign-in")
-            .disabled(self.picker.is_some() || self.auth.is_some() || self.disconnected)
             .on_click(cx.listener(|view, _, window, cx| {
                 let group = view
                     .chat_model
