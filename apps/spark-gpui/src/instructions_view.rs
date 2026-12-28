@@ -125,15 +125,16 @@ impl Spark {
         let editor_card = c.card()
             .on_children_prepainted(move |children, window, cx| {
                 // Follow focus and layout changes, including wrapping and auto-grow.
-                // Measure in content coordinates so a wheel scroll stays put.
+                // The third panel item is this card. Its unscrolled bounds stay
+                // stable even when a fractional wheel offset snaps to a pixel.
                 // ponytail: if even the field is taller than the panel, scroll to read its end.
                 let viewport = reveal.bounds();
-                let mut field = children[1].dilate(px(3.)); // Include the focus ring.
-                field.origin -= reveal.offset();
                 let target = input.focus_handle(cx).is_focused(window)
-                    .then(|| (viewport, field, input.read(cx).cursor()));
+                    .then(|| (viewport, reveal.bounds_for_item(2), input.read(cx).cursor()));
                 if last.read(cx).replace(target) != target && target.is_some() {
-                    let y = (viewport.top() - field.top()).clamp(-reveal.max_offset().y, px(0.));
+                    // Scroll at most past the heading, leaving the gap above the field.
+                    let y = (reveal.offset().y + viewport.top() - children[0].bottom())
+                        .clamp(-reveal.max_offset().y, px(0.));
                     if y != reveal.offset().y {
                         reveal.set_offset(gpui::point(px(0.), y));
                         window.request_animation_frame();
@@ -222,7 +223,8 @@ impl Spark {
             .child(
                 div()
                     .h_auto()
-                    // Fit the usual wrapped notice before scrolling long paths independently.
+                    // ponytail: cap long paths at a third of the window to leave room
+                    // for the editor, but always fit the usual two-line notice.
                     .flex_shrink_0()
                     .max_h((window.viewport_size().height * 0.32).max(px(128.)))
                     .min_w_0()
@@ -301,6 +303,8 @@ mod tests {
         };
         wheel(&mut cx, 300.);
         assert_eq!(panel.offset().y, px(0.));
+        wheel(&mut cx, -20.25);
+        assert_eq!(panel.offset().y, px(-20.25)); // Fractional wheel deltas must not re-center the field.
         wheel(&mut cx, -300.);
         visible(2);
         wheel(&mut cx, 300.);
