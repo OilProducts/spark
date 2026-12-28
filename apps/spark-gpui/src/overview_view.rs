@@ -16,6 +16,33 @@ use super::*;
 
 const NEEDS_YOU_LIMIT: usize = 3;
 
+// Keep the component's layout, focus and gestures. Its stateful base exposes
+// interactivity, but the component itself lacks the stateful action builder.
+struct ChatButton(Button);
+
+impl InteractiveElement for ChatButton {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for ChatButton {}
+
+fn open_chat(button: Button, id: &str, chat: &Chat, cx: &Context<Spark>) -> Button {
+    let id = id.to_owned();
+    let path = chat.project_path.clone();
+    let open = std::rc::Rc::new(cx.listener(move |v, _: &(), w, cx| {
+        v.overview_chat(id.clone(), path.clone(), w, cx);
+    }));
+    let accessible = open.clone();
+    // The center of a clipped card can be outside the scroll area.
+    ChatButton(button.on_click(move |_, w, cx| open(&(), w, cx)))
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+            accessible(&(), w, cx)
+        })
+        .0
+}
+
 impl Spark {
     pub(super) fn overview_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = ui::colors(cx);
@@ -506,8 +533,7 @@ impl Spark {
                         chat.handle,
                         self.agent_state(id)
                     );
-                    let path = chat.project_path.clone();
-                    let id = id.to_owned();
+                    let path = &chat.project_path;
                     col = col.child(
                         Button::new(SharedString::from(format!("group-chat:{id}")))
                             .ghost()
@@ -529,9 +555,7 @@ impl Spark {
                                     ))
                                     .child(note(colors.muted, path.clone())),
                             )
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.overview_chat(id.clone(), path.clone(), w, cx)
-                            })),
+                            .when(!disabled, |b| open_chat(b, id, chat, cx)),
                     );
                 }
             }
@@ -600,8 +624,6 @@ impl Spark {
             } else {
                 "Continue →"
             };
-            let chat_id = id.to_owned();
-            let path = chat.project_path.clone();
 
             col = col.child(
                 colors
@@ -613,9 +635,7 @@ impl Spark {
                         false,
                     )
                     .accessibility_label(format!("{action} {} · {meta}", chat.title))
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.overview_chat(chat_id.clone(), path.clone(), w, cx);
-                    }))
+                    .map(|b| open_chat(b, id, chat, cx))
                     .child(
                         v_flex()
                             .w_full()
