@@ -193,7 +193,7 @@ impl Target {
         let read = api.environment_links().header("Cache-Control", "no-cache");
         ensure!(
             self.still_listed(api::json(read).await),
-            "Could not verify the same saved link. Refresh and check the machine."
+            "Could not verify the saved link. Check the connection and the entry in Machines."
         );
         Ok(())
     }
@@ -437,7 +437,15 @@ impl Spark {
         {
             self.picker_focus.focus(w, cx);
             self.refresh_machines(cx);
-            self.switch_chat(cx);
+            // The local selection never changed. Resume in place so even a
+            // transcript larger than the inactive chat cache keeps its pages.
+            let cursor = self
+                .resumable_history()
+                .map(|(_, identity, revision)| (identity.generation, revision));
+            if cursor.is_none() {
+                self.reset_chat_state(cx);
+            }
+            self.open_live(cursor, cx);
         } else if self
             .machines
             .as_mut()
@@ -928,11 +936,29 @@ mod tests {
         window
             .update(cx, |_, w, cx| {
                 view.unwrap().update(cx, |v, cx| {
+                    let saved = || {
+                        links(json!({"environment_id":"here","links":[link("west","Desk")]}))
+                            .unwrap()
+                    };
+                    let target = saved()[0].target.clone().unwrap();
+                    // Return before the first summary must leave Machines available.
+                    v.open_machines(w, cx);
+                    let panel = v.machines.as_mut().unwrap();
+                    panel.links.result = Some(Ok(saved()));
+                    panel.links.read = None;
+                    v.switch_machine(&target, w, cx);
+                    assert!(v.machine_reader(cx).is_some());
+                    v.back_from_machines(w, cx);
+                    assert!(v.live.is_some() && v.summary_generation.is_none());
+                    assert_eq!(v.visible_panel(), Panel::Machines);
+
                     v.chats.insert(
                         "a".into(),
                         Chat {
                             scope: "workspace".into(),
                             project_path: "/Atlas".into(),
+                            handle: "hill".into(),
+                            created_at: "today".into(),
                             metadata: ChatMetadata {
                                 revision: 1,
                                 ..Default::default()
@@ -942,7 +968,24 @@ mod tests {
                     );
                     v.summary_generation = Some("local".into());
                     v.select("a".into(), w, cx);
-                    v.history.generation = Some("local".into());
+                    v.summary_revision = 107;
+                    let frame = json!({
+                        "type": "conversation.window",
+                        "resource": {"id": "a"},
+                        "project_path": "/Atlas",
+                        "payload": {
+                            "generation": "local", "watermark": "87", "older_cursor": "more",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "87", "deleted": false,
+                                 "payload": {"project_path": "/Atlas", "handle": "hill"}},
+                                {"kind": "turn", "id": "t", "conversation_id": "a",
+                                 "revision": "82", "position": "1", "deleted": false,
+                                 "payload": {"id": "t", "role": "user", "content": "First note"}}
+                            ]
+                        }
+                    });
+                    v.receive(frame, w, cx).unwrap();
                     v.overview.summaries = true;
                     v.composer.update(cx, |s, cx| s.set_value("Unsent", w, cx));
                     v.open_instructions(w, cx);
@@ -950,14 +993,14 @@ mod tests {
                     edit.update(cx, |s, cx| s.set_value("Work in progress", w, cx));
                     v.open_overview(w, cx);
                     v.open_machines(w, cx);
-                    let rows =
-                        links(json!({"environment_id":"here","links":[link("west","Desk")]}))
-                            .unwrap();
-                    let target = rows[0].target.clone().unwrap();
-                    let panel = v.machines.as_mut().unwrap();
-                    panel.links.result = Some(Ok(rows));
+                    v.machines.as_mut().unwrap().links.result = Some(Ok(saved()));
                     v.switch_machine(&target, w, cx);
                     assert!(v.machine_reader(cx).is_none());
+                    let epoch = v.chat_epoch;
+                    v.older = Some(Task::ready(()));
+                    v.history.thinking.elapsed = Some(Duration::from_secs(7));
+                    v.sync_progress(cx);
+                    assert!(v.thinking_clock.is_some());
                     v.machines.as_mut().unwrap().links.read = None;
                     v.switch_machine(&target, w, cx);
                     assert!(
@@ -965,6 +1008,38 @@ mod tests {
                     );
                     v.back_from_machines(w, cx);
                     assert!(v.live.is_some() && v.machine_reader(cx).is_none());
+                    assert!(v.history_syncing && v.awaiting_live_sync);
+                    assert!(v.history.thinking.elapsed.is_none() && v.thinking_clock.is_none());
+                    assert!(v.older.is_some());
+                    assert_eq!(v.chat_epoch, epoch);
+                    assert_eq!(v.summary_revision, 107);
+                    assert_eq!(v.history.cursor_revision, Some(87));
+                    assert_eq!(v.history.before.as_deref(), Some("more"));
+                    assert_eq!(v.history.ordered_turns()[0]["content"], "First note");
+                    let unchanged = json!({
+                        "type": "conversation.changes", "resource": {"id": "a"},
+                        "payload": {"generation": "local", "watermark": "107", "rows": []}
+                    });
+                    v.receive(unchanged, w, cx).unwrap();
+                    assert!(v.history_ready());
+                    assert_eq!(v.history.cursor_revision, Some(107));
+                    // A later catch-up reset on this same chat must request a fresh window.
+                    v.machines.as_mut().unwrap().links.read = None;
+                    v.switch_machine(&target, w, cx);
+                    v.back_from_machines(w, cx);
+                    let reset = json!({
+                        "type": "conversation.reset", "resource": {"id": "a"},
+                        "payload": {"generation": "local", "reason": "catchup_limit"}
+                    });
+                    v.receive(reset, w, cx).unwrap();
+                    assert!(v.live.is_some() && !v.history.loaded() && !v.disconnected);
+                    // A history from another generation cannot back a fresh window.
+                    v.history.generation = Some("old".into());
+                    v.history.cursor_revision = Some(42);
+                    v.machines.as_mut().unwrap().links.read = None;
+                    v.switch_machine(&target, w, cx);
+                    v.back_from_machines(w, cx);
+                    assert!(!v.history.loaded() && !v.history_syncing);
                     v.live = None;
                     v.machines = None;
                     assert_eq!(v.summary_generation.as_deref(), Some("local"));

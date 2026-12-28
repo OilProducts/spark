@@ -88,22 +88,22 @@ fn chats(batch: Batch) -> Result<Vec<Rc<Selection>>> {
             chat,
         }));
     }
-    chats.sort_by(|a, b| b.chat.updated_at.cmp(&a.chat.updated_at));
+    chats.sort_by(|a, b| overview_view::chat_order((&a.id, &a.chat), (&b.id, &b.chat)));
     Ok(chats)
 }
 
 fn check_descriptor(data: &Value, expected: &str) -> Result<()> {
     ensure!(
-        data["environment_id"] == expected
-            && data["display_name"].is_string()
-            && ["spark_version", "build_id"]
-                .iter()
-                .all(|k| data[k].as_str().is_some_and(|s| !s.trim().is_empty())),
+        data["environment_id"] == expected && data["display_name"].is_string(),
         "Could not confirm machine identity. Return and check the saved link."
     );
     // Keep in sync with spark-storage/src/environment.rs (native only).
     ensure!(
-        data["protocol_version"] == 3 && data["ui_api_version"] == 5,
+        data["protocol_version"] == 3
+            && data["ui_api_version"] == 5
+            && ["spark_version", "build_id"]
+                .iter()
+                .all(|k| data[k].as_str().is_some_and(|s| !s.trim().is_empty())),
         "Incompatible Spark versions. Check both machines for updates."
     );
     Ok(())
@@ -116,6 +116,8 @@ async fn get(request: reqwest::RequestBuilder) -> Result<Value> {
             anyhow::anyhow!(match api::http_error(&e).map(|e| e.status.as_u16()) {
                 Some(401 | 403) => "Access denied. Return and check permissions.",
                 Some(404) => "Machine or chat unavailable. Return and refresh Machines.",
+                Some(409) => "Chat data changed. Retry to reload the list.",
+                Some(502) => "Could not confirm the machine. Return and check the saved link.",
                 _ => "Could not read chats. Check the connection and retry.",
             })
         })
@@ -169,11 +171,13 @@ impl Spark {
         };
         let identity = format!("ID {} · {}", link.environment_id.escape_default(), row.name);
         panel.projects = None;
-        // Keep the local entity, draft state and submitted writes. Resume the
-        // summary and active chat from their cursors when leaving Machines.
+        // Suspend local updates until Return. Already submitted writes keep their owner.
         self.live = None;
         self.live_epoch += 1;
-        self.thinking_clock = None;
+        // An outstanding Earlier page can still merge, without starting tool reads.
+        self.history_syncing = self.history.loaded();
+        self.history.clear_transient();
+        self.sync_progress(cx);
         self.read_machine(target.clone(), identity, None, w, cx);
     }
 
@@ -192,7 +196,7 @@ impl Spark {
         // its scroll position only when prepending to that same chat.
         let previous = panel.reader.take();
         let reading = selection.map(|selection| match previous.map(|r| r.page) {
-            Some(Page::Transcript(chat)) => chat,
+            Some(Page::Transcript(chat)) if Rc::ptr_eq(&chat.selection, &selection) => chat,
             _ => Box::new(Reading {
                 selection,
                 history: History::default(),
@@ -318,20 +322,23 @@ impl Spark {
                         "remote-count",
                         format!("Chats · {}", chats.len()),
                     ));
+                // ponytail: render the single summary batch like Overview. Virtualize for large lists.
                 for (i, chat) in chats.iter().enumerate() {
                     let select = open(Some(chat.clone()));
-                    list = list.child(ui::action_card(
-                        format!("remote-{i}"),
-                        format!("Read {}", chat.label()),
-                        false,
-                        false,
-                        v_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(ui::heading(visible(&chat.chat.title), ui::TEXT))
-                            .child(note(MUTED, chat.detail())),
-                        move |_, w, cx| select(&(), w, cx),
-                    ));
+                    list = list.child(
+                        colors.action_card(
+                            format!("remote-{i}"),
+                            format!("Read {}", chat.label()),
+                            false,
+                            false,
+                            v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(ui::colored_heading(visible(&chat.chat.title), colors.fg))
+                                .child(ui::colored_note(colors.muted, chat.detail())),
+                            move |_, w, cx| select(&(), w, cx),
+                        ),
+                    );
                 }
                 ui::scroll_box("remote-chats".into(), v_flex().items_center().child(list))
             }
@@ -458,12 +465,27 @@ mod tests {
             "payload":{"title":"Map","scope":"workspace","project_path":"/Atlas","created_at":"today",
                 "updated_at":"today","handle":"hill","preview":"","running":false,"needs_attention":false,"metadata":{}}
         }]});
-        let selected = chats(serde_json::from_value(data.clone()).unwrap())
-            .unwrap()
-            .pop()
-            .unwrap();
+        let row = &data["rows"][0];
+        let list =
+            |rows| chats(serde_json::from_value(json!({"generation":"db","rows":rows})).unwrap());
+        assert!(list(json!([row, row])).is_err());
+        for (field, invalid) in [
+            ("deleted", json!(true)),
+            ("id", json!("")),
+            ("conversation_id", json!("other")),
+            ("kind", json!("turn")),
+            ("payload", Value::Null),
+        ] {
+            let mut invalid_row = row.clone();
+            invalid_row[field] = invalid;
+            assert!(list(json!([invalid_row])).is_err(), "{field}");
+        }
+        let selected = list(json!([row])).unwrap().pop().unwrap();
         let check = |data| selected.verify_page(&serde_json::from_value(data).unwrap());
         check(data.clone()).unwrap();
+        for rows in [json!([]), json!([row, row])] {
+            assert!(check(json!({"generation":"db","rows":rows})).is_err());
+        }
         for field in [
             "/generation",
             "/rows/0/id",

@@ -486,7 +486,7 @@ impl Transcript {
                 }
             })
             .code_block_actions(move |block, _, cx| {
-                render_code_actions(block.lang(), block.code(), enable_copy, cx)
+                render_code_actions(block.lang(), block.code(), enable_copy, read_only, cx)
             })
     }
 
@@ -2426,11 +2426,13 @@ fn render_code_actions(
     lang: Option<SharedString>,
     code: SharedString,
     enable_copy: bool,
+    read_only: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = transcript_colors(theme).muted;
-    let diagram = lang.as_deref() == Some("mermaid") && enable_copy;
+    // The window owns the dialog, so it could outlive a remote snapshot.
+    let diagram = !read_only && lang.as_deref() == Some("mermaid") && enable_copy;
 
     h_flex()
         .items_center()
@@ -3146,6 +3148,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn snapshot_keeps_code_and_copy_without_local_controls(cx: &mut TestAppContext) {
+        let (view, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        for read_only in [false, true] {
+            view.update(&mut cx, |t, _| t.read_only = read_only);
+            set_owned(
+                &view,
+                &[
+                    json!({"id":"u","role":"user","kind":"message","status":"complete",
+                    "attachments":[{"id":"att-print","filename":"print.png","media_type":"image/png","size_bytes":32}]}),
+                    json!({"id":"a","role":"assistant","status":"complete"}),
+                ],
+                &[
+                    json!({"id":"r","turn_id":"a","order":1,"kind":"reasoning","content":"Checking."}),
+                    json!({"id":"s","turn_id":"a","order":2,"kind":"assistant_message",
+                    "content":"```mermaid\ngraph TD; A-->B\n```"}),
+                ],
+                true,
+                &mut cx,
+            );
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("\"Copy\""));
+            for label in [
+                "View diagram",
+                "Show thinking",
+                "Preview print.png",
+                SAVE_LABEL,
+            ] {
+                assert_eq!(tree.contains(label), !read_only, "{label}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn streams_rich_markdown_safely_and_toggles_thinking_and_tools(cx: &mut TestAppContext) {
         let (transcript, mut cx) = mount(cx);
         let turns = vec![
@@ -3750,6 +3787,14 @@ mod tests {
         assert!(tree.contains("Message from Remote · West ridge"));
         assert!(tree.contains("Message sent to Remote · West ridge"));
         assert!(!tree.contains("Open Remote"));
+
+        t.update(&mut cx, |t, cx| {
+            t.read_only = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let snapshot = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(!snapshot.contains("Open Guide @blue-sky"));
     }
 
     #[test]
