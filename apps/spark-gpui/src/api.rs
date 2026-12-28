@@ -31,7 +31,7 @@ pub struct Api {
     #[cfg(not(target_family = "wasm"))]
     pub(super) home: Option<std::path::PathBuf>,
     #[cfg(not(target_family = "wasm"))]
-    pub(super) sharing: Option<std::sync::Arc<spark_http::LanShareRuntime>>,
+    pub(super) sharing: Option<std::sync::Arc<tokio::sync::Mutex<spark_http::LanShareRuntime>>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -245,14 +245,22 @@ impl Api {
     pub async fn set_sharing(&self, enabled: bool) -> Result<Value> {
         #[cfg(not(target_family = "wasm"))]
         if let Some(runtime) = &self.sharing {
-            let status = if enabled {
-                runtime.enable(None).await
-            } else {
-                runtime.disable().await
-            };
-            return Ok(serde_json::to_value(
-                status.map_err(|_| anyhow::anyhow!("Sharing change failed"))?,
-            )?);
+            // The window stops polling at quit. Reserve the change before spawning
+            // so shutdown waits for it even if Tokio hasn't started the task yet.
+            let runtime = runtime.clone().try_lock_owned()?;
+            let status = tokio::spawn(async move {
+                if enabled {
+                    runtime.enable(None).await
+                } else {
+                    runtime.disable().await
+                }
+            })
+            .await?
+            .map_err(|error| HttpError {
+                status: reqwest::StatusCode::from_u16(error.0.status_code()).unwrap(),
+                detail: "Sharing change failed".into(),
+            })?;
+            return Ok(serde_json::to_value(status)?);
         }
         let body = if enabled {
             serde_json::json!({"enabled":true,"confirmed":true})

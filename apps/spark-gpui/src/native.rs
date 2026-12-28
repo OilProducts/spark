@@ -79,17 +79,17 @@ pub fn run() -> Result<()> {
                 spark_agent_adapter::configure_agent_api(agent_api)
             })
             .map_err(anyhow::Error::msg)?;
-        let sharing = std::sync::Arc::new(sharing);
+        let sharing = std::sync::Arc::new(tokio::sync::Mutex::new(sharing));
         let mut api = Api::local(&home, addr)?;
         api.sharing = Some(sharing.clone());
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(spark_http::serve(listener, app, async {
+        let server = tokio::spawn(spark_http::serve(listener, app, async move {
             let _ = stopped.await;
+            sharing.lock().await.shutdown().await;
         }));
         crate::run(gpui_platform::application(), api, vec![]);
-        sharing.shutdown().await;
         let _ = stop.send(());
-        // Bound the wait if another client still has an SSE connection.
+        // Bound both sharing shutdown and waiting for open SSE connections.
         tokio::time::timeout(Duration::from_secs(3), server)
             .await
             .context("Timed out draining Spark connections")???;
