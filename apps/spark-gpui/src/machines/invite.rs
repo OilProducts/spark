@@ -136,7 +136,7 @@ impl Spark {
                 });
                 cx.subscribe_in(&input, w, |v, field, event, w, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
-                        v.review_invite(&field, w, cx);
+                        v.review_invite(field, w, cx);
                     }
                 })
                 .detach();
