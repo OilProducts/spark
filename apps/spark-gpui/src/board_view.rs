@@ -969,6 +969,48 @@ pub(super) fn readable_utc(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn tab_reveals_scrolled_board_actions(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _sub = cx.update(|cx| {
+            cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
+        });
+        let window = cx.open_window(size(px(650.), px(234.)), |w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.projects.push(Project {
+                    project_path: "/Atlas".into(),
+                    display_name: "Pine Forest trail map ".repeat(12),
+                    ..Default::default()
+                });
+                v.open_board(w, cx);
+                v.board.cancel_read();
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let position = gpui::point(px(390.), px(60.));
+        let header = rx
+            .try_iter()
+            .find(|s| s.bounds().contains(&position))
+            .unwrap();
+
+        // Scroll past Refresh and Close before each focus change.
+        for key in ["tab", "tab", "shift-tab"] {
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-340.))),
+                ..Default::default()
+            });
+            assert_ne!(header.top_item(), 0, "actions must start hidden");
+            cx.simulate_keystrokes(key);
+            assert_eq!(header.top_item(), 0, "{key}");
+        }
+    }
+
     #[test]
     fn linked_board_defers_posting_permission_to_the_host() {
         let mut shared = Access {
