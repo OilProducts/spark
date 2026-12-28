@@ -25,6 +25,13 @@ pub(super) enum Outcome {
     Review(Offer),
 }
 
+#[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+fn busy() -> Outcome {
+    Outcome::Message(Change::Unconfirmed(
+        "A desktop update is already in progress.".into(),
+    ))
+}
+
 impl Desktop {
     fn name(&self) -> String {
         match self {
@@ -56,11 +63,7 @@ impl Desktop {
                 };
                 let status = match updater(spark_http::DesktopUpdateAction::Check {}).await {
                     Ok(status) => status,
-                    Err(spark_http::DesktopUpdateError::Busy) => {
-                        return Ok(Outcome::Message(Change::Unconfirmed(
-                            "A desktop update is already in progress.".into(),
-                        )));
-                    }
+                    Err(spark_http::DesktopUpdateError::Busy) => return Ok(busy()),
                     Err(_) => bail!("Desktop update check failed"),
                 };
                 (spark_http::SPARK_VERSION.to_owned(), status)
@@ -186,6 +189,13 @@ impl Offer {
         })
     }
 
+    fn rejected(&self) -> Outcome {
+        Outcome::Message(Change::Unconfirmed(format!(
+            "Update rejected on {}. Check for updates again.",
+            self.desktop.name()
+        )))
+    }
+
     async fn install(&self, api: &Api, executor: &gpui::BackgroundExecutor) -> Result<Outcome> {
         let force = self.active > 0;
         let blocked = match &self.desktop {
@@ -196,10 +206,7 @@ impl Offer {
                 match api::json_with_timeout(request, 600).await {
                     Ok(reply) if reply["kind"] == "blocked_by_active_work" => reply,
                     Err(e) if api::http_error(&e).is_some_and(|e| e.status.is_client_error()) => {
-                        return Ok(Outcome::Message(Change::Unconfirmed(format!(
-                            "Update rejected on {}. Check for updates again.",
-                            self.desktop.name()
-                        ))));
+                        return Ok(self.rejected());
                     }
                     reply => {
                         ensure!(may_be_restarting(&reply));
@@ -229,12 +236,17 @@ impl Offer {
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             Desktop::Here => {
                 let updater = api.updater.as_ref().context("Updates unavailable")?;
-                let result = updater(spark_http::DesktopUpdateAction::Install {
+                let result = match updater(spark_http::DesktopUpdateAction::Install {
                     expected_version: self.version.clone(),
                     force_with_active_work: force,
                 })
                 .await
-                .map_err(|_| anyhow::anyhow!("Desktop update failed"))?;
+                {
+                    Ok(result) => result,
+                    Err(spark_http::DesktopUpdateError::Busy) => return Ok(busy()),
+                    Err(spark_http::DesktopUpdateError::StaleVersion) => return Ok(self.rejected()),
+                    Err(spark_http::DesktopUpdateError::Failed) => bail!("Desktop update failed"),
+                };
                 if result["kind"] == "restarting" {
                     return Ok(Outcome::Message(Change::Pending(
                         "Restarting Spark…".into(),
@@ -344,6 +356,17 @@ impl Spark {
         cx.spawn_in(_window, async move |this, cx| {
             desktop::RESTART.wait().await;
             let _ = this.update_in(cx, |_, w, _| w.remove_window());
+        })
+        .detach();
+
+        // GPUI waits for the Mac process to exit before opening the new bundle.
+        #[cfg(target_os = "macos")]
+        cx.spawn(async move |this, cx| {
+            let app = desktop::RESTART.wait().await;
+            let _ = this.update(cx, |_, cx| {
+                cx.set_restart_path(app.clone());
+                cx.restart();
+            });
         })
         .detach();
 

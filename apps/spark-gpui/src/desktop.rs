@@ -29,7 +29,7 @@ use tokio::sync::Mutex;
 #[path = "../../spark-desktop/src/update_helpers.rs"]
 mod helpers;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(super) static RESTART: tokio::sync::SetOnce<PathBuf> = tokio::sync::SetOnce::const_new();
 
 #[cfg(target_os = "linux")]
@@ -71,11 +71,11 @@ fn managed() -> Result<Installation> {
 
 pub(super) fn installed() -> bool {
     #[cfg(target_os = "linux")]
-    return managed().is_ok();
+    return cfg!(target_arch = "x86_64") && managed().is_ok();
     #[cfg(target_os = "macos")]
     return app_bundle().is_ok();
     #[cfg(windows)]
-    return true;
+    return cfg!(target_arch = "x86_64");
 }
 
 #[derive(Deserialize)]
@@ -202,7 +202,7 @@ pub(super) fn updater(home: &Path) -> Option<DesktopUpdater> {
         let home = home.clone();
         Box::pin(async move {
             let mut state = status.try_lock_owned().map_err(|_| Error::Busy)?;
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             if RESTART.get().is_some() {
                 return Err(Error::Busy);
             }
@@ -233,9 +233,13 @@ async fn respond(state: &mut Value, home: PathBuf, action: Action) -> Result<Val
             if state["kind"] != "available" || state["version"] != expected_version {
                 return Err(Error::StaleVersion);
             }
-            let count = update(home, &expected_version, force_with_active_work)
+            let Some(count) = update(home, &expected_version, force_with_active_work)
                 .await
-                .map_err(failed)?;
+                .map_err(failed)?
+            else {
+                *state = json!({"kind":"idle"});
+                return Err(Error::StaleVersion);
+            };
             if count > 0 {
                 return Ok(
                     json!({"kind":"blocked_by_active_work","active_work":{"active_sessions":count}}),
@@ -253,32 +257,32 @@ fn active(home: &Path) -> Result<usize> {
         .read(|tx| Ok(tx.unsettled_conversations()?.len()))?)
 }
 
-async fn update(home: PathBuf, expected: &str, force: bool) -> Result<usize> {
+// None means the feed no longer offers the confirmed release. Otherwise return the blocking session count.
+async fn update(home: PathBuf, expected: &str, force: bool) -> Result<Option<usize>> {
     if !force {
         let path = home.clone();
         let count = tokio::task::spawn_blocking(move || active(&path)).await??;
         if count > 0 {
-            return Ok(count);
+            return Ok(Some(count));
         }
     }
-    let (
-        Upgrade {
-            version, package, ..
-        },
-        key,
-    ) = release().await?.context("Update no longer available")?;
-    ensure!(version == expected);
+    let Some((offer, key)) = release().await?.filter(|(o, _)| o.version == expected) else {
+        return Ok(None);
+    };
+    let Upgrade {
+        version, package, ..
+    } = offer;
     let archive = download(&package.url, 512 * 1024 * 1024).await?;
     tokio::task::spawn_blocking(move || {
         verify_archive(&key, &decode(&package.signature)?, &version, &archive)?;
         if !force {
             let count = active(&home)?;
             if count > 0 {
-                return Ok(count);
+                return Ok(Some(count));
             }
         }
         apply(&archive, &version)?;
-        Ok(0)
+        Ok(Some(0))
     })
     .await?
 }
@@ -286,10 +290,14 @@ async fn update(home: PathBuf, expected: &str, force: bool) -> Result<usize> {
 #[cfg(target_os = "linux")]
 fn apply(archive: &[u8], version: &str) -> Result<()> {
     let dir = managed()?.apply_update_archive(archive, version, validate_staged_pair)?;
+    restart(dir.join("spark-desktop"))
+}
+
+#[cfg(unix)]
+fn restart(path: PathBuf) -> Result<()> {
     RESTART
-        .set(dir.join("spark-desktop"))
-        .map_err(|_| anyhow::anyhow!("Restart already requested"))?;
-    Ok(())
+        .set(path)
+        .map_err(|_| anyhow::anyhow!("Restart already requested"))
 }
 
 #[cfg(windows)]
@@ -301,19 +309,24 @@ fn apply(archive: &[u8], _: &str) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn app_bundle() -> Result<PathBuf> {
+    use rustix::fs::{Access, access};
     let exe = std::env::current_exe()?;
     let bundle = exe.ancestors().nth(3).context("Missing app bundle")?;
     ensure!(
         bundle.extension().is_some_and(|ext| ext == "app")
             && exe == bundle.join("Contents/MacOS/spark-gpui")
     );
+    access(
+        bundle.parent().context("Missing install directory")?,
+        Access::WRITE_OK | Access::EXEC_OK,
+    )?;
     Ok(bundle.to_owned())
 }
 
 #[cfg(target_os = "macos")]
 fn apply(archive: &[u8], version: &str) -> Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
-    use std::{os::unix::process::CommandExt, process::Command};
+    use std::process::Command;
     let app = app_bundle()?;
     let staging = tempfile::tempdir_in(app.parent().context("Missing install directory")?)?;
     tar::Archive::new(flate2::read::GzDecoder::new(archive)).unpack(staging.path())?;
@@ -329,9 +342,7 @@ fn apply(archive: &[u8], version: &str) -> Result<()> {
     // One filesystem exchange keeps the previous app in place if activation fails.
     renameat_with(CWD, &next, CWD, &app, RenameFlags::EXCHANGE)?;
     drop(staging);
-    Err(Command::new(app.join("Contents/MacOS/spark-gpui"))
-        .exec()
-        .into())
+    restart(app)
 }
 
 #[cfg(test)]
