@@ -27,15 +27,15 @@ impl Spark {
         };
 
         div()
-            .id("management-panel")
             .bg(colors.workspace)
             .text_color(colors.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p_6()
             .child(colors.card().max_w(px(520.)).p_5().child(content))
+            .overflow_y_scrollbar()
+            .id("management-panel")
             .into_any_element()
     }
 
@@ -366,6 +366,38 @@ fn valid_rename(input: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn tab_reveals_management_actions_in_both_directions(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _sub = cx.update(|cx| {
+            cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
+        });
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |view, cx| {
+                view.live = None;
+                view.chats.entry("a".into()).or_default().title = "Trail survey ".repeat(60);
+                view.manage(Target::Chat("a".into()), w, cx);
+                view.management.confirm = true;
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_window_resize(window.into(), size(px(650.), px(420.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab"); // Close
+        cx.simulate_keystrokes("tab"); // Keep chat
+        let panel = rx
+            .try_iter()
+            .find(|s| s.max_offset().y > s.bounds().size.height)
+            .expect("overflowing Manage panel");
+        // The panel and card leave 45px beyond the first and last controls.
+        assert!(panel.max_offset().y + panel.offset().y <= px(45.));
+        cx.simulate_keystrokes("shift-tab");
+        assert!(-panel.offset().y <= px(45.));
+    }
 
     #[test]
     fn rename_requires_a_non_empty_changed_title() {
