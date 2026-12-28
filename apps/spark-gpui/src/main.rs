@@ -2121,6 +2121,7 @@ impl Render for Spark {
                 if w.context_stack().iter().any(|k| {
                     k.contains("ThinkingSummary")
                         || k.contains("ThinkingToggle")
+                        || k.contains("ToolCall")
                         || k.contains("PeerChat")
                         || k.contains("ModelPicker")
                         || k.contains("QuestionPanel")

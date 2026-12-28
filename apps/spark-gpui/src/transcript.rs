@@ -596,18 +596,36 @@ impl Transcript {
                 truncated,
             } => {
                 let expanded = self.expanded_tools.contains(id);
-                let tid = id.clone();
                 let badge = match status.as_str() {
                     "running" => Some(("Running", theme.info)),
                     "failed" => Some(("Failed", theme.danger)),
                     "yielded" => Some(("Yielded", theme.muted_foreground)),
                     _ => None,
                 };
-                let header = h_flex()
-                    .id(SharedString::from(format!("tool-{id}")))
+                let action = if expanded { "Collapse" } else { "Expand" };
+                let mut label = format!("{action} {title}");
+                if !detail.is_empty() && detail != title {
+                    label.push_str(", ");
+                    label.push_str(detail);
+                }
+                if let Some((status, _)) = badge {
+                    label.push_str(", ");
+                    label.push_str(status);
+                }
+                let toggle = |tid: String| {
+                    cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        Self::toggle_set(&mut this.expanded_tools, &tid);
+                        this.remeasure_row(ix, cx);
+                    })
+                };
+                let accessible_toggle = toggle(id.clone());
+                let header = gpui_base::Button::new("toggle")
+                    .key_context("ToolCall")
+                    .accessibility_label(label)
+                    .aria_expanded(expanded)
+                    .focus_visible(|s| s.border_color(theme.primary))
                     .w_full()
                     .min_w_0()
-                    .items_center()
                     .gap_2()
                     .px_2p5()
                     .py_1()
@@ -617,10 +635,11 @@ impl Transcript {
                     .bg(theme.muted)
                     .cursor_pointer()
                     .text_xs()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        Self::toggle_set(&mut this.expanded_tools, &tid);
-                        this.remeasure_row(ix, cx);
-                    }))
+                    .line_height(relative(1.5))
+                    .on_click(toggle(id.clone()))
+                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                        accessible_toggle(&gpui::ClickEvent::default(), w, cx)
+                    })
                     .child(div().text_color(theme.muted_foreground).child(if expanded {
                         "▾"
                     } else {
@@ -641,12 +660,17 @@ impl Transcript {
                             .child(detail.clone()),
                     )
                     .children(badge.map(|(label, color)| div().text_color(color).child(label)));
-                let mut col = v_flex().w_full().min_w_0().gap_1().child(header);
+                let mut col = v_flex()
+                    .id(SharedString::from(row.key.clone()))
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .child(header);
                 if expanded {
                     if !detail.is_empty() {
                         col = col.child(
                             div()
-                                .id(SharedString::from(format!("tool-det-{id}")))
+                                .id("detail")
                                 .w_full()
                                 .min_w_0()
                                 .overflow_x_scroll()
@@ -664,7 +688,7 @@ impl Transcript {
                     if let Some(out) = output.as_deref().filter(|o| !o.is_empty()) {
                         col = col.child(
                             div()
-                                .id(SharedString::from(format!("tool-out-{id}")))
+                                .id("output")
                                 .w_full()
                                 .min_w_0()
                                 .max_h(px(200.))
@@ -678,7 +702,7 @@ impl Transcript {
                                 .font_family(theme.mono_font_family.clone())
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(out.to_string()),
+                                .child(gpui::text!(out.to_string())),
                         );
                     }
                     if *truncated {
@@ -686,7 +710,7 @@ impl Transcript {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("Showing truncated preview."),
+                                .child(gpui::text!("Showing truncated preview.")),
                         );
                     }
                 }
@@ -2060,6 +2084,59 @@ mod tests {
             slot.expect("mounted"),
             VisualTestContext::from_window(window.into(), cx),
         )
+    }
+
+    #[gpui::test]
+    fn keyboard_toggles_tool_results_independently_across_turns(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = ["a", "b"].map(|id| json!({"id":id,"role":"assistant","status":"complete"}));
+        let tools = [
+            json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{
+                "id":"call-1","title":"Measure","command":"North","output":"3 km"}}),
+            json!({"id":"e","turn_id":"b","kind":"tool_call","tool_call":{
+                "id":"call-1","title":"Measure","command":"East","status":"failed",
+                "output":"No route","output_truncated":true}}),
+        ];
+        set_owned(&t, &turns, &tools, true, &mut cx);
+
+        let check = |cx: &mut VisualTestContext, north: bool, east: bool| {
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            let parsed: Value = serde_json::from_str(&tree).unwrap();
+            let nodes = parsed["nodes"].as_object().unwrap();
+            assert_eq!(tree.contains("Showing truncated preview."), east);
+            for (label, output, expanded) in [
+                ("Measure, North", "3 km", north),
+                ("Measure, East, Failed", "No route", east),
+            ] {
+                let action = if expanded { "Collapse" } else { "Expand" };
+                let label = format!("{action} {label}");
+                assert!(
+                    nodes.values().any(|n| {
+                        let a = &n["aria"];
+                        a["role"] == "Button" && a["label"] == label && a["expanded"] == expanded
+                    }),
+                    "{label} expanded={expanded}"
+                );
+                assert_eq!(tree.contains(output), expanded);
+            }
+        };
+        let press = |cx: &mut VisualTestContext, key: &'static str| {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+        };
+        check(&mut cx, false, false);
+        cx.update(|w, cx| w.focus_next(cx));
+        press(&mut cx, "enter");
+        check(&mut cx, true, false);
+        cx.update(|w, cx| w.focus_next(cx));
+        press(&mut cx, "space");
+        check(&mut cx, true, true);
+        press(&mut cx, "enter");
+        check(&mut cx, true, false);
     }
 
     #[gpui::test]
