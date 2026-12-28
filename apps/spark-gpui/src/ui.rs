@@ -368,6 +368,11 @@ fn workspace_composer_and_panel_contrast_through_theme_changes(cx: &mut gpui::Te
             check(c.primary, c.accent);
             check(c.primary, c.muted);
             check(c.focus, c.on_focus);
+            if mode == ThemeMode::Light {
+                let edge = theme.background.blend(theme.input);
+                check_contrast(theme.background, edge, 3.0);
+                check_contrast(edge, theme.ring, 3.0);
+            }
             for bg in [c.workspace, c.composer, c.primary] {
                 check_contrast(bg, c.focus, 3.0);
                 check_contrast(bg, c.outline, 3.0);
