@@ -561,7 +561,14 @@ impl ModelPicker {
         (self.custom || clearing_saved_option) && disc.supports_custom(draft)
     }
 
+    pub(super) fn repairing(&self) -> bool {
+        self.scope != PickerScope::Chat && !self.original.validation_errors.is_empty()
+    }
+
     pub(super) fn can_save(&self, discovery: Option<&ModelDiscovery>) -> bool {
+        if self.repairing() {
+            return self.draft.is_none();
+        }
         if self.draft == self.original.stored {
             return false;
         }
@@ -592,7 +599,8 @@ impl ModelPicker {
 
     fn can_reset(&self) -> bool {
         self.scope != PickerScope::Utility
-            && (self.original.stored.is_some() || !self.original.validation_errors.is_empty())
+            && (self.original.stored.is_some()
+                || (self.scope == PickerScope::Chat && !self.original.validation_errors.is_empty()))
     }
 }
 
@@ -648,27 +656,21 @@ impl Spark {
         self.return_from_panel(window, cx);
     }
 
-    pub(super) fn model_panel(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
+    fn model_choices(
+        &self,
+        picker: &ModelPicker,
+        stale: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let discovery = self.discovery.as_ref();
         let loading = self.model_list.is_some();
         let busy = self.model_saving() || self.disconnected;
-        let checking = self.model_busy(picker.scope) || loading;
         let utility = picker.scope == PickerScope::Utility;
-        let stale = utility
-            && !self.model_saving()
-            && self.utility_model.as_ref() != Some(&picker.original);
-        let can_save = !busy
-            && !checking
-            && !stale
-            && (!self.catalog_failed || picker.draft.is_none())
-            && picker.can_save(discovery);
-        let can_reset = !busy && !self.model_busy(picker.scope) && picker.can_reset();
-        let (scope_title, reset_label) = match picker.scope {
-            PickerScope::Chat => ("This chat’s model", Some("Use workspace default")),
-            PickerScope::Workspace => ("Workspace chat default", Some("Clear default")),
-            PickerScope::Utility => ("Utility model", None),
+        let scope_title = match picker.scope {
+            PickerScope::Chat => "This chat’s model",
+            PickerScope::Workspace => "Workspace chat default",
+            PickerScope::Utility => "Utility model",
         };
-
         let effective = picker.effective();
         let utility_supported_provider = effective
             .and_then(|s| s.provider.as_deref())
@@ -752,11 +754,11 @@ impl Spark {
             body = body.child(row);
         }
 
-        for err in &picker.original.validation_errors {
-            body = body.child(note_line(ERROR, err.clone()));
-        }
-        if stale {
-            body = body.child(note_line(ERROR, UTILITY_STALE_NOTE));
+        if !picker.original.validation_errors.is_empty() {
+            body = body.child(note_line(
+                ERROR,
+                "The current model is invalid. Check your model settings.",
+            ));
         }
         if let Some(warn) = selection_warning(picker, discovery, eff_meta) {
             body = body.child(note_line(WARNING, warn));
@@ -938,9 +940,66 @@ impl Spark {
             body = body.child(note_line(WARNING, cleared));
         }
 
+        body
+    }
+
+    pub(super) fn model_panel(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.model_busy(picker.scope) || self.disconnected;
+        let utility = picker.scope == PickerScope::Utility;
+        let stale = utility
+            && !self.model_saving()
+            && self.utility_model.as_ref() != Some(&picker.original);
+        let can_save = !busy && !stale && self.model_draft_ready(picker);
+        let can_reset = !busy && picker.can_reset();
+        let reset_label = match picker.scope {
+            PickerScope::Chat => Some("Use workspace default"),
+            PickerScope::Workspace if !picker.repairing() => Some("Clear default"),
+            _ => None,
+        };
+
+        let mut body = if picker.repairing() {
+            let (title, note) = if utility {
+                (
+                    "Reset utility model?",
+                    "The saved choice is invalid. Saving removes the entire utility model section and turns automatic titles off. Chat models stay unchanged.",
+                )
+            } else {
+                (
+                    "Reset workspace default?",
+                    "The saved choice is invalid. Saving removes the entire workspace model section. Chats without an override will need a model. Existing overrides stay unchanged.",
+                )
+            };
+            v_flex()
+                .gap_2p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id("model-summary")
+                        .role(gpui::Role::Status)
+                        .aria_label(note)
+                        .child(note_line(WARNING, note)),
+                )
+        } else {
+            self.model_choices(picker, stale, cx)
+        };
+        if stale {
+            body = body.child(note_line(ERROR, UTILITY_STALE_NOTE));
+        }
+
         // Explicit actions: optional Reset (Chat/Workspace), Cancel, Save.
         let draft_to_save = picker.draft.clone();
-        let save_label = if !utility {
+        let save_label = if picker.repairing() {
+            if utility {
+                "Save utility model reset"
+            } else {
+                "Save workspace default reset"
+            }
+        } else if !utility {
             "Save model"
         } else if picker.draft.is_none() {
             "Save utility model off"
@@ -971,6 +1030,8 @@ impl Spark {
                 "model-save".into(),
                 if self.model_saving() {
                     "Saving…"
+                } else if picker.repairing() {
+                    "Save reset"
                 } else {
                     "Save"
                 },

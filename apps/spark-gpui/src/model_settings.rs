@@ -1,6 +1,7 @@
 //! Read the workspace choices together. A workspace edit can change the effective chat
 //! model without changing the chat's own revision.
 use super::*;
+use anyhow::Context as _;
 use spark_common::agent_settings::{HarnessIdentity, is_acp_harness_default_model};
 
 #[derive(Clone, Default, Deserialize)]
@@ -106,61 +107,83 @@ impl ModelSettingsView {
     }
 
     fn parse(mut data: Value, workspace: bool) -> Result<Self> {
-        let scope = if workspace {
-            "workspace"
-        } else {
-            "conversation"
-        };
+        if workspace {
+            return Self::workspace(&data["models"]).context("Unavailable workspace model");
+        }
         ensure!(
-            data["models"]["scope"] == scope,
+            data["models"]["scope"] == "conversation",
             "Unexpected model settings scope"
         );
         Ok(serde_json::from_value(data["models"].take())?)
     }
 
-    // Both workspace sections must come from the same document. Missing keys
-    // must never be interpreted as a deliberate null (utility inference off).
+    // Both workspace sections must come from the same document.
     fn utility(data: &Value) -> Option<Self> {
-        let value = data.get("utility_models")?;
-        let view: Self = serde_json::from_value(value.clone()).ok()?;
+        let view = Self::workspace(&data["utility_models"])?;
+        (data["models"]["scope"] == "workspace" && data["models"]["revision"] == view.revision)
+            .then_some(view)
+    }
+
+    fn workspace(value: &Value) -> Option<Self> {
+        let revision = value["revision"].as_str()?;
         if value["scope"] != "workspace"
-            || view.source != "workspace"
-            || data["models"]["scope"] != "workspace"
-            || view.revision.trim().is_empty()
-            || data["models"]["revision"] != view.revision
-            || value["validation_errors"] != json!([])
-            || value.get("stored")? != &json!(view.stored)
-            || value.get("effective")? != &value["stored"]
+            || value["source"] != "workspace"
+            || revision.trim().is_empty()
         {
             return None;
         }
-        if let Some(group) = &view.stored {
-            group.validate().ok()?;
-            // Older API clients could store an ACP choice. Permit replacing it or
-            // turning it off, but never offer it for new utility work.
-            let provider = group.provider.as_deref()?;
-            let harness = HarnessIdentity::parse(provider).ok()??;
-            if harness.selector() != provider
-                || (!matches!(harness, HarnessIdentity::Acp(_))
-                    && is_acp_harness_default_model(group.model.as_deref()?))
+        let stored = value.get("stored")?;
+        let effective = value.get("effective")?;
+        let errors = value["validation_errors"].as_array()?;
+        let group = Self::valid_group(stored);
+        if !errors.is_empty() {
+            // Even a valid ACP default can fail a temporary harness probe.
+            // Require invalid fields as well as explicit permission to clear.
+            if stored.is_null()
+                || group.is_some()
+                || !effective.is_null()
+                || !value.get("repair_defaults")?.is_null()
+                || !errors
+                    .iter()
+                    .all(|e| e.as_str().is_some_and(|s| !s.trim().is_empty()))
             {
                 return None;
             }
+            // Never retain malformed settings or diagnostics for display.
+            return Some(Self {
+                revision: revision.into(),
+                source: "workspace".into(),
+                stored: None,
+                effective: None,
+                validation_errors: vec!["Invalid model settings".into()],
+            });
         }
-        Some(view)
+        if value.get("repair_defaults").is_some() || *stored != json!(group) || effective != stored
+        {
+            return None;
+        }
+        serde_json::from_value(value.clone()).ok()
     }
 
-    fn confirm_utility(
-        data: &Value,
-        expected_revision: &str,
-        group: &Option<ModelSettings>,
-    ) -> Result<()> {
-        ensure!(
-            Self::utility(data)
-                .is_some_and(|ack| &ack.stored == group && ack.revision != expected_revision),
-            UNCONFIRMED
-        );
-        Ok(())
+    fn valid_group(stored: &Value) -> Option<ModelSettings> {
+        let group: ModelSettings = serde_json::from_value(stored.clone()).ok()?;
+        group.validate().ok()?;
+        // Older API clients could store an ACP choice for utility work.
+        let provider = group.provider.as_deref()?;
+        let harness = HarnessIdentity::parse(provider).ok()??;
+        if harness.selector() != provider
+            || (!matches!(harness, HarnessIdentity::Acp(_))
+                && is_acp_harness_default_model(group.model.as_deref()?))
+        {
+            return None;
+        }
+        Some(group)
+    }
+
+    fn confirms_workspace(&self, expected_revision: &str, group: &Option<ModelSettings>) -> bool {
+        self.validation_errors.is_empty()
+            && &self.stored == group
+            && self.revision != expected_revision
     }
 
     // A delayed GET may itself predate a change already received over SSE.
@@ -198,7 +221,8 @@ pub(super) fn choice_label(group: &ModelSettings) -> String {
     format!("{provider}/{model} · {effort}")
 }
 
-const UNCONFIRMED: &str = "Utility model change unconfirmed. Check settings before retrying.";
+const UNCONFIRMED: &str = "Model change unconfirmed. Check settings before retrying.";
+const CONFLICT: &str = "Model change not saved. Settings changed. Reopen the picker to review.";
 const REOPEN: &str = "Model settings changed. Reopen the picker to review the current choice.";
 
 impl Spark {
@@ -240,7 +264,7 @@ impl Spark {
                     .is_some_and(|id| self.chat_write_pending(id) || self.chat_action_pending(id))
         } else {
             self.awaiting_live_sync
-                || self.workspace_settings_failed
+                || (scope == PickerScope::Workspace && self.workspace_settings_failed)
                 || self.settings_task.is_some()
                 || self.saving_workspace_model.is_some()
         }
@@ -352,7 +376,7 @@ impl Spark {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.scope != PickerScope::Chat)
+            .is_some_and(|p| p.scope != PickerScope::Chat && !p.repairing())
         {
             None
         } else {
@@ -402,6 +426,17 @@ impl Spark {
 
     pub(super) fn model_label(&self, scope: PickerScope) -> String {
         let settings = self.model_view(scope);
+        if scope == PickerScope::Workspace && self.workspace_settings_failed {
+            return "Workspace default · Unavailable".into();
+        }
+        if scope != PickerScope::Chat && settings.is_some_and(|s| !s.validation_errors.is_empty()) {
+            return if scope == PickerScope::Utility {
+                "Utility model · Review reset"
+            } else {
+                "Workspace default · Review reset"
+            }
+            .into();
+        }
         if scope == PickerScope::Utility {
             return match settings {
                 Some(view) => match &view.stored {
@@ -481,24 +516,32 @@ impl Spark {
         {
             self.leave_overlays(cx);
             let mut picker = ModelPicker::new(scope, &settings);
-            let search = cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Search models or enter a custom ID")
-            });
-            cx.subscribe(&search, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
-            .detach();
-            picker.search = Some(search);
-            self.favorites.reload(&self.api);
+            let repairing = picker.repairing();
+            if !repairing {
+                let search = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("Search models or enter a custom ID")
+                });
+                cx.subscribe(&search, |_, _, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+                .detach();
+                picker.search = Some(search);
+                self.favorites.reload(&self.api);
+            }
             self.picker = Some(picker);
             if self.error.as_deref() == Some(REOPEN)
-                || (scope == PickerScope::Utility && self.error.as_deref() == Some(UNCONFIRMED))
+                || (scope != PickerScope::Chat
+                    && matches!(self.error.as_deref(), Some(UNCONFIRMED | CONFLICT)))
             {
                 self.error = None;
             }
             self.picker_focus.focus(window, cx);
+            if repairing {
+                cx.notify();
+                return;
+            }
             if scope != PickerScope::Chat {
                 self.discovery = None;
             }
@@ -510,7 +553,7 @@ impl Spark {
         if self
             .picker
             .take()
-            .is_some_and(|p| p.scope != PickerScope::Chat)
+            .is_some_and(|p| p.scope != PickerScope::Chat && !p.repairing())
         {
             self.discovery = None;
             self.model_list = None;
@@ -534,6 +577,12 @@ impl Spark {
         }))
     }
 
+    pub(super) fn model_draft_ready(&self, picker: &ModelPicker) -> bool {
+        (picker.repairing()
+            || (self.model_list.is_none() && (!self.catalog_failed || picker.draft.is_none())))
+            && picker.can_save(self.discovery.as_ref())
+    }
+
     pub(super) fn save_model(
         &mut self,
         group: Option<ModelSettings>,
@@ -548,11 +597,10 @@ impl Spark {
         {
             return;
         }
-        if (scope == PickerScope::Utility || group.is_some())
-            && (group != picker.draft
-                || self.model_list.is_some()
-                || (self.catalog_failed && group.is_some())
-                || !picker.can_save(self.discovery.as_ref()))
+        // Ordinary chat/workspace clears are immediate. A repair always
+        // goes through the reviewed draft, even though its value is null.
+        if (picker.repairing() || scope == PickerScope::Utility || group.is_some())
+            && (group != picker.draft || !self.model_draft_ready(picker))
         {
             return;
         }
@@ -662,13 +710,15 @@ impl Spark {
                         "Chat or model settings changed."
                     );
                 }
-                if scope == PickerScope::Utility {
-                    let data = api::json(request).await?;
-                    ModelSettingsView::confirm_utility(&data, &revision, &group)?;
+                let ack = if scope == PickerScope::Utility {
+                    ModelSettingsView::utility(&api::json(request).await?).context(UNCONFIRMED)?
                 } else {
-                    let ack =
-                        ModelSettingsView::read(request, scope == PickerScope::Workspace).await?;
+                    ModelSettingsView::read(request, scope == PickerScope::Workspace).await?
+                };
+                if scope == PickerScope::Chat {
                     ensure!(ack.stored == group, "Unexpected saved model");
+                } else {
+                    ensure!(ack.confirms_workspace(&revision, &group), UNCONFIRMED);
                 }
                 Ok::<_, anyhow::Error>(())
             }
@@ -701,8 +751,12 @@ impl Spark {
         cx: &mut Context<Self>,
     ) {
         let error = result.err().map(|error| {
-            if scope == PickerScope::Utility {
-                UNCONFIRMED.into()
+            if scope != PickerScope::Chat {
+                if api::http_error(&error).is_some_and(|e| e.status.as_u16() == 409) {
+                    CONFLICT.into()
+                } else {
+                    UNCONFIRMED.into()
+                }
             } else if blank {
                 "Model change not confirmed. Check this draft and project.".into()
             } else {
@@ -794,6 +848,105 @@ mod tests {
             .providers
             .insert("codex".into(), json!({"status":"checking"}));
         assert!(!discovery.supports_custom(&saved));
+    }
+
+    fn invalid_section(stored: Value) -> Value {
+        json!({"scope":"workspace", "source":"workspace", "revision":"one",
+            "stored":stored, "effective":null, "validation_errors":["private field"],
+            "repair_defaults":null})
+    }
+
+    #[test]
+    fn reset_requires_explicit_null_and_invalid_stored_fields() {
+        let section = invalid_section(json!({"provider":42, "model":"private model"}));
+        let read = ModelSettingsView::workspace;
+        for key in section.as_object().unwrap().keys() {
+            let mut missing = section.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(read(&missing).is_none(), "{key}");
+        }
+        for (key, value) in [
+            ("repair_defaults", json!({})),
+            ("scope", json!("conversation")),
+            ("source", json!("conversation")),
+            ("revision", json!(" ")),
+            ("effective", json!({})),
+            ("stored", Value::Null),
+            ("stored", json!({"provider":"codex","model":"oak"})),
+            ("stored", json!({"provider":"acp:trail"})),
+            ("validation_errors", json!([])),
+            ("validation_errors", json!([null])),
+            ("validation_errors", json!([" "])),
+        ] {
+            let mut bad = section.clone();
+            bad[key] = value;
+            assert!(read(&bad).is_none(), "{key}");
+        }
+        let repair = read(&section).unwrap();
+        assert!(!format!("{repair:?}").contains("private"));
+        assert!(!repair.confirms_workspace("old", &None));
+        let mut unset = section;
+        unset.as_object_mut().unwrap().remove("repair_defaults");
+        unset["validation_errors"] = json!([]);
+        unset["stored"] = Value::Null;
+        let unset = read(&unset).unwrap();
+        assert_ne!(repair, unset);
+        assert!(unset.confirms_workspace("old", &None));
+        assert!(!unset.confirms_workspace("one", &None));
+    }
+
+    #[gpui::test]
+    fn review_only_stages_a_clear_for_the_current_workspace_section(cx: &mut gpui::TestAppContext) {
+        let data = json!({"models":invalid_section(json!({"provider":42})),
+            "utility_models":invalid_section(json!({}))});
+        let default = ModelSettingsView::parse(data.clone(), true).unwrap();
+        let utility = ModelSettingsView::utility(&data).unwrap();
+        assert!(!ModelPicker::new(PickerScope::Chat, &default).repairing());
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.page = BasePage::Overview;
+                v.catalog_failed = true;
+                for scope in [PickerScope::Workspace, PickerScope::Utility] {
+                    v.apply_workspace_settings(
+                        Ok(default.clone()),
+                        Some(utility.clone()),
+                        None,
+                        cx,
+                    );
+                    assert!(v.model_label(scope).contains("Review reset"));
+                    v.open_models(scope, w, cx);
+                    let picker = v.picker.as_ref().unwrap();
+                    assert!(
+                        picker.repairing() && picker.draft.is_none() && v.model_draft_ready(picker)
+                    );
+                    assert!(picker.search.is_none() && v.model_list.is_none());
+                    v.cancel_models(w, cx);
+                    assert!(v.picker.is_none() && v.saving_workspace_model.is_none());
+                    v.open_models(scope, w, cx);
+                    v.save_model(Some(ModelSettings::default()), w, cx);
+                    assert!(v.saving_workspace_model.is_none());
+                    v.disconnected = true;
+                    v.save_model(None, w, cx);
+                    assert!(v.saving_workspace_model.is_none());
+                    v.disconnected = false;
+                    let mut newer = utility.clone();
+                    newer.revision = "two".into();
+                    v.apply_workspace_settings(Ok(newer.clone()), Some(newer), None, cx);
+                    v.save_model(None, w, cx);
+                    assert!(v.saving_workspace_model.is_none());
+                    v.close_models(cx);
+                }
+                v.apply_workspace_settings(Err(anyhow::anyhow!("unavailable")), None, None, cx);
+                assert!(
+                    v.models_locked(PickerScope::Workspace)
+                        && v.models_locked(PickerScope::Utility)
+                );
+            });
+        });
     }
 
     #[test]
@@ -889,31 +1042,11 @@ mod tests {
         let group_b = choice("claude-sonnet");
 
         // Response validation requires both matching stored choice and a new revision.
-        assert!(
-            ModelSettingsView::confirm_utility(
-                &doc("rev-2", Some(&group_a)),
-                "rev-1",
-                &Some(group_a.clone())
-            )
-            .is_ok()
-        );
-        assert!(ModelSettingsView::confirm_utility(&doc("rev-2", None), "rev-1", &None).is_ok());
-        assert!(
-            ModelSettingsView::confirm_utility(
-                &doc("rev-1", Some(&group_a)),
-                "rev-1",
-                &Some(group_a.clone())
-            )
-            .is_err()
-        );
-        assert!(
-            ModelSettingsView::confirm_utility(
-                &doc("rev-2", Some(&group_b)),
-                "rev-1",
-                &Some(group_a.clone())
-            )
-            .is_err()
-        );
+        let expected = Some(group_a.clone());
+        assert!(view_of("rev-2", Some(&group_a)).confirms_workspace("rev-1", &expected));
+        assert!(view_of("rev-2", None).confirms_workspace("rev-1", &None));
+        assert!(!view_of("rev-1", Some(&group_a)).confirms_workspace("rev-1", &expected));
+        assert!(!view_of("rev-2", Some(&group_b)).confirms_workspace("rev-1", &expected));
 
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|w, cx| {

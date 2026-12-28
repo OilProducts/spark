@@ -266,6 +266,12 @@ Utility work starts off and never inherits or changes a chat model. On suggests 
 
 Save checks the workspace revision and response, closes the picker, and refreshes settings independently. If settings change while editing, cancel and reopen. After an unconfirmed save, check the refreshed setting and reopen before retrying. Use Overview **Refresh** to recheck unavailable settings. Automatic titles run after the first completed exchange in an untitled chat. If generation fails the derived title stays.
 
+### Resetting invalid model settings
+
+In **Overview**, choose **Review reset** beside an invalid workspace default or utility model. **Cancel** or Escape leaves the file unchanged. **Save reset** removes the entire selected section, including any unrecognized fields. Clearing the workspace default leaves chats that inherit it without a model. Clearing the utility model turns automatic titles off. Neither action changes chat overrides or sends a message. Reopen the picker to choose a new model.
+
+Reset requires invalid stored fields and an explicit reset from the server. If settings are unavailable, check the file or the agent connection and use **Refresh**.
+
 ### Model choices
 
 In an idle chat, type `/model <name>` to match an available model by ID, display name or `provider/name`. Matching ignores case and prefers an exact match, then a unique substring. Use `/effort <level>` with an offered value, its display name or `default`. Check the resolved choice above the message, then press Enter or **Save**. Both commands pin the choice to this chat, keep files and send no turn. Use bare `/model` to review changes that would drop other options.
