@@ -1,7 +1,6 @@
 //! Shared native and Wasm Chat / Plan mode row for the local composer.
 
 use crate::mode::{Controls, Mode};
-use crate::ui::{ACCENT, BORDER, MUTED, WARNING};
 use gpui::{AnyElement, Role};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::h_flex;
@@ -44,11 +43,12 @@ impl Spark {
         let Some(controls) = self.mode_controls(cx) else {
             return div().into_any_element();
         };
+        let colors = ui::composer_colors(cx);
         let hint = hint_text(&controls);
         let hint_color = if controls.hint.is_some() {
-            WARNING
+            colors.warning
         } else {
-            MUTED
+            colors.muted
         };
 
         let mode_btn = |mode: Mode, enabled: bool| {
@@ -58,9 +58,9 @@ impl Spark {
                     .text_xs()
                     .px_1()
                     .rounded_md()
-                    .bg(rgb(ACCENT))
+                    .bg(colors.accent)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0x10131a))
+                    .text_color(colors.on_accent)
                     .child(format!("✓ {}", mode.label()))
                     .into_any_element();
             }
@@ -93,7 +93,7 @@ impl Spark {
             .aria_label(row_a11y(&controls))
             // Keep the same focused group when a live turn ends and buttons return.
             .track_focus(&self.mode_focus.clone().tab_stop(locked))
-            .focus_visible(|s| s.border_color(rgb(ACCENT)))
+            .focus_visible(|s| s.border_color(colors.accent))
             .flex_wrap()
             .w_full()
             .min_w_0()
@@ -103,7 +103,7 @@ impl Spark {
             .pb_2()
             .mb_1()
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(colors.border)
             .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
                 if !event.is_held
                     && event.keystroke.key == "escape"
@@ -123,7 +123,7 @@ impl Spark {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
+                            .text_color(colors.muted)
                             .child("Mode"),
                     )
                     .child(mode_btn(Mode::Chat, controls.can_chat))
@@ -135,7 +135,7 @@ impl Spark {
                     .max_w_full()
                     .text_xs()
                     .whitespace_normal()
-                    .text_color(rgb(hint_color))
+                    .text_color(hint_color)
                     .child(hint.to_owned()),
             );
         row.a11y_disabled(false).into_any_element()

@@ -1,14 +1,11 @@
 //! Shared native and Wasm slash command picker button and list for the local composer.
 
 use crate::slash::Command;
-use crate::ui::{ACCENT, BORDER, MUTED, SURFACE, TEXT};
 use gpui::{AnyElement, MouseButton, Role};
 use gpui_component::v_flex;
 
 use super::*;
 
-const ACTIVE_BG: u32 = 0x2d3345;
-const HOVER_BG: u32 = 0x272a34;
 const HINT: &str = "↑ ↓ to choose · Tab to insert · Esc to close";
 
 fn active_index(index: usize, len: usize) -> usize {
@@ -52,6 +49,7 @@ impl Spark {
         if matches.is_empty() {
             return div().into_any_element();
         }
+        let colors = ui::composer_colors(cx);
         let active = active_index(self.slash.index, matches.len());
         let epoch = self.slash.epoch;
 
@@ -65,9 +63,9 @@ impl Spark {
             .py_1()
             .gap_1()
             .rounded_xl()
-            .bg(rgb(SURFACE))
+            .bg(colors.bg)
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(colors.border)
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .child(
                 div()
@@ -75,7 +73,7 @@ impl Spark {
                     .px_2()
                     .text_xs()
                     .whitespace_normal()
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .child(if self.completion(cx).is_some() {
                         HINT
                     } else {
@@ -110,8 +108,10 @@ impl Spark {
                             .rounded_lg()
                             .border_1()
                             .border_color(gpui::transparent_black())
-                            .when(selected, |s| s.border_color(rgb(ACCENT)).bg(rgb(ACTIVE_BG)))
-                            .hover(|s| s.bg(rgb(if selected { ACTIVE_BG } else { HOVER_BG })))
+                            .when(selected, |s| {
+                                s.border_color(colors.accent).bg(colors.selected)
+                            })
+                            .hover(|s| if selected { s } else { s.bg(colors.hover) })
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                             .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
@@ -125,7 +125,7 @@ impl Spark {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .whitespace_normal()
-                                    .text_color(rgb(if selected { ACCENT } else { TEXT }))
+                                    .text_color(if selected { colors.accent } else { colors.fg })
                                     .child(cmd.usage),
                             )
                             .child(
@@ -133,7 +133,7 @@ impl Spark {
                                     .min_w_0()
                                     .text_xs()
                                     .whitespace_normal()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(colors.muted)
                                     .child(cmd.description),
                             )
                     })),

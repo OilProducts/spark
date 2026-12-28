@@ -1,7 +1,6 @@
 //! Shared native and Wasm draft attachment rows, status, and Attach trigger.
 
 use super::*;
-use crate::ui::{ACCENT, BORDER, MUTED};
 use gpui_component::scroll::ScrollableElement as _;
 
 fn remove_a11y(pos: usize, total: usize, file: &Attachment) -> String {
@@ -54,6 +53,7 @@ impl Spark {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let files = &draft.attachments;
+        let colors = ui::composer_colors(cx);
         let locked = self.draft_locked(draft);
         let busy = files.pending();
         let epoch = self.slash.epoch;
@@ -68,7 +68,13 @@ impl Spark {
             } else {
                 format!("{total}/{MAX_FILES} files · {total_bytes} B / 50 MiB")
             };
-            root = root.child(div().mb_1().text_xs().text_color(rgb(MUTED)).child(status));
+            root = root.child(
+                div()
+                    .mb_1()
+                    .text_xs()
+                    .text_color(colors.muted)
+                    .child(status),
+            );
         }
         if total > 0 {
             let compact = narrow || self.slash.open || files.error.is_some();
@@ -95,13 +101,13 @@ impl Spark {
                         .mb_1()
                         .px_2()
                         .rounded_md()
-                        .bg(rgb(0x32353e))
+                        .bg(colors.file)
                         .child(
                             div()
                                 .flex_shrink_0()
                                 .py_1()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(colors.muted)
                                 .child(format!("{pos}.")),
                         )
                         .child(
@@ -114,7 +120,7 @@ impl Spark {
                                     div()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(colors.muted)
                                         .child(meta),
                                 ),
                         )
@@ -127,12 +133,12 @@ impl Spark {
                                 .rounded_md()
                                 .border_1()
                                 .border_color(gpui::transparent_black())
-                                .focus_visible(|b| b.border_color(rgb(ACCENT)))
-                                .hover(|b| b.bg(rgb(BORDER)))
+                                .focus_visible(|b| b.border_color(colors.accent))
+                                .hover(|b| b.bg(colors.border))
                                 .child("Remove")
                                 .accessibility_label(remove_a11y(pos, total, file))
                                 .disabled(locked || busy)
-                                .when(locked || busy, |b| b.text_color(rgb(MUTED)))
+                                .when(locked || busy, |b| b.text_color(colors.muted))
                                 .when(!locked && !busy, |b| {
                                     // An off-screen simulated click can land on Send.
                                     b.cursor_pointer().on_click(remove(key)).on_a11y_action(
@@ -161,7 +167,7 @@ impl Spark {
                             .min_w_0()
                             .text_xs()
                             .whitespace_normal()
-                            .text_color(rgb(0xffab99))
+                            .text_color(colors.error)
                             .child(error),
                     )
                     .child(
