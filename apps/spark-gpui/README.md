@@ -29,6 +29,10 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 - For Claude Code, **Unset** normally bypasses permission checks. **Default** explicitly selects the CLI’s default mode. Spark automatically allows ordinary tool requests from the CLI. Chat Plan mode takes precedence over this setting.
 - Save checks the revision and verifies the complete stored settings on readback. A conflict or unconfirmed save leaves your draft open. Use **Recheck** before trying again. If settings changed, discard and reopen to edit the latest values. Unsupported settings require repair on the server.
 
+### Machines
+
+Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. **Refresh** reads both lists locally. Spark does not contact peers or check whether a link still works. Use the shipping client to manage access.
+
 ### Runtime paths
 
 Open **Overview → Runtime paths** to edit the server’s UI directory and project roots. Enter one absolute server path per line for roots, or use `~/` for the server’s home directory. Clear a field for defaults. **Save** writes the workspace settings for the next server start. Command-line and environment overrides may take precedence again.

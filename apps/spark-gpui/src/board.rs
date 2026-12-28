@@ -125,21 +125,18 @@ pub(super) struct Link {
     pub environment_id: String,
     pub label: String,
     pub origin: String,
-    created_at: String,
+    pub created_at: String,
     cert_sha256: Option<String>,
 }
 
-fn read_links(value: Value, key: &str, path: &str) -> Result<Vec<Link>> {
+pub(super) fn parse_links(value: Value) -> Result<(String, Vec<Link>)> {
     #[derive(Deserialize)]
     struct Links {
         environment_id: String,
         links: Vec<Link>,
     }
     let mut data: Links = serde_json::from_value(value)?;
-    ensure!(
-        !data.environment_id.is_empty() && key == format!("{}:{path}", data.environment_id),
-        CHANGED
-    );
+    ensure!(!data.environment_id.trim().is_empty(), CHANGED);
     let mut ids = HashSet::new();
     for link in &mut data.links {
         ensure!(
@@ -155,7 +152,13 @@ fn read_links(value: Value, key: &str, path: &str) -> Result<Vec<Link>> {
             link.label.clone_from(&link.environment_id);
         }
     }
-    Ok(data.links)
+    Ok((data.environment_id, data.links))
+}
+
+fn read_links(value: Value, key: &str, path: &str) -> Result<Vec<Link>> {
+    let (id, links) = parse_links(value)?;
+    ensure!(key == format!("{id}:{path}"), CHANGED);
+    Ok(links)
 }
 
 async fn links(api: &Api, key: &str, path: &str) -> Result<Vec<Link>> {

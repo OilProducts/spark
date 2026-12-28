@@ -27,6 +27,7 @@ mod inbox_view;
 mod instructions;
 mod instructions_view;
 mod keys;
+mod machines;
 mod manage;
 mod math;
 mod mode;
@@ -240,6 +241,7 @@ enum Panel {
     Board,
     Inbox,
     Manage,
+    Machines,
     Auth,
     ModelPicker,
     Graph,
@@ -294,6 +296,7 @@ struct Spark {
     acp_sign_in: Option<acp_sign_in::SignIn>,
     harnesses: Option<harnesses::Panel>,
     harness_editor: Option<harness_editor::Draft>,
+    machines: Option<machines::Machines>,
     usage: Option<usage::Usage>,
     page: BasePage,
     overlay: Option<Overlay>,
@@ -454,6 +457,7 @@ impl Spark {
             acp_sign_in: None,
             harnesses: None,
             harness_editor: None,
+            machines: None,
             usage: None,
             page: BasePage::Overview,
             overlay: None,
@@ -668,6 +672,8 @@ impl Spark {
             Panel::Board
         } else if self.overlay == Some(Overlay::Inbox) {
             Panel::Inbox
+        } else if self.machines.is_some() {
+            Panel::Machines
         } else if self.target.is_some() {
             Panel::Manage
         } else if self.auth.is_some() {
@@ -724,6 +730,7 @@ impl Spark {
         {
             self.acp_sign_in = None;
         }
+        self.machines = None;
         self.usage = None;
         self.clear_management();
         self.auth = None;
@@ -782,6 +789,10 @@ impl Spark {
                 } else {
                     self.close_inbox(window, cx);
                 }
+                true
+            }
+            Panel::Machines => {
+                self.open_overview(window, cx);
                 true
             }
             Panel::Manage => {
@@ -857,6 +868,7 @@ impl Spark {
         self.summary_generation = None;
         self.overview.summaries = false;
         self.triggers.reset_reads();
+        self.machines = None;
         self.board.close_inspection();
         self.schedule.reset_topic();
         self.project_list = None;
@@ -980,6 +992,7 @@ impl Spark {
                         view.history_syncing = false;
                         view.error = Some(error.to_string());
                         view.disconnected = true;
+                        view.machines = None;
                         view.clear_sent(cx);
                         view.invalidate_usage(None);
                         view.history.clear_transient();
@@ -1959,6 +1972,7 @@ impl Render for Spark {
             }
             Panel::Board => panel = panel.child(self.board_panel(window, cx)),
             Panel::Inbox => panel = panel.child(self.inbox_panel(cx)),
+            Panel::Machines => panel = panel.child(self.machines_panel(cx)),
             Panel::Manage => panel = panel.child(self.management_panel(cx)),
             Panel::Auth => panel = panel.child(div().mt_4().child(self.connect_panel(window, cx))),
             Panel::ModelPicker => {
