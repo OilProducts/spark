@@ -1,8 +1,8 @@
 //! Shared native and Wasm built-in agent, ACP environment, and diagnostics fields.
 
 use crate::native_settings::{Editor, Setting, choices};
-use crate::ui::{MUTED, TEXT, WARNING, action, card, heading, note, section};
-use gpui::AnyElement;
+use crate::ui::{Colors, colored_heading as heading, colored_note as note};
+use gpui::{AnyElement, Hsla};
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
@@ -43,16 +43,17 @@ fn choice_a11y(label: &str, detail: &str, selected: bool) -> String {
     }
 }
 
-fn active_color(status: &str) -> u32 {
+fn active_color(c: &Colors, status: &str) -> Hsla {
     if status.starts_with("Environment override ·") || status.starts_with("CLI override ·") {
-        WARNING
+        c.warning
     } else {
-        MUTED
+        c.muted
     }
 }
 
 impl Spark {
     pub(super) fn native_fields(&self, ed: &Editor, epoch: u64, cx: &Context<Self>) -> AnyElement {
+        let c = ui::colors(cx);
         let saving = self.harness_saving();
         let mut list = v_flex()
             .id("native-fields")
@@ -72,14 +73,14 @@ impl Spark {
                 };
                 let line = format!("{title} · {label}. {detail}");
                 if setting == repair {
-                    list = list.child(section("Replace one invalid setting", vec![line]));
+                    list = list.child(c.section("Replace one invalid setting", vec![line]));
                 } else {
                     kept.push(line);
                 }
             }
             kept.push("Programs, startup directories and ACP registrations stay as saved.".into());
-            return list.child(section("Keep these settings", kept))
-                .child(section("Before you save", vec![
+            return list.child(c.section("Keep these settings", kept))
+                .child(c.section("Before you save", vec![
                     "Discovery can run configured programs immediately. Only save if you trust them. With All, ACP programs can receive server secrets.".into(),
                     "Unset normally bypasses Claude permission checks. Spark auto-allows ordinary tool requests. Protocol logs can contain private data.".into(),
                     "Effective settings are unavailable. Server overrides may still apply. Check the result before starting new work.".into(),
@@ -88,16 +89,20 @@ impl Spark {
 
         for (ix, field) in ed.fields.iter().enumerate() {
             let active = self.native_status(field.key);
-            let item = card()
+            let item = c
+                .card()
                 .flex_shrink_0()
-                .child(heading(field.label, MUTED))
+                .child(heading(field.label, c.muted))
                 .child(
                     Input::new(&field.input)
                         .aria_label(format!("{}. {} {}", field.label, field_note(ix), active))
                         .readonly(saving),
                 )
-                .child(note(if ix == 0 { WARNING } else { MUTED }, field_note(ix)));
-            list = list.child(item.child(note(active_color(active), active.to_owned())));
+                .child(note(
+                    if ix == 0 { c.warning } else { c.muted },
+                    field_note(ix),
+                ));
+            list = list.child(item.child(note(active_color(&c, active), active.to_owned())));
         }
 
         for (group_ix, &(setting, choice)) in ed.groups.iter().enumerate() {
@@ -107,7 +112,7 @@ impl Spark {
             let mut buttons = h_flex().flex_wrap().w_full().min_w_0().gap_1p5();
             for (ix, &(label, detail, _)) in options.iter().enumerate() {
                 let selected = choice == ix;
-                buttons = buttons.child(action(
+                buttons = buttons.child(c.action_button(
                     format!("native-choice:{epoch}:{group_ix}:{ix}"),
                     choice_btn_label(label, selected),
                     format!(
@@ -121,18 +126,19 @@ impl Spark {
                 ));
             }
             let summary_color = if matches!(setting, Setting::Environment) {
-                WARNING
+                c.warning
             } else {
-                MUTED
+                c.muted
             };
-            let choice_card = card()
+            let choice_card = c
+                .card()
                 .when(ed.provider.is_none(), |c| c.gap_0p5().py_2())
                 .flex_shrink_0()
-                .child(heading(title, MUTED))
+                .child(heading(title, c.muted))
                 .child(note(summary_color, summary))
                 .child(buttons)
-                .child(note(TEXT, options[choice].1))
-                .child(note(active_color(active), active.to_owned()));
+                .child(note(c.fg, options[choice].1))
+                .child(note(active_color(&c, active), active.to_owned()));
             list = list.child(choice_card);
         }
 
@@ -184,8 +190,23 @@ mod tests {
             choice_a11y("Default", "Uses CLI rules.", false),
             "Default. Uses CLI rules."
         );
+    }
 
-        assert_eq!(active_color("Environment override · Default"), WARNING);
-        assert_eq!(active_color("In use · /path/to/override"), MUTED);
+    #[gpui::test]
+    fn overrides_stand_out_from_current_values(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let c = ui::colors(cx);
+                assert_eq!(
+                    active_color(&c, "Environment override · Default"),
+                    c.warning
+                );
+                assert_eq!(active_color(&c, "CLI override · Off"), c.warning);
+                assert_eq!(active_color(&c, "In use · /path/to/override"), c.muted);
+                assert_eq!(active_color(&c, "Resolved · On"), c.muted);
+            }
+        });
     }
 }
