@@ -997,7 +997,7 @@ impl Spark {
     /// Reset only active-chat state while preserving valid window-wide state.
     fn reset_chat_state(&mut self, cx: &mut Context<Self>) {
         #[cfg(all(target_os = "linux", feature = "dictation"))]
-        self.dictation.cancel();
+        self.dictation.leave_draft();
         self.chat_epoch += 1;
         self.slash.reset(false);
         self.instructions_epoch += 1;
@@ -2120,11 +2120,14 @@ impl Render for Spark {
                         .text_color(colors.fg)
                         .border_1()
                         .border_color(colors.border)
-                        .child(self.mode_row(cx));
+                        .child(self.mode_row(cx))
+                        .child(self.file_rows(draft, short, cx));
                     #[cfg(all(target_os = "linux", feature = "dictation"))]
-                    let composer = composer.child(self.dictation_row(cx));
                     let composer = composer
-                        .child(self.file_rows(draft, short, cx))
+                        .capture_action(cx.listener(Self::dictation_ime_escape))
+                        .on_key_down(cx.listener(Self::dictation_escape))
+                        .child(self.dictation_row(cx));
+                    let composer = composer
                         .child(
                             div()
                                 .key_context(if self.slash.open {
@@ -2243,18 +2246,19 @@ impl Render for Spark {
             // Focus can move while Enter or Space is held. Only the
             // original press may arm a click or reach the composer.
             .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
-                #[cfg(all(target_os = "linux", feature = "dictation"))]
-                view.dictation_key(e, w, cx);
                 let key = match e.keystroke.key.as_str() {
                     "enter" => "enter",
                     "space" => "space",
                     _ => return,
                 };
-                if w.context_stack().iter().any(|k| {
-                    k.contains("Transcript")
-                        || k.contains("ModelPicker")
-                        || k.contains("QuestionPanel")
-                }) {
+                if (key == "enter" && view.dictating())
+                    || w.context_stack().iter().any(|k| {
+                        k.contains("Dictation")
+                            || k.contains("Transcript")
+                            || k.contains("ModelPicker")
+                            || k.contains("QuestionPanel")
+                    })
+                {
                     view.keys.hold(key, cx);
                 }
             }))
