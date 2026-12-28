@@ -9,6 +9,14 @@ use std::path::Path;
 use std::sync::mpsc;
 use tokio::sync::{Mutex, oneshot};
 
+// Only the local app knows the model location. Paired APIs have no home.
+struct ModelDir(std::path::PathBuf);
+impl gpui::Global for ModelDir {}
+
+pub(super) fn init(home: &Path, cx: &mut App) {
+    cx.set_global(ModelDir(home.join("models").join(model::NAME)));
+}
+
 #[derive(Default)]
 pub(super) enum State {
     #[default]
@@ -64,6 +72,10 @@ impl State {
     }
 }
 
+pub(super) fn shortcut(mods: gpui::Modifiers) -> bool {
+    mods.shift && (mods.control || mods.platform) && !mods.alt
+}
+
 pub(super) fn watch(window: &mut Window, cx: &mut Context<Spark>) {
     cx.observe_self(|v, _| {
         if !matches!(v.dictation, State::Idle) && !v.can_dictate() {
@@ -79,16 +91,17 @@ pub(super) fn watch(window: &mut Window, cx: &mut Context<Spark>) {
     .detach();
 }
 
+// One device and model across all workspaces, including during setup.
+static WORKER: Mutex<()> = Mutex::const_new(());
+const BUSY: &str = "Dictation is busy. Try again shortly.";
+
 // A cancelled inference may still be winding down. Never queue a fresh
 // microphone start behind it or load two copies of the model at once.
 fn record(
     dir: &Path,
     started: oneshot::Sender<mpsc::Sender<()>>,
 ) -> Result<Option<String>, String> {
-    static WORKER: Mutex<()> = Mutex::const_new(());
-    let _guard = WORKER
-        .try_lock()
-        .map_err(|_| "Dictation is busy. Try again shortly.")?;
+    let _guard = WORKER.try_lock().map_err(|_| BUSY)?;
     if !model::ready(dir) {
         return Ok(None);
     }
@@ -137,15 +150,18 @@ impl Spark {
     }
 
     fn start_dictation(&mut self, download: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(home) = &self.api.home else { return };
+        let Some(model) = cx.try_global::<ModelDir>() else {
+            return;
+        };
         if !w.is_visible() || !self.can_dictate() || self.composer.read(cx).is_composing() {
             return;
         }
-        let dir = home.join("models").join(model::NAME);
+        let dir = model.0.clone();
         self.dictation = match (download, &self.dictation) {
             (true, State::Offer) => State::Installing {
                 _task: cx.spawn(async move |this, cx| {
                     let installed = tokio::task::spawn_blocking(move || {
+                        let _guard = WORKER.try_lock().map_err(|_| BUSY)?;
                         model::install(&dir).map_err(|e| install_error(e.as_ref()))
                     })
                     .await
@@ -272,22 +288,33 @@ impl Spark {
         }
     }
 
-    pub(super) fn dictation_escape(
+    pub(super) fn dictation_key(
         &mut self,
         e: &gpui::KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if e.keystroke.key == "escape"
-            && !e.keystroke.modifiers.modified()
-            && !e.is_held
-            && self.dictation.dismissible()
-            && !self.composer.read(cx).is_composing()
-        {
-            self.dismiss_dictation(w, cx);
-            w.prevent_default();
-            cx.stop_propagation();
+        if self.composer.read(cx).is_composing() {
+            return;
         }
+        let mods = e.keystroke.modifiers;
+        match e.keystroke.key.as_str() {
+            "escape" if !mods.modified() && !e.is_held && self.dictation.dismissible() => {
+                self.dismiss_dictation(w, cx);
+            }
+            "m" if shortcut(mods) => {
+                if !e.is_held {
+                    if self.dictating() {
+                        self.stop_dictation(w, cx);
+                    } else {
+                        self.start_dictation(false, w, cx);
+                    }
+                }
+            }
+            _ => return,
+        }
+        w.prevent_default();
+        cx.stop_propagation();
     }
 
     pub(super) fn dictation_row(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -382,11 +409,15 @@ mod tests {
     // No runtime, model, network or microphone. Drive the real UI side of
     // the worker channel and deliver transcripts under test control.
     fn composer(cx: &mut TestAppContext) -> (Entity<Spark>, VisualTestContext) {
+        composer_for(Api::offline(), cx)
+    }
+
+    fn composer_for(api: Api, cx: &mut TestAppContext) -> (Entity<Spark>, VisualTestContext) {
         cx.update(gpui_component::init);
         cx.update(slash::bind_keys);
         let mut view = None;
         let window = cx.add_window(|w, cx| {
-            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            let spark = cx.new(|cx| Spark::new(api, w, cx));
             spark.update(cx, |v, cx| {
                 v.live = None;
                 v.page = BasePage::Chat;
@@ -435,6 +466,57 @@ mod tests {
         });
         cx.run_until_parked();
         rx
+    }
+
+    #[gpui::test]
+    fn paired_composer_keeps_recording_and_results_local_to_the_draft(cx: &mut TestAppContext) {
+        let link = serde_json::from_value(json!({
+            "environment_id":"west","label":"Studio","origin":"https://example.test",
+            "created_at":"2026-01-31T09:05:12Z","link_revision":"first"
+        }))
+        .unwrap();
+        let api = Api::offline().workspace(&link, "db".into()).unwrap();
+        let (view, mut cx) = composer_for(api, cx);
+        cx.simulate_keystrokes("shift-m shift-m");
+        cx.simulate_input(" notes");
+        let clip = recording(&view, &mut cx);
+        cx.simulate_keystrokes("ctrl-shift-m");
+        assert_eq!(clip.try_recv(), Ok(()));
+        cx.simulate_input(" edited");
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.finish_dictation(Ok(Some("today".into())), w, cx);
+                assert_eq!(v.composer.read(cx).value(), "MM notes edited today");
+                assert!(!v.send_pending("a"));
+                assert!(v.api.home.is_none() && v.api.sharing.is_none());
+            })
+        });
+        let next = recording(&view, &mut cx);
+        cx.simulate_keystrokes("ctrl-shift-m");
+        assert_eq!(next.try_recv(), Err(mpsc::TryRecvError::Empty));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("ctrl-shift-m").unwrap(),
+        });
+        cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        assert_eq!(next.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        let clip = recording(&view, &mut cx);
+        cx.simulate_keystrokes("ctrl-shift-m");
+        assert_eq!(clip.try_recv(), Ok(()));
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.finish_dictation(Err("No speech detected. Try again.".into()), w, cx);
+                assert!(matches!(v.dictation, State::Failed(_)));
+                assert_eq!(v.composer.read(cx).value(), "MM notes edited today");
+            })
+        });
+        cx.simulate_keystrokes("escape");
+        let last = recording(&view, &mut cx);
+        view.update(&mut cx, |v, cx| {
+            v.chats.get_mut("a").unwrap().created_at = "later".into();
+            cx.notify();
+        });
+        assert_eq!(last.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[gpui::test]
@@ -674,7 +756,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
-                v.api.home = Some(home.path().to_owned());
+                init(home.path(), cx);
                 assert!(v.can_dictate());
                 v.start_dictation(true, w, cx);
                 assert!(matches!(v.dictation, State::Idle));

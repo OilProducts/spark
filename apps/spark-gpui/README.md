@@ -51,9 +51,9 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 
 Add `--features dictation` to the native command above. Linux builds with this feature need ALSA development headers and sherpa-onnx 2.0.4. Its build script can download native libraries even with Cargo offline. To use local libraries, set `SHERPA_ONNX_LIB_DIR` to the verified static bundle’s `lib` directory before building. See the [desktop checksums](../spark-desktop/prepare-sherpa.sh).
 
-Choose **Start dictation** in a chat. If the model is missing, choose **Download 466 MiB** to install [NVIDIA Parakeet v3](../../docs/installation-and-releases.md#local-voice-dictation) under this launch’s `SPARK_HOME/models`. Allow about 1.1 GiB free during setup. The download continues across chats. Its result stays visible when you return to the composer. Choose **Start dictation** again after setup to use the default microphone.
+Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M** in the composer starts or stops dictation. If the model is missing, choose **Download 466 MiB** to install [NVIDIA Parakeet v3](../../docs/installation-and-releases.md#local-voice-dictation) under this launch’s `SPARK_HOME/models`. Allow about 1.1 GiB free during setup. The download continues across chats. Its result stays visible when you return to the composer. Choose **Start dictation** again after setup to use the default microphone.
 
-**Stop** or the 60-second limit transcribes locally into the current selection. Edit the draft before sending. **Cancel** or Escape in the composer discards the recording or pending result, as does leaving the chat, losing the connection or hiding the window. Audio stays in memory on this device. The browser and default native build have no dictation controls.
+**Stop** or the 60-second limit transcribes locally into the current selection. Edit the draft before sending. **Cancel** or Escape in the composer discards the recording or pending result, as does leaving the chat, losing the connection or hiding the window. Audio stays in memory and recognition runs on this device even in a paired workspace. Only sending the draft shares the text. A short phrase followed by prolonged silence can return “No speech detected.” Your draft stays editable. The browser and default native build have no dictation controls.
 
 ### Machines
 

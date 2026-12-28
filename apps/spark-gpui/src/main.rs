@@ -157,6 +157,10 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
         }
         gpui_component::init(cx);
         slash::bind_keys(cx);
+        #[cfg(all(target_os = "linux", feature = "dictation"))]
+        if let Some(home) = &api.home {
+            dictation::init(home, cx);
+        }
         cx.bind_keys([gpui::KeyBinding::new(
             "enter",
             gpui::NoAction,
@@ -516,9 +520,7 @@ impl Spark {
         cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
         #[cfg(all(target_os = "linux", feature = "dictation"))]
-        if api.remote.is_none() {
-            dictation::watch(window, cx);
-        }
+        dictation::watch(window, cx);
         let mut this = Self {
             reads: Default::default(),
             favorites: Default::default(),
@@ -612,7 +614,11 @@ impl Spark {
             cx.on_release(|view, cx| {
                 view.live = None;
                 for workspace in view.workspaces.values() {
-                    workspace.update(cx, |peer, _| peer.live = None);
+                    workspace.update(cx, |peer, _| {
+                        peer.live = None;
+                        #[cfg(all(target_os = "linux", feature = "dictation"))]
+                        peer.dictation.leave_draft();
+                    });
                 }
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             })
@@ -2061,6 +2067,12 @@ impl Render for Spark {
                 let key = match e.keystroke.key.as_str() {
                     "enter" => "enter",
                     "space" => "space",
+                    // Keep a held shortcut blocked even if the paired view
+                    // is suspended before key-up. Ordinary typing still repeats.
+                    #[cfg(all(target_os = "linux", feature = "dictation"))]
+                    "m" if dictation::shortcut(e.keystroke.modifiers) => {
+                        return view.keys.block("m", true, cx);
+                    }
                     _ => return,
                 };
                 if (key == "enter" && view.dictating())
@@ -2326,10 +2338,8 @@ impl Render for Spark {
                         .child(self.file_rows(draft, short, cx));
                     #[cfg(all(target_os = "linux", feature = "dictation"))]
                     let composer = composer
-                        .on_key_down(cx.listener(Self::dictation_escape))
-                        .when(self.api.remote.is_none(), |row| {
-                            row.child(self.dictation_row(cx))
-                        });
+                        .on_key_down(cx.listener(Self::dictation_key))
+                        .child(self.dictation_row(cx));
                     let composer = composer
                         .child(
                             div()
