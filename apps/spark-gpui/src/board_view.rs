@@ -987,6 +987,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(gpui_component::init);
+        let mut slot = None;
         let window = cx.open_window(size(px(1100.), px(780.)), |w, cx| {
             let link = serde_json::from_value(serde_json::json!({
                 "environment_id": "pine", "label": "Studio", "origin": "https://studio.example",
@@ -1010,6 +1011,7 @@ mod tests {
                     can_post: true,
                 });
             });
+            slot = Some(app.clone());
             Root::new(app, w, cx)
         });
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -1018,6 +1020,35 @@ mod tests {
         let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         assert!(tree.contains("New board topic"));
         assert!(!tree.contains("Join shared board"));
+
+        // Dismiss the composition, not the editor.
+        let app = slot.unwrap();
+        let subject = cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                v.board_page(Page::New, v.board.epoch, w, cx);
+                v.board_editor(w, cx).unwrap().subject.unwrap()
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            subject.update(cx, |s, cx| {
+                use gpui::EntityInputHandler as _;
+                s.replace_and_mark_text_in_range(None, "漢", None, w, cx)
+            })
+        });
+        assert!(subject.read_with(&cx, |s, _| s.is_composing()));
+        for expected in [Page::New, Page::List] {
+            cx.update(|w, cx| {
+                assert!(w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx));
+                app.update(cx, |v, _| {
+                    assert_eq!(v.board.page, expected);
+                    v.board.cancel_read();
+                });
+                assert!(!subject.read(cx).is_composing());
+                assert_eq!(subject.read(cx).value(), "漢");
+            });
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

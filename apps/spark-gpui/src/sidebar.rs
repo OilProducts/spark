@@ -793,6 +793,7 @@ fn render_search_bar(
                 return;
             }
             w.prevent_default();
+            cx.stop_propagation();
             if !esc_input.read(cx).value().is_empty() {
                 esc_input.update(cx, |s, cx| s.set_value("", w, cx));
             } else {

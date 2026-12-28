@@ -824,6 +824,7 @@ mod tests {
         assert!(api.sharing_status().build().is_err());
         assert!(api.create_invite("Studio").build().is_err());
         assert!(api.linked_read(&link, LinkedRead::Chats).is_err());
+        assert!(api.link_projects("third").is_err());
         assert!(
             !home
                 .projects()

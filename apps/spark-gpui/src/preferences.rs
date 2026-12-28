@@ -84,6 +84,8 @@ impl State {
     pub fn new(api: &Api) -> Self {
         Self {
             client: api.remote.is_none().then(|| identity(api)).flatten(),
+            // A paired view uses the unset default. Home waits for saved preferences.
+            show: api.remote.is_some(),
             ..Default::default()
         }
     }

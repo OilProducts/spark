@@ -272,21 +272,6 @@ impl Spark {
         }
     }
 
-    // Input's Escape normally unmarks and then propagates. Consume that
-    // action so the same Escape cannot also discard the recording.
-    pub(super) fn dictation_ime_escape(
-        &mut self,
-        _: &gpui_component::input::Escape,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use gpui::EntityInputHandler as _;
-        if self.dictation.dismissible() && self.composer.read(cx).is_composing() {
-            self.composer.update(cx, |s, cx| s.unmark_text(w, cx));
-            cx.stop_propagation();
-        }
-    }
-
     pub(super) fn dictation_escape(
         &mut self,
         e: &gpui::KeyDownEvent,

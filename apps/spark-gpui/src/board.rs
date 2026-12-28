@@ -943,7 +943,8 @@ impl Spark {
     // A local binding can still be left when fetching remote topics failed.
     pub(super) fn can_share_board(&self) -> bool {
         let b = &self.board;
-        self.panel_is(Panel::Board)
+        self.api.remote.is_none()
+            && self.panel_is(Panel::Board)
             && !b.choosing
             && !b.loading
             && b.access.as_ref().is_some_and(|a| a.can_post)

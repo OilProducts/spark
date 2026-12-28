@@ -73,7 +73,7 @@ Check the machine ID on the saved link and choose **Open workspace**. The remote
 
 Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-Choose **Return** to go back to local Machines. Escape closes the active panel first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, read status, model pins and recent models stay in this window, separate for each pairing and remote database. Manage links and appearance at home.
+Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, read status, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Manage links and appearance at home.
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 

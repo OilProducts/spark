@@ -254,7 +254,7 @@ impl Spark {
             }
         }
 
-        if !self.overview.choosing {
+        if !self.overview.choosing && self.api.remote.is_none() {
             let mut row = h_flex()
                 .flex_shrink_0()
                 .flex_wrap()
@@ -360,7 +360,9 @@ impl Spark {
             let title = item.display_title();
             let meta = item.metadata();
             let ask = item.ask().to_owned();
-            let action = if is_req {
+            let action = if is_req && self.api.remote.is_some() {
+                "View in Inbox →"
+            } else if is_req {
                 "Reply in Inbox →"
             } else {
                 "Answer in chat →"

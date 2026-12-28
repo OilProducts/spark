@@ -8,6 +8,27 @@ use gpui::{App, Subscription};
 #[cfg(not(target_family = "wasm"))]
 use super::*;
 
+// Input normally unmarks and propagates the same Escape to the panel.
+// End the composition before navigation or dictation can consume the key.
+pub(super) fn escape_composition(
+    _: &gpui_component::input::Escape,
+    w: &mut gpui::Window,
+    cx: &mut App,
+) {
+    use gpui::EntityInputHandler as _;
+    use gpui_component::{WindowExt as _, input::AnyInputState};
+    match w.focused_input(cx) {
+        Some(AnyInputState::Input(s)) if s.read(cx).is_composing() => {
+            s.update(cx, |s, cx| s.unmark_text(w, cx))
+        }
+        Some(AnyInputState::Textarea(s)) if s.read(cx).is_composing() => {
+            s.update(cx, |s, cx| s.unmark_text(w, cx))
+        }
+        _ => return,
+    }
+    cx.stop_propagation();
+}
+
 #[derive(Default)]
 pub(super) struct HeldKeys {
     held: HashMap<&'static str, Subscription>,

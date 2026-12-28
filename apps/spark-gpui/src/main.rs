@@ -515,7 +515,9 @@ impl Spark {
         cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
         #[cfg(all(target_os = "linux", feature = "dictation"))]
-        dictation::watch(window, cx);
+        if api.remote.is_none() {
+            dictation::watch(window, cx);
+        }
         let mut this = Self {
             reads: Default::default(),
             favorites: Default::default(),
@@ -910,6 +912,27 @@ impl Spark {
             return;
         }
         let handled = match self.visible_panel() {
+            Panel::Browse => {
+                self.cancel_browse(self.adding.as_ref().unwrap().epoch, window, cx);
+                true
+            }
+            Panel::Harnesses => {
+                let p = self.harnesses.as_ref().unwrap();
+                if p.login
+                    && let Some(s) = &self.acp_sign_in
+                {
+                    self.acp_action(s.epoch, acp_sign_in::Action::Back, window, cx);
+                } else if self.harness_editor.is_some() {
+                    self.edit_harness(p.epoch, harness_editor::Edit::Cancel, window, cx);
+                } else {
+                    self.close_harnesses(p.epoch, window, cx);
+                }
+                true
+            }
+            Panel::Chat if self.api.remote.is_some() && window.focused_input(cx).is_some() => {
+                self.picker_focus.focus(window, cx);
+                true
+            }
             Panel::Board => {
                 if self.board.choosing && !self.board.project_path.is_empty() {
                     self.board.choosing = false;
@@ -1990,6 +2013,7 @@ impl Render for Spark {
         let frame = div()
             .size_full()
             .flex()
+            .capture_action(keys::escape_composition)
             // Focus can move while Enter or Space is held. Only the
             // original press may arm a click or reach the composer.
             .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
@@ -2042,13 +2066,7 @@ impl Render for Spark {
         }
         let sidebar = self.sidebar(window, cx).into_any_element();
 
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .on_key_down(cx.listener(Self::handle_panel_escape));
+        let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         if self.show_chat_header()
             && let Some((id, chat)) = self.selected()
         {
@@ -2267,7 +2285,6 @@ impl Render for Spark {
                         .child(self.file_rows(draft, short, cx));
                     #[cfg(all(target_os = "linux", feature = "dictation"))]
                     let composer = composer
-                        .capture_action(cx.listener(Self::dictation_ime_escape))
                         .on_key_down(cx.listener(Self::dictation_escape))
                         .when(self.api.remote.is_none(), |row| {
                             row.child(self.dictation_row(cx))
@@ -2383,7 +2400,12 @@ impl Render for Spark {
                 }
             }
         }
-        frame.child(sidebar).child(panel)
+        // The sidebar can have focus while a panel is open. Give the active
+        // workspace the first chance to handle Escape before returning home.
+        frame
+            .on_key_down(cx.listener(Self::handle_panel_escape))
+            .child(sidebar)
+            .child(panel)
     }
 }
 

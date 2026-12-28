@@ -392,6 +392,10 @@ impl Api {
     }
 
     pub fn link_projects(&self, id: &str) -> Result<RequestBuilder> {
+        ensure!(
+            self.remote.is_none(),
+            "Open linked projects from the local workspace."
+        );
         ensure!(!matches!(id, "" | "." | ".."), "Invalid machine ID.");
         let mut url = self.base.join("environments/links").unwrap();
         url.path_segments_mut().unwrap().extend([id, "projects"]);
