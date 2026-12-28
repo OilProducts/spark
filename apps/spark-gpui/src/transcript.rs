@@ -613,7 +613,6 @@ impl Transcript {
                     label.push_str(", ");
                     label.push_str(&command);
                 }
-                let show_full_title = heading != *title && title != detail;
                 if let Some((status, _)) = badge {
                     label.push_str(", ");
                     label.push_str(status);
@@ -628,6 +627,7 @@ impl Transcript {
                 let header = gpui_base::Button::new("toggle")
                     .on_any_mouse_down(|_, w, _| w.prevent_default())
                     .accessibility_label(label)
+                    .items_start()
                     .aria_expanded(expanded)
                     .focus_visible(|s| s.border_color(theme.primary))
                     .w_full()
@@ -651,13 +651,14 @@ impl Transcript {
                     } else {
                         "▸"
                     }))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(heading),
-                    )
+                    .child({
+                        let text = div().min_w_0().text_color(theme.muted_foreground);
+                        if expanded && title != detail {
+                            text.child(gpui::text!(title.clone()))
+                        } else {
+                            text.truncate().child(heading)
+                        }
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -675,9 +676,6 @@ impl Transcript {
                     .gap_1()
                     .child(header);
                 if expanded {
-                    if show_full_title {
-                        col = col.child(div().text_xs().child(gpui::text!(title.clone())));
-                    }
                     if !detail.is_empty() {
                         col = col.child(
                             div()
