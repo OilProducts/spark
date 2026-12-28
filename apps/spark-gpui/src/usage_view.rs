@@ -1,17 +1,15 @@
 //! Shared native and Wasm read-only local Usage, Chat status, and Bundled skills panels
 //! with Tab-accessible sections at 650×420+.
 
-use crate::ui::{ACCENT, MUTED, WARNING, card, heading, note, section};
+use crate::ui::{Colors, colored_heading, colored_note};
 use crate::usage::{Limit, Plan, Provider, Usage};
-use gpui::{AnyElement, Role, SharedString, relative};
+use gpui::{AnyElement, Hsla, Role, SharedString, relative};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
-const ERROR: u32 = 0xffab99;
-const TRACK: u32 = 0x353944;
 const SKILLS_HINT: &str = "Ask the agent to use a skill by name in a normal message (for example, \"Use the verify skill to check this change\").";
 
 const BUNDLED_SKILLS: &[(&str, &str)] = &[
@@ -61,13 +59,21 @@ const BUNDLED_SKILLS: &[(&str, &str)] = &[
     ("verify", "Check a result before relying on it."),
 ];
 
-fn meter_color(percent: f64) -> u32 {
-    if percent >= 90.0 {
-        ERROR
-    } else if percent >= 70.0 {
-        WARNING
+fn meter_track(c: &Colors, cx: &App) -> Hsla {
+    if Theme::global(cx).is_dark() {
+        rgb(0x353944).into()
     } else {
-        ACCENT
+        c.border
+    }
+}
+
+fn meter_color(c: &Colors, percent: f64) -> Hsla {
+    if percent >= 90.0 {
+        c.error
+    } else if percent >= 70.0 {
+        c.warning
+    } else {
+        c.accent
     }
 }
 
@@ -81,17 +87,17 @@ fn limit_detail(limit: &Limit) -> String {
 
 const REFRESHING_NOTE: &str = "Last reported · refreshing…";
 
-fn plan_message(plan: &Plan, refreshing: bool) -> Option<(u32, &'static str)> {
+fn plan_message(c: &Colors, plan: &Plan, refreshing: bool) -> Option<(Hsla, &'static str)> {
     match plan {
-        Plan::Checking => Some((MUTED, "Checking plan limits…")),
-        Plan::Unavailable => Some((MUTED, "Plan limits unavailable.")),
-        Plan::Failed => Some((ERROR, "Could not check plan limits. Refresh to retry.")),
+        Plan::Checking => Some((c.muted, "Checking plan limits…")),
+        Plan::Unavailable => Some((c.muted, "Plan limits unavailable.")),
+        Plan::Failed => Some((c.error, "Could not check plan limits. Refresh to retry.")),
         Plan::Reported(limits) if limits.is_empty() && refreshing => Some((
-            MUTED,
+            c.muted,
             "No subscription plan limits reported. Last reported · refreshing…",
         )),
         Plan::Reported(limits) if limits.is_empty() => {
-            Some((MUTED, "No subscription plan limits reported."))
+            Some((c.muted, "No subscription plan limits reported."))
         }
         Plan::Reported(_) => None,
     }
@@ -113,21 +119,22 @@ fn window_a11y(provider_name: &str, limit: &Limit, refreshing: bool) -> String {
     }
 }
 
-fn provider_card(ix: usize, provider: &Provider) -> AnyElement {
-    if let Some((color, message)) = plan_message(&provider.plan, provider.refreshing) {
-        return card()
+fn provider_card(c: &Colors, track: Hsla, ix: usize, provider: &Provider) -> AnyElement {
+    if let Some((color, message)) = plan_message(c, &provider.plan, provider.refreshing) {
+        return c
+            .card()
             .id(SharedString::from(format!("usage-provider:{ix}")))
             .role(Role::Group)
             .aria_label(provider_status_a11y(&provider.name, message))
             .tab_index(0)
-            .focus_visible(|s| s.border_color(rgb(ACCENT)))
+            .focus_visible(|s| s.border_color(c.accent))
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(provider.name.clone()),
             )
-            .child(note(color, message))
+            .child(colored_note(color, message))
             .a11y_disabled(false)
             .into_any_element();
     }
@@ -135,9 +142,9 @@ fn provider_card(ix: usize, provider: &Provider) -> AnyElement {
     let Plan::Reported(limits) = &provider.plan else {
         unreachable!();
     };
-    let mut col = card();
+    let mut col = c.card();
     if provider.refreshing {
-        col = col.child(note(MUTED, REFRESHING_NOTE));
+        col = col.child(colored_note(c.muted, REFRESHING_NOTE));
     }
     for (win_ix, limit) in limits.iter().enumerate() {
         // Focus each window row individually so Tab reveals every window at 650×420.
@@ -151,7 +158,7 @@ fn provider_card(ix: usize, provider: &Provider) -> AnyElement {
                 .p_1()
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .focus_visible(|s| s.border_color(rgb(ACCENT)))
+                .focus_visible(|s| s.border_color(c.accent))
                 .w_full()
                 .min_w_0()
                 .gap_1()
@@ -168,21 +175,21 @@ fn provider_card(ix: usize, provider: &Provider) -> AnyElement {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("{} · {}", provider.name, limit.label)),
                         )
-                        .child(note(MUTED, limit_detail(limit))),
+                        .child(colored_note(c.muted, limit_detail(limit))),
                 )
                 .child(
                     div()
                         .w_full()
                         .h(px(6.))
                         .rounded_full()
-                        .bg(rgb(TRACK))
+                        .bg(track)
                         .overflow_hidden()
                         .child(
                             div()
                                 .h_full()
                                 .w(relative((limit.used_percent / 100.0) as f32))
                                 .rounded_full()
-                                .bg(rgb(meter_color(limit.used_percent))),
+                                .bg(meter_color(c, limit.used_percent)),
                         ),
                 )
                 .a11y_disabled(false),
@@ -196,6 +203,7 @@ impl Spark {
         let Some(usage) = self.usage.as_ref() else {
             return div().into_any_element();
         };
+        let c = ui::colors(cx);
         let title = match usage {
             Usage::Limits { .. } => "Usage",
             Usage::Status => "Chat status",
@@ -252,28 +260,31 @@ impl Spark {
         match usage {
             Usage::Limits { providers, .. } => {
                 for (title, lines) in self.usage_lines() {
-                    body = body.child(section(title, lines));
+                    body = body.child(c.section(title, lines));
                 }
-                body = body.child(heading("Plan limits", MUTED));
+                body = body.child(colored_heading("Plan limits", c.muted));
+                let track = meter_track(&c, cx);
                 for (ix, provider) in providers.iter().enumerate() {
-                    body = body.child(provider_card(ix, provider));
+                    body = body.child(provider_card(&c, track, ix, provider));
                 }
             }
             Usage::Status => {
                 for (title, lines) in self.status_lines(cx) {
-                    body = body.child(section(title, lines));
+                    body = body.child(c.section(title, lines));
                 }
             }
             Usage::Skills => {
-                body = body.child(section("How to use", vec![SKILLS_HINT.to_owned()]));
+                body = body.child(c.section("How to use", vec![SKILLS_HINT.to_owned()]));
                 for &(name, summary) in BUNDLED_SKILLS {
-                    body = body.child(section(name, vec![summary.to_owned()]));
+                    body = body.child(c.section(name, vec![summary.to_owned()]));
                 }
             }
         }
 
         v_flex()
             .id(title)
+            .bg(c.workspace)
+            .text_color(c.fg)
             .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
@@ -298,36 +309,59 @@ impl Spark {
 mod tests {
     use super::*;
 
-    #[test]
-    fn displays_share_state_copy_window_resets_and_meter_tones() {
-        assert_eq!(meter_color(69.9), ACCENT);
-        assert_eq!(meter_color(70.0), WARNING);
-        assert_eq!(meter_color(90.0), ERROR);
+    #[gpui::test]
+    fn meters_and_plan_messages_follow_the_theme(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let c = &ui::colors(cx);
+                let track = ui::luminance(meter_track(c, cx));
+                for (percent, expected) in [
+                    (69.9, c.accent),
+                    (70.0, c.warning),
+                    (89.9, c.warning),
+                    (90.0, c.error),
+                ] {
+                    let fill = meter_color(c, percent);
+                    assert_eq!(fill, expected);
+                    let bar = ui::luminance(fill);
+                    assert!((bar.max(track) + 0.05) / (bar.min(track) + 0.05) >= 3.0);
+                }
+                check_plan_messages(c);
+            }
+        });
+    }
 
-        let (_, checking) = plan_message(&Plan::Checking, false).unwrap();
+    fn check_plan_messages(c: &Colors) {
+        let (checking_color, checking) = plan_message(c, &Plan::Checking, false).unwrap();
+        assert_eq!(checking_color, c.muted);
         assert_eq!(
             provider_status_a11y("Codex", checking),
             "Codex · Checking plan limits…"
         );
-        let (_, unavailable) = plan_message(&Plan::Unavailable, false).unwrap();
+        let (_, unavailable) = plan_message(c, &Plan::Unavailable, false).unwrap();
         assert_eq!(
             provider_status_a11y("Claude Code", unavailable),
             "Claude Code · Plan limits unavailable."
         );
-        let (fail_color, failed) = plan_message(&Plan::Failed, false).unwrap();
-        assert_eq!(fail_color, ERROR);
+        let (fail_color, failed) = plan_message(c, &Plan::Failed, false).unwrap();
+        assert_eq!(fail_color, c.error);
         assert_eq!(
             provider_status_a11y("Codex", failed),
             "Codex · Could not check plan limits. Refresh to retry."
         );
-        let (_, empty) = plan_message(&Plan::Reported(Vec::new()), false).unwrap();
+        let (_, empty) = plan_message(c, &Plan::Reported(Vec::new()), false).unwrap();
         assert_eq!(
             provider_status_a11y("Codex", empty),
             "Codex · No subscription plan limits reported."
         );
-        let (_, empty_refreshing) = plan_message(&Plan::Reported(Vec::new()), true).unwrap();
+        let (_, empty_refreshing) = plan_message(c, &Plan::Reported(Vec::new()), true).unwrap();
         assert!(empty_refreshing.contains(REFRESHING_NOTE));
+    }
 
+    #[test]
+    fn window_labels_include_usage_reset_and_refresh_state() {
         let with_reset = Limit {
             label: "5-hour window".into(),
             used_percent: 72.4,
