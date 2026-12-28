@@ -45,7 +45,16 @@ fn visible(text: &str) -> String {
     out
 }
 
+struct Snapshot {
+    server: Option<String>,
+    rows: Vec<Row>,
+}
+
 fn links(data: Value) -> Result<Vec<Row>> {
+    Ok(link_snapshot(data)?.rows)
+}
+
+fn link_snapshot(data: Value) -> Result<Snapshot> {
     // Board replaces blank labels with the ID. Keep the original for comparison.
     #[derive(Deserialize)]
     struct Links {
@@ -60,7 +69,7 @@ fn links(data: Value) -> Result<Vec<Row>> {
     let addressable = |id: &str| !matches!(id, "." | "..") && !id.contains(char::is_control);
     ensure!(!server.is_empty() && server.trim() == server && addressable(&server));
     let mut ids = std::collections::HashSet::new();
-    links
+    let rows = links
         .into_iter()
         .map(|link| {
             let id = &link.environment_id;
@@ -96,10 +105,14 @@ fn links(data: Value) -> Result<Vec<Row>> {
                 target,
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(Snapshot {
+        server: Some(server),
+        rows,
+    })
 }
 
-fn grants(data: Value) -> Result<Vec<Row>> {
+fn grants(data: Value) -> Result<Snapshot> {
     #[derive(Deserialize)]
     struct Grant {
         token_id: String,
@@ -146,13 +159,13 @@ fn grants(data: Value) -> Result<Vec<Row>> {
             target: (!token.is_current).then(|| Target::Grant(token.token_id.clone())),
         });
     }
-    Ok(rows)
+    Ok(Snapshot { server: None, rows })
 }
 
 #[derive(Default)]
 struct Listing {
     read: Option<Task<()>>,
-    result: Option<Result<Vec<Row>, &'static str>>,
+    result: Option<Result<Snapshot, &'static str>>,
 }
 
 #[derive(Default)]
@@ -261,12 +274,19 @@ impl Machines {
         if self.reader.is_some() || self.review.is_some() || list.read.is_some() {
             return None;
         }
-        let rows = list.result.as_ref()?.as_ref().ok()?;
+        let rows = &list.result.as_ref()?.as_ref().ok()?.rows;
         rows.iter().find(|row| row.target.as_ref() == Some(target))
     }
 }
 
 impl Listing {
+    fn server_id(&self) -> Option<String> {
+        let (None, Some(Ok(snapshot))) = (&self.read, &self.result) else {
+            return None;
+        };
+        Some(snapshot.server.as_ref()?.escape_default().to_string())
+    }
+
     fn render(
         &self,
         title: &'static str,
@@ -276,14 +296,14 @@ impl Listing {
     ) -> impl IntoElement {
         let colors = ui::colors(cx);
         let (status, color) = match &self.result {
-            Some(Ok(rows)) if self.read.is_some() => (
-                format!("{} last shown · refreshing…", rows.len()),
+            Some(Ok(snapshot)) if self.read.is_some() => (
+                format!("{} last shown · refreshing…", snapshot.rows.len()),
                 colors.muted,
             ),
             None => ("Loading…".into(), colors.muted),
             Some(Err(_)) if self.read.is_some() => ("Retrying…".into(), colors.muted),
-            Some(Ok(rows)) if rows.is_empty() => (empty.into(), colors.muted),
-            Some(Ok(rows)) => (rows.len().to_string(), colors.accent),
+            Some(Ok(snapshot)) if snapshot.rows.is_empty() => (empty.into(), colors.muted),
+            Some(Ok(snapshot)) => (snapshot.rows.len().to_string(), colors.accent),
             Some(Err(message)) => (message.to_string(), colors.warning),
         };
         let heading = format!("{title} · {status}");
@@ -293,7 +313,7 @@ impl Listing {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color),
         );
-        if let Some(Ok(rows)) = &self.result
+        if let Some(Ok(Snapshot { rows, .. })) = &self.result
             && !rows.is_empty()
         {
             for (i, row) in rows.iter().enumerate() {
@@ -575,7 +595,7 @@ impl Spark {
         panel.projects = None;
         // The panel owns both tasks. Refresh or navigation cancels obsolete reads.
         let read = |request,
-                    parse: fn(Value) -> Result<Vec<Row>>,
+                    parse: fn(Value) -> Result<Snapshot>,
                     select: fn(&mut Machines) -> &mut Listing| {
             cx.spawn(async move |this, cx| {
                 let result = api::json(request).await.and_then(parse).map_err(failure);
@@ -589,7 +609,9 @@ impl Spark {
                 });
             })
         };
-        panel.links.read = Some(read(self.api.environment_links(), links, |p| &mut p.links));
+        panel.links.read = Some(read(self.api.environment_links(), link_snapshot, |p| {
+            &mut p.links
+        }));
         panel.grants.read = Some(read(self.api.peer_tokens(), grants, |p| &mut p.grants));
         cx.notify();
     }
@@ -681,9 +703,12 @@ impl Spark {
                     )
                 })
                 .when(!pending, |body| {
-                    body.child(panel.links.render(
+                    body.when_some(panel.links.server_id(), |body, id| {
+                        body.child(colors.section("This server", vec![format!("Environment ID {id}")]))
+                    })
+                    .child(panel.links.render(
                         "Saved links from this machine",
-                        "No saved links.",
+                        "No saved links. On this server, use browser Settings → System → Machines or the CLI (spark environment link add), then Refresh here.",
                         panel.projects.as_ref(),
                         cx,
                     ))
@@ -746,7 +771,7 @@ mod tests {
         let rows = grants(
             json!({"tokens":[grant("a","North\nDesk"), revoked, grant("b","North\nDesk"), grant("c"," ")]}),
         )
-        .unwrap();
+        .unwrap().rows;
         assert_eq!(
             rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
             [r"North\u{a}Desk", r"North\u{a}Desk", "Unnamed machine"]
@@ -759,9 +784,11 @@ mod tests {
         assert!(rows[1].target == Some(Target::Grant("b".into())));
         let mut first = grant("a", "North\nDesk");
         first["revoked_at"] = json!("2026-02-01T00:00:00Z");
-        let refreshed = grants(json!({"tokens":[grant("b","North\nDesk"),first]})).unwrap();
+        let refreshed = grants(json!({"tokens":[grant("b","North\nDesk"),first]}))
+            .unwrap()
+            .rows;
         assert_eq!(refreshed[0].detail, rows[1].detail);
-        assert!(grants(json!({"tokens":[revoked]})).unwrap().is_empty());
+        assert!(grants(json!({"tokens":[revoked]})).unwrap().rows.is_empty());
         assert!(grants(json!({"tokens":[grant("a","Desk"),grant("a","Desk")]})).is_err());
         let mut incomplete = grant("b", "Desk");
         incomplete.as_object_mut().unwrap().remove("revoked_at");
@@ -775,7 +802,7 @@ mod tests {
     fn only_known_non_current_grants_are_actionable() {
         let mut current = grant("a", "Desk");
         current["is_current"] = json!(true);
-        let rows = grants(json!({"tokens":[current]})).unwrap();
+        let rows = grants(json!({"tokens":[current]})).unwrap().rows;
         assert!(rows[0].detail.contains("Current connection"));
         assert!(rows[0].target.is_none());
         current.as_object_mut().unwrap().remove("is_current");
@@ -850,11 +877,12 @@ mod tests {
                 v.refresh_machines(cx);
                 v.confirm_change(&review, w, cx);
                 assert!(v.machine_change.is_none());
-                let rows =
-                    links(json!({"environment_id":"here","links":[link("a","Desk")]})).unwrap();
-                let target = rows[0].target.clone().unwrap();
+                let snapshot =
+                    link_snapshot(json!({"environment_id":"here","links":[link("a","Desk")]}))
+                        .unwrap();
+                let target = snapshot.rows[0].target.clone().unwrap();
                 let panel = v.machines.as_mut().unwrap();
-                panel.links.result = Some(Ok(rows));
+                panel.links.result = Some(Ok(snapshot));
                 v.review_change(&target, w, cx);
                 assert!(v.machines.as_ref().unwrap().review.is_none());
                 v.machines.as_mut().unwrap().links.read = None;
@@ -945,10 +973,12 @@ mod tests {
             .update(cx, |_, w, cx| {
                 view.unwrap().update(cx, |v, cx| {
                     let saved = || {
-                        links(json!({"environment_id":"here","links":[link("west","Desk")]}))
-                            .unwrap()
+                        link_snapshot(
+                            json!({"environment_id":"here","links":[link("west","Desk")]}),
+                        )
+                        .unwrap()
                     };
-                    let target = saved()[0].target.clone().unwrap();
+                    let target = saved().rows[0].target.clone().unwrap();
                     // Return before the first summary must leave Machines available.
                     v.open_machines(w, cx);
                     let panel = v.machines.as_mut().unwrap();
@@ -1078,13 +1108,13 @@ mod tests {
                 v.drafts.entry("draft".into()).or_default().text = "Unsent".into();
                 let data =
                     json!({"environment_id":"here","links":[link("a","Desk"), link("b","Desk")]});
-                let rows = links(data).unwrap();
-                let first = rows[0].target.clone().unwrap();
-                let second = rows[1].target.clone().unwrap();
+                let snapshot = link_snapshot(data).unwrap();
+                let first = snapshot.rows[0].target.clone().unwrap();
+                let second = snapshot.rows[1].target.clone().unwrap();
                 v.open_machines(w, cx);
                 let panel = v.machines.as_mut().unwrap();
                 assert!(panel.projects.is_none());
-                panel.links.result = Some(Ok(rows));
+                panel.links.result = Some(Ok(snapshot));
                 v.machine_projects(&first, false, cx);
                 assert!(v.machines.as_ref().unwrap().projects.is_none());
                 v.machines.as_mut().unwrap().links.read = None;
@@ -1123,6 +1153,26 @@ mod tests {
                 description: "Desk".into(),
             };
             assert!(review.target.still_listed(Ok(data)));
+        }
+    }
+
+    #[test]
+    fn server_id_requires_a_fresh_valid_list_even_without_links() {
+        let mut list = Listing::default();
+        for peers in [vec![], vec![link("west", "Desk")]] {
+            let data = json!({"environment_id":"here\u{202e}\\", "links":peers});
+            list.result = Some(Ok(link_snapshot(data).unwrap()));
+            assert_eq!(list.server_id().as_deref(), Some(r"here\u{202e}\\"));
+            list.read = Some(Task::ready(()));
+            assert!(list.server_id().is_none());
+            list.read = None;
+        }
+        for data in [
+            json!({"environment_id":"..", "links":[]}),
+            json!({"environment_id":"here", "links":[link("here","Desk")]}),
+        ] {
+            list.result = Some(link_snapshot(data).map_err(failure));
+            assert!(list.server_id().is_none());
         }
     }
 
