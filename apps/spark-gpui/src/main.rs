@@ -119,8 +119,17 @@ fn configure_focus_rings(theme: &mut Theme) {
     colors.button_active = Some("neutral-200/70".into());
 }
 
-fn configure_light_code(theme: &mut Theme) {
+fn configure_code_colors(theme: &mut Theme) {
     // Selection tints the muted code background without changing the syntax colors.
+    if let Some(highlight) = &mut std::rc::Rc::make_mut(&mut theme.dark_theme).highlight {
+        let syntax = &mut highlight.syntax;
+        for style in [&mut syntax.variable_special, &mut syntax.tag]
+            .into_iter()
+            .flatten()
+        {
+            style.color = Some(gpui_component::blue_400());
+        }
+    }
     if let Some(highlight) = &mut std::rc::Rc::make_mut(&mut theme.light_theme).highlight {
         let syntax = &mut highlight.syntax;
         for (style, color) in [
@@ -154,7 +163,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
             Some("BrowsePath > Input"),
         )]);
         configure_focus_rings(Theme::global_mut(cx));
-        configure_light_code(Theme::global_mut(cx));
+        configure_code_colors(Theme::global_mut(cx));
         Theme::change(ThemeMode::Dark, None, cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
