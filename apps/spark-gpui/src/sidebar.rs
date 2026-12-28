@@ -16,6 +16,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    live_region::LiveRegion,
     scroll::ScrollableElement as _,
     v_flex,
 };
@@ -352,15 +353,11 @@ impl Spark {
             })
             .when_some(self.preferences.notice, |col, notice| {
                 col.child(
-                    div()
-                        .id("preference-notice")
-                        .role(gpui::Role::Status)
-                        .aria_label(notice)
+                    LiveRegion::new("preference-notice", notice)
                         .px_3()
                         .text_xs()
                         .whitespace_normal()
-                        .text_color(colors.warning)
-                        .child(notice),
+                        .text_color(colors.warning),
                 )
             })
             .child(div().px_3().py_1().child(self.usage_button(cx)))
@@ -1898,7 +1895,10 @@ mod tests {
         });
         cx.simulate_accessibility_activation();
 
-        for notice in [Some("Saving appearance…"), Some("Save failed"), None] {
+        let saving = "Saving appearance…";
+        let failed = "Save failed";
+        let mut id = None;
+        for notice in [None, Some(saving), Some(failed), None] {
             app.update(cx, |app, cx| {
                 app.preferences.notice = notice;
                 cx.notify();
@@ -1907,12 +1907,20 @@ mod tests {
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
             let nodes = tree["nodes"].as_object().unwrap();
-            let mut statuses = nodes
-                .values()
-                .filter(|node| node["aria"]["role"] == "Status")
-                .map(|node| node["aria"]["label"].as_str().unwrap());
-            assert_eq!(statuses.next(), notice);
-            assert!(statuses.next().is_none());
+            let mut notices = nodes.values().filter(|node| {
+                let label = &node["aria"]["label"];
+                label == saving || label == failed
+            });
+            if let Some(text) = notice {
+                let node = notices.next().expect("missing preference notice");
+                let aria = &node["aria"];
+                assert_eq!(aria["role"], "Status");
+                assert_eq!(aria["label"], text);
+                assert_eq!(aria["value"], text);
+                let current = node["accesskit_id"].as_str().unwrap();
+                assert_eq!(id.get_or_insert_with(|| current.to_owned()), current);
+            }
+            assert!(notices.next().is_none());
         }
     }
 
