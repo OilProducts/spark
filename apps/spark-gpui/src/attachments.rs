@@ -695,6 +695,15 @@ pub(super) mod web {
         }
         export function listen(dispatch, paste, masked, limit) {
             const input = document.querySelector('textarea')
+            const canvas = document.querySelector('canvas')
+            // GPUI reuses the textarea across fields and drafts. End composition
+            // before its desktop pointer handler moves focus and refocuses it.
+            let composing = false
+            input.addEventListener('compositionstart', () => composing = true)
+            input.addEventListener('compositionend', () => composing = false)
+            canvas.addEventListener('pointerdown', e => {
+                if (composing && e.pointerType !== 'touch') input.blur()
+            }, true)
             // Chromium exposes uncommitted IME text in GPUI's shared textarea
             // even when the canvas shows dots. Compose in a masked input and
             // deliver only the commit to the same, still-focused answer.
@@ -733,9 +742,16 @@ pub(super) mod web {
             input.addEventListener('keydown', e => {
                 const shortcut = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v'
                     || e.shiftKey && e.key === 'Insert'
-                if (!shortcut || e.altKey) return
-                if (e.repeat) e.preventDefault()
-                if (e.repeat || paste()) e.stopImmediatePropagation()
+                if (shortcut && !e.altKey) {
+                    if (e.repeat) e.preventDefault()
+                    if (e.repeat || paste()) e.stopImmediatePropagation()
+                } else if (composing || e.isComposing || e.keyCode === 229) {
+                    // GPUI dispatches shortcuts before checking composition. The
+                    // commit key can report only 229. A default line break also
+                    // submits via beforeinput, and Tab would leave the textarea.
+                    e.stopImmediatePropagation()
+                    if (e.key === 'Enter' || e.key === 'Tab') e.preventDefault()
+                }
             }, true)
             input.addEventListener('paste', e => {
                 const data = e.clipboardData
@@ -753,7 +769,6 @@ pub(super) mod web {
                     input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: plain }))
                 }
             }, true)
-            const canvas = document.querySelector('canvas')
             for (const type of ['dragover','dragleave','drop']) {
                 canvas.addEventListener(type, event => {
                     if (!event.dataTransfer.types.includes('Files')) return
