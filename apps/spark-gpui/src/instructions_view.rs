@@ -3,7 +3,7 @@
 use crate::graph_view::chat_full;
 use crate::instructions::{Action, LIMIT};
 use crate::ui::{Colors, colored_heading, colored_note};
-use gpui::{AnyElement, Hsla, Modifiers};
+use gpui::{AnyElement, Focusable, Hsla, Modifiers};
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
@@ -60,7 +60,11 @@ fn save_label(busy: bool, will_clear: bool) -> &'static str {
 }
 
 impl Spark {
-    pub(super) fn instructions_panel(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn instructions_panel(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some((id, ed)) = self.instructions_editor() else {
             return div().into_any_element();
         };
@@ -167,14 +171,28 @@ impl Spark {
                     ),
             );
 
-        v_flex()
+        let scroll = window
+            .use_state(cx, |_, _| gpui::ScrollHandle::new())
+            .read(cx)
+            .clone();
+        // Tab navigation reveals each control. The textarea also requests a
+        // reveal when opened or resized, without a keyboard focus change.
+        let reveal = scroll.clone();
+        let focus = ed.input.focus_handle(cx);
+        let panel = v_flex()
+            .on_children_prepainted(move |_, window, _| {
+                if focus.is_focused(window) && window.take_autoscroll().is_some() {
+                    reveal.scroll_to_bottom();
+                    window.request_animation_frame();
+                }
+            })
             .id("instructions-panel")
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
             .bg(c.workspace)
             .text_color(c.fg)
             .track_focus(&self.picker_focus)
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
+            .size_full()
             .p_3()
             .gap_2p5()
             .capture_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, w, cx| {
@@ -191,13 +209,22 @@ impl Spark {
             .child(header)
             .child(
                 div()
-                    .min_h_0()
+                    .h_auto()
+                    // Keep room for the target even when the panel must scroll.
+                    .min_h_24()
                     .min_w_0()
-                    .id("instructions-scroll")
-                    .overflow_y_scroll()
-                    .child(context),
+                    .child(context)
+                    .overflow_y_scrollbar()
+                    .id("instructions-scroll"),
             )
-            .child(editor_card)
+            .child(editor_card);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(panel)
+            .vertical_scrollbar(&scroll)
             .into_any_element()
     }
 }
@@ -205,6 +232,48 @@ impl Spark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn tab_reveals_target_and_actions_in_a_short_editor(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _sub = cx.update(|cx| {
+            cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
+        });
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                let chat = v.chats.entry("a".into()).or_default();
+                chat.scope = "workspace".into();
+                chat.metadata.revision = 1;
+                v.select("a".into(), w, cx);
+                v.live = None;
+                v.history.generation = Some("one".into());
+                v.overview.summaries = true;
+                v.open_instructions(w, cx);
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_input("One\nTwo\nThree\nFour\nFive\nSix");
+        cx.simulate_window_resize(window.into(), size(px(650.), px(234.)));
+        cx.update(|w, cx| _ = w.draw(cx));
+        let panel = rx
+            .try_iter()
+            .find(|s| s.bounds().contains(&gpui::point(px(400.), px(230.))))
+            .unwrap();
+        let visible = |index| {
+            let mut item = panel.bounds_for_item(index).unwrap();
+            item.origin += panel.offset();
+            assert!(item.size.height > px(0.));
+            assert_eq!(item.intersect(&panel.bounds()), item);
+        };
+        visible(2); // Textarea and actions after resize
+        cx.simulate_keystrokes("shift-tab");
+        visible(1); // Target chat
+        cx.simulate_keystrokes("tab tab tab tab");
+        visible(2); // Editor including Save
+    }
 
     #[test]
     fn shortcuts_handle_escape_and_ctrl_or_cmd_enter_without_blocking_plain_enter() {

@@ -2125,7 +2125,7 @@ impl Render for Spark {
                 panel = panel.child(self.graph_panel(cx));
             }
             Panel::Triggers => panel = panel.child(self.triggers_panel(cx)),
-            Panel::Instructions => panel = panel.child(self.instructions_panel(cx)),
+            Panel::Instructions => panel = panel.child(self.instructions_panel(window, cx)),
             Panel::Usage => panel = panel.child(self.usage_panel(cx)),
             Panel::Harnesses => panel = panel.child(self.harnesses_panel(cx)),
             Panel::ServerSettings(section) => {
