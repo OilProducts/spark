@@ -95,6 +95,7 @@ pub(super) struct PeerChat {
 
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
+    pub(super) read_only: bool,
     scroller: Entity<MessageScrollerState>,
     pub(super) epoch: u64,
     pub(super) sent: Option<Sent>,
@@ -126,6 +127,7 @@ impl Transcript {
         // Programmatic scrolling and late text measurements notify the scroller.
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
         Self {
+            read_only: false,
             scroller,
             epoch: 0,
             sent: None,
@@ -459,6 +461,7 @@ impl Transcript {
         streaming: bool,
         cx: &Context<Self>,
     ) -> TextView {
+        let read_only = self.read_only;
         TextView::new(state)
             .selectable(true)
             .stream_fade(streaming)
@@ -471,7 +474,12 @@ impl Transcript {
                     .plugin(crate::math::Math::Inline)
                     .plugin(crate::math::Math::Display),
             )
-            .link(|link, _| safe_http_url(link.url.as_ref()).map(|u| link.clone().url(u)))
+            .link(move |link, _| {
+                if read_only {
+                    return None;
+                }
+                safe_http_url(link.url.as_ref()).map(|u| link.clone().url(u))
+            })
             .on_link_click(|url, _, _, cx| {
                 if let Some(safe) = safe_http_url(url.as_ref()) {
                     cx.open_url(&safe);
@@ -895,7 +903,9 @@ impl Transcript {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(heading);
-                let heading = if let Some(peer) = target {
+                let heading = if let Some(peer) = target
+                    && !self.read_only
+                {
                     let epoch = self.epoch;
                     let open = |peer: PeerChat| {
                         cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
@@ -1087,7 +1097,7 @@ impl Render for Transcript {
         if !theme.is_dark() {
             root = root.bg(theme.background).text_color(theme.foreground);
         }
-        if self.has_thinking {
+        if self.has_thinking && !self.read_only {
             // Another window can hide the row containing keyboard focus.
             if !self.show_thinking
                 && window
@@ -1264,7 +1274,7 @@ impl Transcript {
                         .text_color(theme.muted_foreground)
                         .child(meta),
                 )
-                .child(actions);
+                .children((!self.read_only).then_some(actions));
 
             if let Some(render_img) = image {
                 card = card.child(

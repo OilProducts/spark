@@ -1896,6 +1896,36 @@ fn sync_active_questions(
 impl Render for Spark {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = ui::colors(cx);
+        let frame = div()
+            .size_full()
+            .flex()
+            // Focus can move while Enter or Space is held. Only the
+            // original press may arm a click or reach the composer.
+            .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
+                let key = match e.keystroke.key.as_str() {
+                    "enter" => "enter",
+                    "space" => "space",
+                    _ => return,
+                };
+                if (key == "enter" && view.dictating())
+                    || w.context_stack().iter().any(|k| {
+                        k.contains("Dictation")
+                            || k.contains("Transcript")
+                            || k.contains("ModelPicker")
+                            || k.contains("QuestionPanel")
+                    })
+                {
+                    view.keys.hold(key, cx);
+                }
+            }))
+            .capture_key_up(cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
+                view.keys.release(&e.keystroke.key);
+            }))
+            .text_color(colors.fg)
+            .bg(colors.workspace);
+        if let Some(reader) = self.machine_reader(cx) {
+            return frame.child(reader);
+        }
         let visible = self.visible_panel();
         if !visible.is_chat() {
             self.clear_sent(cx);
@@ -2257,35 +2287,7 @@ impl Render for Spark {
                 }
             }
         }
-        div()
-            .size_full()
-            .flex()
-            // Focus can move while Enter or Space is held. Only the
-            // original press may arm a click or reach the composer.
-            .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
-                let key = match e.keystroke.key.as_str() {
-                    "enter" => "enter",
-                    "space" => "space",
-                    _ => return,
-                };
-                if (key == "enter" && view.dictating())
-                    || w.context_stack().iter().any(|k| {
-                        k.contains("Dictation")
-                            || k.contains("Transcript")
-                            || k.contains("ModelPicker")
-                            || k.contains("QuestionPanel")
-                    })
-                {
-                    view.keys.hold(key, cx);
-                }
-            }))
-            .capture_key_up(cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
-                view.keys.release(&e.keystroke.key);
-            }))
-            .text_color(colors.fg)
-            .bg(colors.workspace)
-            .child(sidebar)
-            .child(panel)
+        frame.child(sidebar).child(panel)
     }
 }
 

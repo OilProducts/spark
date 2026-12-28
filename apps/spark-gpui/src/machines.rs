@@ -1,4 +1,6 @@
 //! Saved links and permissions on this server. Neither list checks a peer.
+mod reader;
+
 use super::*;
 use board::Inspection;
 use gpui::{AnyElement, Role};
@@ -160,6 +162,7 @@ pub(super) struct Machines {
     grants: Listing,
     review: Option<Rc<Review>>,
     projects: Option<Projects>,
+    reader: Option<reader::Reader>,
 }
 
 struct Projects {
@@ -256,7 +259,7 @@ impl Machines {
             Target::Link { .. } => &self.links,
             Target::Grant(_) => &self.grants,
         };
-        if self.review.is_some() || list.read.is_some() {
+        if self.reader.is_some() || self.review.is_some() || list.read.is_some() {
             return None;
         }
         let rows = list.result.as_ref()?.as_ref().ok()?;
@@ -321,6 +324,20 @@ impl Listing {
                         .child(note(MUTED, row.detail.clone()))
                         .when_some(row.target.clone(), |r, target| {
                             let r = r.when(matches!(target, Target::Link { .. }), |r| {
+                                let destination = target.clone();
+                                let r = r.child(action(
+                                    format!("machine-switch-{i}"),
+                                    "Read chats",
+                                    format!(
+                                        "Read chats on {} · {} (read-only)",
+                                        row.name, row.detail
+                                    ),
+                                    false,
+                                    self.read.is_some(),
+                                    cx.listener(move |v, _, w, cx| {
+                                        v.switch_machine(&destination, w, cx)
+                                    }),
+                                ));
                                 let target = target.clone();
                                 let label = inspection.label();
                                 let close = inspection.expanded();
@@ -413,6 +430,15 @@ impl Spark {
 
     pub(super) fn back_from_machines(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self
+            .machines
+            .as_mut()
+            .and_then(|p| p.reader.take())
+            .is_some()
+        {
+            self.picker_focus.focus(w, cx);
+            self.refresh_machines(cx);
+            self.switch_chat(cx);
+        } else if self
             .machines
             .as_mut()
             .and_then(|p| p.review.take())
@@ -885,6 +911,78 @@ mod tests {
             assert!(matches!(review.outcome(result), Change::Unconfirmed(msg)
                 if msg.starts_with("Removal unconfirmed") && !msg.contains("secret")));
         }
+    }
+
+    #[gpui::test]
+    fn cancelling_the_reader_keeps_local_inputs_and_resumes_the_local_chat(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let window = cx.add_window(|w, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            spark.update(cx, |v, _| v.live = None);
+            view = Some(spark.clone());
+            Root::new(spark, w, cx)
+        });
+        window
+            .update(cx, |_, w, cx| {
+                view.unwrap().update(cx, |v, cx| {
+                    v.chats.insert(
+                        "a".into(),
+                        Chat {
+                            scope: "workspace".into(),
+                            project_path: "/Atlas".into(),
+                            metadata: ChatMetadata {
+                                revision: 1,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    );
+                    v.summary_generation = Some("local".into());
+                    v.select("a".into(), w, cx);
+                    v.history.generation = Some("local".into());
+                    v.overview.summaries = true;
+                    v.composer.update(cx, |s, cx| s.set_value("Unsent", w, cx));
+                    v.open_instructions(w, cx);
+                    let edit = v.instructions_editor().unwrap().1.input.clone();
+                    edit.update(cx, |s, cx| s.set_value("Work in progress", w, cx));
+                    v.open_overview(w, cx);
+                    v.open_machines(w, cx);
+                    let rows =
+                        links(json!({"environment_id":"here","links":[link("west","Desk")]}))
+                            .unwrap();
+                    let target = rows[0].target.clone().unwrap();
+                    let panel = v.machines.as_mut().unwrap();
+                    panel.links.result = Some(Ok(rows));
+                    v.switch_machine(&target, w, cx);
+                    assert!(v.machine_reader(cx).is_none());
+                    v.machines.as_mut().unwrap().links.read = None;
+                    v.switch_machine(&target, w, cx);
+                    assert!(
+                        v.machine_reader(cx).is_some() && v.live.is_none() && !v.chat_visible()
+                    );
+                    v.back_from_machines(w, cx);
+                    assert!(v.live.is_some() && v.machine_reader(cx).is_none());
+                    v.live = None;
+                    v.machines = None;
+                    assert_eq!(v.summary_generation.as_deref(), Some("local"));
+                    assert_eq!(v.active.as_deref(), Some("a"));
+                    assert_eq!(v.composer.read(cx).value(), "Unsent");
+                    assert_eq!(
+                        v.drafts["a"]
+                            .instructions
+                            .as_ref()
+                            .unwrap()
+                            .input
+                            .read(cx)
+                            .value(),
+                        "Work in progress"
+                    );
+                });
+            })
+            .unwrap();
     }
 
     #[gpui::test]
