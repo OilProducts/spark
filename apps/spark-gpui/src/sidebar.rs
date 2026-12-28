@@ -16,6 +16,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    live_region::LiveRegion,
     scroll::ScrollableElement as _,
     v_flex,
 };
@@ -352,12 +353,11 @@ impl Spark {
             })
             .when_some(self.preferences.notice, |col, notice| {
                 col.child(
-                    div()
+                    LiveRegion::new("preference-notice", notice)
                         .px_3()
                         .text_xs()
                         .whitespace_normal()
-                        .text_color(colors.warning)
-                        .child(notice),
+                        .text_color(colors.warning),
                 )
             })
             .child(div().px_3().py_1().child(self.usage_button(cx)))
@@ -1883,6 +1883,45 @@ mod tests {
             assert_eq!(h.disclosure_clicks, 1);
             assert_eq!(h.manage_clicks, 1);
         });
+    }
+
+    #[gpui::test]
+    fn preference_notice_updates_and_clears_as_a_status(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (app, cx) = cx.add_window_view(|w, cx| {
+            let mut app = Spark::new(crate::Api::offline(), w, cx);
+            app.live = None;
+            app
+        });
+        cx.simulate_accessibility_activation();
+
+        let saving = "Saving appearance…";
+        let failed = "Save failed";
+        let mut id = None;
+        for notice in [None, Some(saving), Some(failed), None] {
+            app.update(cx, |app, cx| {
+                app.preferences.notice = notice;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let mut notices = nodes.values().filter(|node| {
+                let label = &node["aria"]["label"];
+                label == saving || label == failed
+            });
+            if let Some(text) = notice {
+                let node = notices.next().expect("missing preference notice");
+                let aria = &node["aria"];
+                assert_eq!(aria["role"], "Status");
+                assert_eq!(aria["label"], text);
+                assert_eq!(aria["value"], text);
+                let current = node["accesskit_id"].as_str().unwrap();
+                assert_eq!(id.get_or_insert_with(|| current.to_owned()), current);
+            }
+            assert!(notices.next().is_none());
+        }
     }
 
     #[gpui::test]
