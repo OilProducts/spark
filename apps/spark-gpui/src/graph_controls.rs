@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use crate::controls::Action;
 use crate::graph_view::{chat_full, chat_meta, chat_name, state_color};
-use crate::ui::{ACCENT, BORDER, MUTED, SURFACE, WARNING, action, action_card, note};
+use crate::ui::colored_note as note;
 use gpui::{AnyElement, SharedString};
 use gpui_component::{h_flex, v_flex};
 
@@ -61,6 +61,7 @@ fn confirm_a11y(working: &[&str], chats: &HashMap<String, Chat>, projects: &[Pro
 
 impl Spark {
     pub(super) fn graph_controls_panel(&self, members: &[&str], cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
         let epoch = self.controls.epoch;
         let ready = self.controls_ready();
         let (targets, working) = in_scope_targets(members, &self.controls.selected, |id| {
@@ -70,7 +71,7 @@ impl Spark {
         let mut col = v_flex().w_full().gap_2p5();
 
         if self.controls.busy {
-            col = col.child(note(ACCENT, "Updating…"));
+            col = col.child(note(colors.accent, "Updating…"));
         }
         if let Some(notice) = &self.controls.notice {
             let results = self.controls.results.join(". ");
@@ -81,9 +82,9 @@ impl Spark {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(note(WARNING, notice.clone())),
+                            .child(note(colors.warning, notice.clone())),
                     )
-                    .child(action(
+                    .child(colors.action_button(
                         "dismiss-control-notice".into(),
                         "Dismiss",
                         format!("Dismiss result. {notice} {results}"),
@@ -106,9 +107,9 @@ impl Spark {
                 .gap_1()
                 .p_2p5()
                 .rounded_lg()
-                .bg(rgb(SURFACE))
+                .bg(colors.composer)
                 .border_1()
-                .border_color(rgb(BORDER));
+                .border_color(colors.border);
             for (ix, line) in self.controls.results.iter().enumerate() {
                 list = list.child(
                     div()
@@ -127,7 +128,7 @@ impl Spark {
         } else {
             col = col
                 .child(note(
-                    MUTED,
+                    colors.muted,
                     "Pause queues inbox events. Current work continues. Resume may start queued work.",
                 ))
                 .child(self.render_controls_list(epoch, members, targets.len(), ready, cx))
@@ -145,6 +146,7 @@ impl Spark {
         ready: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let heading = if selected_count > 0 {
             format!("Choose chats ({selected_count} selected)")
         } else {
@@ -154,13 +156,16 @@ impl Spark {
             div()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(MUTED))
+                .text_color(colors.muted)
                 .child(heading),
         );
 
         if members.is_empty() {
             if self.graph_status().is_none() {
-                col = col.child(note(MUTED, "No conversations in this view to control."));
+                col = col.child(note(
+                    colors.muted,
+                    "No conversations in this view to control.",
+                ));
             }
             return col.into_any_element();
         }
@@ -174,47 +179,51 @@ impl Spark {
             let prefix = if checked { "[✓] " } else { "[ ] " };
             let entity = cx.entity();
 
-            col = col.child(action_card(
-                format!("graph-ctrl-chat:{id}"),
-                toggle_a11y(id, &self.chats, &self.projects, state, paused, checked),
-                checked,
-                !ready,
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .justify_between()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .whitespace_normal()
-                                    .child(format!("{prefix}{}", chat_name(chat, id))),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .gap_1p5()
-                                    .child(note(state_color(state), state))
-                                    .when(paused, |r| r.child(note(WARNING, "Inbox paused"))),
-                            ),
-                    )
-                    .child(note(MUTED, chat_meta(chat, id, &self.projects))),
-                move |keyboard, w, cx| {
-                    entity.update(cx, |v, cx| {
-                        // Keep keyboard Tab focus on the row; pointer/AT-SPI focus the panel.
-                        if !keyboard {
-                            v.picker_focus.focus(w, cx);
-                        }
-                        v.toggle_control(epoch, &chat_id, cx);
-                    });
-                },
-            ));
+            col = col.child(
+                colors.action_card(
+                    format!("graph-ctrl-chat:{id}"),
+                    toggle_a11y(id, &self.chats, &self.projects, state, paused, checked),
+                    checked,
+                    !ready,
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .justify_between()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .whitespace_normal()
+                                        .child(format!("{prefix}{}", chat_name(chat, id))),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_1p5()
+                                        .child(note(state_color(&colors, state), state))
+                                        .when(paused, |r| {
+                                            r.child(note(colors.warning, "Inbox paused"))
+                                        }),
+                                ),
+                        )
+                        .child(note(colors.muted, chat_meta(chat, id, &self.projects))),
+                    move |keyboard, w, cx| {
+                        entity.update(cx, |v, cx| {
+                            // Keep keyboard Tab focus on the row; pointer/AT-SPI focus the panel.
+                            if !keyboard {
+                                v.picker_focus.focus(w, cx);
+                            }
+                            v.toggle_control(epoch, &chat_id, cx);
+                        });
+                    },
+                ),
+            );
         }
         col.into_any_element()
     }
@@ -227,8 +236,9 @@ impl Spark {
         ready: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let button = |control, label: &'static str, description, count| {
-            action(
+            colors.action_button(
                 label.into(),
                 format!("{label} ({count})"),
                 format!(
@@ -280,9 +290,10 @@ impl Spark {
         ready: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let colors = ui::colors(cx);
         let mut targets = v_flex().w_full().gap_1();
         if working.is_empty() {
-            targets = targets.child(note(MUTED, "No selected working chats remain."));
+            targets = targets.child(note(colors.muted, "No selected working chats remain."));
         } else {
             for &id in working {
                 targets = targets.child(
@@ -291,9 +302,9 @@ impl Spark {
                         .min_w_0()
                         .p_2()
                         .rounded_lg()
-                        .bg(rgb(0x1d1f25))
+                        .bg(colors.workspace)
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(colors.border)
                         .child(
                             div()
                                 .text_sm()
@@ -301,7 +312,10 @@ impl Spark {
                                 .whitespace_normal()
                                 .child(chat_name(&self.chats[id], id).to_owned()),
                         )
-                        .child(note(MUTED, chat_meta(&self.chats[id], id, &self.projects))),
+                        .child(note(
+                            colors.muted,
+                            chat_meta(&self.chats[id], id, &self.projects),
+                        )),
                 );
             }
         }
@@ -314,14 +328,14 @@ impl Spark {
             .gap_2()
             .p_3()
             .rounded_xl()
-            .bg(rgb(SURFACE))
+            .bg(colors.composer)
             .border_1()
-            .border_color(rgb(WARNING))
+            .border_color(colors.warning)
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(WARNING))
+                    .text_color(colors.warning)
                     .child(format!(
                         "Interrupt {} working chat{}?",
                         working.len(),
@@ -329,7 +343,7 @@ impl Spark {
                     )),
             )
             .child(note(
-                MUTED,
+                colors.muted,
                 "Interrupt requests only the current turn to stop. Queued messages and separate runs can still proceed.",
             ))
             .child(targets)
@@ -338,7 +352,7 @@ impl Spark {
                     .flex_wrap()
                     .gap_2()
                     .pt_1()
-                    .child(action(
+                    .child(colors.action_button(
                         "graph-ctrl-cancel".into(),
                         "Cancel",
                         "Cancel interrupt confirmation",
@@ -348,7 +362,7 @@ impl Spark {
                             v.control_action(epoch, Action::Cancel, w, cx);
                         }),
                     ))
-                    .child(action(
+                    .child(colors.action_button(
                         "graph-ctrl-confirm".into(),
                         "Confirm interrupt",
                         confirm_a11y(working, &self.chats, &self.projects),
