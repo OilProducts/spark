@@ -3,11 +3,13 @@ use super::*;
 use gpui::{AnyElement, Role};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::{h_flex, live_region::LiveRegion, v_flex};
+use std::rc::Rc;
 use ui::{ACCENT, MUTED, WARNING, action, card, note};
 
 struct Row {
     name: String,
     detail: String,
+    revoke_id: Option<String>,
 }
 
 // A peer can supply both labels and link IDs. Keep formatting that could break
@@ -42,7 +44,11 @@ fn links(data: Value) -> Result<Vec<Row>> {
             if name != id {
                 detail.push_str(&format!(" · {id}"));
             }
-            Ok(Row { name, detail })
+            Ok(Row {
+                name,
+                detail,
+                revoke_id: None,
+            })
         })
         .collect()
 }
@@ -51,16 +57,25 @@ fn grants(data: Value) -> Result<Vec<Row>> {
     #[derive(Deserialize)]
     struct Grant {
         token_id: String,
+        is_current: bool,
         label: String,
         created_at: String,
         // Only an explicit null means unrevoked. A missing field is a failed read.
         revoked_at: Value,
     }
-    let tokens = Vec::<Grant>::deserialize(&data["tokens"])?;
+    let mut tokens = Vec::<Grant>::deserialize(&data["tokens"])?;
     let mut ids = std::collections::HashSet::new();
     let mut rows = Vec::new();
-    for token in tokens {
-        ensure!(!token.token_id.trim().is_empty() && ids.insert(token.token_id));
+    // Include revoked entries in the numbering so identical pairings keep
+    // their numbers when one disappears. Break timestamp ties deterministically.
+    tokens.sort_by(|a, b| (&a.created_at, &a.token_id).cmp(&(&b.created_at, &b.token_id)));
+    for (i, token) in tokens.iter().enumerate() {
+        let id = token.token_id.as_str();
+        ensure!(
+            !matches!(id.trim(), "" | "." | "..")
+                && !id.contains(char::is_control)
+                && ids.insert(id)
+        );
         // Storage checks nullness, even if the revocation date is unreadable.
         if token.revoked_at.is_string() {
             continue;
@@ -72,7 +87,17 @@ fn grants(data: Value) -> Result<Vec<Row>> {
             } else {
                 visible(&token.label)
             },
-            detail: format!("Granted {}", triggers::utc(&token.created_at)?),
+            detail: format!(
+                "Permission {} · Granted {}{}",
+                i + 1,
+                triggers::utc(&token.created_at)?,
+                if token.is_current {
+                    " · Current connection"
+                } else {
+                    ""
+                }
+            ),
+            revoke_id: (!token.is_current).then(|| token.token_id.clone()),
         });
     }
     Ok(rows)
@@ -88,6 +113,39 @@ struct Listing {
 pub(super) struct Machines {
     links: Listing,
     grants: Listing,
+    review: Option<Rc<Review>>,
+}
+
+struct Review {
+    id: String,
+    description: String,
+}
+
+// Submitted changes belong to the window, even when Machines is closed.
+pub(super) enum Revocation {
+    Pending(String),
+    Confirmed(String),
+    Unconfirmed(String),
+}
+
+impl Review {
+    fn outcome(&self, result: Result<Value>) -> Revocation {
+        let target = &self.description;
+        match result {
+            Ok(data) if data["token_id"] == self.id && data["revoked"] == true => {
+                Revocation::Confirmed(format!("Revoked one permission · {target}"))
+            }
+            Err(error)
+                if api::http_error(&error)
+                    .is_some_and(|e| matches!(e.status.as_u16(), 401 | 403 | 404 | 409)) =>
+            {
+                Revocation::Unconfirmed(format!("Server rejected revocation · {target}."))
+            }
+            _ => Revocation::Unconfirmed(format!(
+                "Revocation unconfirmed · {target}. Check the updated list before trying again."
+            )),
+        }
+    }
 }
 
 fn failure(error: anyhow::Error) -> &'static str {
@@ -99,7 +157,12 @@ fn failure(error: anyhow::Error) -> &'static str {
 }
 
 impl Listing {
-    fn render(&self, title: &'static str, empty: &'static str) -> impl IntoElement {
+    fn render(
+        &self,
+        title: &'static str,
+        empty: &'static str,
+        cx: &Context<Spark>,
+    ) -> impl IntoElement {
         let (status, color) = match &self.result {
             Some(Ok(rows)) if self.read.is_some() => {
                 (format!("{} last shown · refreshing…", rows.len()), MUTED)
@@ -125,12 +188,7 @@ impl Listing {
                     h_flex()
                         .id(i)
                         .role(Role::Group)
-                        .aria_label(format!(
-                            "{title} · {} · {} · {}",
-                            i + 1,
-                            row.name,
-                            row.detail
-                        ))
+                        .aria_label(format!("{title} · {} · {}", row.name, row.detail))
                         .tab_index(0)
                         .border_1()
                         .border_color(gpui::transparent_black())
@@ -149,6 +207,16 @@ impl Listing {
                                 .child(row.name.clone()),
                         )
                         .child(note(MUTED, row.detail.clone()))
+                        .when_some(row.revoke_id.clone(), |r, id| {
+                            r.child(action(
+                                format!("review-revoke-{i}"),
+                                "Revoke…",
+                                format!("Review revocation for {} · {}", row.name, row.detail),
+                                false,
+                                self.read.is_some(),
+                                cx.listener(move |v, _, w, cx| v.review_revocation(&id, w, cx)),
+                            ))
+                        })
                         .a11y_disabled(false),
                 );
             }
@@ -170,14 +238,77 @@ impl Spark {
         }
         self.leave_overlays(cx);
         self.machines = Some(Machines::default());
-        self.refresh_machines(w, cx);
+        self.picker_focus.focus(w, cx);
+        self.refresh_machines(cx);
     }
 
-    fn refresh_machines(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn back_from_machines(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .machines
+            .as_mut()
+            .and_then(|p| p.review.take())
+            .is_some()
+        {
+            self.picker_focus.focus(w, cx);
+            cx.notify();
+        } else {
+            self.open_overview(w, cx);
+        }
+    }
+
+    fn review_revocation(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.machines else {
             return;
         };
+        if self.disconnected || panel.review.is_some() || panel.grants.read.is_some() {
+            return;
+        }
+        let Some(Ok(rows)) = &panel.grants.result else {
+            return;
+        };
+        let Some(row) = rows.iter().find(|r| r.revoke_id.as_deref() == Some(id)) else {
+            return;
+        };
+        self.revocation = None;
+        panel.review = Some(Rc::new(Review {
+            id: id.to_owned(),
+            description: format!("{} · {}", row.name, row.detail),
+        }));
         self.picker_focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn revoke_access(&mut self, review: &Rc<Review>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.machines else {
+            return;
+        };
+        if self.disconnected || !panel.review.as_ref().is_some_and(|r| Rc::ptr_eq(r, review)) {
+            return;
+        }
+        let review = panel.review.take().unwrap();
+        let request = self.api.revoke_peer_token(&review.id);
+        panel.grants = Listing::default();
+        self.revocation = Some(Revocation::Pending(format!(
+            "Revoking access… · {}",
+            review.description
+        )));
+        self.picker_focus.focus(w, cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = review.outcome(api::json(request).await);
+            let _ = this.update(cx, |v, cx| {
+                v.revocation = Some(outcome);
+                v.refresh_machines(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_machines(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.machines else {
+            return;
+        };
+        panel.review = None;
         // The panel owns both tasks. Refresh or navigation cancels obsolete reads.
         let read = |request,
                     parse: fn(Value) -> Result<Vec<Row>>,
@@ -195,12 +326,16 @@ impl Spark {
             })
         };
         panel.links.read = Some(read(self.api.environment_links(), links, |p| &mut p.links));
-        panel.grants.read = Some(read(self.api.peer_tokens(), grants, |p| &mut p.grants));
+        // No permission snapshot can straddle a submitted write, even on reopen.
+        if !matches!(self.revocation, Some(Revocation::Pending(_))) {
+            panel.grants.read = Some(read(self.api.peer_tokens(), grants, |p| &mut p.grants));
+        }
         cx.notify();
     }
 
     pub(super) fn machines_panel(&self, cx: &Context<Self>) -> AnyElement {
         let panel = self.machines.as_ref().unwrap();
+        let pending = matches!(self.revocation, Some(Revocation::Pending(_)));
         let header = h_flex()
             .gap_2()
             .child(
@@ -215,8 +350,11 @@ impl Spark {
                 "Refresh",
                 "Refresh machines",
                 false,
-                false,
-                cx.listener(|v, _, w, cx| v.refresh_machines(w, cx)),
+                pending,
+                cx.listener(|v, _, w, cx| {
+                    v.picker_focus.focus(w, cx);
+                    v.refresh_machines(cx);
+                }),
             ))
             .child(action(
                 "machines-close".into(),
@@ -226,17 +364,60 @@ impl Spark {
                 false,
                 cx.listener(|v, _, w, cx| v.open_overview(w, cx)),
             ));
-        let body = v_flex()
-            .gap_3()
-            .child(
-                panel
-                    .links
-                    .render("Saved links from this machine", "No saved links."),
-            )
-            .child(panel.grants.render(
-                "Permissions to access this machine",
-                "No current permissions.",
-            ));
+        let body = if let Some(review) = panel.review.clone() {
+            let question = format!("Revoke access for {}?", review.description);
+            let controls = h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(action(
+                    "cancel-revoke".into(),
+                    "Cancel",
+                    "Cancel revocation",
+                    false,
+                    false,
+                    cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
+                ))
+                .child(action(
+                    "confirm-revoke".into(),
+                    "Revoke access",
+                    format!("Revoke access for {}", review.description),
+                    false,
+                    false,
+                    cx.listener(move |v, _, w, cx| v.revoke_access(&review, w, cx)),
+                ));
+            card()
+                .gap_3()
+                .child(LiveRegion::new("revoke-review", question).text_color(rgb(WARNING)))
+                .child(LiveRegion::new("revoke-scope", "Only this permission will stop working. Other permissions and saved links stay in place.").text_sm())
+                .child(controls)
+        } else {
+            v_flex()
+                .gap_3()
+                .when_some(self.revocation.as_ref(), |body, status| {
+                    let (text, color) = match status {
+                        Revocation::Pending(text) => (text, MUTED),
+                        Revocation::Confirmed(text) => (text, ACCENT),
+                        Revocation::Unconfirmed(text) => (text, WARNING),
+                    };
+                    body.child(
+                        LiveRegion::new("revoke-status", text.clone())
+                            .text_sm()
+                            .text_color(rgb(color)),
+                    )
+                })
+                .child(
+                    panel
+                        .links
+                        .render("Saved links from this machine", "No saved links.", cx),
+                )
+                .when(!pending, |body| {
+                    body.child(panel.grants.render(
+                        "Permissions to access this machine",
+                        "No current permissions.",
+                        cx,
+                    ))
+                })
+        };
         v_flex()
             .id("machines")
             .track_focus(&self.picker_focus)
@@ -262,7 +443,7 @@ impl Spark {
                     .min_h_0()
                     .child(body)
                     .overflow_y_scrollbar()
-                    .id("machines-scroll"),
+                    .id(if panel.review.is_some() { "revoke-scroll" } else { "machines-scroll" }),
             )
             .into_any_element()
     }
@@ -272,14 +453,15 @@ impl Spark {
 mod tests {
     use super::*;
 
+    fn grant(id: &str, label: &str) -> Value {
+        json!({
+            "token_id":id,"label":label,"created_at":"2026-01-31T09:05:12Z",
+            "revoked_at":null,"environment_id":"one","is_current":false
+        })
+    }
+
     #[test]
     fn grants_keep_separate_pairings_and_exclude_revoked_permissions() {
-        let grant = |id: &str, label: &str| {
-            json!({
-                "token_id":id,"label":label,"created_at":"2026-01-31T09:05:12Z",
-                "revoked_at":null,"environment_id":"one","is_current":false
-            })
-        };
         let mut revoked = grant("old", "Old laptop");
         revoked["revoked_at"] = json!("date unknown");
         let rows = grants(
@@ -290,7 +472,16 @@ mod tests {
             rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
             [r"North\u{a}Desk", r"North\u{a}Desk", "Unnamed machine"]
         );
-        assert_eq!(rows[0].detail, "Granted 2026-01-31 09:05:12 UTC");
+        assert_eq!(
+            rows[0].detail,
+            "Permission 1 · Granted 2026-01-31 09:05:12 UTC"
+        );
+        assert_ne!(rows[0].detail, rows[1].detail);
+        assert_eq!(rows[1].revoke_id.as_deref(), Some("b"));
+        let mut first = grant("a", "North\nDesk");
+        first["revoked_at"] = json!("2026-02-01T00:00:00Z");
+        let refreshed = grants(json!({"tokens":[grant("b","North\nDesk"),first]})).unwrap();
+        assert_eq!(refreshed[0].detail, rows[1].detail);
         assert!(grants(json!({"tokens":[revoked]})).unwrap().is_empty());
         assert!(grants(json!({"tokens":[grant("a","Desk"),grant("a","Desk")]})).is_err());
         let mut incomplete = grant("b", "Desk");
@@ -299,6 +490,99 @@ mod tests {
         incomplete["revoked_at"] = json!(false);
         assert!(grants(json!({"tokens":[incomplete]})).is_err());
         assert!(grants(json!({})).is_err());
+    }
+
+    #[test]
+    fn only_known_non_current_grants_are_actionable() {
+        let mut current = grant("a", "Desk");
+        current["is_current"] = json!(true);
+        let rows = grants(json!({"tokens":[current]})).unwrap();
+        assert!(rows[0].detail.contains("Current connection"));
+        assert!(rows[0].revoke_id.is_none());
+        current.as_object_mut().unwrap().remove("is_current");
+        assert!(grants(json!({"tokens":[current]})).is_err());
+        for id in [".", "..", "", "a\nb"] {
+            assert!(grants(json!({"tokens":[grant(id,"Desk")]})).is_err());
+        }
+    }
+
+    #[test]
+    fn revocation_requires_a_positive_receipt_for_the_selected_grant() {
+        let review = Review {
+            id: "selected".into(),
+            description: "Desk".into(),
+        };
+        let request = Api::offline()
+            .revoke_peer_token(&review.id)
+            .build()
+            .unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().path(), "/environment/tokens/selected/revoke");
+        assert!(matches!(
+            review.outcome(Ok(json!({"token_id":"selected","revoked":true}))),
+            Revocation::Confirmed(_)
+        ));
+        let http_error = |status| {
+            Err(api::HttpError {
+                status,
+                detail: "selected".into(),
+            }
+            .into())
+        };
+        assert!(matches!(
+            review.outcome(http_error(reqwest::StatusCode::FORBIDDEN)),
+            Revocation::Unconfirmed(msg) if msg == "Server rejected revocation · Desk."
+        ));
+        for result in [
+            Ok(json!({"token_id":"other","revoked":true})),
+            Ok(json!({"token_id":"selected","revoked":false})),
+            Ok(json!({"token_id":"selected"})),
+            Err(anyhow::anyhow!("selected")),
+            http_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            assert!(
+                matches!(review.outcome(result), Revocation::Unconfirmed(msg)
+                    if msg.starts_with("Revocation unconfirmed") && !msg.contains("selected"))
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn cancel_and_refresh_invalidate_confirmation(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                v.live = None;
+                v.open_machines(w, cx);
+                let panel = v.machines.as_mut().unwrap();
+                let tokens = [grant("a", "Desk"), grant("b", "Desk")];
+                panel.grants.result = Some(Ok(grants(json!({"tokens":tokens})).unwrap()));
+                v.review_revocation("a", w, cx);
+                assert!(v.machines.as_ref().unwrap().review.is_none());
+                v.machines.as_mut().unwrap().grants.read = None;
+                v.revocation = Some(Revocation::Confirmed("Desk".into()));
+                v.review_revocation("a", w, cx);
+                let cancelled = v.machines.as_ref().unwrap().review.clone().unwrap();
+                v.back_from_machines(w, cx);
+                assert!(v.revocation.is_none());
+                v.review_revocation("b", w, cx);
+                v.revoke_access(&cancelled, w, cx);
+                assert!(v.revocation.is_none());
+                let review = v.machines.as_ref().unwrap().review.clone().unwrap();
+                v.refresh_machines(cx);
+                v.revoke_access(&review, w, cx);
+                assert!(v.revocation.is_none());
+                v.revocation = Some(Revocation::Pending("Desk".into()));
+                v.open_overview(w, cx);
+                v.open_machines(w, cx);
+                assert!(v.machines.as_ref().unwrap().grants.read.is_none());
+                assert!(matches!(v.revocation, Some(Revocation::Pending(_))));
+                v.revocation = Some(Revocation::Unconfirmed("Desk".into()));
+                v.refresh_machines(cx);
+                assert!(v.machines.as_ref().unwrap().grants.read.is_some());
+            });
+        });
     }
 
     #[test]

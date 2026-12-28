@@ -6798,6 +6798,7 @@ dependencies = [
  "gpui-base",
  "gpui-component",
  "gpui_platform",
+ "gpui_platform_web",
  "image",
  "js-sys",
  "latex-rust",

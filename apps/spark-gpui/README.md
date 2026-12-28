@@ -31,7 +31,11 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 
 ### Machines
 
-Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. **Refresh** reads both lists locally. Spark does not contact peers or check whether a link still works. Use the shipping client to manage access.
+Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. **Refresh** reads both lists locally. Spark does not contact peers or check whether a link still works.
+
+Choose **Revoke…** beside one permission. Check the name, permission number and grant time, then select **Revoke access**. **Cancel** or Escape returns to the list without making a change. Revocation leaves other permissions and saved links in place. The current connection cannot revoke itself.
+
+After confirmation you can leave Machines and reopen it to see the result. It stays visible until you start another review. If revocation is unconfirmed, check the updated list before trying again. The client never retries the write automatically.
 
 ### Runtime paths
 
@@ -39,13 +43,19 @@ Open **Overview → Runtime paths** to edit the server’s UI directory and proj
 
 Use only trusted UI files. A UI directory without `index.html` can prevent the server from starting, even if Save succeeded. To recover, set `SPARK_UI_DIR` to a valid directory when starting the server or the native window that runs it. Correct the stored setting, then restart without the variable. The server also accepts `--ui-dir`.
 
-**Done** and Escape keep drafts in this window. Unrelated settings changes leave edits intact. If runtime paths changed elsewhere, copy any edits you need before using **Discard** to restore the latest verified values. Save and Discard are unavailable during a refresh or disconnection. The server validates paths for its own operating system. The preview preserves the legacy runs directory and refuses incomplete or invalid sections and stored paths that cannot be represented one per line.
+**Done** and Escape keep drafts in this window. Unrelated settings changes leave edits intact. If runtime paths changed elsewhere, copy any edits you need before using **Discard** to restore the latest verified values. Save and Discard are unavailable during a refresh or disconnection. The server validates paths for its own operating system. Normal edits preserve the legacy runs directory. Stored paths that cannot be represented one per line require correction on the server.
 
 ### Server and command-line connections
 
 Open **Overview → Connections** to edit the stored server host, server port and command-line server URL. Leave a field empty for its default. **Save** changes the workspace settings. Only bind to an address other than loopback if you intend to allow network access. Host and port apply on server restart, subject to command-line and environment overrides. Port `0` selects an available port. The embedded server in the native preview always uses a private loopback port.
 
-Use a trusted HTTP or HTTPS URL without credentials, query or fragment. The **In use** notes show the running host and port and the target for new `spark` commands on the server machine. `SPARK_API_BASE_URL` can override that target. Saving does not reconnect the open window or browser. **Done** and Escape keep this draft separately from runtime paths. On a conflict, copy edits you want to keep before choosing **Discard**. Repair of invalid stored settings remains in the shipping client.
+Use a trusted HTTP or HTTPS URL without credentials, query or fragment. The **In use** notes show the running host and port and the target for new `spark` commands on the server machine. `SPARK_API_BASE_URL` can override that target. Saving does not reconnect the open window or browser. **Done** and Escape keep this draft separately from runtime paths. On a conflict, copy edits you want to keep before choosing **Discard**.
+
+### Repairing runtime paths or connections
+
+If a running server reports malformed stored settings, **Review repair** opens an editable draft. Check the listed resets before saving. The draft keeps readable fields and starts invalid fields at their defaults. **Save** replaces that section, dropping unrecognized keys. A valid legacy runs directory stays in place. If it cannot be read, the warning lists it among the resets. Saving then clears that setting without deleting files.
+
+**Discard** cancels the repair. Any change to the settings file requires a fresh review before you can save a repair. Copy any edits you need before discarding. Correct the file on the server if the server cannot start or read it, or if a project root or the UI directory contains control characters. Do the same for project roots with ambiguous drive or backslash syntax, such as `C:folder`. A failed command-line override with valid stored settings requires correcting the override.
 
 ### Agent environment and diagnostics
 
@@ -317,6 +327,8 @@ SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --bin spark-server -- \
 Close any window hosting that development home first. Sign in at `http://127.0.0.1:8048/` with the private token from `target/gpui-home/runtime/owner.token`, then open `/assets/gpui/gpui.html` in the same browser. It uses the existing same-origin session cookie. Use a fresh browser profile or clear the cache between builds because the server marks assets immutable.
 
 This is a desktop-sized WebGL experiment. It requires local fonts for canvas text and a large Wasm download. In headless Chromium here, software WebGPU produced a blank canvas and WebGL worked. Browser accessibility, mobile input and hardware GPU coverage still need validation.
+
+Keep all three DejaVu files. GPUI can use fonts available to the browser for many Chinese, Japanese and Korean characters missing from DejaVu. No extra preview asset is needed. To check, paste `café 漢字 🌳` into a new draft. If `漢字` appears as boxes, try a browser with access to a local CJK font such as Noto Sans CJK. GPUI skips browser fallback for some characters, including `〇` and fullwidth Latin letters, so they can still appear as boxes. Spacing varies by browser and font.
 
 To check IME input in a disposable preview, start composing a word and click **+ New** before committing. Type in the new draft. Only the new text should appear there. Return to the first draft and check that the word appears once.
 

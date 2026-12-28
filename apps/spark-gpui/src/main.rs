@@ -86,12 +86,28 @@ fn main() -> Result<()> {
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn launch(sans: Vec<u8>, bold: Vec<u8>, mono: Vec<u8>) {
+    use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
+
     gpui_platform::web_init();
+    let platform = WebPlatform::new_with_backend_and_font_fallback(
+        true,
+        WebBackendPreference::WebGl,
+        CanvasFontFallback::EmojiAndCjk,
+    );
     run(
-        gpui_platform::application_with_web_backend(gpui_platform::WebBackendPreference::WebGl),
+        gpui::Application::with_platform(std::rc::Rc::new(platform)),
         Api::browser(),
         vec![sans, bold, mono],
     );
+}
+
+fn configure_focus_rings(theme: &mut Theme) {
+    // Theme::change reloads these configs. gpui-component paints the band at 50% opacity.
+    // ponytail: a future ThemeRegistry reload would replace both configs.
+    for config in [&mut theme.light_theme, &mut theme.dark_theme] {
+        let colors = &mut std::rc::Rc::make_mut(config).colors;
+        colors.ring = colors.foreground.clone();
+    }
 }
 
 fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
@@ -103,6 +119,7 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
             gpui::NoAction,
             Some("BrowsePath > Input"),
         )]);
+        configure_focus_rings(Theme::global_mut(cx));
         Theme::change(ThemeMode::Dark, None, cx);
         if !fonts.is_empty() {
             cx.text_system()
@@ -297,6 +314,7 @@ struct Spark {
     harnesses: Option<harnesses::Panel>,
     harness_editor: Option<harness_editor::Draft>,
     machines: Option<machines::Machines>,
+    revocation: Option<machines::Revocation>,
     usage: Option<usage::Usage>,
     page: BasePage,
     overlay: Option<Overlay>,
@@ -460,6 +478,7 @@ impl Spark {
             harnesses: None,
             harness_editor: None,
             machines: None,
+            revocation: None,
             usage: None,
             page: BasePage::Overview,
             overlay: None,
@@ -824,7 +843,7 @@ impl Spark {
                 true
             }
             Panel::Machines => {
-                self.open_overview(window, cx);
+                self.back_from_machines(window, cx);
                 true
             }
             Panel::Manage => {
@@ -1969,6 +1988,7 @@ impl Render for Spark {
             .as_ref()
             .filter(|_| visible != Panel::Overview))
         {
+            let error = gpui::SharedString::from(error.clone());
             panel = panel.child(
                 div()
                     .flex()
@@ -1983,7 +2003,10 @@ impl Render for Spark {
                             .min_w_0()
                             .whitespace_normal()
                             .text_color(rgb(0xffab99))
-                            .child(error.clone()),
+                            .id("error-message")
+                            .role(gpui::Role::Status)
+                            .aria_label(error.clone())
+                            .child(error),
                     )
                     .child(Self::reload_button(window, cx)),
             );
@@ -2165,19 +2188,23 @@ impl Render for Spark {
                             .child(self.file_target(composer, draft, cx)),
                     );
                 } else {
-                    let mut empty = div()
+                    let status = if self.disconnected {
+                        Some("Disconnected")
+                    } else {
+                        self.active.is_some().then_some("Loading conversation…")
+                    };
+                    let empty = div()
+                        .id("connection-status")
                         .flex()
                         .flex_col()
                         .flex_1()
                         .items_center()
                         .justify_center()
                         .gap_4()
-                        .text_color(muted);
-                    if self.disconnected {
-                        empty = empty.child("Disconnected");
-                    } else if self.active.is_some() {
-                        empty = empty.child("Loading conversation…");
-                    }
+                        .text_color(muted)
+                        .when_some(status, |el, text| {
+                            el.role(gpui::Role::Status).aria_label(text).child(text)
+                        });
                     panel = panel.child(empty);
                     // Keep Tab inside GPUI's Root while the composer is absent, including on web.
                     panel = panel.child(div().track_focus(&self.picker_focus));
@@ -2280,6 +2307,15 @@ mod nav_tests {
                         v.select(id.into(), w, cx);
                     }
                     v.live = None;
+                })
+            });
+            cx.run_until_parked();
+            let loading = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert_eq!(loading.matches("\"Loading conversation…\"").count(), 1);
+            assert!(!loading.contains("Disconnected"));
+            assert!(!loading.contains("Missing turn position"));
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
                     let mut rows = vec![json!({
                         "kind":"conversation","id":id,"conversation_id":id,"revision":"1",
                         "deleted":false,"payload":{"project_path":"/east"}
@@ -2312,6 +2348,10 @@ mod nav_tests {
             cx.run_until_parked();
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             assert_eq!(tree.contains("\"Reload\""), fail);
+            assert!(!tree.contains("Loading conversation…"));
+            for message in ["Missing turn position", "Disconnected"] {
+                assert_eq!(tree.matches(message).count(), fail as usize, "{message}");
+            }
             assert_eq!(
                 tree.matches("\"Copy\"").count(),
                 if fail { 0 } else { turns }
