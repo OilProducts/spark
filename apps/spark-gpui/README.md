@@ -188,7 +188,11 @@ Choose **New topic** or open a topic to reply. Subjects take up to 160 character
 
 Reopening the same board or topic can show its last page while refreshing. Posting waits for a fresh permission check. A submitted post can finish after you leave. Spark checks the destination and permissions again before posting. If the host changes, reselect the project and check the new destination. The server checks the board key on write but cannot atomically check for a project removed and registered again at the same path after the last client check.
 
-Choose **Join shared board…** on the topic list. Select an existing linked machine, check its origin and ID, enter the host project name, ID or absolute path, then choose **Join board**. Use the shipping client to manage machine links. **Leave shared board…** asks for confirmation and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
+Choose **Join shared board…** on the topic list. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
+
+The list loads only on request. Changing machines closes the list and keeps the text in the field, including a path you picked. Check that it identifies the intended project on the newly selected machine. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use the shipping client to manage machine links.
+
+**Leave shared board…** asks for confirmation and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
 
 A submitted change continues after you leave the panel. If unconfirmed, check the host before trying again. Spark rechecks the local registration and destination, plus the machine link for a join. The server resolves the host project when joining and checks the current board key when leaving. Avoid concurrent project or link changes during this step. The API cannot lock those identities between the final check and the write.
 

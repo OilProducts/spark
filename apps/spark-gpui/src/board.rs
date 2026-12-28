@@ -1,6 +1,8 @@
 //! The local project remains the API target even when another machine hosts its board.
 use std::collections::HashSet;
 
+use anyhow::Context as _;
+
 use super::*;
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Hash)]
@@ -160,6 +162,42 @@ async fn links(api: &Api, key: &str, path: &str) -> Result<Vec<Link>> {
     read_links(api::json(api.environment_links()).await?, key, path)
 }
 
+async fn check_link(api: &Api, target: &Target, link: &Link) -> Result<()> {
+    ensure!(
+        links(api, &target.key, &target.path).await?.contains(link),
+        "The machine link changed. Refresh and check the host again."
+    );
+    Ok(())
+}
+
+fn project_paths(data: Value) -> Result<Vec<String>> {
+    let rows = data
+        .as_array()
+        .context("Expected a list of host projects.")?;
+    rows.iter()
+        .map(|row| {
+            let path = row["project_path"]
+                .as_str()
+                .filter(|p| browse::absolute(p) && browse::exact(p))
+                .context("Invalid host project path.")?;
+            Ok(path.to_owned())
+        })
+        .collect()
+}
+
+pub(super) enum Inspection {
+    Closed,
+    Loading,
+    Paths(Vec<String>),
+    Failed(String),
+}
+
+impl Inspection {
+    pub(super) fn expanded(&self) -> bool {
+        matches!(self, Self::Loading | Self::Paths(_))
+    }
+}
+
 fn membership_ack(value: &Value, link: Option<&Link>, path: &str) -> Result<(Access, String)> {
     let access = Access::read(value)?;
     let message = match (link, &access.binding) {
@@ -278,6 +316,7 @@ pub(super) struct Board {
     // Page::Sharing writes change membership for the whole project.
     posting: HashSet<Target>,
     pub links: Vec<Link>,
+    pub inspection: Inspection,
     joins: HashMap<Target, Join>,
     change_errors: HashMap<(String, String), String>,
     notices: HashMap<Target, (bool, String)>,
@@ -314,6 +353,7 @@ impl Board {
             error: None,
             posting: HashSet::new(),
             links: Vec::new(),
+            inspection: Inspection::Closed,
             joins: HashMap::new(),
             change_errors: HashMap::new(),
             notices: HashMap::new(),
@@ -323,10 +363,17 @@ impl Board {
         }
     }
 
-    pub fn hide(&mut self) {
+    pub fn cancel_read(&mut self) {
         self.read = None;
+        self.inspection = Inspection::Closed;
         self.loading = false;
         self.epoch += 1;
+    }
+
+    pub fn close_inspection(&mut self) {
+        if !matches!(self.inspection, Inspection::Closed) {
+            self.cancel_read();
+        }
     }
 
     fn registered_in(&self, projects: &[Project]) -> bool {
@@ -337,9 +384,7 @@ impl Board {
 
     pub fn check_project(&mut self, projects: &[Project]) {
         if !self.registered_in(projects) {
-            self.read = None;
-            self.loading = false;
-            self.epoch += 1;
+            self.cancel_read();
             self.topics.clear();
             self.more = false;
             self.thread = None;
@@ -386,13 +431,16 @@ impl Board {
         self.joins.get(&self.view_target()?)
     }
 
-    pub(super) fn selection(&self, cx: &App) -> Option<(&Link, String)> {
-        let join = self.join()?;
-        let link = join
+    pub(super) fn selected_link(&self) -> Option<&Link> {
+        self.join()?
             .selected
             .as_ref()
-            .filter(|link| self.links.contains(link))?;
-        let input = join.project.read(cx).value();
+            .filter(|link| self.links.contains(link))
+    }
+
+    pub(super) fn selection(&self, cx: &App) -> Option<(&Link, String)> {
+        let link = self.selected_link()?;
+        let input = self.join()?.project.read(cx).value();
         let project = input.trim();
         (!project.is_empty()).then(|| (link, project.to_owned()))
     }
@@ -574,7 +622,7 @@ impl Spark {
     }
 
     pub(super) fn close_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.board.hide();
+        self.board.cancel_read();
         if self.overlay == Some(Overlay::Board) {
             self.overlay = None;
         }
@@ -594,7 +642,7 @@ impl Spark {
             return;
         };
         let b = &mut self.board;
-        b.hide();
+        b.cancel_read();
         b.error = None;
         b.project_path = path;
         b.registered = project.created_at.clone();
@@ -657,9 +705,7 @@ impl Spark {
             });
         }
         if page == Page::New {
-            b.read = None;
-            b.loading = false;
-            b.epoch += 1;
+            b.cancel_read();
             if let Some(input) = self.board_editor(window, cx).and_then(|e| e.subject) {
                 input.update(cx, |s, cx| s.focus(window, cx));
             }
@@ -712,7 +758,7 @@ impl Spark {
             cx.notify();
             return;
         }
-        b.epoch += 1;
+        b.cancel_read();
         let read_epoch = b.epoch;
         b.error = None;
         b.loading = true;
@@ -787,8 +833,84 @@ impl Spark {
             && let Some(target) = b.view_target()
             && let Some(join) = b.joins.get_mut(&target)
         {
-            join.selected = Some(link.clone());
             join.project.update(cx, |s, cx| s.focus(window, cx));
+            if join.selected.as_ref() != Some(link) {
+                join.selected = Some(link.clone());
+                b.cancel_read();
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_projects(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if self.board.epoch != epoch || !self.can_share_board() || self.board.error.is_some() {
+            return;
+        }
+        let b = &mut self.board;
+        let (Some(target), Some(link)) = (b.view_target(), b.selected_link().cloned()) else {
+            return;
+        };
+        let close = b.inspection.expanded();
+        b.cancel_read();
+        cx.notify();
+        if close {
+            return;
+        }
+        let api = self.api.clone();
+        let epoch = b.epoch;
+        b.inspection = Inspection::Loading;
+        b.read = Some(cx.spawn(async move |this, cx| {
+            let result: Result<_> = async {
+                check_link(&api, &target, &link).await?;
+                let data = api::json(api.link_projects(&link.environment_id)?)
+                    .await
+                    .map_err(|e| {
+                        // Peer error bodies can contain private details.
+                        let status = api::http_error(&e).map(|e| e.status.as_u16());
+                        e.context(match status {
+                            Some(401 | 403) => "Access denied. Check the link in Spark Settings and pair again if needed.",
+                            Some(503) => "Host projects unavailable. Check that Spark is running on the other machine.",
+                            _ => "Could not load host projects. Check the machine link.",
+                        })
+                    })?;
+                // The server may have repaired the link during the lookup.
+                check_link(&api, &target, &link).await?;
+                project_paths(data)
+            }
+            .await;
+            let _ = this.update(cx, |v, cx| {
+                let b = &mut v.board;
+                if b.epoch == epoch && b.selected_link() == Some(&link) {
+                    b.inspection = match result {
+                        Ok(paths) => Inspection::Paths(paths),
+                        Err(e) => Inspection::Failed(e.to_string()),
+                    };
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn use_project_path(
+        &mut self,
+        epoch: u64,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let b = &self.board;
+        if b.epoch == epoch
+            && self.can_share_board()
+            && b.error.is_none()
+            && let Inspection::Paths(paths) = &b.inspection
+            && paths.iter().any(|p| p == path)
+            && let Some(join) = b.join()
+        {
+            join.project.update(cx, |s, cx| {
+                s.set_value(path.to_owned(), window, cx);
+                s.focus(window, cx);
+            });
+            self.board.cancel_read();
             cx.notify();
         }
     }
@@ -847,10 +969,7 @@ impl Spark {
             let mut dispatched = false;
             let result: Result<_> = async {
                 if let Some((link, _)) = &join {
-                    ensure!(
-                        links(&api, &target.key, &target.path).await?.contains(link),
-                        "The machine link changed. Check the host again."
-                    );
+                    check_link(&api, &target, link).await?;
                 }
                 let (binding, projects) = futures_util::try_join!(
                     api::json(api.board_binding(&target.path)),
@@ -1096,6 +1215,106 @@ mod tests {
     }
 
     #[test]
+    fn host_projects_use_a_scoped_get_and_preserve_the_hosts_paths() {
+        let api = Api::offline();
+        let req = api.link_projects("lab/a").unwrap().build().unwrap();
+        assert_eq!(req.method(), reqwest::Method::GET);
+        assert_eq!(req.url().path(), "/environments/links/lab%2Fa/projects");
+        assert!(req.url().query().is_none() && req.body().is_none());
+        assert!(api.link_projects("..").is_err());
+        let paths = project_paths(json!([
+            {"project_path":"/maps/Atlas", "display_name":"Atlas"},
+            {"project_path":r"D:\Field notes\Atlas"}
+        ]))
+        .unwrap();
+        assert_eq!(paths, ["/maps/Atlas", r"D:\Field notes\Atlas"]);
+        assert!(project_paths(json!([])).unwrap().is_empty());
+        for invalid in [
+            json!({}),
+            json!([{"project_path":"/ok"},{}]),
+            json!([{"project_path":"Atlas"}]),
+            json!([{"project_path":"/maps/Atlas "}]),
+        ] {
+            assert!(project_paths(invalid).is_err());
+        }
+    }
+
+    #[gpui::test]
+    fn refreshing_a_replaced_host_keeps_edits_in_the_join_form(cx: &mut gpui::TestAppContext) {
+        setup(cx, |v, w, cx| {
+            let mut link: Link = serde_json::from_value(json!({"environment_id":"pine",
+                "label":"Studio","origin":"https://studio.example","created_at":"first"}))
+            .unwrap();
+            v.board_page(Page::Sharing, v.board.epoch, w, cx);
+            v.board.cancel_read();
+            let input = v.board.join().unwrap().project.clone();
+            input.update(cx, |s, cx| s.set_value("Manual", w, cx));
+            v.board.links = vec![link.clone()];
+            v.choose_link(&link, v.board.epoch, w, cx);
+            assert_eq!(v.board.selection(cx).unwrap().1, "Manual");
+
+            v.toggle_projects(v.board.epoch, cx);
+            v.refresh_board(cx);
+            assert!(matches!(v.board.inspection, Inspection::Closed));
+            v.connect(cx);
+            assert!(v.board.loading && v.board.read.is_some());
+            v.board.cancel_read();
+            link.origin = "https://moved.example".into();
+            v.board.links = vec![link.clone()];
+            assert!(!v.sharing_ready(cx));
+            assert_eq!(input.read(cx).value(), "Manual");
+            input.update(cx, |s, cx| s.set_value("NewTarget", w, cx));
+            v.choose_link(&link, v.board.epoch, w, cx);
+            assert_eq!(v.board.selection(cx).unwrap().1, "NewTarget");
+        });
+    }
+
+    #[gpui::test]
+    fn inspection_is_scoped_to_the_current_host_and_never_submits(cx: &mut gpui::TestAppContext) {
+        setup(cx, |v, w, cx| {
+            let pine: Link = serde_json::from_value(json!({"environment_id":"pine",
+                "label":"Studio","origin":"https://studio.example","created_at":"first"}))
+            .unwrap();
+            let lake = Link {
+                environment_id: "lake".into(),
+                ..pine.clone()
+            };
+            v.board_page(Page::Sharing, v.board.epoch, w, cx);
+            v.board.cancel_read();
+            v.board.links = vec![pine.clone(), lake.clone()];
+            v.choose_link(&pine, v.board.epoch, w, cx);
+            let input = v.board.join().unwrap().project.clone();
+            input.update(cx, |s, cx| s.set_value("Manual", w, cx));
+            v.toggle_projects(v.board.epoch, cx);
+            assert!(v.sharing_ready(cx));
+            assert!(matches!(v.board.inspection, Inspection::Loading));
+            v.toggle_projects(v.board.epoch, cx);
+            assert!(matches!(v.board.inspection, Inspection::Closed) && v.board.read.is_none());
+            v.board.inspection = Inspection::Failed("Unavailable".into());
+            v.toggle_projects(v.board.epoch, cx);
+            assert!(matches!(v.board.inspection, Inspection::Loading));
+            let epoch = v.board.epoch;
+            let path = "/maps/Atlas";
+            v.board.inspection = Inspection::Paths(vec![path.into()]);
+            v.choose_link(&lake, epoch, w, cx);
+            assert!(matches!(v.board.inspection, Inspection::Closed) && v.board.read.is_none());
+            v.board.inspection = Inspection::Paths(vec![path.into()]);
+            v.use_project_path(epoch, path, w, cx);
+            v.use_project_path(v.board.epoch, "/unlisted", w, cx);
+            assert_eq!(v.board.selection(cx).unwrap().1, "Manual");
+            v.use_project_path(v.board.epoch, path, w, cx);
+            let (link, project) = v.board.selection(cx).unwrap();
+            assert_eq!(link.environment_id, "lake");
+            assert_eq!(project, path);
+            assert!(v.sharing_ready(cx) && v.board.posting.is_empty());
+            v.toggle_projects(v.board.epoch, cx);
+            v.connect(cx);
+            assert!(matches!(v.board.inspection, Inspection::Closed));
+            assert_eq!(input.read(cx).value(), path);
+        });
+    }
+
+    #[test]
     fn a_missing_reply_is_not_a_rejection() {
         let failure = |status| {
             api::HttpError {
@@ -1127,7 +1346,7 @@ mod tests {
             assert_eq!(v.board.page, Page::New);
             assert!(v.board.change_error().is_none());
             v.board_page(Page::List, v.board.epoch, w, cx);
-            v.board.hide();
+            v.board.cancel_read();
             v.projects[0].created_at = "next".into();
             v.board_page(Page::Sharing, v.board.epoch, w, cx);
             assert_eq!(v.board.page, Page::List);
@@ -1148,11 +1367,11 @@ mod tests {
                 .message
                 .update(cx, |s, cx| s.set_value("Local only", w, cx));
             v.board_page(Page::List, v.board.epoch, w, cx);
-            v.board.hide();
+            v.board.cancel_read();
             v.board.query = "Private search".into();
             v.board_page(Page::Sharing, v.board.epoch, w, cx);
             assert!(!v.sharing_ready(cx));
-            v.board.hide();
+            v.board.cancel_read();
             v.board.links.push(link.clone());
             v.choose_link(&link, v.board.epoch, w, cx);
             assert!(!v.sharing_ready(cx));
@@ -1198,7 +1417,7 @@ mod tests {
             v.board.access = Some(Access::read(&host).unwrap());
             v.board.error = Some("Host offline".into());
             v.board_page(Page::Sharing, v.board.epoch, w, cx);
-            v.board.hide();
+            v.board.cancel_read();
             let epoch = v.board.epoch;
             let target = v.board.view_target().unwrap();
             assert!(v.sharing_ready(cx) && target.check(v, &v.projects, &host).is_ok());

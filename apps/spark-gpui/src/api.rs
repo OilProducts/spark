@@ -178,6 +178,13 @@ impl Api {
             .get(self.base.join("environments/links").unwrap())
     }
 
+    pub fn link_projects(&self, id: &str) -> Result<RequestBuilder> {
+        ensure!(!matches!(id, "" | "." | ".."), "Invalid machine ID.");
+        let mut url = self.base.join("environments/links").unwrap();
+        url.path_segments_mut().unwrap().extend([id, "projects"]);
+        Ok(self.client.get(url))
+    }
+
     pub fn change_board(
         &self,
         path: &str,

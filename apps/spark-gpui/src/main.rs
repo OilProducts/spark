@@ -733,7 +733,7 @@ impl Spark {
             self.schedule.leave(cx);
         }
         match self.overlay.take() {
-            Some(Overlay::Board) => self.board.hide(),
+            Some(Overlay::Board) => self.board.cancel_read(),
             Some(Overlay::Inbox) => {
                 self.inbox.replying = None;
                 self.inbox.notice = None;
@@ -857,6 +857,7 @@ impl Spark {
         self.summary_generation = None;
         self.overview.summaries = false;
         self.triggers.reset_reads();
+        self.board.close_inspection();
         self.schedule.reset_topic();
         self.project_list = None;
         self.inbox.read = None;
