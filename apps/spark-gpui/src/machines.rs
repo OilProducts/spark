@@ -1,5 +1,6 @@
 //! Saved links and permissions on this server. Neither list checks a peer.
 mod reader;
+pub(crate) use reader::LinkedDrafts;
 
 use super::*;
 use board::Inspection;
@@ -356,11 +357,8 @@ impl Listing {
                                 let destination = target.clone();
                                 let r = r.child(colors.action_button(
                                     format!("machine-switch-{i}"),
-                                    "Read chats",
-                                    format!(
-                                        "Read chats on {} · {} (read-only)",
-                                        row.name, row.detail
-                                    ),
+                                    "Open chats",
+                                    format!("Open chats on {} · {}", row.name, row.detail),
                                     false,
                                     self.read.is_some(),
                                     cx.listener(move |v, _, w, cx| {

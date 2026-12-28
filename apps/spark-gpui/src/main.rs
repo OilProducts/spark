@@ -267,6 +267,10 @@ struct Draft {
     retry: Option<(Value, String, Option<mode::Mode>)>,
 }
 
+fn client_turn_id() -> String {
+    format!("turn-{}", uuid::Uuid::new_v4().simple())
+}
+
 impl Draft {
     fn turn(
         &self,
@@ -285,7 +289,7 @@ impl Draft {
             .as_ref()
             .filter(|(previous, _, prior)| previous == &body && *prior == mode)
             .map(|(_, turn, _)| turn.clone())
-            .unwrap_or_else(|| format!("turn-{}", uuid::Uuid::new_v4().simple()));
+            .unwrap_or_else(client_turn_id);
         (body, turn, mode)
     }
 }
@@ -348,6 +352,7 @@ struct Spark {
     harnesses: Option<harnesses::Panel>,
     harness_editor: Option<harness_editor::Draft>,
     machines: Option<machines::Machines>,
+    linked_drafts: machines::LinkedDrafts,
     machine_change: Option<machines::Change>,
     usage: Option<usage::Usage>,
     page: BasePage,
@@ -517,6 +522,7 @@ impl Spark {
             harnesses: None,
             harness_editor: None,
             machines: None,
+            linked_drafts: Default::default(),
             machine_change: None,
             usage: None,
             page: BasePage::Overview,

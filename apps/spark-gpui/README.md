@@ -50,11 +50,17 @@ Choose **Start dictation** in a chat. If the model is missing, choose **Download
 
 Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists locally without contacting peers.
 
-Check the machine ID on the saved link, then choose **Read chats** to contact that machine. The read-only list is a snapshot of current chats. **Refresh** updates it. Check the handle and project path when choosing a chat. The open chat follows updates to its title and messages.
+Check the machine ID on the saved link, then choose **Open chats** to contact that machine. The list is a snapshot of current chats. **Refresh** updates it. Check the handle and project path when choosing a chat. The open chat follows updates to its title and messages.
 
-**Live** appears after Spark catches up from the opening snapshot. **Earlier** loads older messages while updates continue. **Chats** stops following and reloads the list. This view omits sending, answers, attachment actions, external links, full tool output requests and changes to preferences or read receipts. You can copy Mermaid source. Diagram previews are available only in local chats.
+**Live** appears after Spark catches up from the opening snapshot. **Earlier** loads older messages while updates continue. **Chats** stops following and reloads the list.
 
-**Return** or Escape cancels the read and resumes local updates. Local drafts stay in this window. Already submitted work can finish on this machine. You can leave the reader even if the local server is offline. In that case Overview offers **Reload** to reconnect.
+In a **Live** workspace chat, type a plain text message and choose **Send** or press Enter. Shift+Enter adds a line. The linked machine runs the turn using its own account, model settings and permissions. Check the machine ID and chat before sending. If either server lacks support, the chat stays read-only.
+
+Drafts stay in this window with the original pairing and chat. You can switch away while sending. A rejected or unconfirmed message stays in its draft. For an unconfirmed send, check the chat first. Retrying the same text reuses its turn ID. Replacing the pairing or resetting the remote database starts a separate draft.
+
+Messages cannot start with a slash. This view omits answers to requests, attachment actions, external links, full tool output requests and changes to preferences or read receipts. You can copy Mermaid source. Diagram previews are available only in local chats.
+
+**Return** or Escape cancels the read and resumes local updates. Local drafts stay in this window. Submitted work can finish on its original machine. You can leave the reader even if the local server is offline. In that case Overview offers **Reload** to reconnect.
 
 Spark checks both machine identities and API versions on list and transcript reads. It checks the saved link again when the stream opens. Forgetting or changing a link elsewhere can leave an open stream running until the next read. Revoking permission on the remote machine can look like a lost connection.
 
@@ -62,7 +68,7 @@ If a read fails, the chat is deleted or reset, or the stream ends, Spark closes 
 
 Choose **Show projects** beside a saved link to ask that machine for its registered paths. Check the ID when names match. This list shows a snapshot and does not open projects or check compatibility. **Cancel lookup** stops waiting, **Retry lookup** asks again and **Hide projects** closes the list. Choosing another machine or refreshing closes the previous list.
 
-Spark checks the saved link before and after the request. The server can update a saved address during lookup. If the link changes, refresh and check the machine before trying again. The API cannot lock a link during the read or distinguish replacements with identical listed details.
+Spark checks the saved link before and after the request. The server can update a saved address during lookup. If the link changes, refresh and check the machine before trying again. The API cannot lock a link during a read. Older servers may miss a replacement with identical listed details.
 
 Choose **Remove…** beside a saved link. Check the machine ID and time added, then select **Remove saved link**. This server forgets the connection, which can interrupt work sent to that machine. Permissions on both machines stay in place. To revoke access on the other machine, open Machines there.
 
@@ -153,7 +159,7 @@ When you open a truncated result, Spark keeps the preview visible while it loads
 
 Select a local sender or recipient on a peer message to open that chat. The handle helps distinguish chats with the same title. If the stored identity no longer matches, the current chat stays open.
 
-Peer messages marked **Remote** don’t open chats directly in GPUI. If this server has a saved link to that machine, look for the chat in [Machines](#machines) to read it here. Use the shipping client to open a chat directly from a remote peer message.
+Peer messages marked **Remote** don’t open chats directly in GPUI. With a saved link to that machine, look for the chat in [Machines](#machines) or open it directly from the message in the shipping client.
 
 Older chats can show workflow requests, launches and run recoveries. These are read-only history, even when the recorded status says **pending**. If the record is missing, the transcript shows the type of event without details.
 
