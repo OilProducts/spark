@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Role, SharedString};
+use gpui::{AnyElement, Hsla, Role, SharedString};
 use gpui_base::A11yDisabledExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::v_flex;
@@ -16,6 +16,48 @@ pub(super) const ACCENT: u32 = 0xa6c4ff;
 pub(super) const WARNING: u32 = 0xf5b96b;
 pub(super) const SURFACE: u32 = 0x26282f;
 pub(super) const BORDER: u32 = 0x424653;
+
+pub(super) struct ComposerColors {
+    pub bg: Hsla,
+    pub fg: Hsla,
+    pub border: Hsla,
+    pub muted: Hsla,
+    pub accent: Hsla,
+    pub on_accent: Hsla,
+    pub warning: Hsla,
+    pub error: Hsla,
+    pub file: Hsla,
+    pub selected: Hsla,
+    pub hover: Hsla,
+    pub drag: Hsla,
+}
+
+pub(super) fn composer_colors(cx: &App) -> ComposerColors {
+    let theme = Theme::global(cx);
+    let color = |dark, light| {
+        if theme.is_dark() {
+            rgb(dark).into()
+        } else {
+            light
+        }
+    };
+    ComposerColors {
+        bg: color(SURFACE, theme.background),
+        fg: color(TEXT, theme.foreground),
+        border: color(BORDER, theme.border),
+        // Theme muted text is too faint on tinted rows in light mode.
+        muted: color(MUTED, gpui_component::neutral_600()),
+        accent: color(ACCENT, gpui_component::blue_800()),
+        on_accent: color(0x10131a, theme.background),
+        warning: color(WARNING, gpui_component::amber_800()),
+        error: color(0xffab99, gpui_component::red_800()),
+        file: color(0x32353e, theme.muted),
+        selected: color(0x2d3345, gpui_component::blue_100()),
+        hover: color(0x272a34, theme.accent),
+        // The transparent text area still paints its own placeholder during a drag.
+        drag: color(0x2d374b, rgb(0xf7fbff).into()),
+    }
+}
 
 pub(super) fn note(color: u32, text: impl Into<SharedString>) -> impl IntoElement {
     div()
@@ -166,4 +208,59 @@ pub(super) fn action_card(
         })
         .child(child)
         .into_any_element()
+}
+
+#[cfg(test)]
+pub(super) fn luminance(color: Hsla) -> f32 {
+    let linear = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let rgb = color.to_rgb();
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn composer_contrast_through_theme_changes(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
+            Theme::change(mode, None, cx);
+            let theme = Theme::global(cx);
+            let c = composer_colors(cx);
+            assert_eq!(luminance(c.bg) < 0.5, mode.is_dark());
+            assert_ne!(c.selected, c.bg);
+            let check = |bg, fg| {
+                let (a, b) = (luminance(bg), luminance(fg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(
+                    ratio >= 4.5,
+                    "{mode:?}: {fg:?} on {bg:?} has contrast {ratio:.2}"
+                );
+            };
+            for bg in [c.bg, c.drag] {
+                for fg in [
+                    theme.foreground,
+                    theme.muted_foreground,
+                    theme.secondary_foreground,
+                    c.muted,
+                    c.warning,
+                    c.error,
+                ] {
+                    check(bg, fg);
+                }
+            }
+            for bg in [c.bg, c.file, c.hover, c.selected] {
+                check(bg, c.fg);
+                check(bg, c.muted);
+                check(bg, c.accent);
+            }
+            check(c.accent, c.on_accent);
+            check(c.border, c.fg);
+        }
+    });
 }

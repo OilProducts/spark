@@ -2066,6 +2066,7 @@ impl Render for Spark {
                             _ => ("Send", "Enter to send · Shift+Enter for newline"),
                         }
                     };
+                    let colors = ui::composer_colors(cx);
                     let composer = div()
                         .flex()
                         .flex_col()
@@ -2074,9 +2075,10 @@ impl Render for Spark {
                         .mb_5()
                         .p_3()
                         .rounded_xl()
-                        .bg(rgb(0x26282f))
+                        .bg(colors.bg)
+                        .text_color(colors.fg)
                         .border_1()
-                        .border_color(rgb(0x424653))
+                        .border_color(colors.border)
                         .child(self.mode_row(cx))
                         .child(self.file_rows(draft, short, cx))
                         .child(
@@ -2108,7 +2110,7 @@ impl Render for Spark {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(muted)
+                                        .text_color(colors.muted)
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()

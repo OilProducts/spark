@@ -573,8 +573,9 @@ impl Spark {
                     });
                 }
             })
-            .drag_over::<gpui::ExternalPaths>(|s, _, _, _| {
-                s.border_color(rgb(0xa6c4ff)).bg(rgb(0x303e59))
+            .drag_over::<gpui::ExternalPaths>(|s, _, _, cx| {
+                let colors = ui::composer_colors(cx);
+                s.border_color(colors.accent).bg(colors.drag)
             })
             .on_drop(cx.listener(move |v, _paths: &gpui::ExternalPaths, _, cx| {
                 if epoch != v.slash.epoch {
