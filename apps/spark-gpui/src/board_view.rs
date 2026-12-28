@@ -6,6 +6,7 @@ use crate::board::{Access, Editor, Inspection, Page, Topic};
 use crate::sidebar::{order_projects, project_label};
 use crate::ui::colored_note as note;
 use gpui::{AnyElement, SharedString};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
@@ -263,13 +264,13 @@ impl Spark {
             .child(header)
             .child(
                 v_flex()
-                    .id(body_id)
                     .flex_1()
                     .min_h_0()
                     .max_w(px(680.))
-                    .overflow_y_scroll()
                     .gap_2p5()
-                    .child(body),
+                    .child(body)
+                    .overflow_y_scrollbar()
+                    .id(body_id),
             )
             .when_some(pinned_reply, |panel, reply_box| panel.child(reply_box))
             .into_any_element()
