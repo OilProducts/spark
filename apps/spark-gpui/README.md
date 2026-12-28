@@ -314,7 +314,11 @@ Replies, peer messages and expanded thinking can show inline math such as `$$x^2
 
 Use **View diagram** beside **Copy** on a `mermaid` code block in a completed reply or peer message. It opens a snapshot. Press Escape or choose **Close** to return to the source. Copy still copies the code. Rendering runs locally on request with [mmdflux](https://crates.io/crates/mmdflux) ([license](mmdflux-license.txt)), resvg and the bundled STIX Two Text font.
 
-The preview accepts up to 1,024 bytes. Use plain flowcharts with up to 16 nodes, 16 standard-length links and no subgraphs, or sequence diagrams with up to 8 participants and 16 events. Large drawings scale to fit. Custom styles, extended links, parser warnings, unsupported characters, `%%` or `&` can make the preview unavailable. Copy still works. Layout can differ from the shipping client, links are inert and labels can show Markdown and entity codes literally.
+The preview accepts up to 1,024 bytes. Sequence diagrams can have up to 8 participants and 16 events. Flowcharts, class diagrams and state diagrams can have up to 16 nodes and 16 standard-length links, with no subgraphs.
+
+For `classDiagram`, `stateDiagram` or `stateDiagram-v2`, put the header on its own line. Use one relationship per line with spaces around the arrow and an optional plain label, as in `Trail <|-- LoopTrail` or `Open --> Closed : snow`. Names start with an ASCII letter and can include ASCII letters, digits and underscores. State transitions use `-->` and can start or end at `[*]`. Class relationships support `-->`, `<|--`, `--|>`, `..>`, `*--` and `o--`. Leave out declarations, members, notes and directives.
+
+Large drawings scale to fit. Custom styles, extended links, parser warnings, unsupported characters, `%%` or `&` can make the preview unavailable. Copy still works. Layout can differ from the shipping client, links are inert and labels can show Markdown and entity codes literally.
 
 ```sh
 cd apps/spark-gpui

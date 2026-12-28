@@ -13,36 +13,79 @@ use mmdflux::{
 use resvg::{tiny_skia, usvg};
 use std::sync::Arc;
 
+// mmdflux accepts trailing text on headers and can discard directives without
+// warning. Admit only one plain relationship per line and check the edge count.
+fn relationship_count(source: &str, kind: &str) -> Option<usize> {
+    let mut lines = source.lines().map(str::trim);
+    if lines.next()? != kind || source.to_ascii_lowercase().contains("subgraph") {
+        return None;
+    }
+    let class = kind == "classDiagram";
+    let endpoint = |id: &str| {
+        (!class && id == "[*]")
+            || (id.starts_with(|c: char| c.is_ascii_alphabetic())
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    };
+    let mut count = 0;
+    for line in lines.filter(|line| !line.is_empty()) {
+        let mut parts = line.splitn(2, ':');
+        let mut words = parts.next()?.split_whitespace();
+        let (from, arrow, to) = (words.next()?, words.next()?, words.next()?);
+        let valid_arrow =
+            arrow == "-->" || class && matches!(arrow, "<|--" | "--|>" | "..>" | "*--" | "o--");
+        if !endpoint(from) || !valid_arrow || !endpoint(to) || words.next().is_some() {
+            return None;
+        }
+        if let Some(label) = parts.next().map(str::trim)
+            && (label.is_empty()
+                || !label
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " _-.,!?".contains(c)))
+        {
+            return None;
+        }
+        count += 1;
+    }
+    Some(count)
+}
+
 fn validated_source(source: &str) -> Option<&str> {
     // Keep configuration and fan-out expansion out of the parser.
     if source.len() > 1024 || source.contains('&') || source.contains("%%") {
         return None;
     }
     let source = source.trim_start();
-    let sequence = match source.split_whitespace().next()? {
-        "sequenceDiagram" => true,
-        "graph" | "flowchart" => false,
+    let kind = source.split_whitespace().next()?;
+    let expected_edges = match kind {
+        "classDiagram" | "stateDiagram" | "stateDiagram-v2" => {
+            Some(relationship_count(source, kind)?)
+        }
+        "sequenceDiagram" => None,
+        "graph" | "flowchart" => {
+            // mmdflux 2.6.1 can backtrack recursively on subgraphs and silently
+            // discard lines it doesn't recognize, even inside a multiline label.
+            let lower = source.to_ascii_lowercase();
+            if lower.contains("subgraph")
+                || lower.lines().map(str::trim_start).any(|line| {
+                    line.starts_with("acctitle")
+                        || line.starts_with("accdescr")
+                        || line
+                            .starts_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == ';'))
+                })
+            {
+                return None;
+            }
+            None
+        }
         _ => return None,
     };
-    if !sequence {
-        // mmdflux 2.6.1 can backtrack recursively on subgraphs and silently
-        // discard lines it doesn't recognize, even inside a multiline label.
-        let lower = source.to_ascii_lowercase();
-        if lower.contains("subgraph")
-            || lower.lines().map(str::trim_start).any(|line| {
-                line.starts_with("acctitle")
-                    || line.starts_with("accdescr")
-                    || line.starts_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == ';'))
-            })
-        {
-            return None;
-        }
-    }
     if !source.is_ascii() {
         let font = latex_rust::MathFont::stix_two_text().ok()?;
         for c in source.chars().filter(|c| !c.is_ascii()) {
             // The sequence parser uses byte offsets from a lowercase copy.
-            if sequence && c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8() {
+            if kind == "sequenceDiagram"
+                && c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8()
+            {
                 return None;
             }
             font.glyph(c).ok()?;
@@ -57,9 +100,10 @@ fn validated_source(source: &str) -> Option<&str> {
         return None;
     }
     let supported = match parser.parse(source).ok()?.into_payload().ok()? {
-        Diagram::Flowchart(graph) => {
+        Diagram::Flowchart(graph) | Diagram::State(graph) | Diagram::Class(graph) => {
             (1..=16).contains(&graph.nodes.len())
                 && graph.edges.len() <= 16
+                && expected_edges.is_none_or(|count| count == graph.edges.len())
                 && graph.subgraphs.is_empty()
                 && graph
                     .nodes
@@ -75,7 +119,6 @@ fn validated_source(source: &str) -> Option<&str> {
                 && seq.events.len() <= 16
                 && seq.participant_boxes.iter().all(|b| b.color.is_none())
         }
-        _ => false,
     };
     supported.then_some(source)
 }
@@ -139,7 +182,7 @@ pub(super) fn open(source: gpui::SharedString, window: &mut Window, cx: &mut App
         let Some(image) = &diagram else {
             return dialog
                 .title("Preview unavailable")
-                .child("This preview supports small flowcharts and sequence diagrams without custom styles, comments or subgraphs. You can still copy the source.");
+                .child("Try a small flowchart, sequence diagram, or one class relationship or state transition per line. Omit styles, comments and subgraphs. You can still copy the source.");
         };
         let size = image.size(0);
         let width = px(size.width.0 as f32 / 2.);
@@ -175,6 +218,9 @@ mod tests {
         for source in [
             "\n\ngraph TD; A[stop]-->B[Café]",
             "flowchart LR\nA[stop] --> B{Open?}\nB -->|Yes| C[North]\nB -->|No| D[East]",
+            "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Done : stop\n  Done --> [*]",
+            "stateDiagram\nIdle --> Done:stop",
+            "classDiagram\nVehicle <|-- Tram\nTram --> Station : stop",
             "sequenceDiagram\nSam->>Kim: stop\nKim-->>Sam: Yes!",
         ] {
             for dark in [true, false] {
@@ -187,6 +233,14 @@ mod tests {
                     "{source}"
                 );
             }
+        }
+        let association = preview("classDiagram\nTrain --> Car", true).unwrap();
+        for arrow in ["<|--", "--|>", "..>", "*--", "o--"] {
+            let diagram = preview(&format!("classDiagram\nTrain {arrow} Car"), true).unwrap();
+            assert!(
+                diagram.as_bytes(0).unwrap() != association.as_bytes(0).unwrap(),
+                "{arrow}"
+            );
         }
         let tall = preview("graph TD; A-->B-->C-->D-->E-->F-->G-->H-->I", true).unwrap();
         assert_eq!(tall.size(0).height.0, 1600);
@@ -205,6 +259,17 @@ mod tests {
             &format!("graph TD; A{}", "-->A".repeat(17)),
             "sequenceDiagram\nA->>B:x\nC->>D:x\nE->>F:x\nG->>H:x\nI->>A:x",
             &format!("sequenceDiagram\n{}", "A->>B:x\n".repeat(17)),
+            "stateDiagram-v2\n[*] --> Idle\nstate Busy {\nIdle --> Active\n}",
+            "stateDiagram\nIdle --> Done\nIdle --> Done:::highlight",
+            "stateDiagram\nIdle --> Done\nclick --> Done",
+            "stateDiagram\nIdle --> Done\nIdle --> Done --> Idle",
+            "stateDiagram\nIdle --> Done\nstyle Idle fill:red",
+            "classDiagram Car --> Road\nRoad --> City",
+            "classDiagram\nCar --> Road\nclass City",
+            "classDiagram\nCar --> Road\ndirection --> City",
+            "classDiagram\nCar --> Road\nRoad --> City :",
+            "classDiagram\nCar --> Road; Road --> City",
+            &format!("classDiagram\n{}", "Car --> Road\n".repeat(17)),
             "not a diagram",
             "graph TD",
             "sequenceDiagram",
