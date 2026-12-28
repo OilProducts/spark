@@ -6,12 +6,12 @@ use crate::history::Workflows;
 use crate::questions::{form_fields, prop_choices, public_question};
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
-    ImageSource, InteractiveElement as _, IntoElement, ListAlignment, ObjectFit, Overflow,
+    Hsla, ImageSource, InteractiveElement as _, IntoElement, ListAlignment, ObjectFit, Overflow,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
     Styled as _, StyledImage as _, Subscription, Window, div, img, px, relative, rgb,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
     live_region::LiveRegion,
@@ -29,6 +29,42 @@ use spark_common::forms::{FormReply, check_reply};
 const SAVE_LABEL: &str = "Download";
 #[cfg(not(target_family = "wasm"))]
 const SAVE_LABEL: &str = "Save";
+
+struct TranscriptColors {
+    card: Hsla,
+    accent: Hsla,
+    muted: Hsla,
+    info: Hsla,
+    warning: Hsla,
+    danger: Hsla,
+    success: Hsla,
+}
+
+fn transcript_colors(theme: &Theme) -> TranscriptColors {
+    if theme.is_dark() {
+        TranscriptColors {
+            card: theme.muted,
+            accent: rgb(crate::ui::ACCENT).into(),
+            muted: theme.muted_foreground,
+            info: theme.info,
+            warning: theme.warning,
+            danger: theme.danger,
+            success: theme.success,
+        }
+    } else {
+        // GPUI's light status colors are fills. Use darker shades for text.
+        TranscriptColors {
+            // GPUI renders quotes and completed tasks with its own muted foreground.
+            card: theme.background,
+            accent: gpui_component::blue_800(),
+            muted: gpui_component::neutral_600(),
+            info: gpui_component::cyan_800(),
+            warning: gpui_component::amber_900(),
+            danger: gpui_component::red_700(),
+            success: gpui_component::green_800(),
+        }
+    }
+}
 
 struct CachedText {
     state: Entity<TextViewState>,
@@ -453,6 +489,7 @@ impl Transcript {
                 .insert(row.key.clone(), Self::new_text(&row.key, &markdown, cx));
         }
         let theme = cx.theme();
+        let colors = transcript_colors(theme);
 
         let body: AnyElement = match &row.kind {
             RowKind::User {
@@ -484,9 +521,9 @@ impl Transcript {
                 }
                 if let Some(note) = delivery {
                     let color = if status == "failed" {
-                        theme.danger
+                        colors.danger
                     } else {
-                        theme.muted_foreground
+                        colors.muted
                     };
                     bubble =
                         bubble.child(div().text_xs().text_color(color).child(note.to_string()));
@@ -499,11 +536,7 @@ impl Transcript {
                     .pt_2()
                     .child(bubble)
                     .children((!content.is_empty()).then(|| {
-                        copy_button(
-                            format!("copy-u-{id}"),
-                            content.clone(),
-                            theme.muted_foreground,
-                        )
+                        copy_button(format!("copy-u-{id}"), content.clone(), colors.muted)
                     }))
                     .into_any_element()
             }
@@ -525,12 +558,12 @@ impl Transcript {
                         .rounded_lg()
                         .border_1()
                         .border_color(theme.border)
-                        .bg(theme.muted)
+                        .bg(colors.card)
                         .child(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted_foreground)
+                                .text_color(colors.muted)
                                 .child("Plan"),
                         );
                 }
@@ -547,7 +580,7 @@ impl Transcript {
                     col = col.child(
                         div()
                             .text_sm()
-                            .text_color(theme.danger)
+                            .text_color(colors.danger)
                             .child(gpui::text!(id = format!("failure-{id}"), msg.to_string())),
                     );
                     if !content.trim().is_empty()
@@ -558,7 +591,7 @@ impl Transcript {
                         col = col.child(
                             div()
                                 .text_sm()
-                                .text_color(theme.danger)
+                                .text_color(colors.danger)
                                 .child(gpui::text!(id = format!("error-{id}"), err.to_string())),
                         );
                     }
@@ -567,7 +600,7 @@ impl Transcript {
                         div()
                             .text_sm()
                             .italic()
-                            .text_color(theme.muted_foreground)
+                            .text_color(colors.muted)
                             .child("Thinking…"),
                     );
                 }
@@ -575,7 +608,7 @@ impl Transcript {
                     col = col.child(h_flex().w_full().justify_end().child(copy_button(
                         format!("copy-a-{id}"),
                         content.clone(),
-                        theme.muted_foreground,
+                        colors.muted,
                     )));
                 }
                 col.into_any_element()
@@ -584,7 +617,7 @@ impl Transcript {
             RowKind::ThinkingIndicator => div()
                 .text_xs()
                 .italic()
-                .text_color(theme.muted_foreground)
+                .text_color(colors.muted)
                 .child("Thinking…")
                 .into_any_element(),
 
@@ -600,7 +633,7 @@ impl Transcript {
                     col = col.child(
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(colors.muted)
                             .whitespace_normal()
                             .child(title.to_string()),
                     );
@@ -658,7 +691,7 @@ impl Transcript {
                             .pl_3()
                             .border_l_2()
                             .border_color(theme.border)
-                            .text_color(theme.muted_foreground)
+                            .text_color(colors.muted)
                             .child(self.text_view(&cached.state, false, false, cx)),
                     );
                 }
@@ -677,9 +710,9 @@ impl Transcript {
                 let tool = self.expanded_tools.get(id);
                 let expanded = tool.is_some();
                 let badge = match status.as_str() {
-                    "running" => Some(("Running", theme.info)),
-                    "failed" => Some(("Failed", theme.danger)),
-                    "yielded" => Some(("Yielded", theme.muted_foreground)),
+                    "running" => Some(("Running", colors.info)),
+                    "failed" => Some(("Failed", colors.danger)),
+                    "yielded" => Some(("Yielded", colors.muted)),
                     _ => None,
                 };
                 let action = if expanded { "Collapse" } else { "Expand" };
@@ -733,13 +766,13 @@ impl Transcript {
                     .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
                         accessible_toggle(&gpui::ClickEvent::default(), w, cx)
                     })
-                    .child(div().text_color(theme.muted_foreground).child(if expanded {
+                    .child(div().text_color(colors.muted).child(if expanded {
                         "▾"
                     } else {
                         "▸"
                     }))
                     .child({
-                        let text = div().min_w_0().text_color(theme.muted_foreground);
+                        let text = div().min_w_0().text_color(colors.muted);
                         if expanded && !shortened && title != detail {
                             text.child(heading)
                         } else {
@@ -800,7 +833,7 @@ impl Transcript {
                         // ponytail: lay out each reported patch on expansion. Page it if large diffs stall the view.
                         if !file.diff.is_empty() {
                             let diff = gpui::StyledText::new(file.diff.clone())
-                                .with_highlights(diff_highlights(&file.diff, theme));
+                                .with_highlights(diff_highlights(&file.diff, &colors));
                             item = item.child(ToolScroll {
                                 height: px(240.),
                                 block: block().child(diff),
@@ -822,9 +855,7 @@ impl Transcript {
                     if let Some(out) = text.filter(|o| !o.is_empty()) {
                         col = col.child(ToolScroll {
                             height: px(200.),
-                            block: block()
-                                .text_color(theme.muted_foreground)
-                                .child(out.clone()),
+                            block: block().text_color(colors.muted).child(out.clone()),
                             value: out,
                         });
                     }
@@ -832,7 +863,7 @@ impl Transcript {
                         col = col.child(
                             LiveRegion::new("output-status", notice)
                                 .text_xs()
-                                .text_color(theme.muted_foreground),
+                                .text_color(colors.muted),
                         );
                     }
                 }
@@ -871,7 +902,7 @@ impl Transcript {
                         .px_1()
                         .py_0p5()
                         .cursor_pointer()
-                        .text_color(rgb(crate::ui::ACCENT))
+                        .text_color(colors.accent)
                         .rounded_sm()
                         .border_1()
                         .border_color(gpui::transparent_black())
@@ -905,7 +936,7 @@ impl Transcript {
                     } else {
                         theme.border
                     })
-                    .bg(theme.muted)
+                    .bg(colors.card)
                     .px_3p5()
                     .py_2()
                     .child(
@@ -918,7 +949,7 @@ impl Transcript {
                                 copy_button(
                                     format!("copy-{}", row.key),
                                     content.clone(),
-                                    theme.muted_foreground,
+                                    colors.muted,
                                 )
                             })),
                     );
@@ -938,8 +969,8 @@ impl Transcript {
                 .gap_1p5()
                 .py_0p5()
                 .text_xs()
-                .text_color(theme.muted_foreground)
-                .children(warning.then(|| div().text_color(theme.warning).child("⚠")))
+                .text_color(colors.muted)
+                .children(warning.then(|| div().text_color(colors.warning).child("⚠")))
                 .child(
                     v_flex()
                         .flex_1()
@@ -964,7 +995,7 @@ impl Transcript {
                 h_flex()
                     .items_center()
                     .gap_1p5()
-                    .child(div().text_sm().text_color(rgb(0xa6c4ff)).child("✦"))
+                    .child(div().text_sm().text_color(colors.accent).child("✦"))
                     .child(
                         div()
                             .text_sm()
@@ -993,7 +1024,7 @@ impl Transcript {
                             div()
                                 .text_xs()
                                 .truncate()
-                                .text_color(theme.muted_foreground)
+                                .text_color(colors.muted)
                                 .child(parent.label.clone()),
                         )
                         .child(body),
@@ -1043,6 +1074,11 @@ impl Render for Transcript {
             .min_h_0()
             .size_full()
             .min_w_0();
+        // The workspace still paints a dark background and supplies pale patch context.
+        let theme = cx.theme();
+        if !theme.is_dark() {
+            root = root.bg(theme.background).text_color(theme.foreground);
+        }
         if self.has_thinking {
             // Another window can hide the row containing keyboard focus.
             if !self.show_thinking
@@ -2203,7 +2239,7 @@ impl gpui::RenderOnce for ToolScroll {
 // like the shipping DiffBlock, without requiring a complete unified diff.
 fn diff_highlights(
     diff: &str,
-    theme: &gpui_component::ThemeColor,
+    colors: &TranscriptColors,
 ) -> impl Iterator<Item = (std::ops::Range<usize>, gpui::HighlightStyle)> {
     let mut in_hunk = !diff.lines().any(|line| line.starts_with("@@"));
     let mut offset = 0;
@@ -2215,13 +2251,13 @@ fn diff_highlights(
         }
         let color = if line.starts_with("@@") {
             in_hunk = true;
-            theme.muted_foreground
+            colors.muted
         } else if !in_hunk {
-            theme.muted_foreground
+            colors.muted
         } else if line.starts_with('+') {
-            theme.success
+            colors.success
         } else if line.starts_with('-') {
-            theme.danger
+            colors.danger
         } else {
             return None;
         };
@@ -2363,7 +2399,7 @@ impl MarkdownPlugin for NoFetchImagePlugin {
     fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
             .text_xs()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(transcript_colors(cx.theme()).muted)
             .child(node.as_text().to_string())
     }
 }
@@ -2375,6 +2411,7 @@ fn render_code_actions(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let muted = transcript_colors(theme).muted;
     let diagram = lang.as_deref() == Some("mermaid") && enable_copy;
 
     h_flex()
@@ -2391,7 +2428,7 @@ fn render_code_actions(
                         .border_1()
                         .border_color(theme.border)
                         .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .text_color(muted)
                         .child(lang)
                 }),
         )
@@ -2403,9 +2440,7 @@ fn render_code_actions(
                 .label("View diagram")
                 .on_click(move |_, window, cx| crate::diagram::open(source.clone(), window, cx))
         }))
-        .children(
-            enable_copy.then(|| copy_button("code-copy", code.to_string(), theme.muted_foreground)),
-        )
+        .children(enable_copy.then(|| copy_button("code-copy", code.to_string(), muted)))
         .into_any_element()
 }
 
@@ -2706,12 +2741,64 @@ mod tests {
         assert_eq!(cx.update(|w, cx| w.focused(cx).unwrap()), heading);
     }
 
-    #[test]
-    fn patch_colors_distinguish_headers_and_edits() {
-        let theme = gpui_component::ThemeColor::dark();
-        let muted = theme.muted_foreground;
+    #[gpui::test]
+    fn transcript_text_and_patch_colors_follow_the_theme(cx: &mut TestAppContext) {
+        use gpui_component::ThemeMode;
+
+        fn luminance(color: Hsla) -> f32 {
+            let linear = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let rgb = color.to_rgb();
+            0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+        }
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let text = transcript_colors(theme);
+                let check = |fg, bg| {
+                    let (a, b) = (luminance(bg), luminance(fg));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(
+                        ratio >= 4.5,
+                        "{mode:?}: {fg:?} on {bg:?} has contrast {ratio:.2}"
+                    );
+                };
+                check(theme.muted_foreground, text.card);
+                for bg in [theme.background, theme.muted, theme.accent] {
+                    for fg in [
+                        theme.foreground,
+                        text.accent,
+                        text.muted,
+                        text.info,
+                        text.warning,
+                        text.danger,
+                        text.success,
+                    ] {
+                        check(fg, bg);
+                    }
+                }
+                if mode.is_dark() {
+                    assert_eq!(text.success, theme.success);
+                    assert_eq!(text.danger, theme.danger);
+                }
+                assert_ne!(text.success, text.danger);
+                patch_colors_distinguish_headers_and_edits(&text);
+            }
+        });
+    }
+
+    fn patch_colors_distinguish_headers_and_edits(theme: &TranscriptColors) {
+        let muted = theme.muted;
         let colors = |diff: &'static str| {
-            diff_highlights(diff, &theme)
+            diff_highlights(diff, theme)
                 .map(|(range, style)| (&diff[range], style.color.unwrap()))
                 .collect::<Vec<_>>()
         };
