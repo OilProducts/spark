@@ -220,6 +220,12 @@ impl Api {
             .get(self.base.join("environments/links").unwrap())
     }
 
+    pub fn connect_machine(&self, invite: &str) -> RequestBuilder {
+        self.client
+            .post(self.base.join("environments/links").unwrap())
+            .json(&serde_json::json!({"invite": invite}))
+    }
+
     pub fn environment(&self) -> RequestBuilder {
         self.client.get(self.base.join("environment").unwrap())
     }

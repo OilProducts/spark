@@ -342,6 +342,7 @@ impl Spark {
         };
         let identity = format!("ID {} · {}", link.environment_id.escape_default(), row.name);
         panel.projects = None;
+        panel.invite = None;
         // Suspend local updates until Return. Already submitted writes keep their owner.
         self.live = None;
         self.live_epoch += 1;
