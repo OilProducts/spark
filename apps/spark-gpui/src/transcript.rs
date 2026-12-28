@@ -2779,7 +2779,7 @@ mod tests {
 
         cx.update(|cx| {
             gpui_component::init(cx);
-            crate::configure_light_code(Theme::global_mut(cx));
+            crate::configure_code_colors(Theme::global_mut(cx));
             for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
                 Theme::change(mode, None, cx);
                 let theme = cx.theme();
@@ -2805,12 +2805,11 @@ mod tests {
                     "boolean",
                     "constant",
                     "variable.special",
+                    "tag",
                 ] {
                     let color = theme.highlight_theme.style(name).unwrap().color.unwrap();
                     check(color, theme.muted);
-                    if !mode.is_dark() {
-                        check(color, theme.muted.blend(theme.selection));
-                    }
+                    check(color, theme.muted.blend(theme.selection));
                 }
                 for bg in [theme.background, theme.muted, theme.accent] {
                     for fg in [
