@@ -2797,9 +2797,20 @@ mod tests {
                 let muted = theme.muted_foreground;
                 check(style.inline_code.color.unwrap_or(muted), theme.accent);
                 check(style.code_block.text.color.unwrap_or(muted), theme.muted);
-                for name in ["comment", "comment.doc", "attribute", "link_uri"] {
-                    let style = theme.highlight_theme.style(name).unwrap();
-                    check(style.color.unwrap(), theme.muted);
+                for name in [
+                    "comment",
+                    "comment.doc",
+                    "attribute",
+                    "link_uri",
+                    "boolean",
+                    "constant",
+                    "variable.special",
+                ] {
+                    let color = theme.highlight_theme.style(name).unwrap().color.unwrap();
+                    check(color, theme.muted);
+                    if !mode.is_dark() {
+                        check(color, theme.muted.blend(theme.selection));
+                    }
                 }
                 for bg in [theme.background, theme.muted, theme.accent] {
                     for fg in [
