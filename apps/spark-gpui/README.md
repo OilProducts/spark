@@ -29,6 +29,15 @@ cargo build --locked -p spark-cli --bin spark --target-dir target/gpui-native &&
 
 The embedded server puts the window’s binary directory first on the agent’s `PATH`. Without `spark` beside the window, agents may find a different CLI or none. When you [attach to a development server](#attach-to-a-development-server), that server sets the agent’s `PATH`.
 
+To move the pair together on Linux, run `./apps/spark-gpui/package-linux.sh` from the repository root. It builds both debug binaries for the host and prints the archive path under `target/gpui-native` (or `CARGO_TARGET_DIR` if set). The archive contains only `spark-gpui` and `spark`. It requires compatible Linux system libraries and does not install anything.
+
+Copy the archive to an empty directory on a compatible machine. For example, on x86-64 GNU/Linux, run these commands there from an owner shell with `SPARK_API_BASE_URL` unset. Choose a separate home, distinct from both Spark and Spark Preview.
+
+```sh
+tar -xzf spark-gpui-x86_64-unknown-linux-gnu.tar.gz &&
+  SPARK_HOME="$HOME/.spark-gpui-dev" ./spark-gpui/spark-gpui
+```
+
 **Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Overview → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. Agent rows appear while the program and sign-in checks finish. Refreshing keeps the previous rows visible.
 
 Choose **Settings** next to Codex or Claude Code to edit the stored workspace values. The labels show what the server currently uses, including environment overrides. **Save** can cause Spark to run the configured program immediately for discovery. Use only trusted executables. Clear Program to search PATH. Clear a directory to restore its default. Edited names cannot start or end with spaces.
