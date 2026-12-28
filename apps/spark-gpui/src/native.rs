@@ -57,6 +57,9 @@ pub fn run() -> Result<()> {
         .as_deref()
         .and_then(|s| s.to_str())
     {
+        Some("--version" | "--install") if std::env::args_os().len() > 2 => {
+            anyhow::bail!("Unexpected arguments")
+        }
         Some("--version") => {
             println!("spark-desktop {}", spark_http::SPARK_VERSION);
             return Ok(());
@@ -113,17 +116,19 @@ pub fn run() -> Result<()> {
         // Bound both sharing shutdown and waiting for open SSE connections.
         tokio::time::timeout(Duration::from_secs(3), server)
             .await
-            .context("Timed out draining Spark connections")???;
+            .context("Timed out stopping Spark")???;
         Ok(())
     }));
     runtime.shutdown_timeout(Duration::from_secs(3));
-    result?;
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     if let Some(path) = crate::desktop::RESTART.get() {
         use std::os::unix::process::CommandExt;
+        if let Err(error) = result {
+            eprintln!("Error stopping Spark before restart: {error:#}");
+        }
         return Err(std::process::Command::new(path).exec().into());
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]

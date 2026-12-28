@@ -117,6 +117,18 @@ async fn paired<'a>(api: &Api, target: &'a Target) -> Result<(&'a board::Link, S
     Ok((link, remote["spark_version"].as_str().unwrap().to_owned()))
 }
 
+fn may_be_restarting(reply: &Result<Value>) -> bool {
+    match reply {
+        Ok(data) => data["kind"] == "restarting",
+        Err(error) => match api::http_error(error) {
+            Some(http) => matches!(http.status.as_u16(), 502..=504),
+            None => error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| !e.is_decode()),
+        },
+    }
+}
+
 impl Offer {
     pub(super) fn review(&self) -> (&'static str, &'static str, &'static str, String) {
         let question = format!(
@@ -139,7 +151,7 @@ impl Offer {
         (
             button,
             "Cancel desktop update",
-            "Save drafts first. Restarting closes Spark on that machine and can interrupt work.",
+            "Save drafts first. Restarting closes Spark and can interrupt work.",
             question,
         )
     }
@@ -182,7 +194,8 @@ impl Offer {
                             self.desktop.name()
                         ))));
                     }
-                    _ => {
+                    reply => {
+                        ensure!(may_be_restarting(&reply));
                         let verify = async {
                             loop {
                                 if paired(api, target)
@@ -230,7 +243,7 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self.machines.as_ref() else {
+        let Some(panel) = self.machines.as_mut() else {
             return;
         };
         if self.disconnected
@@ -251,9 +264,7 @@ impl Spark {
         }
         let name = desktop.name();
         let api = self.api.clone();
-        let panel = self.machines.as_mut().unwrap();
-        panel.invite = None;
-        panel.projects = None;
+        *panel = Machines::default();
         self.machine_change = Some(Change::Pending(format!(
             "Checking for desktop updates on {name}…"
         )));
@@ -277,7 +288,14 @@ impl Spark {
         cx: &mut Context<Self>,
     ) {
         self.machine_change = Some(match outcome {
-            Outcome::Review(offer) if self.machines.is_some() && !self.disconnected => {
+            Outcome::Review(offer)
+                if self.panel_is(Panel::Machines)
+                    && !self.disconnected
+                    && !w.has_active_dialog(cx) =>
+            {
+                // Cancel should return to fresh lists even if Machines was reopened during the check.
+                self.machine_change = None;
+                self.refresh_machines(cx);
                 self.show_review(Review::Update(offer), w, cx);
                 return;
             }
@@ -291,4 +309,87 @@ impl Spark {
         });
         self.refresh_machines(cx);
     }
+}
+
+#[test]
+fn only_a_possible_restart_warrants_polling() {
+    assert!(may_be_restarting(&Ok(json!({"kind":"restarting"}))));
+    assert!(!may_be_restarting(&Ok(json!({"kind":"unknown"}))));
+    for (status, poll) in [
+        (409, false),
+        (500, false),
+        (502, true),
+        (503, true),
+        (504, true),
+    ] {
+        let error = api::HttpError {
+            status: reqwest::StatusCode::from_u16(status).unwrap(),
+            detail: "private".into(),
+        };
+        assert_eq!(may_be_restarting(&Err(error.into())), poll);
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn updates_keep_exclusive_control_until_confirmation_or_completion(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.add_empty_window().update(|w, cx| {
+        let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+        let _root = cx.new(|cx| gpui_component::Root::new(view.clone(), w, cx));
+        view.update(cx, |v, cx| {
+            v.live = None;
+            v.open_machines(w, cx);
+            let panel = v.machines.as_mut().unwrap();
+            panel.links.read = None;
+            let snapshot = || {
+                link_snapshot(json!({"environment_id":"here","links":[{
+                    "environment_id":"west","label":"Studio","origin":"https://example.test",
+                    "created_at":"2026-01-31T09:05:12Z","link_revision":"first"
+                }]}))
+                .unwrap()
+            };
+            let target = snapshot().rows[0].target.clone().unwrap();
+            panel.links.result = Some(Ok(snapshot()));
+            let desktop = Desktop::Paired(target.clone());
+            let offer = Offer {
+                desktop: desktop.clone(),
+                current: "1.0.0".into(),
+                version: "1.1.0".into(),
+                active: 0,
+            };
+            v.check_desktop(desktop, w, cx);
+            for active in [0, 2] {
+                // Neither the header nor a stale row action may replace a pending change.
+                v.open_sharing("here", w, cx);
+                v.review_change(&target, w, cx);
+                assert!(matches!(v.machine_change, Some(Change::Pending(_))));
+                let panel = v.machines.as_ref().unwrap();
+                assert!(panel.sharing.is_none() && panel.review.is_none());
+                if active == 0 {
+                    v.back_from_machines(w, cx);
+                    v.open_machines(w, cx);
+                }
+                v.finish_update(
+                    Outcome::Review(Offer {
+                        active,
+                        ..offer.clone()
+                    }),
+                    w,
+                    cx,
+                );
+                if active == 0 {
+                    let panel = v.machines.as_mut().unwrap();
+                    assert!(panel.links.read.take().is_some());
+                    panel.links.result = Some(Ok(snapshot()));
+                    let review = panel.review.clone().unwrap();
+                    v.confirm_change(&review, w, cx);
+                }
+            }
+            v.back_from_machines(w, cx);
+            assert!(v.machines.as_ref().unwrap().links.read.is_some());
+            v.machines = None;
+            v.live = None;
+        });
+    });
 }

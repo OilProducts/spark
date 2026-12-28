@@ -96,17 +96,32 @@ async fn release() -> Result<Option<(String, Package, PublicKey)>> {
         option_env!("SPARK_GPUI_UPDATE_PUBKEY").context("Missing key")?,
     )?)?;
     let url = option_env!("SPARK_GPUI_UPDATE_URL").context("Missing update feed")?;
-    let mut feed: Release = serde_json::from_slice(&download(url, 1024 * 1024).await?)?;
-    if Version::parse(&feed.version)? <= Version::parse(SPARK_VERSION)? {
+    let bytes = download(url, 1024 * 1024).await?;
+    Ok(upgrade(&bytes, SPARK_VERSION)?.map(|(version, package)| (version, package, key)))
+}
+
+fn upgrade(bytes: &[u8], current: &str) -> Result<Option<(String, Package)>> {
+    let mut feed: Release = serde_json::from_slice(bytes)?;
+    if Version::parse(&feed.version)? <= Version::parse(current)? {
         return Ok(None);
     }
-    Ok(Some((
-        feed.version,
-        feed.platforms
-            .remove("linux-x86_64-tar")
-            .context("No Linux package")?,
-        key,
-    )))
+    let package = feed
+        .platforms
+        .remove("linux-x86_64-tar")
+        .context("No Linux package")?;
+    Ok(Some((feed.version, package)))
+}
+
+fn verify_archive(key: &PublicKey, signature: &str, version: &str, archive: &[u8]) -> Result<()> {
+    let signature = Signature::decode(signature)?;
+    key.verify(archive, &signature, true)?;
+    let signed = signature
+        .trusted_comment()
+        .split('\t')
+        .find_map(|s| s.strip_prefix("version:"))
+        .context("Missing signed version")?;
+    ensure!(signed.strip_prefix('v').unwrap_or(signed) == version);
+    Ok(())
 }
 
 pub(super) async fn check() -> Result<Option<String>> {
@@ -115,8 +130,8 @@ pub(super) async fn check() -> Result<Option<String>> {
 }
 
 pub(super) fn configured() -> bool {
-    option_env!("SPARK_GPUI_UPDATE_URL").is_some()
-        && option_env!("SPARK_GPUI_UPDATE_PUBKEY").is_some()
+    option_env!("SPARK_GPUI_UPDATE_URL").is_some_and(|s| !s.trim().is_empty())
+        && option_env!("SPARK_GPUI_UPDATE_PUBKEY").is_some_and(|s| !s.trim().is_empty())
 }
 
 fn active(home: &std::path::Path) -> Result<usize> {
@@ -136,13 +151,7 @@ pub(super) async fn update(home: PathBuf, expected: &str, force: bool) -> Result
     ensure!(version == expected);
     let archive = download(&package.url, 512 * 1024 * 1024).await?;
     tokio::task::spawn_blocking(move || {
-        let signature = Signature::decode(&decode(&package.signature)?)?;
-        key.verify(&archive, &signature, true)?;
-        let signed = signature
-            .trusted_comment()
-            .split('\t')
-            .find_map(|s| s.strip_prefix("version:"));
-        ensure!(signed.map(|s| s.trim_start_matches('v')) == Some(version.as_str()));
+        verify_archive(&key, &decode(&package.signature)?, &version, &archive)?;
         let pair = managed()?;
         if !force {
             let count = active(&home)?;
@@ -157,4 +166,71 @@ pub(super) async fn update(home: PathBuf, expected: &str, force: bool) -> Result
         Ok(0)
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_newer_linux_package_is_offered() -> Result<()> {
+        let feed = br#"{"version":"1.10.0","platforms":{"linux-x86_64-tar":{"url":"test","signature":"test"}}}"#;
+        assert!(upgrade(feed, "1.9.0")?.is_some());
+        assert!(upgrade(feed, "1.10.0")?.is_none());
+        assert!(upgrade(feed, "2.0.0")?.is_none());
+        assert!(upgrade(br#"{"version":"2.0.0","platforms":{}}"#, "1.0.0").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn signature_binds_the_bytes_and_version_to_the_configured_key() -> Result<()> {
+        // Disposable test key, signing the seven bytes "archive".
+        let key =
+            PublicKey::from_base64("RWR0ZXN0LWtlefyYkyaUPNtfZXmWoteqkiWU8PHdUGI6uuZniDtyfQK4")?;
+        let other =
+            PublicKey::from_base64("RWR0ZXN0LWtleRE60jE0a9fhYE5zKBcPZKNhNlq6LxUvwW1ZjiV0Rv+2")?;
+        let signature = "untrusted comment: test
+RUR0ZXN0LWtleYTUEysh8lRpGeDImXOCy+iCZzerbABpYIzojoCflWQ8tkEgQYHrO5sKAYnlUBosqEWkYUzIRsVVY0AGpNGnLg8=
+trusted comment: file:Spark.tar.gz\tversion:1.2.3
+m9W3rJaiDxux+BIR7lFy/bNcHd+XHyqXTfa3EcVJ8r4VyRAIEz12SBiRl0yanAJwy9Zk2cM0EcarxrK6VMG5CA==";
+        verify_archive(&key, signature, "1.2.3", b"archive")?;
+        assert!(verify_archive(&key, signature, "1.2.3", b"changed").is_err());
+        assert!(verify_archive(&other, signature, "1.2.3", b"archive").is_err());
+        assert!(verify_archive(&key, signature, "1.2.4", b"archive").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn active_work_requires_confirmation_before_download() -> Result<()> {
+        use spark_storage::conversation::{Admission, MessageInput};
+        let home = tempfile::tempdir()?;
+        let project = tempfile::tempdir()?;
+        let path = project.path().to_str().unwrap();
+        spark_storage::ProjectRegistry::new(home.path()).ensure_project_paths(path)?;
+        let store = spark_storage::ConversationStore::open(home.path())?;
+        let repo = spark_storage::ConversationRepository::new(store);
+        assert_eq!(active(home.path())?, 0);
+        repo.accept_message(
+            "chat",
+            path,
+            MessageInput {
+                admission: Admission::Start,
+                user_turn_id: "user".into(),
+                content: "Hello".into(),
+                attachments: None,
+                client_request_sha256: None,
+                expected_settings_revision: 0,
+                settings: Default::default(),
+                held: false,
+                assistant_turn_id: "assistant".into(),
+                execution_settings: serde_json::json!({}),
+            },
+        )?;
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        assert_eq!(
+            runtime.block_on(update(home.path().to_owned(), "1.2.3", false))?,
+            1
+        );
+        Ok(())
+    }
 }

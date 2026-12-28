@@ -619,7 +619,7 @@ impl Spark {
         let api = self.api.clone();
         if let Some(page) = &mut panel.sharing {
             page.issued = None;
-        } else if !matches!(*review, Review::Update(_)) {
+        } else {
             *panel = Machines::default();
         }
         self.machine_change = Some(Change::Pending(match review.as_ref() {

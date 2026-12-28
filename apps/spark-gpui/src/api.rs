@@ -99,7 +99,8 @@ impl Api {
             remote: None,
             home: None,
             sharing: None,
-            client: Client::new(),
+            // Let tests build requests, but fail before any I/O on this HTTP origin.
+            client: Client::builder().https_only(true).build().unwrap(),
             base: Url::parse("http://127.0.0.1:0/").unwrap(),
         }
     }
