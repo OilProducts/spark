@@ -1,0 +1,848 @@
+//! Workspace settings shared by the server and command-line client.
+use super::*;
+use gpui_component::{h_flex, live_region::LiveRegion, v_flex};
+use spark_common::settings::{ConnectionSettings, RuntimeSettings};
+use ui::{ACCENT, MUTED, WARNING, action, card, heading, note};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Section {
+    Runtime,
+    Connections,
+}
+
+impl Section {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Runtime => "runtime",
+            Self::Connections => "connections",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Runtime => "Runtime paths",
+            Self::Connections => "Connections",
+        }
+    }
+
+    fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Runtime => &["ui_dir", "project_roots"],
+            Self::Connections => &["server_host", "server_port", "client_api_base_url"],
+        }
+    }
+}
+
+pub(super) struct Snapshot {
+    revision: String,
+    stored: Value,
+    notes: HashMap<&'static str, String>,
+}
+
+impl Snapshot {
+    fn parse(data: &Value, section: Section) -> Option<Self> {
+        let view = &data[section.key()];
+        let revision = view["revision"].as_str()?;
+        let stored = &view["stored"];
+        let active = &view["effective"];
+        if view["scope"] != "workspace"
+            || revision.trim().is_empty()
+            || view["validation_errors"] != json!([])
+        {
+            return None;
+        }
+        let mut notes = HashMap::new();
+        let mut current = |key: &'static str, value: &str| {
+            let source = view["sources"][key].as_str()?.split(';').next()?;
+            notes.insert(key, format!("In use ({source})\n{value}"));
+            Some(())
+        };
+        match section {
+            Section::Runtime => {
+                let paths: RuntimeSettings = serde_json::from_value(stored.clone()).ok()?;
+                // One root per line must round-trip without splitting a stored filename.
+                if json!(paths) != *stored
+                    || active != &view["active_startup"]
+                    || paths.ui_dir.iter().chain(&paths.project_roots).any(|p| {
+                        p.as_os_str().is_empty() || p.to_string_lossy().contains(char::is_control)
+                    })
+                {
+                    return None;
+                }
+                current(
+                    "ui_dir",
+                    match active.get("ui_dir")? {
+                        Value::Null => "Not configured",
+                        path => path.as_str()?,
+                    },
+                )?;
+                let roots: Vec<String> =
+                    serde_json::from_value(active["project_roots"].clone()).ok()?;
+                current(
+                    "project_roots",
+                    &if roots.is_empty() {
+                        "Default roots".into()
+                    } else {
+                        roots.join("\n")
+                    },
+                )?;
+            }
+            Section::Connections => {
+                for value in [stored, active] {
+                    let settings: ConnectionSettings =
+                        serde_json::from_value(value.clone()).ok()?;
+                    settings.validate().ok()?;
+                    if json!(settings) != *value
+                        || settings
+                            .client_api_base_url
+                            .as_deref()
+                            .is_some_and(|url| url.contains(char::is_control))
+                    {
+                        return None;
+                    }
+                }
+                // The running server's own URL can differ from the target of new CLI commands.
+                for key in ["server_host", "server_port"] {
+                    if active[key] != view["running_server"][key] {
+                        return None;
+                    }
+                }
+                current("server_host", active["server_host"].as_str()?)?;
+                current("server_port", &active["server_port"].as_u64()?.to_string())?;
+                let target = active["client_api_base_url"].as_str()?;
+                let target = match view.get("client_config_dir")? {
+                    Value::Null => target.to_owned(),
+                    dir => format!("{target}\nCommand-line settings folder · {}", dir.as_str()?),
+                };
+                current("client_api_base_url", &target)?;
+            }
+        }
+        Some(Self {
+            revision: revision.into(),
+            stored: stored.clone(),
+            notes,
+        })
+    }
+}
+
+pub(super) struct Editor {
+    section: Section,
+    // The workspace revision covers every section. Only a change to this one conflicts.
+    base: Value,
+    inputs: HashMap<&'static str, Entity<TextareaState>>,
+    saving: bool,
+    notice: Option<String>,
+}
+
+impl Editor {
+    fn new(
+        section: Section,
+        snapshot: &Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Spark>,
+    ) -> Self {
+        let mut inputs = HashMap::new();
+        for &key in section.fields() {
+            // A single-line input turns pasted line breaks into spaces.
+            let rows = if key == "project_roots" { 3 } else { 1 };
+            let input = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(rows, 6)
+                    .submit_on_enter(false)
+            });
+            cx.subscribe(&input, move |v, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(ed) = v.overview.server_editors.get_mut(&section) {
+                        ed.notice = None;
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+            inputs.insert(key, input);
+        }
+        let mut ed = Self {
+            section,
+            base: Value::Null,
+            inputs,
+            saving: false,
+            notice: None,
+        };
+        ed.load(&snapshot.stored, window, cx);
+        ed
+    }
+
+    fn load(&mut self, stored: &Value, window: &mut Window, cx: &mut App) {
+        for (&key, field) in &self.inputs {
+            let value = match &stored[key] {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Array(paths) => paths
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            if field.read(cx).value().as_ref() != value {
+                field.update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+        }
+        self.base = stored.clone();
+        self.notice = None;
+    }
+
+    fn value(&self, cx: &App) -> Value {
+        let mut draft = self.base.clone();
+        for (&key, field) in &self.inputs {
+            let text = field.read(cx).value();
+            let s = text.as_ref();
+            draft[key] = match key {
+                // Keep a final empty line as an in-progress edit.
+                "project_roots" if s.is_empty() => json!([]),
+                "project_roots" => json!(s.replace("\r\n", "\n").split('\n').collect::<Vec<_>>()),
+                _ if s.is_empty() => Value::Null,
+                // Keep invalid port text dirty so a refresh cannot overwrite it.
+                "server_port"
+                    if s.bytes().all(|b| b.is_ascii_digit())
+                        && let Ok(port) = s.parse::<u16>() =>
+                {
+                    json!(port)
+                }
+                _ => json!(s),
+            };
+        }
+        draft
+    }
+
+    fn validation_error(&self, draft: &Value) -> Option<&'static str> {
+        if self.section == Section::Connections {
+            let Ok(settings) = serde_json::from_value::<ConnectionSettings>(draft.clone()) else {
+                return Some("Enter a whole port number from 0 to 65535.");
+            };
+            if draft["client_api_base_url"] != self.base["client_api_base_url"]
+                && settings.client_api_base_url.as_deref().is_some_and(|url| {
+                    url.contains(char::is_whitespace) || url.contains(char::is_control)
+                })
+            {
+                return Some("Remove whitespace and control characters from the command-line URL.");
+            }
+            if settings.validate().is_err() {
+                return Some(
+                    "Use an IP address or hostname and an HTTP(S) URL without credentials, query or fragment.",
+                );
+            }
+            return None;
+        }
+        // Preserve untouched paths verbatim, including existing edge spaces.
+        let invalid =
+            |path: &str| path.is_empty() || path.trim() != path || path.contains(char::is_control);
+        let stored = self.base["project_roots"].as_array();
+        if draft["ui_dir"] != self.base["ui_dir"] && draft["ui_dir"].as_str().is_some_and(invalid)
+            || draft["project_roots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|path| {
+                    path.as_str().is_some_and(invalid)
+                        && !stored.is_some_and(|paths| paths.contains(path))
+                })
+        {
+            return Some("Remove blank lines, control characters and spaces at path edges.");
+        }
+        None
+    }
+
+    fn finish(&mut self, result: Result<Value>, revision: &str, desired: Value) {
+        self.saving = false;
+        self.notice = Some(match &result {
+            Ok(data)
+                if let Some(saved) = Snapshot::parse(data, self.section)
+                    && saved.revision != revision
+                    && saved.stored == desired =>
+            {
+                self.base = desired;
+                match self.section {
+                    Section::Runtime => "Saved. Restart the server to apply changes.",
+                    Section::Connections => {
+                        "Saved. Restart the server to apply host or port changes."
+                    }
+                }
+                .into()
+            }
+            Err(e)
+                if let Some(error) = api::http_error(e)
+                    && error.status.as_u16() == 400 =>
+            {
+                format!("Not saved. {}", error.detail)
+            }
+            _ => "Save unconfirmed. Draft kept. Check settings before retrying.".into(),
+        });
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        self.value(cx) != self.base
+    }
+}
+
+impl Spark {
+    pub(super) fn apply_server_settings(
+        &mut self,
+        data: Option<&Value>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.disconnected {
+            return;
+        }
+        self.overview.server_settings.clear();
+        for section in [Section::Runtime, Section::Connections] {
+            let Some(latest) = data.and_then(|d| Snapshot::parse(d, section)) else {
+                continue;
+            };
+            if let Some(ed) = self.overview.server_editors.get_mut(&section)
+                && !ed.saving
+                && ed.base != latest.stored
+            {
+                let draft = ed.value(cx);
+                if draft == ed.base || draft == latest.stored {
+                    ed.load(&latest.stored, w, cx);
+                }
+            }
+            self.overview.server_settings.insert(section, latest);
+        }
+    }
+
+    pub(super) fn server_button(&self, section: Section, cx: &Context<Self>) -> Button {
+        let title = section.title();
+        let label = match self.overview.server_editors.get(&section) {
+            Some(ed) if ed.saving => format!("{title} · Saving…"),
+            Some(ed) if ed.dirty(cx) => format!("{title} · Unsaved"),
+            _ => title.into(),
+        };
+        Button::new(section.key())
+            .xsmall()
+            .label(label)
+            .on_click(cx.listener(move |v, _, w, cx| {
+                if v.overview_visible() {
+                    v.leave_overlays(cx);
+                    v.overlay = Some(Overlay::ServerSettings(section));
+                    v.picker_focus.focus(w, cx);
+                    if !v.disconnected {
+                        v.load_workspace_settings(cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+            }))
+    }
+
+    fn server_ready(&self, section: Section) -> Result<&Snapshot, &'static str> {
+        if self
+            .overview
+            .server_editors
+            .get(&section)
+            .is_some_and(|ed| ed.saving)
+        {
+            return Err("Saving settings…");
+        }
+        if self.disconnected {
+            return Err("Reconnect to check settings.");
+        }
+        if self.settings_task.is_some() {
+            return Err("Checking settings…");
+        }
+        self.overview
+            .server_settings
+            .get(&section)
+            .ok_or(if self.overview.summaries {
+                "Settings unavailable. Check the server configuration and reopen."
+            } else {
+                "Checking settings…"
+            })
+    }
+
+    fn server_status<'a>(&self, ed: &'a Editor, cx: &App) -> (&'a str, bool, bool) {
+        let latest = match self.server_ready(ed.section) {
+            Ok(latest) => latest,
+            Err(status) => return (status, false, false),
+        };
+        if ed.base != latest.stored {
+            return (
+                "Settings changed. Draft kept. Discard to reload.",
+                false,
+                true,
+            );
+        }
+        let draft = ed.value(cx);
+        if draft == ed.base {
+            return (
+                ed.notice.as_deref().unwrap_or("No unsaved changes."),
+                false,
+                false,
+            );
+        }
+        if let Some(error) = ed.validation_error(&draft) {
+            return (error, false, true);
+        }
+        (
+            ed.notice.as_deref().unwrap_or("Unsaved changes."),
+            true,
+            true,
+        )
+    }
+
+    fn discard_server_settings(
+        &mut self,
+        section: Section,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel_is(Panel::ServerSettings(section))
+            && self
+                .overview
+                .server_editors
+                .get(&section)
+                .is_some_and(|ed| self.server_status(ed, cx).2)
+            && let (Some(ed), Some(current)) = (
+                self.overview.server_editors.get_mut(&section),
+                self.overview.server_settings.get(&section),
+            )
+        {
+            ed.load(&current.stored, w, cx);
+            self.picker_focus.focus(w, cx);
+            cx.notify();
+        }
+    }
+
+    fn save_server_settings(&mut self, section: Section, cx: &mut Context<Self>) {
+        let (Some(ed), Some(current)) = (
+            self.overview.server_editors.get(&section),
+            self.overview.server_settings.get(&section),
+        ) else {
+            return;
+        };
+        if !self.panel_is(Panel::ServerSettings(section)) || !self.server_status(ed, cx).1 {
+            return;
+        }
+        let desired = ed.value(cx);
+        let revision = current.revision.clone();
+        let request = self.api.patch_settings(json!({
+            "section": section.key(), "expected_revision": revision, "value": desired,
+        }));
+        self.overview
+            .server_editors
+            .get_mut(&section)
+            .unwrap()
+            .saving = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = api::json(request).await;
+            let _ = this.update(cx, |view, cx| {
+                if let Some(ed) = view.overview.server_editors.get_mut(&section) {
+                    ed.finish(result, &revision, desired);
+                }
+                if !view.disconnected {
+                    view.load_workspace_settings(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn server_panel(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let mut panel = v_flex()
+            .track_focus(&self.picker_focus)
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(section.title()),
+                    )
+                    .child(
+                        Button::new("server-settings-done")
+                            .small()
+                            .label("Done")
+                            .accessibility_label("Done. Any unsaved draft is kept.")
+                            .on_click(cx.listener(|v, _, w, cx| v.open_overview(w, cx))),
+                    ),
+            );
+
+        let current = self
+            .overview
+            .server_settings
+            .get(&section)
+            .filter(|_| !self.disconnected);
+        if let Some(snapshot) = current {
+            self.overview
+                .server_editors
+                .entry(section)
+                .or_insert_with(|| Editor::new(section, snapshot, window, cx));
+        }
+        let notice = |status: &str| {
+            LiveRegion::new("server-status", status.to_owned())
+                .text_xs()
+                .text_color(rgb(ACCENT))
+        };
+        let Some(ed) = self
+            .overview
+            .server_editors
+            .get(&section)
+            .filter(|ed| current.is_some() || ed.saving || ed.dirty(cx))
+        else {
+            return panel
+                .child(notice(
+                    self.server_ready(section)
+                        .err()
+                        .unwrap_or("Settings unavailable."),
+                ))
+                .into_any_element();
+        };
+        let (status, can_save, can_discard) = self.server_status(ed, cx);
+        let field = |key: &'static str, label: &'static str, help: &'static str, color| {
+            let active = current.map_or("In use · Unknown", |s| s.notes[key].as_str());
+            card()
+                .flex_shrink_0()
+                .child(heading(label, MUTED))
+                .child(
+                    Textarea::new(&ed.inputs[key])
+                        .readonly(ed.saving)
+                        .aria_label(format!("{label}. {help} {active}")),
+                )
+                .child(note(color, help))
+                .child(note(MUTED, active.to_owned()))
+        };
+        let fields = v_flex().gap_3();
+        let fields = match section {
+            Section::Runtime => fields
+                .child(note(MUTED, "Leave a field empty for defaults. Changes require a server restart."))
+                .child(field("ui_dir", "UI directory", "Serve only trusted UI files. A folder without index.html can prevent the server from starting.", WARNING))
+                .child(field("project_roots", "Project roots", "One server path per line. Use absolute paths or ~/ for the server home.", MUTED)),
+            Section::Connections => fields
+                .child(note(MUTED, "Leave fields empty for defaults. Host and port apply on server restart. The native window’s embedded server always uses a private local port."))
+                .child(field("server_host", "Server host", "Use an IP address or hostname. Binding beyond loopback can expose the server to other machines.", WARNING))
+                .child(field("server_port", "Server port", "Enter 0 to choose an available port, or 1 to 65535.", MUTED))
+                .child(field("client_api_base_url", "Command-line server URL", "Use a trusted HTTP(S) URL for new spark commands. Omit credentials, query and fragment.", MUTED)),
+        };
+        let name = section.title().to_lowercase();
+        panel = panel.child(ui::scroll_box("server-settings-fields".into(), fields));
+        panel
+            .child(notice(status))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(action(
+                        "server-settings-save".into(),
+                        "Save",
+                        format!("Save {name}"),
+                        can_save,
+                        !can_save,
+                        cx.listener(move |v, _, _, cx| v.save_server_settings(section, cx)),
+                    ))
+                    .child(action(
+                        "server-settings-discard".into(),
+                        "Discard",
+                        format!("Discard changes to {name}"),
+                        false,
+                        !can_discard,
+                        cx.listener(move |v, _, w, cx| v.discard_server_settings(section, w, cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Section::{Connections, Runtime};
+    use gpui::Focusable;
+
+    fn settings(revision: &str) -> Value {
+        let active = json!({"runs_dir":null,"ui_dir":"/active","project_roots":["/east"]});
+        json!({"runtime":{
+            "revision":revision,"scope":"workspace","validation_errors":[],
+            "stored":{"runs_dir":"/legacy","ui_dir":"/saved","project_roots":["/old"]},
+            "effective":active,"active_startup":active,
+            "sources":{"ui_dir":"CLI override; retained until restart","project_roots":"stored"}
+        }})
+    }
+
+    #[test]
+    fn runtime_requires_a_complete_lossless_section() {
+        let mut data = settings("one");
+        let paths = Snapshot::parse(&data, Runtime).unwrap();
+        assert_eq!(paths.notes["ui_dir"], "In use (CLI override)\n/active");
+        let mut defaults = settings("one");
+        for key in ["active_startup", "effective"] {
+            defaults["runtime"][key]["ui_dir"] = Value::Null;
+            defaults["runtime"][key]["project_roots"] = json!([]);
+        }
+        let blank = Snapshot::parse(&defaults, Runtime).unwrap();
+        assert!(
+            blank.notes["ui_dir"].contains("Not configured")
+                && blank.notes["project_roots"].contains("Default roots")
+        );
+        defaults["runtime"]["effective"]["ui_dir"] = json!("/other");
+        assert!(Snapshot::parse(&defaults, Runtime).is_none());
+        data["runtime"]["stored"]["project_roots"] = json!(["/east\n/west"]);
+        assert!(Snapshot::parse(&data, Runtime).is_none());
+        data["runtime"]["stored"] = json!({"project_roots":[]});
+        assert!(Snapshot::parse(&data, Runtime).is_none());
+        let mut data = settings("one");
+        data["runtime"]["validation_errors"] = json!(["Invalid path"]);
+        assert!(Snapshot::parse(&data, Runtime).is_none());
+    }
+
+    #[gpui::test]
+    fn runtime_draft_survives_navigation_conflict_and_unconfirmed_save(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                let original = settings("one");
+                v.apply_server_settings(Some(&original), w, cx);
+                v.overlay = Some(Overlay::ServerSettings(Runtime));
+                v.server_panel(Runtime, w, cx);
+                let ed = &v.overview.server_editors[&Runtime];
+                assert!(!ed.dirty(cx));
+                ed.inputs["ui_dir"].update(cx, |s, cx| s.set_value("/saved/", w, cx));
+                assert!(ed.dirty(cx));
+                ed.inputs["ui_dir"].update(cx, |s, cx| s.set_value("", w, cx));
+                ed.inputs["project_roots"].update(cx, |s, cx| s.set_value("/a\n\n/b", w, cx));
+                assert!(!v.server_status(ed, cx).1);
+                ed.inputs["project_roots"].update(cx, |s, cx| s.set_value("/a\n/café", w, cx));
+                let desired = ed.value(cx);
+                assert_eq!(
+                    desired,
+                    json!({"runs_dir":"/legacy","ui_dir":null,"project_roots":["/a","/café"]})
+                );
+                assert!(v.server_status(ed, cx).1);
+                v.leave_overlays(cx);
+                v.apply_server_settings(Some(&settings("two")), w, cx);
+                let ed = &v.overview.server_editors[&Runtime];
+                assert_eq!(ed.value(cx), desired);
+                assert!(v.server_status(ed, cx).1);
+                assert_eq!(v.server_ready(Runtime).unwrap().revision, "two");
+                let mut conflict = settings("three");
+                conflict["runtime"]["stored"]["runs_dir"] = json!("/legacy/");
+                v.apply_server_settings(Some(&conflict), w, cx);
+                let ed = &v.overview.server_editors[&Runtime];
+                assert_eq!(ed.value(cx), desired);
+                assert!(!v.server_status(ed, cx).1);
+                v.apply_server_settings(Some(&original), w, cx);
+                let ed = v.overview.server_editors.get_mut(&Runtime).unwrap();
+                let rejected = api::HttpError {
+                    status: reqwest::StatusCode::BAD_REQUEST,
+                    detail: "Rejected root".into(),
+                };
+                ed.finish(Err(rejected.into()), "one", desired.clone());
+                assert_eq!(ed.notice.as_deref(), Some("Not saved. Rejected root"));
+                assert!(ed.dirty(cx));
+                let mut receipt = settings("three");
+                receipt["runtime"]["stored"] = desired.clone();
+                for (reply, revision) in [(settings("other"), "one"), (receipt.clone(), "three")] {
+                    ed.finish(Ok(reply), revision, desired.clone());
+                    assert!(ed.dirty(cx) && ed.notice.as_deref().unwrap().contains("unconfirmed"));
+                }
+                ed.saving = true;
+                v.apply_server_settings(Some(&receipt), w, cx);
+                let ed = v.overview.server_editors.get_mut(&Runtime).unwrap();
+                assert!(ed.saving && ed.dirty(cx));
+                ed.finish(Ok(receipt), "one", desired);
+                assert!(!ed.dirty(cx) && !ed.saving);
+                assert!(ed.notice.as_deref().unwrap().contains("Restart"));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn runtime_refresh_keeps_focus_and_never_discards_an_unverified_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                v.overlay = Some(Overlay::ServerSettings(Runtime));
+                v.apply_server_settings(Some(&settings("one")), w, cx);
+                v.server_panel(Runtime, w, cx);
+                let ed = &v.overview.server_editors[&Runtime];
+                ed.inputs["ui_dir"].update(cx, |s, cx| s.focus(w, cx));
+                let mut changed = settings("two");
+                changed["runtime"]["stored"]["ui_dir"] = json!("/new ");
+                changed["runtime"]["stored"]["project_roots"] = json!(["/old "]);
+                v.apply_server_settings(Some(&changed), w, cx);
+                v.server_panel(Runtime, w, cx);
+                let ed = &v.overview.server_editors[&Runtime];
+                assert!(ed.inputs["ui_dir"].focus_handle(cx).is_focused(w));
+                assert_eq!(ed.value(cx)["ui_dir"], "/new ");
+                ed.inputs["project_roots"].update(cx, |s, cx| s.set_value("/old \n/a", w, cx));
+                assert!(v.server_status(ed, cx).1);
+                ed.inputs["project_roots"].update(cx, |s, cx| s.set_value("/old \n/a ", w, cx));
+                assert!(!v.server_status(ed, cx).1);
+                ed.inputs["project_roots"].update(cx, |s, cx| s.set_value("/old \n", w, cx));
+                assert!(ed.dirty(cx) && !v.server_status(ed, cx).1);
+                ed.inputs["project_roots"].update(cx, |s, cx| s.set_value("/a\r\n/b", w, cx));
+                let draft = ed.value(cx);
+                assert_eq!(draft["project_roots"], json!(["/a", "/b"]));
+                assert!(v.server_status(ed, cx).1);
+
+                v.disconnected = true;
+                v.apply_server_settings(Some(&settings("late")), w, cx);
+                assert_eq!(v.overview.server_settings[&Runtime].revision, "two");
+                v.save_server_settings(Runtime, cx);
+                v.discard_server_settings(Runtime, w, cx);
+                let ed = &v.overview.server_editors[&Runtime];
+                assert!(!ed.saving && !v.server_status(ed, cx).1);
+                assert_eq!(ed.value(cx), draft);
+                v.connect(cx);
+                assert_eq!(v.server_ready(Runtime).err(), Some("Checking settings…"));
+                v.overview.summaries = true;
+                v.apply_server_settings(None, w, cx);
+                v.discard_server_settings(Runtime, w, cx);
+                assert_eq!(v.overview.server_editors[&Runtime].value(cx), draft);
+                v.apply_server_settings(Some(&settings("three")), w, cx);
+                // Typing the original values back cannot resolve a server conflict.
+                let ed = &v.overview.server_editors[&Runtime];
+                ed.inputs["project_roots"].update(cx, |s, cx| s.set_value("/old ", w, cx));
+                assert!(!ed.dirty(cx));
+                let (_, save, discard) = v.server_status(ed, cx);
+                assert!(!save && discard);
+                v.discard_server_settings(Runtime, w, cx);
+                assert!(!v.server_status(&v.overview.server_editors[&Runtime], cx).2);
+                assert_eq!(
+                    v.overview.server_editors[&Runtime].value(cx),
+                    settings("three")["runtime"]["stored"]
+                );
+            });
+        });
+    }
+
+    fn connections() -> Value {
+        let mut data = settings("one");
+        data["connections"] = json!({
+            "revision":"one", "scope":"workspace", "validation_errors":[],
+            "stored":{"server_host":null, "server_port":8000, "client_api_base_url":null},
+            "running_server":{"server_host":"127.0.0.1","server_port":9876,"client_api_base_url":"http://127.0.0.1:9876"},
+            "effective":{"server_host":"127.0.0.1","server_port":9876,"client_api_base_url":"https://cli.example"},
+            "sources":{"server_host":"built-in default","server_port":"CLI override; retained until restart","client_api_base_url":"environment: SPARK_API_BASE_URL"},
+            "client_config_dir":null
+        });
+        data
+    }
+
+    #[test]
+    fn connections_distinguish_the_cli_target_and_refuse_unverified_settings() {
+        let data = connections();
+        let view = Snapshot::parse(&data, Connections).unwrap();
+        assert_eq!(view.notes["server_port"], "In use (CLI override)\n9876");
+        assert_eq!(
+            view.notes["client_api_base_url"],
+            "In use (environment: SPARK_API_BASE_URL)\nhttps://cli.example"
+        );
+        for (key, value) in [
+            ("stored", json!({"server_host":null})),
+            ("sources", json!({})),
+            (
+                "running_server",
+                json!({"server_host":"127.0.0.1","server_port":8000}),
+            ),
+            ("validation_errors", json!(["invalid"])),
+        ] {
+            let mut broken = data.clone();
+            broken["connections"][key] = value;
+            assert!(Snapshot::parse(&broken, Connections).is_none());
+            assert!(Snapshot::parse(&broken, Runtime).is_some());
+        }
+    }
+
+    #[gpui::test]
+    fn connection_edits_are_validated_and_isolated_from_runtime_paths(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let view = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            view.update(cx, |v, cx| {
+                let mut data = connections();
+                v.apply_server_settings(Some(&data), w, cx);
+                v.overlay = Some(Overlay::ServerSettings(Runtime));
+                v.server_panel(Runtime, w, cx);
+                v.overview.server_editors[&Runtime].inputs["ui_dir"]
+                    .update(cx, |s, cx| s.set_value("/draft", w, cx));
+                v.overlay = Some(Overlay::ServerSettings(Connections));
+                v.server_panel(Connections, w, cx);
+                let ed = &v.overview.server_editors[&Connections];
+                assert!(!ed.dirty(cx));
+                let set = |key: &str, value: &str, w: &mut Window, cx: &mut App| {
+                    ed.inputs[key].update(cx, |s, cx| s.set_value(value.to_owned(), w, cx));
+                };
+                for (key, bad) in [
+                    ("server_host", "invalid host"),
+                    ("server_port", "-1"),
+                    ("server_port", "65536"),
+                    ("server_port", "1.2"),
+                    ("client_api_base_url", "https://user@cli.example"),
+                    ("client_api_base_url", "file:///path"),
+                    ("client_api_base_url", "https://cli.example?q"),
+                    ("client_api_base_url", "https://cli.example\n"),
+                ] {
+                    set(key, bad, w, cx);
+                    assert!(ed.dirty(cx) && !v.server_status(ed, cx).1, "{bad}");
+                    set(key, "", w, cx);
+                }
+                assert_eq!(ed.value(cx), json!(ConnectionSettings::default()));
+                set("server_host", "::1", w, cx);
+                set("server_port", "0", w, cx);
+                set("client_api_base_url", "https://cli.example/api", w, cx);
+                let draft = ed.value(cx);
+                assert_eq!(
+                    draft,
+                    json!({
+                        "server_host":"::1", "server_port":0,
+                        "client_api_base_url":"https://cli.example/api"
+                    })
+                );
+                assert!(v.server_status(ed, cx).1);
+                data["connections"]["revision"] = json!("two");
+                v.apply_server_settings(Some(&data), w, cx);
+                assert!(
+                    v.server_status(&v.overview.server_editors[&Connections], cx)
+                        .1
+                );
+                data["connections"]["stored"]["server_port"] = json!(65535);
+                data["connections"]["revision"] = json!("three");
+                v.apply_server_settings(Some(&data), w, cx);
+                let ed = &v.overview.server_editors[&Connections];
+                assert_eq!(ed.value(cx), draft);
+                let (_, save, discard) = v.server_status(ed, cx);
+                assert!(!save && discard);
+                v.discard_server_settings(Connections, w, cx);
+                assert_eq!(
+                    v.overview.server_editors[&Connections].value(cx),
+                    data["connections"]["stored"]
+                );
+                assert_eq!(
+                    v.overview.server_editors[&Runtime].value(cx)["ui_dir"],
+                    "/draft"
+                );
+            });
+        });
+    }
+}

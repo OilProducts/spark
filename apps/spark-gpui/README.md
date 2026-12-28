@@ -37,6 +37,12 @@ Use only trusted UI files. A UI directory without `index.html` can prevent the s
 
 **Done** and Escape keep drafts in this window. Unrelated settings changes leave edits intact. If runtime paths changed elsewhere, copy any edits you need before using **Discard** to restore the latest verified values. Save and Discard are unavailable during a refresh or disconnection. The server validates paths for its own operating system. The preview preserves the legacy runs directory and refuses incomplete or invalid sections and stored paths that cannot be represented one per line.
 
+### Server and command-line connections
+
+Open **Overview → Connections** to edit the stored server host, server port and command-line server URL. Leave a field empty for its default. **Save** changes the workspace settings. Only bind to an address other than loopback if you intend to allow network access. Host and port apply on server restart, subject to command-line and environment overrides. Port `0` selects an available port. The embedded server in the native preview always uses a private loopback port.
+
+Use a trusted HTTP or HTTPS URL without credentials, query or fragment. The **In use** notes show the running host and port and the target for new `spark` commands on the server machine. `SPARK_API_BASE_URL` can override that target. Saving does not reconnect the open window or browser. **Done** and Escape keep this draft separately from runtime paths. On a conflict, copy edits you want to keep before choosing **Discard**. Repair of invalid stored settings remains in the shipping client.
+
 ### Agent environment and diagnostics
 
 Open **Overview → Models & accounts → Environment**. Choose how ACP programs inherit the **server’s** environment. **Core only** passes a limited set including HOME and PATH. **All** can expose secrets, even during discovery immediately after Save. **None** omits inherited variables, so programs found through PATH can become unavailable. Registration variables and values supplied by Spark still apply. These settings affect new launches.
