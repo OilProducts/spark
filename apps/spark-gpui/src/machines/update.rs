@@ -46,7 +46,7 @@ impl Desktop {
                 )
             }
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
-            Self::Here => "this GPUI window".to_owned(),
+            Self::Here => "this machine".to_owned(),
         }
     }
 
@@ -491,6 +491,16 @@ fn updates_keep_exclusive_control_until_confirmation_or_completion(cx: &mut gpui
                 active: 0,
                 notes: None,
             };
+            #[cfg(feature = "desktop")]
+            assert_eq!(
+                Offer {
+                    desktop: Desktop::Here,
+                    ..offer.clone()
+                }
+                .review()
+                .3,
+                "Update Spark on this machine from 1.0.0 to 1.1.0 and restart?"
+            );
             v.check_desktop(desktop, w, cx);
             for active in [0, 2] {
                 // Neither the header nor a stale row action may replace a pending change.

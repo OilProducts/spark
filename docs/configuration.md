@@ -90,7 +90,7 @@ Desktop stores its identity in `$SPARK_HOME/gpui-client-id`. Browsers use
 and browsers reuse a valid identity from the previous client. An invalid GPUI
 identity is not replaced.
 
-Preferences saves retain drafts on conflict. `appearance` can be `system` (the default), `light` or `dark`. `triggers_scope` accepts `active` or `all` (the default). Old editor and run preferences remain readable for compatibility.
+Spark keeps preference drafts on conflict. `appearance` accepts `system`, `light` or `dark`. GPUI defaults to `dark` when unset. Save `system` to follow the OS theme. `triggers_scope` accepts `active` or `all` (the default). Old editor and run preferences remain readable for compatibility.
 
 ### Home sidebar split
 
@@ -148,10 +148,10 @@ API requests with a JSON body must send `Content-Type: application/json` (or an
 
 The connection editor uses the same section revision and explicit Save/Discard
 as runtime settings, with validation, pending protection and live conflict
-retention. Desktop continues to choose its binding through native remote-access
-confirmation, uses an automatically assigned port, and reports its native
-choices as effective overrides. Saving server connection fields does not enable
-Desktop remote access or redirect the embedded Desktop client.
+retention. Spark Desktop binds its local server to loopback on an automatically
+assigned port. Saving server connection fields does not change this binding
+or redirect the desktop client. To connect another machine, turn on
+**Network sharing** and create an invite for the separate TLS listener.
 
 ## Agents
 

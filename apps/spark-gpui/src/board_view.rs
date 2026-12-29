@@ -5,7 +5,7 @@
 use crate::board::{Access, Editor, Inspection, Page, Topic};
 use crate::sidebar::{order_projects, project_label};
 use crate::ui::colored_note as note;
-use gpui::{AnyElement, SharedString};
+use gpui::{AnyElement, Role, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
@@ -678,9 +678,23 @@ impl Spark {
                 .into_any_element();
         };
 
+        let meta = format!(
+            "Topic ID {} · {} · {}",
+            thread.topic.id,
+            display_author(&thread.topic.author),
+            readable_utc(&thread.topic.created_at)
+        );
         col = col
             .child(
                 v_flex()
+                    .id("board-topic-post")
+                    .role(Role::Group)
+                    .aria_label(format!(
+                        "{}. {meta}. {}",
+                        thread.topic.subject, thread.message
+                    ))
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_color(colors.accent))
                     .gap_1p5()
                     .p_3()
                     .rounded_xl()
@@ -694,21 +708,14 @@ impl Spark {
                             .whitespace_normal()
                             .child(thread.topic.subject.clone()),
                     )
-                    .child(note(
-                        colors.muted,
-                        format!(
-                            "Topic ID {} · {} · {}",
-                            thread.topic.id,
-                            display_author(&thread.topic.author),
-                            readable_utc(&thread.topic.created_at)
-                        ),
-                    ))
+                    .child(note(colors.muted, meta))
                     .child(
                         div()
                             .text_sm()
                             .whitespace_normal()
                             .child(thread.message.clone()),
-                    ),
+                    )
+                    .map(ui::group),
             )
             .child(
                 div()
@@ -733,30 +740,34 @@ impl Spark {
             );
         }
 
-        for reply in &thread.replies {
+        // Browser controls mount in document order. Reuse slots when earlier replies are prepended.
+        for (index, reply) in thread.replies.iter().enumerate() {
+            let meta = format!(
+                "{} · {}",
+                display_author(&reply.author),
+                readable_utc(&reply.created_at)
+            );
             col = col.child(
                 v_flex()
-                    .id(SharedString::from(format!("board-reply-{}", reply.id)))
+                    .id(("board-reply", index))
+                    .role(Role::Group)
+                    .aria_label(format!("{meta}. {}", reply.message))
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_color(colors.accent))
                     .gap_1()
                     .p_3()
                     .rounded_lg()
                     .bg(colors.composer)
                     .border_1()
                     .border_color(colors.divider)
-                    .child(note(
-                        colors.muted,
-                        format!(
-                            "{} · {}",
-                            display_author(&reply.author),
-                            readable_utc(&reply.created_at)
-                        ),
-                    ))
+                    .child(note(colors.muted, meta))
                     .child(
                         div()
                             .text_sm()
                             .whitespace_normal()
                             .child(reply.message.clone()),
-                    ),
+                    )
+                    .map(ui::group),
             );
         }
 

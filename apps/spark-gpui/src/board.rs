@@ -1475,6 +1475,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn board_thread_exposes_post_and_replies_in_order(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let window = cx.open_window(size(px(1100.), px(780.)), |w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.projects.push(Project {
+                    project_path: "/Atlas".into(),
+                    ..Default::default()
+                });
+                v.open_board(w, cx);
+                let b = &mut v.board;
+                b.cancel_read();
+                b.page = Page::Topic(1);
+                let data = json!({
+                    "board_key":"east", "binding":null, "can_post":false, "has_more":false,
+                    "topic":{"id":1,"subject":"Maps","author":"user","created_at":"t",
+                             "updated_at":"t","reply_count":2,"last_id":3},
+                    "message":"Where?",
+                    "replies":[{"id":2,"author":"pine","created_at":"u","message":"Here."},
+                               {"id":3,"author":"user","created_at":"v","message":"Thanks."}]
+                });
+                b.bind(Access::read(&data).unwrap()).unwrap();
+                b.apply_page(data, None).unwrap();
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree: Value =
+            serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        assert!(
+            nodes
+                .values()
+                .filter_map(|node| node["children"].as_array())
+                .any(|children| {
+                    children
+                        .iter()
+                        .map(|id| &nodes[id.as_str().unwrap()]["aria"])
+                        .filter(|aria| aria["role"] == "Group")
+                        .filter_map(|aria| aria["label"].as_str())
+                        .eq([
+                            "Maps. Topic ID 1 · User · t. Where?",
+                            "pine · u. Here.",
+                            "User · v. Thanks.",
+                        ])
+                }),
+            "{tree}"
+        );
+    }
+
+    #[gpui::test]
     fn pages_are_scoped_to_the_binding_and_cursor(cx: &mut gpui::TestAppContext) {
         setup(cx, |v, _, _| {
             let b = &mut v.board;
