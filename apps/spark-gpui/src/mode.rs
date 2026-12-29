@@ -223,9 +223,6 @@ impl Spark {
                 }
             }
             Intent::Setting(..) => {
-                if chat.running {
-                    return Err("Wait for the turn to finish before changing models.");
-                }
                 if draft.attachments.pending() {
                     return Err("Wait for file operations to finish.");
                 }
@@ -234,7 +231,7 @@ impl Spark {
                 }
             }
             Intent::Local("/model") if self.models_locked(PickerScope::Chat) => {
-                return Err("Model picker unavailable. Wait for an idle chat and settings.");
+                return Err("Model picker unavailable. Check the chat settings.");
             }
             Intent::Local("/instructions") if self.disconnected || !self.overview.summaries => {
                 return Err("Reconnect to edit instructions.");
@@ -330,6 +327,62 @@ impl Spark {
             return true;
         }
         self.model_ready() && (mode.unwrap_or(current) == Mode::Chat || self.plan_supported())
+    }
+
+    pub(super) fn can_retry_turn(&self) -> bool {
+        self.selected().is_some_and(|(id, c)| {
+            !c.running
+                && c.registration.is_none()
+                && c.mode().is_some_and(|(_, rev)| self.mode_ready(rev))
+                && !self.model_busy(PickerScope::Chat)
+                && self.model_ready()
+                && self
+                    .drafts
+                    .get(id)
+                    .is_some_and(|d| !d.questions.is_pending())
+        })
+    }
+
+    pub(super) fn retry_turn(&mut self, turn: &str, cx: &mut Context<Self>) {
+        if !self.can_retry_turn() || !api::valid_segment(turn) {
+            return;
+        }
+        let (id, chat) = self.selected().unwrap();
+        // The server owns the original message and files. Never consume or replay the draft.
+        let request = self.api.post(
+            id,
+            &["turns", turn, "retry"],
+            json!({"project_path":chat.project_path}),
+        );
+        let generation = self.history.generation.clone().unwrap();
+        let id = id.to_owned();
+        let draft = self.drafts.get_mut(&id).unwrap();
+        draft.error = None;
+        draft.send = Some(cx.spawn(async move |this, cx| {
+            let error = match api::json(request).await {
+                Ok(ack)
+                    if ack["generation"] == generation
+                        && ack["status"] == "accepted"
+                        && ack["assistant_turn_id"]
+                            .as_str()
+                            .is_some_and(api::valid_segment) =>
+                {
+                    None
+                }
+                Err(e) if api::http_error(&e).is_some_and(|e| e.status.is_client_error()) => {
+                    Some("Retry rejected. Check the chat and provider.")
+                }
+                _ => Some("Retry unconfirmed. Check the chat before trying again."),
+            };
+            let _ = this.update(cx, |v, cx| {
+                if let Some(draft) = v.drafts.get_mut(&id) {
+                    draft.send = None;
+                    draft.error = error.map(String::from);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
     }
 
     pub(super) fn choose_mode(
@@ -436,9 +489,8 @@ impl Spark {
         // One scoped read checks identity, activity, mode and the effective
         // model (including a changed inherited default).
         let api = self.api.clone();
-        let needs_idle = model.is_some()
-            || mode.is_some()
-            || turn.as_ref().is_some_and(|t| t.0["message"] == "/compact");
+        let needs_idle =
+            mode.is_some() || turn.as_ref().is_some_and(|t| t.0["message"] == "/compact");
         let request = if let Some((body, client, _)) = &turn {
             let mut payload = body.clone();
             payload["client_turn_id"] = json!(client);
@@ -849,11 +901,19 @@ mod tests {
                     v.composer
                         .update(cx, |s, cx| s.set_value(id.to_string(), w, cx));
                     v.track_draft_mode(cx);
+                    assert_eq!(v.can_retry_turn(), id == "b");
+                    if id == "a" {
+                        assert!(!v.models_locked(PickerScope::Chat));
+                        let intent = |text| v.intent(text, &v.drafts[id], &v.chats[id]);
+                        assert!(intent("/effort high").is_ok());
+                        assert!(intent("/compact").is_err());
+                    }
                     v.load_settings(cx);
                     v.load_models(false, cx);
                     assert!(v.can_send(cx));
                     v.send(w, cx);
                     assert!(v.send_pending(id) && !v.can_send(cx));
+                    assert!(!v.can_retry_turn());
                     if id == "a" {
                         assert!(v.can_interrupt());
                         v.interrupt(cx);

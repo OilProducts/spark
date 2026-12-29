@@ -514,6 +514,10 @@ impl Spark {
             |view, _, event: &transcript::ToggleThinking, cx| view.toggle_thinking(event.0, cx),
         )
         .detach();
+        cx.subscribe(&transcript, |view, _, retry: &transcript::RetryTurn, cx| {
+            view.retry_turn(&retry.0, cx)
+        })
+        .detach();
         cx.subscribe(&transcript, |view, _, _: &transcript::ToolOpened, cx| {
             view.load_tool_outputs(cx)
         })
@@ -1149,7 +1153,7 @@ impl Spark {
         let id = self.active.as_deref()?;
         let identity = self.history_identity(id)?;
         let revision = self.history.cursor_revision?;
-        (!self.disconnected && self.history.generation.as_ref() == Some(&identity.generation))
+        (self.history.generation.as_ref() == Some(&identity.generation))
             .then_some((id, identity, revision))
     }
 
@@ -1224,10 +1228,41 @@ impl Spark {
                     if view.live_epoch != epoch || view.active != scope {
                         return Ok(());
                     }
+                    if view.disconnected {
+                        view.disconnected = false;
+                        view.error = None;
+                        cx.notify();
+                    }
                     view.receive(frame, window, cx)
                 })?
             })
             .await;
+            if api::reconnect(&result) {
+                let _ = this.update(cx, |view, cx| {
+                    if view.live_epoch == epoch && view.active == scope {
+                        view.disconnected = true;
+                        view.error = Some("Connection lost. Reconnecting…".into());
+                        view.history.clear_transient();
+                        view.sync_progress(cx);
+                        cx.notify();
+                    }
+                });
+                // This delay belongs to the subscription. Switching chats,
+                // Reload and leaving a workspace cancel it with the old stream.
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.live_epoch == epoch && view.active == scope {
+                        let cursor = view
+                            .resumable_history()
+                            .map(|(_, identity, revision)| (identity.generation, revision));
+                        view.history_syncing = cursor.is_some();
+                        view.open_live(cursor, cx);
+                    }
+                });
+                return;
+            }
             if let Err(error) = result {
                 // An expired owner session needs a new cookie. Reconnect in this
                 // window so drafts survive. A peer's 401 belongs to its link.
@@ -2413,6 +2448,30 @@ impl Render for Spark {
             }
             Panel::Overview => panel = panel.child(self.overview_panel(cx)),
             Panel::Chat => {
+                panel =
+                    panel.capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
+                        let mods = e.keystroke.modifiers;
+                        if e.keystroke.key == "/"
+                            && (mods.control || mods.platform)
+                            && !mods.shift
+                            && !mods.alt
+                            && !e.is_held
+                            && !w.has_active_dialog(cx)
+                            && !view.composer.read(cx).is_composing()
+                            && !view.models_locked(PickerScope::Chat)
+                        {
+                            view.open_models(PickerScope::Chat, w, cx);
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }));
+                let enabled = self.can_retry_turn();
+                if self.transcript.read(cx).retry_enabled != enabled {
+                    self.transcript.update(cx, |t, cx| {
+                        t.retry_enabled = enabled;
+                        cx.notify();
+                    });
+                }
                 let transcript = gpui_base::cached_unless_a11y(
                     self.transcript.clone().into(),
                     gpui::StyleRefinement::default()

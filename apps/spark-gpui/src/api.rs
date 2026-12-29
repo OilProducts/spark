@@ -1,7 +1,7 @@
 //! Workspace API shared by the native window and browser.
 use crate::actions::{Action as Change, Target};
 use crate::auth::{Action, Provider};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Url};
@@ -778,7 +778,37 @@ pub async fn read_events(
     while let Some(event) = events.next().await {
         apply(serde_json::from_str(&event?.data)?)?;
     }
-    bail!("Live connection closed")
+    Ok(())
+}
+
+// A closed stream, failed transport or unavailable server can recover.
+// Access refusals, malformed frames and identity changes need user action.
+pub fn reconnect(result: &Result<()>) -> bool {
+    let Err(error) = result else { return true };
+    if let Some(e) = error.downcast_ref::<reqwest::Error>() {
+        return e.is_request() || e.is_timeout() || e.status().is_some_and(|s| s.is_server_error());
+    }
+    matches!(
+        error.downcast_ref::<eventsource_stream::EventStreamError<reqwest::Error>>(),
+        Some(eventsource_stream::EventStreamError::Transport(_))
+    )
+}
+
+#[test]
+fn only_temporary_stream_failures_reconnect() {
+    assert!(reconnect(&Ok(()))); // EOF
+    for status in [401, 403, 409, 503] {
+        let response = gpui::http_client::Response::builder()
+            .status(status)
+            .body("")
+            .unwrap();
+        let error = reqwest::Response::from(response)
+            .error_for_status()
+            .unwrap_err();
+        assert_eq!(reconnect(&Err(error.into())), status == 503);
+    }
+    let malformed = serde_json::from_str::<Value>("{").unwrap_err();
+    assert!(!reconnect(&Err(malformed.into())));
 }
 
 #[test]

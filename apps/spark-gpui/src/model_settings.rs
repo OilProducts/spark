@@ -507,8 +507,7 @@ impl Spark {
             || self.model_view(scope).is_none()
             || (scope == PickerScope::Chat
                 && self.selected().is_some_and(|(id, c)| {
-                    c.running
-                        || !self.draft_available(c)
+                    !self.draft_available(c)
                         || c.registration.is_some() && self.drafts[id].attachments.pending()
                 }))
     }
@@ -634,7 +633,7 @@ impl Spark {
                 let Some((id, c)) = self.selected() else {
                     return;
                 };
-                if c.running || !self.draft_available(c) {
+                if !self.draft_available(c) {
                     return;
                 }
                 target = Some((
@@ -691,7 +690,6 @@ impl Spark {
                                 || c.project_path != *path
                                 || c.handle != *handle
                                 || c.created_at != *created
-                                || c.running
                                 || c.metadata
                                     .settings_revision
                                     .is_none_or(|r| r.to_string() != revision)

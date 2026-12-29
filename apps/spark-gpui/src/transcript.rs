@@ -74,6 +74,7 @@ struct CachedText {
 
 pub(super) struct ToggleThinking(pub bool);
 pub(super) struct ToolOpened;
+pub(super) struct RetryTurn(pub String);
 
 // Only the open row owns the request and its result. Dropping the task cancels the read.
 struct ToolRead {
@@ -98,6 +99,7 @@ pub(super) struct PeerChat {
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
     pub(super) read_only: bool,
+    pub(super) retry_enabled: bool,
     scroller: Entity<MessageScrollerState>,
     pub(super) epoch: u64,
     pub(super) sent: Option<Sent>,
@@ -115,6 +117,7 @@ pub struct Transcript {
     collapsed_thinking: HashSet<String>,
 }
 
+impl EventEmitter<RetryTurn> for Transcript {}
 impl EventEmitter<ToolOpened> for Transcript {}
 impl EventEmitter<FileEvent> for Transcript {}
 impl EventEmitter<ToggleThinking> for Transcript {}
@@ -132,6 +135,7 @@ impl Transcript {
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
         Self {
             read_only: false,
+            retry_enabled: false,
             scroller,
             epoch: 0,
             sent: None,
@@ -547,6 +551,19 @@ impl Transcript {
         cx.notify();
     }
 
+    fn retry_button(&self, turn: String, cx: &Context<Self>) -> AnyElement {
+        let epoch = self.epoch;
+        let button = Button::new("retry-turn")
+            .small()
+            .label("Retry")
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                if e.click_count() == 1 && this.epoch == epoch {
+                    cx.emit(RetryTurn(turn.clone()));
+                }
+            }));
+        crate::ui::chat_button(button, "Retry failed turn", !self.retry_enabled)
+    }
+
     fn render_row(&mut self, ix: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
@@ -632,6 +649,7 @@ impl Transcript {
                 status,
                 error,
                 is_plan,
+                retry,
             } => {
                 let complete = status == "complete";
                 let failed = status == "failed";
@@ -679,6 +697,11 @@ impl Transcript {
                                 .text_color(colors.danger)
                                 .child(gpui::text!(id = format!("error-{id}"), err.to_string())),
                         );
+                    }
+                    if let Some(turn) = retry
+                        && !self.read_only
+                    {
+                        col = col.child(h_flex().child(self.retry_button(turn.clone(), cx)));
                     }
                 } else if self.live_thinking.is_none() {
                     col = col.child(
@@ -1540,6 +1563,7 @@ enum RowKind {
         status: String,
         error: Option<String>,
         is_plan: bool,
+        retry: Option<String>,
     },
     Thinking {
         id: String,
@@ -1981,6 +2005,7 @@ fn build_all_rows(
                             status: seg_status,
                             error: seg_err,
                             is_plan: skind == "plan",
+                            retry: None,
                         },
                     )),
                     "user_message" => {
@@ -2127,6 +2152,7 @@ fn build_all_rows(
                     true,
                     RowKind::Assistant {
                         id: format!("{id}:placeholder"),
+                        retry: (status == "failed").then_some(id),
                         content,
                         status,
                         error,
@@ -2134,17 +2160,29 @@ fn build_all_rows(
                     },
                 ));
             }
-        } else if status == "failed"
-            && !rows[start..].iter().any(|r| {
-                r.parent.is_none()
-                    && matches!(&r.kind, RowKind::Assistant { status, .. } if status == "failed")
-            })
-        {
+        } else if status == "failed" {
+            // The server retries a turn, never a segment or a nested agent.
+            if let Some(slot) = rows[start..]
+                .iter_mut()
+                .rev()
+                .find_map(|r| match &mut r.kind {
+                    RowKind::Assistant { status, retry, .. }
+                        if r.parent.is_none() && status == "failed" =>
+                    {
+                        Some(retry)
+                    }
+                    _ => None,
+                })
+            {
+                *slot = Some(id);
+                continue;
+            }
             rows.push(row(
                 format!("msg:{id}:failed"),
                 true,
                 RowKind::Assistant {
                     id: format!("{id}:failed"),
+                    retry: Some(id),
                     content: String::new(),
                     status: "failed".into(),
                     error,
@@ -2810,6 +2848,33 @@ mod tests {
         assert_eq!(keys(&cx), ["tool:one", "msg:reply", "tool:two"]);
     }
 
+    #[test]
+    fn retry_targets_the_failed_turn_once_even_with_multiple_segments() {
+        let turn = json!({"id":"turn","role":"assistant","status":"failed"});
+        let segments = ["first", "last"].map(|id| {
+            json!({
+                "id":id, "turn_id":"turn", "kind":"assistant_message", "status":"failed"
+            })
+        });
+        let (rows, _) = build_all_rows(
+            &[&turn],
+            &[&segments[0], &segments[1]],
+            &Workflows::default(),
+        );
+        let retries: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match &row.kind {
+                RowKind::Assistant {
+                    id,
+                    retry: Some(turn),
+                    ..
+                } => Some((id.as_str(), turn.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retries, [("last", "turn")]);
+    }
+
     #[gpui::test]
     fn subagent_disclosure_respects_thinking_questions_and_turn_failures(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
@@ -2828,6 +2893,7 @@ mod tests {
             cx.run_until_parked();
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             assert!(tree.contains("Main failure"));
+            assert_eq!(tree.matches("Retry failed turn").count(), 1);
             assert_eq!(tree.contains("Activity of Subagent 1 · Survey"), open);
             assert!(!tree.contains("PRIVATE"));
             assert_eq!(tree.contains("Subagent 1 · Survey · Survey failure"), open);
