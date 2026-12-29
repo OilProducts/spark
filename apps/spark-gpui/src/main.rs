@@ -1197,6 +1197,14 @@ impl Spark {
         self.older = None;
     }
 
+    fn resume_live(&mut self, cx: &mut Context<Self>) {
+        let cursor = self
+            .resumable_history()
+            .map(|(_, identity, revision)| (identity.generation, revision));
+        self.history_syncing = cursor.is_some();
+        self.open_live(cursor, cx);
+    }
+
     fn open_live(&mut self, conversation_cursor: Option<(String, u64)>, cx: &mut Context<Self>) {
         if self.suspended {
             return;
@@ -1219,6 +1227,7 @@ impl Spark {
             conversation_cursor.as_ref().map(|(g, r)| (g.as_str(), *r)),
             self.summary_generation
                 .as_deref()
+                .filter(|_| self.overview.summaries)
                 .map(|g| (g, self.summary_revision)),
         );
         // Replacing the task closes the old SSE subscription and its in-flight page.
@@ -1254,11 +1263,7 @@ impl Spark {
                     .await;
                 let _ = this.update(cx, |view, cx| {
                     if view.live_epoch == epoch && view.active == scope {
-                        let cursor = view
-                            .resumable_history()
-                            .map(|(_, identity, revision)| (identity.generation, revision));
-                        view.history_syncing = cursor.is_some();
-                        view.open_live(cursor, cx);
+                        view.resume_live(cx);
                     }
                 });
                 return;
@@ -1652,7 +1657,16 @@ impl Spark {
                 anyhow::bail!("Conversation data was reset")
             }
             Some("conversations.reset") => {
-                anyhow::bail!("Conversation data was reset")
+                ensure!(
+                    self.overview.summaries
+                        && payload["reason"] == "catchup_limit"
+                        && payload["generation"].as_str() == self.summary_generation.as_deref(),
+                    "Conversation data was reset"
+                );
+                // Only the summary cursor expired. Keep the open chat and its loaded pages.
+                self.overview.summaries = false;
+                self.resume_live(cx);
+                cx.notify();
             }
             Some("conversation.window" | "conversation.changes" | "conversation.stream_delta") => {
                 let Some(id) = self.active.as_deref() else {
@@ -3902,6 +3916,16 @@ mod nav_tests {
                 )
                 .unwrap();
                 assert_eq!(v.history_cache.len(), 0);
+
+                let reset = |generation| json!({
+                    "type":"conversations.reset",
+                    "payload":{"reason":"catchup_limit", "generation":generation}
+                });
+                assert!(v.receive(reset("different"), w, cx).is_err());
+                v.receive(reset("db"), w, cx).unwrap();
+                assert!(!v.overview.summaries && v.awaiting_live_sync);
+                assert!(v.receive(reset("db"), w, cx).is_err());
+
                 v.connect(cx);
                 v.live = None;
                 assert_eq!(v.history_cache.len(), 0);
