@@ -206,7 +206,7 @@ impl Spark {
         let c = ui::colors(cx);
         let title = match usage {
             Usage::Limits { .. } => "Usage",
-            Usage::Status => "Chat status",
+            Usage::Status { .. } => "Chat status",
             Usage::Skills => "Bundled skills",
         };
 
@@ -268,7 +268,7 @@ impl Spark {
                     body = body.child(provider_card(&c, track, ix, provider));
                 }
             }
-            Usage::Status => {
+            Usage::Status { .. } => {
                 for (title, lines) in self.status_lines(cx) {
                     body = body.child(c.section(title, lines));
                 }

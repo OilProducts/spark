@@ -155,7 +155,40 @@ fn configure_code_colors(theme: &mut Theme) {
     }
 }
 
-fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
+#[cfg(any(target_os = "macos", test))]
+fn mac_menus(cx: &mut App) {
+    use gpui::{KeyBinding, Menu, MenuItem, OsAction};
+    use gpui_component::input;
+    gpui::actions!(spark, [Quit]);
+    cx.on_action(|_: &Quit, cx| {
+        cx.defer(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+    });
+
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    cx.set_menus([
+        Menu::new("Spark").items([MenuItem::action("Quit Spark", Quit)]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+        ]),
+    ]);
+}
+
+fn run(
+    app: gpui::Application,
+    api: Api,
+    fonts: Vec<Vec<u8>>,
+    #[cfg(target_os = "macos")] shutdown: impl Future<Output = Result<()>> + 'static,
+) {
     app.run(move |cx| {
         // gpui-component caches the available fonts when it initializes the theme.
         if !fonts.is_empty() {
@@ -178,6 +211,8 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
         configure_code_colors(Theme::global_mut(cx));
         Theme::change(ThemeMode::Dark, None, cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);
+        #[cfg(target_os = "macos")]
+        mac_menus(cx);
         let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
         let window = cx.open_window(
             WindowOptions {
@@ -192,6 +227,18 @@ fn run(app: gpui::Application, api: Api, fonts: Vec<Vec<u8>>) {
             },
             move |window, cx| {
                 let view = cx.new(|cx| Spark::new(api, window, cx));
+                // NSApplication termination need not return to the caller of run().
+                #[cfg(target_os = "macos")]
+                cx.observe_release(&view, move |_, cx| {
+                    cx.spawn(async move |cx| {
+                        if let Err(error) = shutdown.await {
+                            eprintln!("Error stopping Spark: {error:#}");
+                        }
+                        cx.update(|cx| cx.quit());
+                    })
+                    .detach();
+                })
+                .detach();
                 #[cfg(target_family = "wasm")]
                 attachments::web::watch(window, cx, view.downgrade());
                 cx.new(|cx| Root::new(view, window, cx))
@@ -655,6 +702,7 @@ impl Spark {
                         peer.dictation.leave_draft();
                     });
                 }
+                #[cfg(not(target_os = "macos"))]
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             })
             .detach();
@@ -2684,6 +2732,21 @@ mod nav_tests {
     use crate::read_state::Status;
     use gpui::Focusable;
 
+    #[gpui::test]
+    fn mac_quit_closes_the_window(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
+            mac_menus(cx);
+            let menus = cx.get_menus().unwrap();
+            assert_eq!(menus[0].name, "Spark");
+            assert_eq!(menus[1].name, "Edit");
+        });
+        cx.add_empty_window().simulate_keystrokes("cmd-q");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+    }
+
     fn chat_frame(kind: &str, rev: u64) -> Value {
         json!({
             "type": kind,
@@ -2713,6 +2776,45 @@ mod nav_tests {
                 }]
             }
         })
+    }
+
+    #[gpui::test]
+    fn status_scopes_git_to_the_open_chat_and_machine(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let link = serde_json::from_value(json!({
+                "environment_id":"west", "label":"Studio", "origin":"https://example.test",
+                "created_at":"2026-01-31T09:05:12Z","link_revision":"first"
+            }))
+            .unwrap();
+            let home = Api::offline();
+            let remote = home.workspace(&link, "db".into()).unwrap();
+            for (api, machine) in [(home, "This machine"), (remote, "Studio (linked)")] {
+                let app = cx.new(|cx| Spark::new(api, w, cx));
+                app.update(cx, |v, cx| {
+                    v.receive(chat_frame("conversations.snapshot", 1), w, cx)
+                        .unwrap();
+                    v.select("a".into(), w, cx);
+                    v.live = None;
+                    v.receive(chat_frame("conversation.window", 1), w, cx)
+                        .unwrap();
+                    v.run_shortcut("/status", w, cx);
+                    let line = "Git · trail · abcdef0";
+                    let Some(usage::Usage::Status { git, .. }) = &mut v.usage else {
+                        panic!()
+                    };
+                    *git = Some(line.into());
+                    let details = &v.status_lines(cx)[1].1;
+                    assert!(details[0].starts_with(&format!("{machine} · ")));
+                    assert!(details.iter().any(|s| s == line));
+                    v.chats.get_mut("a").unwrap().project_path = "/west".into();
+                    assert!(!v.status_lines(cx)[1].1.iter().any(|s| s == line));
+                    v.chats.get_mut("a").unwrap().project_path = "/east".into();
+                    v.summary_generation = Some("replacement".into());
+                    assert!(!v.status_lines(cx)[1].1.iter().any(|s| s == line));
+                });
+            }
+        });
     }
 
     #[gpui::test]

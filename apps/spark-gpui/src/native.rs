@@ -95,13 +95,25 @@ pub fn run() -> Result<()> {
         let (api, server) = start(home, attach, stopped)
             .await
             .inspect_err(startup_error)?;
-        crate::run(gpui_platform::application(), api, vec![]);
-        let Some(server) = server else { return Ok(()) };
-        let _ = stop.send(());
-        // Bound both sharing shutdown and waiting for open SSE connections.
-        tokio::time::timeout(Duration::from_secs(3), server)
-            .await
-            .context("Timed out stopping Spark")???;
+        let shutdown = async move {
+            let Some(server) = server else { return Ok(()) };
+            let _ = stop.send(());
+            // Bound both sharing shutdown and waiting for open SSE connections.
+            tokio::time::timeout(Duration::from_secs(3), server)
+                .await
+                .context("Timed out stopping Spark")???;
+            Ok(())
+        };
+        crate::run(
+            gpui_platform::application(),
+            api,
+            vec![],
+            #[cfg(target_os = "macos")]
+            shutdown,
+        );
+        #[cfg(not(target_os = "macos"))]
+        return shutdown.await;
+        #[cfg(target_os = "macos")]
         Ok(())
     }));
     runtime.shutdown_timeout(Duration::from_secs(3));
@@ -112,6 +124,12 @@ pub fn run() -> Result<()> {
             eprintln!("Error stopping Spark before restart: {error:#}");
         }
         return Err(std::process::Command::new(path).exec().into());
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    if let Some(bytes) = crate::desktop::RESTART.get() {
+        result?;
+        return crate::desktop::launch_windows_installer(bytes)
+            .context("Launching Spark installer");
     }
     result
 }

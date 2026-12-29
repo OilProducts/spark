@@ -51,6 +51,14 @@ fn visible(text: &str) -> String {
     out
 }
 
+pub(super) fn link_name(label: &str) -> String {
+    if label.trim().is_empty() {
+        "Unnamed machine".into()
+    } else {
+        visible(label)
+    }
+}
+
 struct Snapshot {
     server: Option<String>,
     rows: Vec<Row>,
@@ -93,11 +101,7 @@ fn link_snapshot(data: Value) -> Result<Snapshot> {
                     && ids.insert(id.clone())
                     && !link.origin.trim().is_empty()
             );
-            let name = if link.label.trim().is_empty() {
-                "Unnamed machine".into()
-            } else {
-                visible(&link.label)
-            };
+            let name = link_name(&link.label);
             let mut detail = format!(
                 "ID {} · Added {}",
                 id.escape_default(),

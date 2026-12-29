@@ -7138,6 +7138,7 @@ dependencies = [
  "image",
  "js-sys",
  "latex-rust",
+ "markdown",
  "minisign-verify",
  "mmdflux",
  "reqwest",

@@ -948,6 +948,7 @@ mod tests {
         assert!(api.updater.is_none());
         for (build, path) in [
             (api.live(None, None, None), "live/events"),
+            (api.project_metadata("/Atlas"), "projects/metadata"),
             (
                 api.upload("a", "/Atlas", "proof.txt", vec![1]),
                 "conversations/a/attachments",
