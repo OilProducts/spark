@@ -77,7 +77,7 @@ impl Spark {
 
     pub(super) fn mark_visible(&mut self) {
         if self.overview_visible() && !self.overview.choosing {
-            self.overview.mark_seen(&self.inbox, &self.reads);
+            self.overview.mark_seen(&self.inbox);
         }
         if self.chat_visible()
             && self.overview.summaries

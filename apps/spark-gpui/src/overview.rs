@@ -14,10 +14,12 @@ pub(super) struct Overview {
 }
 
 impl Overview {
-    // An ID and timestamp alone can repeat in different chats in the same second.
-    pub(super) fn mark_seen(&mut self, inbox: &attention::Inbox, reads: &read_state::ReadState) {
-        if inbox.items.is_some() && !self.seen.iter().eq(inbox.active_items(reads)) {
-            self.seen = inbox.active_items(reads).cloned().collect();
+    // Remember snoozed items too so Restore alone never signals new activity.
+    pub(super) fn mark_seen(&mut self, inbox: &attention::Inbox) {
+        if let Some(items) = &inbox.items
+            && self.seen != *items
+        {
+            self.seen.clone_from(items);
         }
     }
 
@@ -182,7 +184,7 @@ mod tests {
             items: Some(vec![item.clone()]),
             ..Default::default()
         };
-        overview.mark_seen(&inbox, &reads);
+        overview.mark_seen(&inbox);
         assert!(!overview.unread(&inbox, &reads));
         item.conversation_id = Some("east".into());
         inbox.items.as_mut().unwrap().push(item.clone());
@@ -190,7 +192,14 @@ mod tests {
         assert!(!overview.unread(&inbox, &reads));
         reads.snooze(&Api::offline(), &item, false);
         assert!(overview.unread(&inbox, &reads));
-        overview.mark_seen(&inbox, &reads);
+        overview.mark_seen(&inbox);
         assert!(!overview.unread(&inbox, &reads));
+
+        reads.snooze(&Api::offline(), &item, true);
+        overview.mark_seen(&inbox);
+        reads.snooze(&Api::offline(), &item, false);
+        assert!(!overview.unread(&inbox, &reads));
+        inbox.items.as_mut().unwrap()[1].question = Some("Another question?".into());
+        assert!(overview.unread(&inbox, &reads));
     }
 }
