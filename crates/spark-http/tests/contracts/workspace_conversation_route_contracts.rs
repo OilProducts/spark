@@ -1732,6 +1732,10 @@ async fn peer_links_group_local_messages_by_direction_across_projects() {
 
 #[tokio::test]
 async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_and_changes() {
+    use super::workspace_conversation_turn_route_contracts::{
+        wait_for_conversation_snapshot, ScriptedAgentTurnBackend,
+    };
+
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project = temp.path().join("project");
@@ -1740,7 +1744,11 @@ async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_
     crate::shared_store(&settings.data_dir)
         .ensure_project_paths(&project_path)
         .unwrap();
-    let app = crate::store_app_default(settings.clone());
+    let backend = ScriptedAgentTurnBackend::new(vec![spark_agent_adapter::AgentTurnOutput {
+        final_assistant_text: Some("Ready".into()),
+        ..Default::default()
+    }]);
+    let app = crate::store_app(settings.clone(), std::sync::Arc::new(backend));
 
     // Create sender conversation with a completed assistant turn and a titled recipient conversation.
     let (s_status, sender_body, _) = request_json(
@@ -1768,6 +1776,10 @@ async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_
     )
     .await;
     assert_eq!(turn_status, StatusCode::OK, "{turn_body}");
+    wait_for_conversation_snapshot(&settings, &sender_id, &project_path, |snapshot| {
+        snapshot["turns"][1]["status"] == "complete"
+    })
+    .await;
 
     let (r_status, recipient_body, _) = request_json(
         app.clone(),
