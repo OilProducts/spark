@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parse, sync, watch } from './src/browser.mjs'
+import { describe, editor, field, mount, parse, sync, watch } from './src/browser.mjs'
 
 test('links use the shipping view names and distinguish project, item and machine', () => {
     assert.equal(parse('#/home').view, 'chats')
@@ -54,4 +54,65 @@ test('history waits for links, keeps chat selection in place and never switches 
     assert.equal(JSON.parse(sync('settings')).view, 'overview')
     sync('overview', null, undefined, undefined, true)
     assert.equal(entries.at(-1)[1], '#/overview')
+})
+
+test('panel state, masked focus and modal isolation follow the GPUI frame', t => {
+    const element = () => {
+        const attrs = new Map()
+        return {
+            inert: false,
+            focus() {
+                document.activeElement = this
+                this.onfocus?.()
+            },
+            getAttribute: key => attrs.get(key),
+            setAttribute: (key, value) => attrs.set(key, String(value)),
+            removeAttribute: key => attrs.delete(key),
+        }
+    }
+    const button = element(), textarea = element(), close = element()
+    const access = { contains: node => node === button }
+    const modal = {
+        contains: node => node === close,
+        get hidden() { return this.closed ?? true },
+        set hidden(value) {
+            if (value) assert.equal(document.activeElement, textarea)
+            this.closed = value
+        },
+    }
+    const controls = { append(node) { node.isConnected = true } }
+    globalThis.document = {
+        createElement: () => ({ ...element(), addEventListener() {}, closest: () => null }),
+        querySelector: () => textarea,
+        getElementById: id => ({ access, controls, 'dialog-controls': modal })[id],
+    }
+    t.after(() => { delete globalThis.document })
+    describe(button, 'Allow', false, false, null, false)
+    assert.equal(button.getAttribute('aria-pressed'), 'false')
+    describe(button, 'Projects', true, false, null, null, true)
+    assert.equal(button.disabled, true)
+    assert.equal(button.getAttribute('aria-pressed'), undefined)
+    assert.equal(button.getAttribute('aria-expanded'), 'true')
+
+    const proxy = mount('textbox', null, click => {
+        if (click) field(proxy, 'Code', true, true, true, false, false)
+    })
+    field(proxy, 'Code', false, true, true, false, false)
+    assert.match(proxy.getAttribute('aria-label'), /Code.*masked/)
+    t.mock.method(globalThis, 'queueMicrotask', () => {})
+    proxy.onclick()
+    assert.equal(document.activeElement, textarea)
+    assert.equal(proxy.hidden, true)
+    assert.equal(textarea.getAttribute('aria-label'), proxy.getAttribute('aria-label'))
+    field(proxy, 'Instructions', true, false, false, true, true)
+    assert.equal(textarea.getAttribute('aria-label'), 'Instructions')
+    assert.equal(textarea.getAttribute('aria-readonly'), 'true')
+    for (const open of [true, false]) {
+        document.activeElement = open ? button : close
+        editor(null, false, open)
+        assert.equal(document.activeElement, textarea)
+        assert.equal(access.inert, open)
+        assert.equal(textarea.inert, false)
+        assert.equal(modal.hidden, !open)
+    }
 })

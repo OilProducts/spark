@@ -169,6 +169,7 @@ impl Spark {
             col = col.child(
                 colors
                     .card_btn(format!("sched-chat:{id}"), selected)
+                    .aria_selected(selected)
                     .p_2p5()
                     .disabled(busy)
                     .when(busy, |b| b.text_color(colors.muted))
@@ -319,7 +320,7 @@ impl Spark {
                 .child(heading("Webhook", colors.muted))
                 .child(note(colors.muted,"POST JSON to /workspace/api/webhooks. Copy the key and new secret from the trigger after saving."))
                 .when(!is_create, |card| card
-                    .child(h_flex().child(colors.panel_button("rotate-secret", busy).small()
+                    .child(h_flex().child(colors.panel_button("rotate-secret", busy).aria_selected(ed.regenerate).small()
                         .label(if ed.regenerate { "✓ Replace secret on save" } else { "Regenerate secret on save" })
                         .on_click(on_action(epoch, Action::Regenerate, cx))))
                     .when(ed.regenerate, |c| c.child(note(colors.warning,"Saving invalidates the old secret. Update the calling service."))))
@@ -335,6 +336,7 @@ impl Spark {
                 h_flex().child(
                     colors
                         .panel_button("sched-toggle-enabled", busy)
+                        .aria_selected(ed.enabled)
                         .small()
                         .label(if ed.enabled {
                             "✓ Enabled"
@@ -486,7 +488,7 @@ impl Spark {
     ) -> gpui::Div {
         let colors = ui::colors(cx);
         let choice_btn = |id, active| {
-            let btn = colors.panel_button(id, busy).xsmall();
+            let btn = colors.panel_button(id, busy).xsmall().aria_selected(active);
             if active {
                 btn.primary()
                     .when(busy, |b| b.bg(colors.accent).text_color(colors.on_accent))

@@ -68,16 +68,23 @@ mod usage_view;
 
 use anyhow::{Result, ensure};
 use api::Api;
+#[cfg(target_family = "wasm")]
+use browser::{Button, Input, Textarea};
 use gpui::{
     App, Bounds, Context, Entity, FontWeight, Task, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Disableable, Root, Sizable, Theme, ThemeMode, WindowExt,
-    button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    button::ButtonVariants,
+    input::{InputEvent, InputState, TextareaState},
     notification::Notification,
     scroll::ScrollableElement as _,
+};
+#[cfg(not(target_family = "wasm"))]
+use gpui_component::{
+    button::Button,
+    input::{Input, Textarea},
 };
 use history::{Batch, History};
 use model_settings::{Model, ModelDiscovery, ModelSettingsView};
@@ -777,13 +784,8 @@ impl Spark {
             Notification::new()
                 .id::<transcript::PeerChat>()
                 .content(|_, _, _| {
-                    let message = "Peer chat unavailable.";
-                    div()
-                        .id("peer-unavailable")
-                        .role(gpui::Role::Status)
-                        .aria_label(message)
+                    ui::status("peer-unavailable", "Peer chat unavailable.")
                         .text_sm()
-                        .child(message)
                         .into_any_element()
                 }),
             cx,
@@ -2249,31 +2251,20 @@ impl Render for Spark {
         let colors = ui::colors(cx);
         #[cfg(target_family = "wasm")]
         if self.mounted_workspace().is_none() {
-            use gpui::Focusable;
-            let mut label = None;
-            let mut empty = false;
-            if self.chat_visible() && !self.sidebar.open {
-                if !self.history.loaded() {
-                    browser::announce(None);
-                }
-                // While the first messages load, focus goes through the picker.
-                // Orca reads the input's name at focus time, before the rename.
-                let opening = self.active.is_some()
-                    && !self.history.loaded()
-                    && self.picker_focus.is_focused(window);
-                if opening || self.composer.focus_handle(cx).is_focused(window) {
-                    label = Some(self.message_label());
-                    empty = self.composer.read(cx).value().is_empty();
-                }
-            } else if let Some((name, input)) = self.reader_editor() {
-                if let Some(input) = input.filter(|i| i.focus_handle(cx).is_focused(window)) {
-                    label = Some(name);
-                    empty = input.read(cx).value().is_empty();
-                }
-            } else {
+            let chat = self.chat_visible() && !self.sidebar.open;
+            if !(chat && self.history.loaded() || self.reading_transcript()) {
                 browser::announce(None);
             }
-            browser::editor(label.as_deref(), empty, window.has_active_dialog(cx));
+            // Orca reads the name when focus first goes through the picker.
+            let opening = chat
+                && self.active.is_some()
+                && !self.history.loaded()
+                && self.picker_focus.is_focused(window);
+            browser::editor(
+                opening.then(|| self.message_label()).as_deref(),
+                window.has_focused_input(cx),
+                window.has_active_dialog(cx),
+            );
         }
         let frame = div()
             .size_full()
@@ -2333,6 +2324,7 @@ impl Render for Spark {
                 "Menu"
             };
             let menu = Button::new("navigation")
+                .aria_expanded(self.sidebar.open)
                 .ghost()
                 .label(label)
                 .on_click(cx.listener(|view, _, w, cx| {
@@ -2483,15 +2475,11 @@ impl Render for Spark {
                     .py_2()
                     .text_sm()
                     .child(
-                        div()
+                        ui::status("error-message", error)
                             .flex_1()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_color(colors.error)
-                            .id("error-message")
-                            .role(gpui::Role::Status)
-                            .aria_label(error.clone())
-                            .child(error),
+                            .text_color(colors.error),
                     )
                     .child(Self::reload_button(window, cx)),
             );
@@ -2719,7 +2707,6 @@ impl Render for Spark {
                         self.active.is_some().then_some("Loading conversation…")
                     };
                     let empty = div()
-                        .id("connection-status")
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -2728,7 +2715,7 @@ impl Render for Spark {
                         .gap_4()
                         .text_color(colors.muted)
                         .when_some(status, |el, text| {
-                            el.role(gpui::Role::Status).aria_label(text).child(text)
+                            el.child(ui::status("connection-status", text))
                         });
                     panel = panel.child(empty);
                 }
@@ -2850,6 +2837,18 @@ mod nav_tests {
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.simulate_accessibility_activation();
 
+        let status_count = |tree: &str, message: &str| {
+            let tree: serde_json::Value = serde_json::from_str(tree).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Status" && aria["label"] == message && aria["value"] == message
+                })
+                .count()
+        };
         for (id, turns, fail) in [("a", 1, false), ("b", 2, true), ("b", 2, false)] {
             cx.update(|w, cx| {
                 app.update(cx, |v, cx| {
@@ -2863,7 +2862,7 @@ mod nav_tests {
             });
             cx.run_until_parked();
             let loading = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-            assert_eq!(loading.matches("\"Loading conversation…\"").count(), 1);
+            assert_eq!(status_count(&loading, "Loading conversation…"), 1);
             assert!(!loading.contains("Disconnected"));
             assert!(!loading.contains("Missing turn position"));
             cx.update(|w, cx| {
@@ -2902,7 +2901,7 @@ mod nav_tests {
             assert_eq!(tree.contains("\"Reload\""), fail);
             assert!(!tree.contains("Loading conversation…"));
             for message in ["Missing turn position", "Disconnected"] {
-                assert_eq!(tree.matches(message).count(), fail as usize, "{message}");
+                assert_eq!(status_count(&tree, message), fail as usize, "{message}");
             }
             assert_eq!(
                 tree.matches("\"Copy\"").count(),

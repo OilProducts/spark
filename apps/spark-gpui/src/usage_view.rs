@@ -4,7 +4,6 @@
 use crate::ui::{Colors, colored_heading, colored_note};
 use crate::usage::{Limit, Plan, Provider, Usage};
 use gpui::{AnyElement, Hsla, Role, SharedString, relative};
-use gpui_base::A11yDisabledExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
@@ -135,7 +134,7 @@ fn provider_card(c: &Colors, track: Hsla, ix: usize, provider: &Provider) -> Any
                     .child(provider.name.clone()),
             )
             .child(colored_note(color, message))
-            .a11y_disabled(false)
+            .map(ui::group)
             .into_any_element();
     }
 
@@ -192,7 +191,7 @@ fn provider_card(c: &Colors, track: Hsla, ix: usize, provider: &Provider) -> Any
                                 .bg(meter_color(c, limit.used_percent)),
                         ),
                 )
-                .a11y_disabled(false),
+                .map(ui::group),
         );
     }
     col.into_any_element()

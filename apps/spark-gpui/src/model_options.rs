@@ -124,7 +124,7 @@ impl Spark {
             .pt_2()
             .border_t_1()
             .border_color(c.border)
-            .child(h_flex().flex_wrap().child(toggle));
+            .child(h_flex().flex_wrap().child(toggle.aria_expanded(open)));
 
         if open {
             let mut content = v_flex().gap_2();
@@ -145,7 +145,7 @@ impl Spark {
                     let selected = control.selected.as_deref() == id;
                     let key = control.key.clone();
                     let value = id.map(str::to_owned);
-                    row = row.child(c.action_button(
+                    row = row.child(c.choice_button(
                         option_button_id(&key, id),
                         if selected {
                             format!("✓ {display}")

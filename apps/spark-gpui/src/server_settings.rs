@@ -1,6 +1,6 @@
 //! Workspace settings shared by the server and command-line client.
 use super::*;
-use gpui_component::{h_flex, live_region::LiveRegion, v_flex};
+use gpui_component::{h_flex, v_flex};
 use spark_common::settings::{ConnectionSettings, RuntimeSettings};
 use ui::{colored_heading, colored_note};
 
@@ -688,7 +688,7 @@ impl Spark {
                 .or_insert_with(|| Editor::new(section, snapshot, window, cx));
         }
         let notice = |status: &str| {
-            LiveRegion::new("server-status", status.to_owned())
+            ui::status("server-status", status.to_owned())
                 .text_xs()
                 .text_color(colors.accent)
         };

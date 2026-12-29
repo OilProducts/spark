@@ -12,8 +12,20 @@ cargo build --locked --release --target wasm32-unknown-unknown --target-dir "$ta
 ui=$(mktemp -d "$target/ui.XXXXXXXX")
 cp -R frontend/dist/. "$ui/"
 out="$ui/assets/spark-gpui"
-wasm-bindgen --target web --out-dir "$out" --out-name spark \
+wasm-bindgen --target web --no-typescript --out-dir "$out" --out-name spark \
   "$target/wasm32-unknown-unknown/release/spark-gpui.wasm"
-cp "$fonts"/DejaVuSans{,-Bold,Mono}.ttf "$out/"
-cp apps/spark-gpui/gpui.html "$out/index.html"
+
+# Hash the final bytes, including the Wasm URL in the generated module.
+hash() { sha256sum < "$1" | cut -c1-12; }
+wasm="spark-$(hash "$out/spark_bg.wasm")_bg.wasm"
+mv "$out/spark_bg.wasm" "$out/$wasm"
+sed -i "s/spark_bg[.]wasm/$wasm/g" "$out/spark.js"
+js="spark-$(hash "$out/spark.js").js"
+mv "$out/spark.js" "$out/$js"
+sed "s/spark[.]js/$js/g" apps/spark-gpui/gpui.html > "$out/index.html"
+for font in DejaVuSans DejaVuSans-Bold DejaVuSansMono; do
+  file="$font-$(hash "$fonts/$font.ttf").ttf"
+  cp "$fonts/$font.ttf" "$out/$file"
+  sed -i "s/$font[.]ttf/$file/g" "$out/index.html"
+done
 echo "$ui"

@@ -186,15 +186,6 @@ impl Questions {
             })
             .collect()
     }
-
-    #[cfg(target_family = "wasm")]
-    pub(super) fn focused_input(&self, w: &Window, cx: &App) -> Option<&Entity<InputState>> {
-        use gpui::Focusable as _;
-        self.fields
-            .iter()
-            .chain(self.form_inputs.values())
-            .find(|e| e.focus_handle(cx).is_focused(w))
-    }
 }
 
 fn secret_flag(q: &Value) -> Option<bool> {
@@ -351,7 +342,7 @@ impl Spark {
                     let choice = target.clone();
                     let field = pending.fields[i].clone();
                     let state = if chosen { "selected" } else { "choose" };
-                    options = options.child(c.action_button(
+                    options = options.child(c.choice_button(
                         format!("answer-{}-{i}-{j}", target.segment_id),
                         if chosen {
                             format!("✓ {label}")
@@ -440,14 +431,10 @@ impl Spark {
                 )
                 .when(masked, |panel| {
                     panel.child(
-                        div()
+                        ui::status("masked-answer-notice", MASK_NOTE)
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(c.warning)
-                            .id("masked-answer-notice")
-                            .role(gpui::Role::Status)
-                            .aria_label(MASK_NOTE)
-                            .child(MASK_NOTE),
+                            .text_color(c.warning),
                     )
                 })
                 .child(
@@ -455,7 +442,7 @@ impl Spark {
                         .gap_2()
                         .flex_shrink_0()
                         .child(
-                            div()
+                            ui::status("question-status", status)
                                 .flex_1()
                                 .min_w_0()
                                 .text_xs()
@@ -463,11 +450,7 @@ impl Spark {
                                     c.error
                                 } else {
                                     c.muted
-                                })
-                                .id("question-status")
-                                .role(gpui::Role::Status)
-                                .aria_label(status.clone())
-                                .child(status),
+                                }),
                         )
                         .child(c.action_button(
                             "submit-answers".into(),
@@ -552,16 +535,17 @@ impl Spark {
                         }),
                 )
                 .child(
-                    div()
+                    ui::status("form-prompt", message.to_owned())
                         .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(message.to_owned()),
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(c.muted)
-                        .child("Don't enter passwords, keys or other secrets."),
+                    ui::status(
+                        "form-warning",
+                        "Don't enter passwords, keys or other secrets.",
+                    )
+                    .text_xs()
+                    .text_color(c.muted),
                 ),
         );
 
@@ -601,7 +585,7 @@ impl Spark {
                     .child(content),
             )
             .when_some(pending.error.clone(), |col, err| {
-                col.child(div().text_sm().text_color(c.error).child(err))
+                col.child(ui::status("form-error", err).text_sm().text_color(c.error))
             })
             .child(
                 h_flex()
@@ -663,12 +647,9 @@ fn edit_form(
 fn unsupported(focus: &gpui::FocusHandle) -> AnyElement {
     let msg = "Open this request in the regular Spark client.";
     div()
-        .id("unsupported-question")
-        .child(div().track_focus(focus))
-        .role(gpui::Role::Status)
-        .aria_label(msg)
+        .track_focus(focus)
         .p_4()
-        .child(msg)
+        .child(ui::status("unsupported-question", msg))
         .into_any_element()
 }
 
@@ -902,7 +883,7 @@ fn render_form_field(
                 current == Some(&val)
             };
             let state = if picked { "selected" } else { "choose" };
-            row = row.child(c.action_button(
+            row = row.child(c.choice_button(
                 format!("form-choice-{ix}-{j}"),
                 if picked {
                     format!("✓ {title}")

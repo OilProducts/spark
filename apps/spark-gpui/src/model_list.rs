@@ -131,7 +131,7 @@ impl Spark {
                             })
                             .gap_1()
                             .items_center()
-                            .child(div().min_w_0().child(c.action_button(
+                            .child(div().min_w_0().child(c.choice_button(
                                 format!("model-opt:{key:?}"),
                                 caption,
                                 format!("{target}{state}"),
@@ -141,7 +141,7 @@ impl Spark {
                                     v.choose_listed(scope, &select.0, &select.1, None, cx)
                                 }),
                             )))
-                            .child(div().flex_shrink_0().child(c.action_button(
+                            .child(div().flex_shrink_0().child(c.choice_button(
                                 format!("model-pin:{key:?}"),
                                 pin,
                                 format!("{pin} {target}"),
@@ -224,7 +224,7 @@ impl Spark {
                     picker.custom && matches_settings(picker.effective(), provider, &mid);
                 let caption = format!("Use for {label}");
                 let a11y = format!("Use unlisted custom model {mid} with {label}");
-                row = row.child(c.action_button(
+                row = row.child(c.choice_button(
                     format!("model-custom-{provider}-{mid}"),
                     caption,
                     a11y,

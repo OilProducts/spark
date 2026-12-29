@@ -71,6 +71,7 @@ impl Spark {
                 Mode::Plan => "mode-plan",
             })
             .xsmall()
+            .aria_selected(selected)
             .label(if selected {
                 format!("✓ {}", mode.label())
             } else {

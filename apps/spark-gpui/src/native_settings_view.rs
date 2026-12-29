@@ -112,7 +112,7 @@ impl Spark {
             let mut buttons = h_flex().flex_wrap().w_full().min_w_0().gap_1p5();
             for (ix, &(label, detail, _)) in options.iter().enumerate() {
                 let selected = choice == ix;
-                buttons = buttons.child(c.action_button(
+                buttons = buttons.child(c.choice_button(
                     format!("native-choice:{epoch}:{group_ix}:{ix}"),
                     choice_btn_label(label, selected),
                     format!(

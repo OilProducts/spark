@@ -13,10 +13,9 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Theme,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputEvent, InputState},
-    live_region::LiveRegion,
+    input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
     v_flex,
 };
@@ -24,7 +23,7 @@ use gpui_component::{
 use crate::actions::Target;
 use crate::read_state::Status;
 
-use super::{Chat, Panel, Project, Spark};
+use super::{Button, Chat, Input, Panel, Project, Spark, ui};
 
 struct Resize(u64);
 
@@ -242,6 +241,7 @@ impl Spark {
         };
         crate::ui::chat_button(
             Button::new("toggle-sidebar")
+                .aria_expanded(!self.sidebar.collapsed)
                 .small()
                 .ghost()
                 .label(label)
@@ -471,7 +471,7 @@ impl Spark {
             })
             .when_some(self.preferences.notice, |col, notice| {
                 col.child(
-                    LiveRegion::new("preference-notice", notice)
+                    ui::status("preference-notice", notice)
                         .px_3()
                         .text_xs()
                         .whitespace_normal()
@@ -953,6 +953,13 @@ fn render_more_footer(
     } else {
         format!("{} more", view.remaining)
     };
+    let badge = if view.hidden_needs_attention {
+        Some(("· Needs you".to_string(), colors.warning))
+    } else if view.hidden_working > 0 {
+        Some((format!("· {} working", view.hidden_working), colors.accent))
+    } else {
+        None
+    };
 
     h_flex()
         .gap_1()
@@ -963,6 +970,10 @@ fn render_more_footer(
                 Button::new(SharedString::from(format!("proj-more:{path}")))
                     .ghost()
                     .xsmall()
+                    .accessibility_label(match &badge {
+                        Some((text, _)) => format!("{label} {text}"),
+                        None => label.clone(),
+                    })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let entry =
                             this.sidebar
@@ -992,18 +1003,7 @@ fn render_more_footer(
                             .text_xs()
                             .text_color(colors.muted)
                             .child(label)
-                            .when(view.hidden_needs_attention, |r| {
-                                r.child(tag("· Needs you", colors.warning))
-                            })
-                            .when(
-                                !view.hidden_needs_attention && view.hidden_working > 0,
-                                |r| {
-                                    r.child(tag(
-                                        format!("· {} working", view.hidden_working),
-                                        colors.accent,
-                                    ))
-                                },
-                            ),
+                            .when_some(badge, |r, (text, color)| r.child(tag(text, color))),
                     ),
             )
         })

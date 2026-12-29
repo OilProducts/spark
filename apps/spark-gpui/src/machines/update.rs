@@ -395,7 +395,7 @@ impl Spark {
                 .flex_wrap()
                 .gap_2()
                 .p_2()
-                .child(LiveRegion::new("desktop-notice", label).text_sm())
+                .child(ui::status("desktop-notice", label).text_sm())
                 .child(colors.action_button(
                     "review-desktop".into(),
                     "Review update",

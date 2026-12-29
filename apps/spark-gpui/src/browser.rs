@@ -173,12 +173,29 @@ impl Spark {
 // Keep the browser nodes exactly as long as the corresponding GPUI elements.
 #[wasm_bindgen(module = "/src/browser.mjs")]
 extern "C" {
-    fn mount(button: bool, activate: JsValue) -> JsValue;
+    fn mount(role: &str, dialog: Option<&str>, activate: JsValue) -> JsValue;
     fn unmount(node: &JsValue);
-    fn describe(node: &JsValue, label: &str, disabled: bool, focused: bool, row: Option<usize>);
+    fn describe(
+        node: &JsValue,
+        label: &str,
+        disabled: bool,
+        focused: bool,
+        row: Option<usize>,
+        pressed: Option<bool>,
+        expanded: Option<bool>,
+    );
+    fn field(
+        node: &JsValue,
+        label: &str,
+        focused: bool,
+        empty: bool,
+        masked: bool,
+        readonly: bool,
+        multiline: bool,
+    );
     #[wasm_bindgen(js_name = syncInput)]
     pub(super) fn sync_input();
-    pub(super) fn editor(label: Option<&str>, empty: bool, dialog: bool);
+    pub(super) fn editor(opening: Option<&str>, editing: bool, dialog: bool);
     pub(super) fn announce(text: Option<&str>);
 }
 
@@ -193,8 +210,56 @@ impl Drop for Node {
     }
 }
 
+fn node(
+    id: gpui::ElementId,
+    role: &'static str,
+    dialog: Option<&str>,
+    focus: impl FnOnce(&mut App) -> gpui::FocusHandle,
+    w: &mut Window,
+    cx: &mut App,
+) -> Entity<Node> {
+    let modal = dialog.is_some();
+    w.use_keyed_state(id, cx, |w, cx: &mut Context<Node>| {
+        let mut app = w.to_async(cx);
+        let weak = cx.weak_entity();
+        let activate = Closure::<dyn FnMut(bool)>::new(move |click| {
+            let _ = app.update(|w, cx| {
+                if w.has_active_dialog(cx) != modal {
+                    return;
+                }
+                let Some(node) = weak.upgrade() else {
+                    return;
+                };
+                let handle = node.read(cx).focus.clone();
+                if !handle.is_rendered(w) {
+                    return;
+                }
+                handle.focus(w, cx);
+                if click && role == "button" {
+                    // A touch keyboard can consume synthetic Enter events sent
+                    // through the browser input.
+                    let key = gpui::Keystroke::parse("enter").unwrap();
+                    w.dispatch_keystroke(key.clone(), cx);
+                    w.dispatch_event(
+                        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key }),
+                        cx,
+                    );
+                }
+            });
+        });
+        Node {
+            element: mount(role, dialog, activate.into_js_value()),
+            focus: focus(cx),
+        }
+    })
+}
+
 pub(super) enum Kind {
     Button,
+    Pressed(bool),
+    Expanded(bool),
+    Dialog(&'static str),
+    Status,
     Message,
     ToolOutput,
 }
@@ -219,37 +284,22 @@ impl<B: InteractiveElement + IntoElement + 'static> RenderOnce for Control<B> {
             .clone()
             .expect("named control");
         let output = matches!(self.kind, Kind::ToolOutput);
-        let state = w.use_keyed_state(id, cx, |w, cx: &mut Context<Node>| {
-            let mut app = w.to_async(cx);
-            let weak = cx.weak_entity();
-            let activate = Closure::<dyn FnMut()>::new(move || {
-                let _ = app.update(|w, cx| {
-                    if w.has_active_dialog(cx) {
-                        return;
-                    }
-                    let Some(node) = weak.upgrade() else {
-                        return;
-                    };
-                    let handle = node.read(cx).focus.clone();
-                    if !handle.is_rendered(w) {
-                        return;
-                    }
-                    handle.focus(w, cx);
-                    // Go through GPUI directly. A touch keyboard can consume
-                    // synthetic Enter events sent through the browser input.
-                    let key = gpui::Keystroke::parse("enter").unwrap();
-                    w.dispatch_keystroke(key.clone(), cx);
-                    w.dispatch_event(
-                        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key }),
-                        cx,
-                    );
-                });
-            });
-            Node {
-                element: mount(matches!(self.kind, Kind::Button), activate.into_js_value()),
-                focus: cx.focus_handle().tab_stop(!output),
-            }
-        });
+        let (role, dialog, pressed, expanded) = match self.kind {
+            Kind::Status => ("status", None, None, None),
+            Kind::Message | Kind::ToolOutput => ("group", None, None, None),
+            Kind::Button => ("button", None, None, None),
+            Kind::Dialog(title) => ("button", Some(title), None, None),
+            Kind::Pressed(value) => ("button", None, Some(value), None),
+            Kind::Expanded(value) => ("button", None, None, Some(value)),
+        };
+        let state = node(
+            id,
+            role,
+            dialog,
+            |cx| cx.focus_handle().tab_stop(!output),
+            w,
+            cx,
+        );
         if let Some(focus) = self.reading
             && focus != state.read(cx).focus
         {
@@ -261,13 +311,210 @@ impl<B: InteractiveElement + IntoElement + 'static> RenderOnce for Control<B> {
             &self.label,
             self.disabled,
             if output {
-                // Only overflowing panels inside the output are tab stops.
                 node.focus.contains_focused(w, cx)
             } else {
                 node.focus.is_focused(w)
             },
             self.row,
+            pressed,
+            expanded,
         );
         (self.track)(self.item, &node.focus)
+    }
+}
+
+// The component's builder consumes its labels and state. Capture them here,
+// before rendering, so panel and chat buttons use the same browser controls.
+use gpui_component::button::Button as Component;
+pub(super) type Button = Control<Component>;
+
+impl Button {
+    pub fn new(id: impl Into<gpui::ElementId>) -> Self {
+        Self {
+            item: Component::new(id),
+            label: Default::default(),
+            disabled: false,
+            kind: Kind::Button,
+            row: None,
+            reading: None,
+            track: Component::track_focus,
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        let label = label.into();
+        if self.label.is_empty() {
+            self.label = label.clone();
+        }
+        self.item = self.item.label(label);
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.item = self.item.on_click(handler);
+        self
+    }
+
+    pub fn tooltip(mut self, label: &'static str) -> Self {
+        self.item = self.item.tooltip(label);
+        self
+    }
+
+    pub fn track_focus(mut self, focus: &gpui::FocusHandle) -> Self {
+        self.reading = Some(focus.clone());
+        self
+    }
+}
+
+impl<B: InteractiveElement + IntoElement + 'static> Control<B> {
+    pub fn aria_selected(mut self, selected: bool) -> Self {
+        self.kind = Kind::Pressed(selected);
+        self
+    }
+
+    pub fn aria_expanded(mut self, expanded: bool) -> Self {
+        self.kind = Kind::Expanded(expanded);
+        self
+    }
+}
+
+impl Disableable for Button {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self.item = self.item.disabled(disabled);
+        self
+    }
+}
+impl ButtonVariants for Button {
+    fn with_variant(mut self, variant: gpui_component::button::ButtonVariant) -> Self {
+        self.item = self.item.with_variant(variant);
+        self
+    }
+}
+impl Sizable for Button {
+    fn with_size(mut self, size: impl Into<gpui_component::Size>) -> Self {
+        self.item = self.item.with_size(size);
+        self
+    }
+}
+impl InteractiveElement for Button {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.item.interactivity()
+    }
+}
+impl<B: InteractiveElement + IntoElement + Styled + 'static> Styled for Control<B> {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.item.style()
+    }
+}
+impl<B: InteractiveElement + IntoElement + ParentElement + 'static> ParentElement for Control<B> {
+    fn extend(&mut self, elements: impl IntoIterator<Item = gpui::AnyElement>) {
+        self.item.extend(elements)
+    }
+}
+
+use gpui_component::input::{AnyInputState, Input as Single, Textarea as Multi};
+pub(super) type Input = Field<Single>;
+pub(super) type Textarea = Field<Multi>;
+
+#[derive(IntoElement)]
+pub(super) struct Field<T: IntoElement + 'static> {
+    item: T,
+    state: AnyInputState,
+    label: gpui::SharedString,
+    readonly: bool,
+}
+
+impl<T: IntoElement + 'static> Field<T> {
+    pub fn aria_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+}
+
+impl Input {
+    pub fn new(state: &Entity<InputState>) -> Self {
+        Self {
+            item: Single::new(state),
+            state: state.clone().into(),
+            label: Default::default(),
+            readonly: false,
+        }
+    }
+
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.item = self.item.readonly(readonly);
+        self.readonly = readonly;
+        self
+    }
+}
+
+impl Sizable for Input {
+    fn with_size(mut self, size: impl Into<gpui_component::Size>) -> Self {
+        self.item = self.item.with_size(size);
+        self
+    }
+}
+
+impl Textarea {
+    pub fn new(state: &Entity<TextareaState>) -> Self {
+        Self {
+            item: Multi::new(state),
+            state: state.clone().into(),
+            label: Default::default(),
+            readonly: false,
+        }
+    }
+
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.item = self.item.readonly(readonly);
+        self.readonly = readonly;
+        self
+    }
+    pub fn appearance(mut self, value: bool) -> Self {
+        self.item = self.item.appearance(value);
+        self
+    }
+    pub fn bordered(mut self, value: bool) -> Self {
+        self.item = self.item.bordered(value);
+        self
+    }
+}
+
+impl<T: IntoElement + 'static> RenderOnce for Field<T> {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.state.focus_handle(cx);
+        let focused = focus.is_focused(w);
+        let (id, masked) = match &self.state {
+            AnyInputState::Input(s) => (s.entity_id(), s.read(cx).presentation().is_masked()),
+            AnyInputState::Textarea(s) => (s.entity_id(), false),
+            _ => unreachable!(),
+        };
+        let state = node(
+            ("browser-field", id).into(),
+            "textbox",
+            None,
+            |_| focus,
+            w,
+            cx,
+        );
+        field(
+            &state.read(cx).element,
+            &self.label,
+            focused,
+            focused && self.state.value(cx).is_empty(),
+            masked,
+            self.readonly,
+            self.state.as_textarea().is_some(),
+        );
+        self.item
     }
 }

@@ -15,21 +15,70 @@ pub(super) fn chat_button(
     name: impl Into<SharedString>,
     disabled: bool,
 ) -> AnyElement {
-    let name = name.into();
-    let button = button.accessibility_label(name.clone()).disabled(disabled);
+    button
+        .accessibility_label(name)
+        .disabled(disabled)
+        .into_any_element()
+}
+
+#[cfg(target_family = "wasm")]
+type BaseButton = browser::Control<gpui_base::Button>;
+#[cfg(not(target_family = "wasm"))]
+type BaseButton = gpui_base::Button;
+
+pub(super) fn base_button(button: gpui_base::Button, label: impl Into<SharedString>) -> BaseButton {
     #[cfg(target_family = "wasm")]
     return browser::Control {
+        disabled: button.is_disabled(),
         item: button,
-        label: name,
-        disabled,
+        label: label.into(),
         kind: browser::Kind::Button,
         row: None,
         reading: None,
-        track: Button::track_focus,
-    }
-    .into_any_element();
+        track: gpui_base::Button::track_focus,
+    };
     #[cfg(not(target_family = "wasm"))]
-    button.into_any_element()
+    button.accessibility_label(label)
+}
+
+pub(super) fn status(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement + Styled {
+    #[cfg(not(target_family = "wasm"))]
+    return gpui_component::live_region::LiveRegion::new(id, text);
+    #[cfg(target_family = "wasm")]
+    {
+        let label = text.into();
+        browser::Control {
+            item: div().id(id).child(label.clone()),
+            label,
+            kind: browser::Kind::Status,
+            disabled: false,
+            row: None,
+            reading: None,
+            track: |item, _| item,
+        }
+    }
+}
+
+pub(super) fn group(item: gpui::Stateful<gpui::Div>) -> impl IntoElement {
+    let item = item.a11y_disabled(false);
+    #[cfg(target_family = "wasm")]
+    {
+        let mut info = gpui::accesskit::Node::new(Role::Group);
+        gpui::Element::write_a11y_info(&item, &mut info);
+        if let Some(label) = info.label() {
+            return browser::Control {
+                item,
+                label: label.to_owned().into(),
+                disabled: false,
+                kind: browser::Kind::Message,
+                row: None,
+                reading: None,
+                track: InteractiveElement::track_focus,
+            }
+            .into_any_element();
+        }
+    }
+    item.into_any_element()
 }
 
 pub(super) const TEXT: u32 = 0xeaeaf0;
@@ -188,7 +237,7 @@ impl Colors {
             .child(colored_heading(title, self.muted))
             .children(lines.into_iter().map(|line| colored_note(self.muted, line)))
             // Use the same control root as GPUI buttons to reveal Tab focus in the scroll area.
-            .a11y_disabled(false)
+            .map(group)
     }
 
     pub(super) fn workspace_button(
@@ -199,21 +248,21 @@ impl Colors {
         disabled: bool,
         run: impl Fn(&(), &mut Window, &mut App) + 'static,
     ) -> AnyElement {
-        let name = name.into();
-        let button = self.action_button(id, label, name.clone(), false, disabled, run);
-        #[cfg(target_family = "wasm")]
-        return browser::Control {
-            item: button,
-            label: name,
-            disabled,
-            kind: browser::Kind::Button,
-            row: None,
-            reading: None,
-            track: gpui_base::Button::track_focus,
-        }
-        .into_any_element();
-        #[cfg(not(target_family = "wasm"))]
-        button.into_any_element()
+        self.action_button(id, label, name, false, disabled, run)
+            .into_any_element()
+    }
+
+    pub(super) fn choice_button(
+        &self,
+        id: String,
+        label: impl Into<SharedString>,
+        a11y: impl Into<SharedString>,
+        selected: bool,
+        disabled: bool,
+        run: impl Fn(&(), &mut Window, &mut App) + 'static,
+    ) -> BaseButton {
+        self.action_button(id, label, a11y, selected, disabled, run)
+            .aria_selected(selected)
     }
 
     pub(super) fn action_button(
@@ -224,7 +273,7 @@ impl Colors {
         selected: bool,
         disabled: bool,
         run: impl Fn(&(), &mut Window, &mut App) + 'static,
-    ) -> gpui_base::Button {
+    ) -> BaseButton {
         let run = Rc::new(run);
         let a11y_run = run.clone();
         // Avoid AT-SPI click-through when rows scroll behind pinned controls.
@@ -243,7 +292,6 @@ impl Colors {
                     .text_color(self.on_focus)
             })
             .hover(|b| b.border_color(self.outline))
-            .accessibility_label(a11y.into())
             .disabled(disabled)
             .when(disabled, |b| b.text_color(self.muted))
             .when(!disabled, |b| {
@@ -260,19 +308,21 @@ impl Colors {
             })
             .max_w_full()
             .child(div().min_w_0().whitespace_normal().child(label.into()))
+            .map(|button| base_button(button, a11y))
     }
 
     pub(super) fn action_card(
         &self,
         id: String,
         a11y: impl Into<SharedString>,
-        selected: bool,
+        pressed: Option<bool>,
         disabled: bool,
         child: impl IntoElement,
         run: impl Fn(bool, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let run = Rc::new(run);
         let a11y_run = run.clone();
+        let selected = pressed.unwrap_or(false);
         // Avoid AT-SPI click-through or clipped coordinates on scrolled card rows.
         gpui_base::Button::new(SharedString::from(id))
             .w_full()
@@ -290,7 +340,6 @@ impl Colors {
                 ])
             })
             .hover(|b| b.bg(self.hover).border_color(self.outline))
-            .accessibility_label(a11y.into())
             .disabled(disabled)
             .when(disabled, |b| b.text_color(self.muted))
             .when(!disabled, |b| {
@@ -306,6 +355,8 @@ impl Colors {
                     })
             })
             .child(child)
+            .map(|button| base_button(button, a11y))
+            .when_some(pressed, |button, pressed| button.aria_selected(pressed))
             .into_any_element()
     }
 }

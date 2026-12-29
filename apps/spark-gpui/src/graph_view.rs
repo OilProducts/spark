@@ -646,6 +646,7 @@ impl Spark {
         cx: &Context<Self>,
     ) -> Button {
         let btn = Button::new(id)
+            .aria_selected(active)
             .xsmall()
             .max_w_full()
             .h_auto()
@@ -908,6 +909,7 @@ impl Spark {
             col = col.child(
                 colors
                     .card_btn(format!("graph-choice:{id}"), is_focus)
+                    .aria_selected(is_focus)
                     .p_2p5()
                     .accessibility_label(format!(
                         "Focus {} · {state}{}",

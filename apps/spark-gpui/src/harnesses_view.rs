@@ -4,7 +4,6 @@
 use crate::harnesses::{Kind, Panel, Review, Row};
 use crate::ui::{colored_heading as heading, colored_note as note, scroll_box};
 use gpui::{AnyElement, Role, SharedString};
-use gpui_base::A11yDisabledExt as _;
 use gpui_component::{h_flex, v_flex};
 
 use super::*;
@@ -283,7 +282,7 @@ impl Spark {
                             .items_start()
                             .justify_between()
                             .gap_2()
-                            .child(info.a11y_disabled(false))
+                            .child(info.map(ui::group))
                             .when(row.kind == Kind::Builtin, |r| {
                                 let provider = if row.id == "codex" {
                                     auth::Provider::Codex
@@ -341,7 +340,7 @@ impl Spark {
         if let Some(cmd) = review.command.as_ref() {
             let policy_btn = |deny: bool, label: &'static str, detail: &'static str| {
                 let selected = review.deny == deny;
-                c.action_button(
+                c.choice_button(
                     format!(
                         "harnesses-policy-{}:{epoch}",
                         if deny { "deny" } else { "allow" }
