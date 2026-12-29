@@ -12,7 +12,7 @@ pub fn is_source_checkout(project_root: impl AsRef<Path>) -> bool {
             && root.join("crates/spark-cli").is_dir()
             && root.join("crates/spark-server").is_dir()
             && root.join("crates/spark-assets/assets/skills").is_dir()
-            && root.join("frontend").is_dir())
+            && root.join("apps/spark-gpui").is_dir())
 }
 
 pub fn require_explicit_dev_home_with_env(

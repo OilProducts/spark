@@ -1,6 +1,6 @@
-# Spark desktop and browser preview
+# Spark desktop and browser
 
-The desktop runs natively with GPUI. The WebAssembly preview shares its conversation, project sidebar and composer.
+The desktop runs natively with GPUI. The WebAssembly client shares its conversation, project sidebar and composer.
 
 ## Asynchronous operations
 
@@ -33,7 +33,7 @@ The embedded server puts the window’s binary directory first on the agent’s 
 
 Choose **Settings** next to Codex or Claude Code to edit the stored workspace values. The labels show what the server currently uses, including environment overrides. **Save** can cause Spark to run the configured program immediately for discovery. Use only trusted executables. Clear Program to search PATH. Clear a directory to restore its default. Edited names cannot start or end with spaces.
 
-- Changes to the Codex runtime root, seed directory and Claude configuration directory take effect on the next server restart. The preview never restarts the server for you.
+- Changes to the Codex runtime root, seed directory and Claude configuration directory take effect on the next server restart. Spark never restarts the server for you.
 - The Codex protocol log can contain private prompts, paths and outputs. **Unset** normally leaves logging off.
 - For Claude Code, **Unset** normally bypasses permission checks. **Default** explicitly selects the CLI’s default mode. Spark automatically allows ordinary tool requests from the CLI. Chat Plan mode takes precedence over this setting.
 - Save checks the revision and verifies the complete stored settings on readback. A conflict or unconfirmed save leaves your draft open. Use **Recheck** before trying again. If settings changed, discard and reopen to edit the latest values. Unsupported settings require repair on the server.
@@ -109,7 +109,7 @@ With older servers **Open workspace** can show a chat list instead. **Refresh** 
 
 When both servers support checked messages, a **Live** workspace chat in this list accepts plain text. Press Enter to send or Shift+Enter for a new line. Slash commands, attachments and other chat actions require the full workspace. Otherwise the chat is read-only. Retrying an unchanged draft reuses its turn ID. Clearing it and reopening the chat discards that ID.
 
-If the stream ends in this view, **Retry** reloads the list. A verified address change can interrupt browsing. Older local servers may forward a read through a replacement pairing with the same machine ID before the preview detects the change.
+If the stream ends in this view, **Retry** reloads the list. A verified address change can interrupt browsing. Older local servers may forward a read through a replacement pairing with the same machine ID before the client detects the change.
 
 Choose **Show projects** beside a saved link to ask that machine for its registered paths. Check the ID when names match. This list shows a snapshot and does not open projects or check compatibility. **Cancel lookup** stops waiting, **Retry lookup** asks again and **Hide projects** closes the list. Choosing another machine or refreshing closes the previous list.
 
@@ -133,7 +133,7 @@ Use only trusted UI files. A UI directory without `index.html` can prevent the s
 
 ### Server and command-line connections
 
-Open **Overview → Connections** to edit the stored server host, server port and command-line server URL. Leave a field empty for its default. **Save** changes the workspace settings. Only bind to an address other than loopback if you intend to allow network access. Host and port apply on server restart, subject to command-line and environment overrides. Port `0` selects an available port. The embedded server in the native preview always uses a private loopback port.
+Open **Overview → Connections** to edit the stored server host, server port and command-line server URL. Leave a field empty for its default. **Save** changes the workspace settings. Only bind to an address other than loopback if you intend to allow network access. Host and port apply on server restart, subject to command-line and environment overrides. Port `0` selects an available port. The embedded server in the native app always uses a private loopback port.
 
 Use a trusted HTTP or HTTPS URL without credentials, query or fragment. The **In use** notes show the running host and port and the target for new `spark` commands on the server machine. `SPARK_API_BASE_URL` can override that target. Saving does not reconnect the open window or browser. **Done** and Escape keep this draft separately from runtime paths. On a conflict, copy edits you want to keep before choosing **Discard**.
 
@@ -162,7 +162,7 @@ For a type or inheritance error, the server must show at least one saved ACP reg
 - For a detected ACP agent, choose **Add**, review its ID and command, then choose **Add agent**. Only register programs you trust. The server runs the program to check it. **Allow** automatically grants permission once when offered, otherwise always. **Deny** refuses permission requests. Registration leaves **Workspace default** unchanged.
 - Choose **Add ACP** for manual setup. Start with a template or enter an ID, name and program. **Edit** keeps the registered ID fixed. Enter one argument per line. Existing blank or multiline arguments use a JSON string array so every argument survives. **Add agent** or **Save** applies the change. Spark can run the program on the server immediately.
 - Keep secrets out of arguments. In **Environment**, use **Replace** to enter a masked value, **Keep saved** to abandon it or **Remove** to drop the variable. Unchanged values and instruction templates stay on the server. Entries that cannot be edited losslessly need repair on the server.
-- **Remove** opens a separate confirmation. Check the exact ID. **Remove agent** deletes the registration and its saved settings. Chats that depend on it stop working until you restore the agent or change their model. Invalid IDs require repair outside this preview.
+- **Remove** opens a separate confirmation. Check the exact ID. **Remove agent** deletes the registration and its saved settings. Chats that depend on it stop working until you restore the agent or change their model. Invalid IDs require repair outside this editor.
 - Escape backs out of a review. If a change is unconfirmed, **Recheck** and inspect the registered ID and permission policy before trying again. The server checks the settings revision on write. Changes to the program on disk after the final check can still affect what runs.
 
 The window keeps one manual draft across navigation. Reopen **Models & accounts** to resume. Escape or **Cancel** asks before discarding changes. A save checks the settings revision and the full redacted registration list. Hidden values cannot be read back. Replacing a hidden value with the identical value can leave the revision unchanged and the save unconfirmed. If settings changed, check them and reopen a fresh draft before saving.
@@ -172,7 +172,7 @@ For a signed-out registered ACP agent, open **Sign in…** in **Models & account
 - **Sign in** starts the selected interactive method on the server. The agent may open a browser. Spark waits up to three minutes. Back and Escape leave the attempt running. Reopen **Models & accounts** or use the sign-in status button to return. **Cancel all** affects every pending sign-in for that ID, including other clients. A sign-in can finish before cancellation. After an uncertain result or a window restart, recheck before trying again.
 - **Show command** reveals terminal instructions. Check the program, arguments and any assignments before using **Copy command**. Treat the command as private. It can include sensitive values supplied by the method. Saved environment values are omitted. Only printable ASCII words with a recognizable program and argument boundary can be shown. Use a POSIX shell. GPUI never runs this text or opens links. Recheck after completing the steps yourself.
 
-The preview tracks one attempt per window. It checks the registration revision and the latest reported workspace methods before starting. Reconnecting or switching chats right as the check finishes can stop dispatch. Discovery is cached and completion events omit the work area. Another client checking the same ID in another project can wake the check early. The server accepts no revision or probe ID with sign-in or cancellation. It rejects methods now marked terminal but a removed method can still reach the agent. Avoid concurrent setup changes.
+Spark tracks one attempt per window. It checks the registration revision and the latest reported workspace methods before starting. Reconnecting or switching chats right as the check finishes can stop dispatch. Discovery is cached and completion events omit the work area. Another client checking the same ID in another project can wake the check early. The server accepts no revision or probe ID with sign-in or cancellation. It rejects methods now marked terminal but a removed method can still reach the agent. Avoid concurrent setup changes.
 
 Open **Provider sign-in** from Overview or a chat header. Choosing a provider checks its connection. A model can be listed while the provider is signed out.
 
@@ -185,7 +185,7 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
 3. Choose one or more files with **Attach**, or drag files over the message box and drop when it highlights. You can also paste an image or copied files into the focused message box. Any accompanying plain text replaces the current selection. Spark uploads a draft copy of each file to the connected server in selection order. Check the row number, filename, detected type and bytes. **Remove** drops that item from the draft and requests deletion of the unused upload. **Send** or Enter submits the files with or without text.
 4. Expand an agent count to see child conversations. **Needs you** marks input requests. Choose an option for each prompt or type an answer where offered. For a prompt that asks for several choices, type the labels separated by commas. Typing replaces a selection. Choosing an option clears the text for that prompt. Tab through long requests and use **Submit answers** when ready. If a reply is unconfirmed, check the chat before submitting again. Spark does not retry it automatically.
 
-   **Masked answer** means screen masking only. GPUI shows dots for typed answers when the server flags a question with `is_secret: true`. Offered choices and the selected option are visible while answering. Submit sends the answers to the agent. Spark can retain plain text in both the stored answers and the raw question summary. Keep passwords and keys out of these fields. The browser and your input method can see what you type. In Chromium the preview uses a temporary masked input during composition and shows dots on commit.
+   **Masked answer** means screen masking only. GPUI shows dots for typed answers when the server flags a question with `is_secret: true`. Offered choices and the selected option are visible while answering. Submit sends the answers to the agent. Spark can retain plain text in both the stored answers and the raw question summary. Keep passwords and keys out of these fields. The browser and your input method can see what you type. In Chromium Spark uses a temporary masked input during composition and shows dots on commit.
 
    Typed answers lose surrounding whitespace. **Submit answers** clears masked entries, selections and their undo history immediately, even if the reply is unconfirmed. Check the chat before re-entering an answer.
 
@@ -234,15 +234,15 @@ Linux needs a working desktop file chooser portal for **Attach**. Provider restr
 
 **Needs you** takes priority over **Working…**, then **Unread**. A pending owner request counts for its chat, including an agent in a group. The first chat list starts read. New chats and later changes stay unread until the matching transcript is visible in the active native window or a visible browser tab. Opening another panel pauses marking. Returning to the chat resumes it.
 
-The preview saves read revisions and Inbox snoozes in `SPARK_HOME/gpui-read.json` or this origin’s `localStorage` key `spark.gpui.read.v1`. A linked machine has its own file or key, named with a hash of the machine ID on desktop and the ID itself in the browser. A different database generation starts fresh. The shipping client keeps separate markers.
+Spark saves read revisions and Inbox snoozes in `SPARK_HOME/gpui-read.json` or this origin’s `localStorage` key `spark.gpui.read.v1`. A linked machine has its own file or key, named with a hash of the machine ID on desktop and the ID itself in the browser. A different database generation starts fresh.
 
 Saved markers include IDs, revisions, update times and a hash of each snoozed chat prompt to distinguish reused question IDs. They omit message text, answers and drafts. Old IDs can remain after deletion. If storage is unavailable or malformed, the sidebar warns that markers last only for this session. Windows merge changes on save, with no live synchronization or locking between simultaneous writers.
 
 ### Thinking summaries and progress
 
-Use **Hide thinking** or **Show thinking** above a transcript with provider summaries. This choice applies across chats and reloads for this preview identity. Summaries stay hidden until the initial preferences load and show by default when the preference is unset. Expanding or collapsing one summary affects only the open transcript.
+Use **Hide thinking** or **Show thinking** above a transcript with provider summaries. This choice applies across chats and reloads for this client identity. Summaries stay hidden until the initial preferences load and show by default when the preference is unset. Expanding or collapsing one summary affects only the open transcript.
 
-If the preview identity or preferences are unavailable, the sidebar explains that changes are local. A successful refresh restores the saved choice. After a conflict or unconfirmed save, use **Overview → Refresh** to check it. Spark never retries the write automatically.
+If the client identity or preferences are unavailable, the sidebar explains that changes are local. A successful refresh restores the saved choice. After a conflict or unconfirmed save, use **Overview → Refresh** to check it. Spark never retries the write automatically.
 
 When Spark reports live thinking progress, the elapsed time and any reported token estimate appear even with summaries hidden. This indicator belongs to the current turn. GPUI only displays summaries and progress supplied by Spark and never saves the live timer or estimate.
 
@@ -254,13 +254,13 @@ The editor checks the saved text before writing and reads it back afterward. A c
 
 ### Local Overview
 
-The window and browser preview start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
+The window and browser start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
 
 Use **«** or Ctrl+Alt+B to hide the sidebar and **Show sidebar** to reopen it. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** beside Appearance restores 264 px. Browser windows under 1024 px still use **Menu**.
 
 On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
 
-Scroll to **Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. The preview starts in Dark and applies the choice saved for this preview identity when preferences load. Only **System** follows changes to your desktop or browser appearance. With no saved choice the preview stays Dark.
+Scroll to **Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. Spark starts in Dark and applies the choice saved for this client identity when preferences load. Only **System** follows changes to your desktop or browser appearance. With no saved choice Spark stays Dark.
 
 If a save is unconfirmed, use **Refresh** to check the selection. A failed read keeps the last appearance in use and disables changes until preferences load again.
 
@@ -356,7 +356,7 @@ Use **…** on a sidebar row without switching chats. Check the handle and proje
 
 Drag a project name onto another header in the same group or Tab to the name and press **Alt+Up** or **Alt+Down**. Press **Escape** to cancel a drag. Home stays first. Newly registered folders lead their group, including folders added again at the same path. Project pickers keep their usual order.
 
-Only a move changes the saved sidebar order. The server stores it for this GPUI preview identity (`SPARK_HOME/gpui-client-id` on desktop or `spark.gpui.client_id` in browser local storage). Without a stable identity you can still use projects. If saving is unconfirmed, use **Overview → Refresh** to check the list before moving again. Another window can change the list. Spark checks registrations before saving and uses the settings revision to protect other preferences.
+Only a move changes the saved sidebar order. The server stores it for this GPUI client identity (`SPARK_HOME/gpui-client-id` on desktop or `spark.gpui.client_id` in browser local storage). Without a stable identity you can still use projects. If saving is unconfirmed, use **Overview → Refresh** to check the list before moving again. Another window can change the list. Spark checks registrations before saving and uses the settings revision to protect other preferences.
 
 **Delete…** and **Remove project…** show what will be lost. Check the target, then confirm or press Escape to close. Removing a project deletes its registration, local chats, board discussions and triggers. Files on disk and learned memory stay. After deleting the selected chat, Spark prefers another chat in its project.
 
@@ -409,7 +409,7 @@ A chat override replaces the whole workspace choice. Editing only the effort pin
 
 **Pin** and **Unpin** change only the local list. Selecting a listed model immediately records it in **Recent**, even if you cancel. The five most recent distinct choices are shared across these pickers. **Pinned** takes precedence. Search hides both sections and keeps the pin buttons. Only available choices in the current picker appear. Custom IDs never enter either list.
 
-The preview stores provider and model IDs in `SPARK_HOME/gpui-models.json` on desktop or `spark.gpui.models.v1` in this browser origin’s local storage. Desktop windows reload when opening or editing the list. Browser tabs also follow storage events. Writes reread the list under a file lock or Web Lock. If storage is malformed, blocked or cannot be locked, the picker warns and keeps further changes in this window until you restart or reload.
+Spark stores provider and model IDs in `SPARK_HOME/gpui-models.json` on desktop or `spark.gpui.models.v1` in this browser origin’s local storage. Desktop windows reload when opening or editing the list. Browser tabs also follow storage events. Writes reread the list under a file lock or Web Lock. If storage is malformed, blocked or cannot be locked, the picker warns and keeps further changes in this window until you restart or reload.
 
 For an available Codex or Claude Code provider, you can also choose a custom ID. Spark trims the ends and keeps case and internal spaces. Avoid leading dashes, invisible characters and the reserved harness default. The provider may reject an unlisted ID or a retained effort. Choose **Default** to clear the effort. Saved and inherited custom models use the provider’s Plan capability. Listed models require an offered effort, and ACP requires a listed choice or its offered harness default. Slash commands still match discovery only.
 
@@ -434,16 +434,17 @@ Native workspace requests use the owner token from that home with proxies and re
 
 ## Try the same views in a browser
 
-Install the `wasm32-unknown-unknown` Rust target, wasm-bindgen CLI 0.2.131 and the DejaVu Sans and Sans Mono fonts. Set `DEJAVU_DIR` if the fonts are outside `/usr/share/fonts/truetype/dejavu`. From the repository root, with frontend dependencies installed, build a separate UI directory and serve it on loopback. Close any window hosting that development home first.
+On Linux, install DejaVu Sans (regular and bold) and Sans Mono (`fonts-dejavu-core` on Ubuntu). Set `DEJAVU_DIR` if the fonts are outside `/usr/share/fonts/truetype/dejavu`. Close any window hosting the development home first. From the repository root run
 
 ```sh
-npm --prefix frontend run build
-ui=$(apps/spark-gpui/package-web.sh) &&
-  SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --bin spark-server -- \
-    serve --host 127.0.0.1 --port 8048 --ui-dir "$ui"
+rustup target add wasm32-unknown-unknown
+cargo install --locked wasm-bindgen-cli --version 0.2.131
+bash apps/spark-gpui/package-web.sh &&
+  SPARK_HOME="$PWD/target/gpui-home" SPARK_REQUIRE_BUILT_FRONTEND=1 \
+  cargo run --locked --bin spark-server -- serve --host 127.0.0.1 --port 8048
 ```
 
-Open [Spark GPUI](http://127.0.0.1:8048/assets/spark-gpui/index.html). The regular client stays at `/`. Both use the same session. If prompted, sign in with the private token from `target/gpui-home/runtime/owner.token` or use the server's one-time local link and reload the GPUI page.
+The script builds `apps/spark-gpui/dist`. The server embeds that directory at compile time and serves it directly from disk when running in the checkout. Open [Spark](http://127.0.0.1:8048/) in a WebGL browser. Use the server’s one-time local link or sign in with the private token from `target/gpui-home/runtime/owner.token`.
 
 If Spark restarts while the page is open, sign in again when prompted. If you cancel, choose **Reload** inside GPUI to retry. In a paired workspace, choose **Return** first, sign in, then reopen the workspace. This keeps your drafts. Reloading the browser page discards drafts.
 
@@ -451,13 +452,13 @@ Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close
 
 Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. Settings opens Models & accounts. Links only act on the current machine. Switch explicitly in the top bar or Machines to work on a paired desktop. A reload starts at home.
 
-The browser shows **Loading Spark…** until GPUI starts, or an alert if the download or WebGL initialization fails. The preview index and unversioned files revalidate on each load. The packaged JavaScript, Wasm and DejaVu fonts have content hashes and can stay cached for a year. Software WebGL worked in Chromium. Hardware graphics and physical phone input still need validation.
+The browser shows **Loading Spark…** until GPUI starts, or an alert if the download or WebGL initialization fails. The index and unversioned files revalidate on each load. The packaged JavaScript, Wasm and DejaVu fonts have content hashes and can stay cached for a year. Software WebGL worked in Chromium. Hardware graphics and physical phone input still need validation.
 
 Chromium exposes panel and chat buttons, settings, question and form controls, and the active dialog to screen readers. Use Tab and Shift+Tab to move, then Enter or Space to activate a button. The focused text field uses GPUI’s shared browser editor, which mirrors only part of a long draft around the cursor. Masked fields announce that they are secret. Only rendered transcript rows are available. Use the transcript keys above to bring other rows into view. Replies may include Markdown punctuation. Some read-only text, including Board messages and the explanation in an unavailable diagram preview, is not exposed to screen readers yet.
 
-Keep all three DejaVu files. GPUI can use fonts available to the browser for many Chinese, Japanese and Korean characters missing from DejaVu. No extra preview asset is needed. To check, paste `café 漢字 🌳` into a new draft. If `漢字` appears as boxes, try a browser with access to a local CJK font such as Noto Sans CJK. GPUI skips browser fallback for some characters, including `〇` and fullwidth Latin letters, so they can still appear as boxes. Spacing varies by browser and font.
+Keep all three DejaVu files. GPUI can use fonts available to the browser for many Chinese, Japanese and Korean characters missing from DejaVu. No extra web asset is needed. To check, paste `café 漢字 🌳` into a new draft. If `漢字` appears as boxes, try a browser with access to a local CJK font such as Noto Sans CJK. GPUI skips browser fallback for some characters, including `〇` and fullwidth Latin letters, so they can still appear as boxes. Spacing varies by browser and font.
 
-To check IME input in a disposable preview, start composing a word and click **+ New** before committing. Type in the new draft. Only the new text should appear there. Return to the first draft and check that the word appears once.
+To check IME input in a disposable workspace, start composing a word and click **+ New** before committing. Type in the new draft. Only the new text should appear there. Return to the first draft and check that the word appears once.
 
 For a simulated commit key, type `/pl` in an empty composer with suggestions enabled. Run this in the browser console. The draft should stay at `/pl` until a separate ordinary Enter completes `/plan`.
 
@@ -472,7 +473,7 @@ for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
 
 ## Scope and checks
 
-Use the shipping client for unsupported questions and for work on linked machines beyond what this guide covers. GPUI requires explicit boolean masking flags on ordinary questions and rejects ambiguous requests. It cannot recover missing or conflicting flags already normalized by the server. There is no automatic switch to this preview.
+GPUI requires explicit boolean masking flags on ordinary questions and rejects ambiguous requests. It cannot recover missing or conflicting flags already normalized by the server.
 
 In replies, peer messages and expanded thinking, **Copy path** copies the destination of a Markdown link or image such as `[Plan](docs/plan.md)`. Spark doesn't open the file. These actions work with destinations written directly in parentheses. Reference-style images keep their labels. An image inside a local link contributes its label to the link. **Copy path** copies the outer destination.
 
@@ -482,7 +483,7 @@ Trigger deliveries show the trigger name, source type and configured message whe
 
 Your messages keep punctuation, HTML tags and indentation. Inline and fenced code, tables, math and HTTP or HTTPS addresses format in the transcript. **Copy** keeps your original text.
 
-Messages and expanded thinking can show inline math such as `$$x^2$$` and display equations between lines containing `$$`. Copy keeps the Markdown source. Prices and code stay literal. The preview uses [latex-rust](https://crates.io/crates/latex-rust) and bundled STIX fonts locally ([notices](latex-rust-notice.txt)). The preview supports common symbols, scripts, roots, fractions, sums and integrals. A formula can contain one rectangular `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix` or `Vmatrix` up to 8×8, or one `aligned` block with up to four rows and one `&` per row. Omit square brackets after `\begin` and separate rows with `\\`. Incomplete or unsupported expressions use the existing source view. This includes other environments, row options, tags, labels, macros, stacked labels, color and size commands, and expressions beyond 12 parser levels, 1,024 bytes, 16 em wide or 16 em tall. Delimiters can be shorter than a tall matrix.
+Messages and expanded thinking can show inline math such as `$$x^2$$` and display equations between lines containing `$$`. Copy keeps the Markdown source. Prices and code stay literal. Spark uses [latex-rust](https://crates.io/crates/latex-rust) and bundled STIX fonts locally ([notices](latex-rust-notice.txt)). Spark supports common symbols, scripts, roots, fractions, sums and integrals. A formula can contain one rectangular `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix` or `Vmatrix` up to 8×8, or one `aligned` block with up to four rows and one `&` per row. Omit square brackets after `\begin` and separate rows with `\\`. Incomplete or unsupported expressions use the existing source view. This includes other environments, row options, tags, labels, macros, stacked labels, color and size commands, and expressions beyond 12 parser levels, 1,024 bytes, 16 em wide or 16 em tall. Delimiters can be shorter than a tall matrix.
 
 Use **View diagram** on a `mermaid` code block in a reply or peer message. It opens a snapshot. During a reply the diagram can be incomplete. Reopen it for the latest version. Press Escape or choose **Close** to return to the source. **Copy** is available when the reply finishes. Rendering runs locally on request with [mmdflux](https://crates.io/crates/mmdflux) ([license](mmdflux-license.txt)), resvg and the bundled STIX Two Text font.
 
@@ -490,7 +491,7 @@ The preview accepts up to 1,024 bytes. Sequence diagrams can have up to 8 partic
 
 For `classDiagram`, `stateDiagram` or `stateDiagram-v2`, put the header on its own line. Use one relationship per line with spaces around the arrow, as in `Trail <|-- LoopTrail` or `Open --> Closed : snow`. An optional label can use letters, digits, spaces and `_ - . , ! ?`. Names start with an ASCII letter and can include ASCII letters, digits and underscores. State transitions use `-->` and can start or end at `[*]`. Class relationships support `-->`, `<|--`, `--|>`, `..>`, `*--` and `o--`. Leave out declarations, members, notes and directives.
 
-Large drawings scale to fit. Custom styles, extended links, parser warnings, unsupported characters, `%%` or `&` can make the preview unavailable. Copy still works. Layout can differ from the shipping client, links are inert and labels can show Markdown and entity codes literally.
+Large drawings scale to fit. Custom styles, extended links, parser warnings, unsupported characters, `%%` or `&` can make the preview unavailable. Copy still works. Links are inert and labels can show Markdown and entity codes literally.
 
 ### Checks from the repository root
 

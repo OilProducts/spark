@@ -50,17 +50,14 @@ pub(crate) async fn serve_asset(
     match loaded {
         Ok(Some(resource)) => {
             let content_type = content_type_for_asset(resource.logical_path());
-            // Vite hashes its bundles. The optional GPUI directory also contains
-            // an index and wasm-bindgen snippets with stable names.
-            let path = resource.logical_path();
-            let cache = if path == "assets/spark-app-icon.png"
-                || path
-                    .strip_prefix("assets/spark-gpui/")
-                    .is_some_and(|name| !hashed_gpui_asset(name))
+            let cache = if resource
+                .logical_path()
+                .strip_prefix("assets/")
+                .is_some_and(hashed_gpui_asset)
             {
-                "no-cache"
-            } else {
                 "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
             };
             let mut response = serve_resource(resource, content_type);
             response
@@ -76,11 +73,14 @@ fn hashed_gpui_asset(name: &str) -> bool {
     let Some((stem, "js" | "wasm" | "ttf")) = name.rsplit_once('.') else {
         return false;
     };
-    let Some((_, hash)) = stem.rsplit_once('-') else {
+    let stem = name.strip_suffix("_bg.wasm").unwrap_or(stem);
+    let Some((prefix, hash)) = stem.rsplit_once('-') else {
         return false;
     };
-    let hash = hash.strip_suffix("_bg").unwrap_or(hash);
-    !name.contains('/') && hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    !prefix.is_empty()
+        && !name.contains('/')
+        && hash.len() == 12
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn serve_resource(resource: spark_assets::ResourceFile, content_type: &'static str) -> Response {

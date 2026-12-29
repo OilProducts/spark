@@ -432,6 +432,7 @@ fn installed_server_settings_serve_embedded_ui_beside_package_root() {
     assert_eq!(spark_assets::frontend::resolve_index_path(&settings), None);
     let index = spark_assets::frontend::load_index(&settings).expect("packaged index");
     assert_eq!(index.source(), ResourceSource::Packaged);
+    assert!(index.text().unwrap().contains("<title>Spark</title>"));
     assert_eq!(index.filesystem_path(), None);
 }
 

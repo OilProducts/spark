@@ -1,8 +1,6 @@
 //! Stable, project- and agent-grouped sidebar for Spark GPUI (native + WASM).
 //!
-//! Reference: `specs/spark-workspace.md` (Chat sidebar),
-//! `frontend/src/features/projects/model/projectChoices.ts`, and
-//! `frontend/src/features/projects/components/ProjectsSidebar.tsx`.
+//! Reference: `specs/spark-workspace.md` (Chat sidebar).
 
 use std::collections::{HashMap, HashSet};
 

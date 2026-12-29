@@ -9,6 +9,7 @@ on:
       - Cargo.*
       - justfile
       - .github/workflows/gpui-ci.yml
+      - .github/workflows/release.yml
 
 permissions:
   contents: read
@@ -35,7 +36,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libxcb1-dev libxkbcommon-x11-dev libfontconfig-dev minisign
+          sudo apt-get install -y libasound2-dev libxcb1-dev libxkbcommon-x11-dev libfontconfig-dev minisign fonts-dejavu-core
           bash apps/spark-gpui/prepare-sherpa.sh x86_64-unknown-linux-gnu
       - name: Test native, desktop and Preview
         run: |
@@ -49,4 +50,8 @@ jobs:
           cargo clippy --locked -p spark-gpui --all-targets --no-deps --features desktop -- -D warnings
           cargo clippy --locked -p spark-gpui --all-targets --no-deps --all-features -- -D warnings
           cargo clippy --locked -p spark-gpui --all-targets --target wasm32-unknown-unknown -- -D warnings
-      - run: cargo build --locked --release -p spark-gpui --target wasm32-unknown-unknown
+      - run: cargo install --locked wasm-bindgen-cli --version 0.2.131
+      - name: Build GPUI Wasm and test the embedded web UI
+        run: |
+          bash apps/spark-gpui/package-web.sh
+          SPARK_REQUIRE_BUILT_FRONTEND=1 cargo test --locked -p spark-http --test contracts product_shell_contracts

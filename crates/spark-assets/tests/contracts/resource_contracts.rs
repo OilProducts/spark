@@ -31,7 +31,7 @@ fn frontend_resource_order_prefers_explicit_ui_then_source_then_packaged() {
     fs::write(explicit_assets.join("app.js"), "explicit();").expect("explicit js");
 
     let project_root = temp.path().join("source-root");
-    let source_dist = project_root.join("frontend/dist");
+    let source_dist = project_root.join("apps/spark-gpui/dist");
     let source_assets = source_dist.join("assets");
     fs::create_dir_all(&source_assets).expect("source assets");
     fs::write(source_dist.join("index.html"), "<main>source</main>").expect("source index");
@@ -79,7 +79,7 @@ fn frontend_resource_order_prefers_explicit_ui_then_source_then_packaged() {
     assert!(packaged_index
         .text()
         .expect("utf-8")
-        .contains("<div id=\"root\"></div>"));
+        .contains("<title>Spark</title>"));
     assert_eq!(
         frontend::load_asset(&settings, "assets/spark-app-icon.png")
             .expect("asset lookup")

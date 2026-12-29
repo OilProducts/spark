@@ -397,7 +397,7 @@ fn source_checkout_guard_messages_match_cargo_contract() {
     std::fs::create_dir_all(root.join("crates/spark-cli")).expect("cli crate");
     std::fs::create_dir_all(root.join("crates/spark-server")).expect("server crate");
     std::fs::create_dir_all(root.join("crates/spark-assets/assets/skills")).expect("skills");
-    std::fs::create_dir_all(root.join("frontend")).expect("frontend");
+    std::fs::create_dir_all(root.join("apps/spark-gpui")).expect("apps/spark-gpui");
     let empty_env = BTreeMap::<String, String>::new();
 
     assert!(is_source_checkout(root));

@@ -33,8 +33,8 @@ docker run -d --name spark-mathlab \
   spark-server serve --host 0.0.0.0 --port 4242
 ```
 
-Sign in once through Spark's Settings screen or run these commands on the host
-after the container starts. Codex stores credentials under the mounted `SPARK_HOME`.
+After the container starts, run these commands on the host to sign in once.
+Codex stores credentials under the mounted `SPARK_HOME`.
 Keep the host's `auth.json` separate.
 
 ```sh
@@ -45,9 +45,9 @@ docker exec -it spark-mathlab \
 
 ## Use
 
-Open the container's Spark server directly (for example `http://127.0.0.1:4243`)
-or pair it as a linked environment from your primary Spark server so flows and
-conversations can delegate math work to it.
+The image excludes the web UI. Pair the container as a linked environment
+from your primary Spark server so flows and conversations can delegate math
+work to it.
 
 The bundled flows under `flows/math-research/` seed empty project directories
 from `/opt/mathlab/workspace-template` (integrity rules in its `AGENTS.md`;

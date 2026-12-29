@@ -17,12 +17,15 @@ async fn source_frontend_dist_serves_index_icon_favicon_and_json_asset_errors() 
     assert_eq!(index.0, StatusCode::OK);
     assert_eq!(index.1, "text/html; charset=utf-8");
     let index_text = String::from_utf8(index.2).expect("index utf-8");
-    assert!(index_text.contains("<div id=\"root\"></div>"));
+    assert!(index_text.contains("<title>Spark</title>"));
 
     let icon = request_bytes(app.clone(), "/assets/spark-app-icon.png").await;
     assert_eq!(icon.0, StatusCode::OK);
     assert_eq!(icon.1, "image/png");
-    assert_eq!(icon.2.len(), 969_369);
+    assert_eq!(
+        icon.2,
+        fs::read(repo_root().join("apps/spark-gpui/icons/128x128@2x.png")).unwrap()
+    );
 
     let favicon = request_bytes(app.clone(), "/favicon.ico").await;
     assert_eq!(favicon.0, StatusCode::OK);
@@ -121,12 +124,28 @@ async fn packaged_frontend_dist_serves_when_source_tree_ui_is_unavailable() {
     assert_eq!(index.0, StatusCode::OK);
     assert_eq!(index.1, "text/html; charset=utf-8");
     let index_text = String::from_utf8(index.2).expect("index utf-8");
-    assert!(index_text.contains("<div id=\"root\"></div>"));
+    assert!(index_text.contains("<title>Spark</title>"));
+    let built = repo_root().join("apps/spark-gpui/dist/index.html");
+    if built.is_file() {
+        assert_eq!(index_text, fs::read_to_string(built).unwrap());
+        assert!(index_text.contains("import('./assets/spark-"));
+        for path in index_text
+            .split('\'')
+            .filter_map(|s| s.strip_prefix("./assets/"))
+        {
+            assert_eq!(
+                request_bytes(app.clone(), &format!("/assets/{path}"))
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+    }
 
     let icon = request_bytes(app.clone(), "/assets/spark-app-icon.png").await;
     assert_eq!(icon.0, StatusCode::OK);
     assert_eq!(icon.1, "image/png");
-    assert!(icon.2.len() > 1000);
+    assert!(icon.2.starts_with(b"\x89PNG"));
 
     let favicon = request_bytes(app.clone(), "/favicon.ico").await;
     assert_eq!(favicon.0, StatusCode::OK);
@@ -222,18 +241,22 @@ fn settings(root: &Path) -> SparkSettings {
 async fn ui_is_gzipped_on_request_and_only_hashed_bundles_are_cached_for_good() {
     let temp = tempfile::tempdir().expect("tempdir");
     let ui_root = temp.path().join("ui");
-    fs::create_dir_all(ui_root.join("assets")).expect("assets");
+    let assets = ui_root.join("assets");
+    fs::create_dir_all(assets.join("snippets")).expect("assets");
     fs::write(ui_root.join("index.html"), "<!doctype html>".repeat(10)).expect("index");
-    fs::write(
-        ui_root.join("assets/index-AbCd1234.js"),
-        "let x = 1;\n".repeat(100),
-    )
-    .expect("js");
-    let gpui = ui_root.join("assets/spark-gpui");
-    fs::create_dir(&gpui).unwrap();
     let immutable = "public, max-age=31536000, immutable";
     let files = [
-        ("index.html", "text/html; charset=utf-8", "no-cache"),
+        (
+            "snippets/spark-012345abcdef.js",
+            "text/javascript; charset=utf-8",
+            "no-cache",
+        ),
+        (
+            "spark-012345abcdef_bg.js",
+            "text/javascript; charset=utf-8",
+            "no-cache",
+        ),
+        ("spark-012345abcdef.wasm", "application/wasm", immutable),
         ("spark_bg.wasm", "application/wasm", "no-cache"),
         (
             "spark-abcdefghijkl.js",
@@ -249,7 +272,7 @@ async fn ui_is_gzipped_on_request_and_only_hashed_bundles_are_cached_for_good() 
         ("DejaVuSans-Bold-012345abcdef.ttf", "font/ttf", immutable),
     ];
     for (name, _, _) in files {
-        fs::write(gpui.join(name), b"test").unwrap();
+        fs::write(assets.join(name), "test".repeat(100)).unwrap();
     }
     fs::write(ui_root.join("assets/spark-app-icon.png"), b"icon").expect("icon");
     let mut settings = settings(temp.path());
@@ -280,14 +303,15 @@ async fn ui_is_gzipped_on_request_and_only_hashed_bundles_are_cached_for_good() 
             )
         }
     };
-    let (encoding, cache, _) = headers("/assets/index-AbCd1234.js").await;
-    assert_eq!(encoding.as_deref(), Some("gzip"));
-    assert_eq!(cache.as_deref(), Some(immutable));
+    assert_eq!(
+        headers("/assets/spark-012345abcdef.js").await.0.as_deref(),
+        Some("gzip")
+    );
     let (encoding, cache, _) = headers("/").await;
     assert_eq!(encoding.as_deref(), Some("gzip"));
     assert_eq!(cache.as_deref(), Some("no-cache"));
     for (name, mime, policy) in files {
-        let (_, cache, content_type) = headers(&format!("/assets/spark-gpui/{name}")).await;
+        let (_, cache, content_type) = headers(&format!("/assets/{name}")).await;
         assert_eq!(content_type.as_deref(), Some(mime), "{name}");
         assert_eq!(cache.as_deref(), Some(policy), "{name}");
     }
