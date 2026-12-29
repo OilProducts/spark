@@ -2738,9 +2738,12 @@ fn typed_markdown(input: &str) -> String {
         let end = pos.end.offset;
         let raw = &source[start..end];
         match node {
-            Node::Text(_) => literal(out, raw),
             Node::Link(_) => {
-                let url = raw.trim_end_matches('>');
+                let url = raw
+                    .split(['<', '>'])
+                    .next()
+                    .unwrap()
+                    .trim_end_matches(['"', '\'']);
                 if safe_http_url(url).is_some() {
                     out.push('<');
                     out.push_str(url);
@@ -2750,13 +2753,32 @@ fn typed_markdown(input: &str) -> String {
                     literal(out, raw);
                 }
             }
+            // Only pass through spans that TextView will parse with the same boundaries.
+            // Input line endings are normalized below. Keep block markers inside the span.
+            Node::InlineCode(_) | Node::InlineMath(_) => out.push_str(&raw.replace('\n', " ")),
+            // Indented code starts at the indentation, fenced code at the marker.
+            Node::Code(_) if raw.starts_with("```") || raw.starts_with("~~~") => out.push_str(raw),
+            Node::Math(_) => out.push_str(raw),
+            // GFM reads a delimiter starting with "- " as a list before testing for tables.
+            Node::Table(_)
+                if raw.lines().nth(1).is_some_and(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("- ") || line.starts_with("-\t")
+                }) =>
+            {
+                literal(out, raw)
+            }
             Node::Paragraph(_)
             | Node::Root(_)
             | Node::Table(_)
             | Node::TableRow(_)
             | Node::TableCell(_) => {
                 // Table separators and block boundaries stay verbatim.
-                for child in node.children().unwrap() {
+                for (index, child) in node.children().unwrap().iter().enumerate() {
+                    // A literalized indented line must not become another table row.
+                    if index > 0 && matches!(node, Node::Root(_)) {
+                        out.push('\n');
+                    }
                     let span = child.position().unwrap();
                     let gap = &source[start..span.start.offset];
                     if matches!(node, Node::Paragraph(_)) {
@@ -2769,7 +2791,7 @@ fn typed_markdown(input: &str) -> String {
                 }
                 out.push_str(&source[start..end]);
             }
-            _ => out.push_str(raw),
+            _ => literal(out, raw),
         }
     }
 
@@ -2780,7 +2802,6 @@ fn typed_markdown(input: &str) -> String {
             block_quote: false,
             character_escape: false,
             character_reference: false,
-            code_indented: false,
             definition: false,
             hard_break_escape: false,
             hard_break_trailing: false,
@@ -4365,11 +4386,107 @@ mod tests {
         );
     }
 
+    #[test]
+    fn typed_markdown_preserves_text_and_boundaries_in_text_view() {
+        use markdown::mdast::Node;
+
+        fn check<'a>(node: &'a Node, links: &mut Vec<&'a str>) {
+            match node {
+                Node::Root(_)
+                | Node::Paragraph(_)
+                | Node::Text(_)
+                | Node::Break(_)
+                | Node::InlineCode(_)
+                | Node::InlineMath(_)
+                | Node::Code(_)
+                | Node::Math(_)
+                | Node::Table(_)
+                | Node::TableRow(_)
+                | Node::TableCell(_) => {}
+                Node::Link(link) => {
+                    assert_eq!(node.to_string(), link.url);
+                    links.push(&link.url);
+                }
+                _ => panic!("unexpected formatting: {node:?}"),
+            }
+            if let Some(children) = node.children() {
+                for child in children {
+                    check(child, links);
+                }
+            }
+        }
+
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.math_flow = true;
+        options.constructs.math_text = true;
+        let web: &[&str] = &["https://a.test/x"];
+        for (input, expected, urls) in [
+            (r#"<a href="https://a.test/x">click</a>"#, None, web),
+            (r#"<a href="https://a.test/x">**now**</a>"#, None, web),
+            ("curl https://a.test/x>out.txt", None, web),
+            ("'https://a.test/x'<br>", None, web),
+            (
+                "https://example.test/a>[spoof](https://evil.test)",
+                None,
+                &["https://example.test/a", "https://evil.test"],
+            ),
+            (
+                "https://example.test/a>![img](https://evil.test/x.png)",
+                None,
+                &["https://example.test/a", "https://evil.test/x.png"],
+            ),
+            (
+                "a `x\r\n# h\r- l\n> q\n<div>` b",
+                Some("a x # h - l > q <div> b"),
+                &[],
+            ),
+            (
+                "a $$x\n# h\n- l\n> q\n<div>$$ b",
+                Some("a x # h - l > q <div> b"),
+                &[],
+            ),
+            ("    # *literal*", None, &[]),
+            ("    `hi` *x*", None, &[]),
+            ("    ```rust\n    # hi\n    ```", None, &[]),
+            ("    $$\n    *x*\n    $$", None, &[]),
+            ("    |a|b|\n    |-|-|\n    |# hi|x|", None, &[]),
+            (
+                "```\nfoo\n    ```\n# **hi**\n```",
+                Some("foo\n    ```\n# **hi**"),
+                &[],
+            ),
+            ("a\n- |", None, &[]),
+        ] {
+            let root = markdown::to_mdast(&typed_markdown(input), &options).unwrap();
+            let mut links = Vec::new();
+            check(&root, &mut links);
+            assert_eq!(links, urls, "{input:?}");
+            // mdast concatenates text across breaks and table cells.
+            assert_eq!(
+                root.to_string().replace('\u{a0}', " "),
+                expected
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| input.replace('\n', "")),
+                "{input:?}"
+            );
+        }
+
+        let table = typed_markdown("|a|b|\n|-|-|\n    *x*");
+        let root = markdown::to_mdast(&table, &options).unwrap();
+        let [Node::Table(_), Node::Paragraph(line)] = root.children().unwrap().as_slice() else {
+            panic!("expected a table followed by a separate line: {root:?}");
+        };
+        assert_eq!(
+            line.children[0].to_string().replace('\u{a0}', " "),
+            "    *x*"
+        );
+    }
+
     #[gpui::test]
     fn typed_messages_format_code_tables_and_math_but_copy_verbatim(cx: &mut TestAppContext) {
         let (view, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
-        let source = "  # *glob* __id__ \\ &amp; <b>\r\n    - item\n> quote `a*b` $$x^2$$\n\n~~~rust\nlet a = *p;\n~~~\n\n| A | B |\n|---|---|\n| *raw* | `ok` |\n\n$$\nx^3\n$$";
+        let source = "  # *glob* __id__ \\ &amp; <b>\r\n    - item\n> quote `a*b` $$x^2$$\n<a href=\"https://a.test/x\">**now**</a>\na `x\n# h\n- l` b\n\n~~~rust\nlet a = *p;\n~~~\n\n| A | B |\n|---|---|\n| *raw* | `ok` |\n\n$$\nx^3\n$$";
         let turn =
             json!({"id":"u","role":"user","kind":"message","content":source,"status":"complete"});
         set_owned(&view, &[turn], &[], true, &mut cx);
@@ -4382,7 +4499,9 @@ mod tests {
                 "{text:?}"
             );
             assert!(
-                text.contains("let a = *p;")
+                text.contains(r#"<a href="https://a.test/x">**now**</a>"#)
+                    && text.contains("a x # h - l b")
+                    && text.contains("let a = *p;")
                     && text.contains("*raw*")
                     && !text.contains("~~~")
                     && !text.contains("---"),

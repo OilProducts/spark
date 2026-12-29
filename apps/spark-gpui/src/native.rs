@@ -127,7 +127,9 @@ pub fn run() -> Result<()> {
     }
     #[cfg(all(windows, feature = "desktop"))]
     if let Some(bytes) = crate::desktop::RESTART.get() {
-        result?;
+        if let Err(error) = result {
+            eprintln!("Error stopping Spark before restart: {error:#}");
+        }
         return crate::desktop::launch_windows_installer(bytes)
             .context("Launching Spark installer");
     }
