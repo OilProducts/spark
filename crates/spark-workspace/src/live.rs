@@ -195,6 +195,11 @@ pub fn trigger_upsert_envelope(trigger: &Value) -> LiveEnvelope {
         .unwrap_or_default()
         .to_string();
     let project_path = trigger_project_path(trigger);
+    // The one-time webhook secret belongs only in the direct write response.
+    let mut payload = json!({"type":"trigger_upsert", "trigger":trigger});
+    if let Some(row) = payload["trigger"].as_object_mut() {
+        row.remove("webhook_secret");
+    }
     LiveEnvelope {
         event_type: "trigger.upsert".to_string(),
         project_path,
@@ -203,10 +208,7 @@ pub fn trigger_upsert_envelope(trigger: &Value) -> LiveEnvelope {
             id: Some(trigger_id),
         },
         cursor: None,
-        payload: json!({
-            "type": "trigger_upsert",
-            "trigger": trigger,
-        }),
+        payload,
         reason: None,
     }
 }

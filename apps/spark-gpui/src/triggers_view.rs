@@ -1,6 +1,7 @@
-//! Shared trigger list, details and schedule navigation.
+//! Trigger list, private diagnostics and editor navigation.
 use crate::board_view::project_display;
 use crate::graph_view::chat_full;
+use crate::schedule::Source;
 use crate::triggers::{Invalid, Trigger};
 use crate::ui::{colored_heading as heading, colored_note as note};
 use gpui::AnyElement;
@@ -130,38 +131,58 @@ impl Spark {
                     .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
             );
         }
-        if self.api.remote.is_none()
-            && !editing
-            && (!has_selected
-                || self
-                    .triggers
-                    .current()
-                    .is_some_and(|t| t.schedule.is_some()))
-        {
-            header = header.child(
-                colors
-                    .panel_button("schedule-open", status.is_some())
-                    .xsmall()
-                    .label(if has_selected { "Edit" } else { "New schedule" })
-                    .on_click(on_action(
-                        epoch,
-                        if has_selected {
-                            Action::Edit
-                        } else {
-                            Action::New
-                        },
-                        cx,
-                    )),
-            );
+        if self.api.remote.is_none() && !editing {
+            if !has_selected {
+                for source in [
+                    Source::Schedule,
+                    Source::BoardReply,
+                    Source::Poll,
+                    Source::Webhook,
+                ] {
+                    let label = format!("New {}", source.label());
+                    header = header.child(
+                        colors
+                            .panel_button(source.label(), status.is_some())
+                            .xsmall()
+                            .label(label)
+                            .on_click(on_action(epoch, Action::New(source), cx)),
+                    );
+                }
+            } else if let Some(d) = self.triggers.current().and_then(|t| t.definition.as_ref()) {
+                let label = if d.source_type == Source::FlowEvent {
+                    "Delete…"
+                } else if d.legacy.is_some() {
+                    "Rebind or delete…"
+                } else {
+                    "Edit"
+                };
+                header = header.child(
+                    colors
+                        .panel_button("schedule-open", status.is_some())
+                        .xsmall()
+                        .label(label)
+                        .on_click(on_action(epoch, Action::Edit, cx)),
+                );
+            }
         }
-        if self.api.remote.is_none() && !editing && !has_selected {
+        let has_details = if has_selected {
+            self.triggers
+                .current()
+                .is_some_and(|t| !t.diagnostics.is_empty())
+        } else {
+            self.triggers.invalid.iter().any(|i| i.error.is_some())
+        };
+        if !editing && has_details {
             header = header.child(
-                colors
-                    .panel_button("new-board-reply", status.is_some())
+                Button::new("trigger-diagnostics")
+                    .ghost()
                     .xsmall()
-                    .label("New Board reply trigger")
-                    .accessibility_label("New Board reply trigger")
-                    .on_click(on_action(epoch, Action::NewBoard, cx)),
+                    .label(if self.schedule.diagnostics {
+                        "Hide diagnostics"
+                    } else {
+                        "Show private diagnostics"
+                    })
+                    .on_click(on_action(epoch, Action::Diagnostics, cx)),
             );
         }
         let notice = if self.schedule.busy() {
@@ -252,8 +273,17 @@ impl Spark {
                 .card()
                 .border_color(colors.warning)
                 .child(heading("Some triggers couldn't be loaded", colors.warning));
-            for inv in &self.triggers.invalid {
+            for (index, inv) in self.triggers.invalid.iter().enumerate() {
                 box_ = box_.child(note(colors.muted, invalid_label(inv, &self.projects)));
+                if self.schedule.diagnostics
+                    && let Some(msg) = &inv.error
+                {
+                    box_ = box_.child(
+                        div()
+                            .id(("file-error", index))
+                            .child(colors.section("File error", vec![msg.clone()])),
+                    );
+                }
             }
             col = col.child(box_);
         }
@@ -382,7 +412,7 @@ impl Spark {
                 .into_any_element()
         };
 
-        let summary_card = colors
+        let mut summary_card = colors
             .card()
             .child(title(t, status_badge(&colors, t)))
             .child(note(colors.muted, kind))
@@ -390,13 +420,66 @@ impl Spark {
             .child(note(colors.muted, format!("ID: {}", t.key.1)))
             .child(note(colors.muted, format!("Source: {}", t.source)));
 
+        if let Some(d) = &t.definition {
+            match d.source_type {
+                Source::FlowEvent => summary_card = summary_card.child(note(
+                    colors.warning,
+                    "Flow event triggers are retired. Create a new trigger to replace this one.",
+                )),
+                Source::Webhook if self.api.remote.is_none() => {
+                    use crate::schedule::Action;
+                    use trigger_editor::on_action;
+                    let epoch = self.schedule.epoch;
+                    summary_card = summary_card.child(note(
+                        colors.muted,
+                        "POST /workspace/api/webhooks · Content-Type: application/json",
+                    ));
+                    if let Some(key) = d.source["webhook_key"].as_str() {
+                        summary_card = summary_card
+                            .child(note(colors.muted, format!("X-Spark-Webhook-Key: {key}")))
+                            .child(
+                                h_flex().child(
+                                    colors
+                                        .panel_button("copy-webhook-key", false)
+                                        .small()
+                                        .label("Copy key")
+                                        .on_click(on_action(epoch, Action::CopyKey, cx)),
+                                ),
+                            );
+                        if let Some(secret) = self.schedule.secret(t) {
+                            summary_card = summary_card.child(note(colors.muted,"X-Spark-Webhook-Secret · Store this now. Spark only returns a new secret once."))
+                                .child(h_flex().gap_2()
+                                .child(colors.panel_button("copy-secret", false).small().label("Copy secret").on_click(on_action(epoch,Action::CopySecret,cx)))
+                                .child(colors.panel_button("reveal-secret", false).small().label(if self.schedule.reveal { "Hide secret" } else { "Show secret" })
+                                    .on_click(on_action(epoch,Action::Reveal,cx))));
+                            if self.schedule.reveal {
+                                summary_card =
+                                    summary_card.child(note(colors.fg, secret.to_owned()));
+                            }
+                        } else if !t.protected {
+                            summary_card = summary_card.child(note(colors.muted, "Need a new X-Spark-Webhook-Secret? Open the editor and choose Regenerate secret on save."));
+                        }
+                    } else {
+                        summary_card = summary_card.child(note(
+                            colors.muted,
+                            "Enable this webhook to generate credentials.",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
         let status_card = colors.section(
             "Status",
             vec![
                 format!("Last triggered: {}", t.last.as_deref().unwrap_or("Never")),
                 format!(
                     "Next run: {}",
-                    if t.enabled && t.schedule.as_ref().is_some_and(|d| d.board) {
+                    if t.enabled
+                        && t.definition
+                            .as_ref()
+                            .is_some_and(|d| d.source_type == Source::BoardReply)
+                    {
                         "On new replies"
                     } else {
                         t.next.as_deref().unwrap_or("None scheduled")
@@ -420,6 +503,10 @@ impl Spark {
             .child(summary_card)
             .child(target_card)
             .child(status_card)
+            .when(
+                self.schedule.diagnostics && !t.diagnostics.is_empty(),
+                |c| c.child(colors.section("Diagnostics", t.diagnostics.clone())),
+            )
             .child(colors.section("Recent history", history))
             .into_any_element()
     }
@@ -441,7 +528,8 @@ mod tests {
             next: Some("2026-12-27 00:15:00 UTC".into()),
             result: Some("Succeeded"),
             history: vec![("2026-12-27 00:10:00 UTC".into(), "Succeeded")],
-            schedule: None,
+            definition: None,
+            diagnostics: vec![],
             destination: Some("chat-1".into()),
         }
     }
@@ -503,10 +591,12 @@ mod tests {
 
         let invalid = vec![
             Invalid {
+                error: None,
                 project_path: "/tmp/atlas-east".into(),
                 trigger_id: Some("broken-1".into()),
             },
             Invalid {
+                error: None,
                 project_path: "/tmp/gone".into(),
                 trigger_id: None,
             },

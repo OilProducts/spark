@@ -1,5 +1,6 @@
 //! Local inventory shared by Overview and the trigger inspector.
 use super::*;
+use schedule::Source;
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 #[derive(Default)]
@@ -18,6 +19,7 @@ pub(super) struct Triggers {
 pub(super) struct Invalid {
     pub project_path: String,
     pub trigger_id: Option<String>,
+    pub error: Option<String>,
 }
 
 pub(super) struct Trigger {
@@ -31,8 +33,9 @@ pub(super) struct Trigger {
     pub next: Option<String>,
     pub result: Option<&'static str>,
     pub history: Vec<(String, &'static str)>,
+    pub diagnostics: Vec<String>,
     pub destination: Option<String>,
-    pub schedule: Option<schedule::Definition>,
+    pub definition: Option<schedule::Definition>,
 }
 
 pub(super) fn utc(text: &str) -> Result<String> {
@@ -49,14 +52,14 @@ fn outcome(result: &str) -> &'static str {
     }
 }
 
-// Only display known schedule fields. Poll URLs, headers, actions, raw errors
+// Keep summaries safe for Overview and the list. Poll URLs, headers, actions, raw errors
 // (including TOML source lines) and history messages can all contain secrets.
-pub(super) fn source_summary(kind: &str, s: &Value) -> Result<String> {
+pub(super) fn source_summary(kind: Source, s: &Value) -> Result<String> {
     Ok(match (kind, s["kind"].as_str()) {
-        ("schedule", Some("once")) => {
+        (Source::Schedule, Some("once")) => {
             format!("Once · {}", utc(s["run_at"].as_str().unwrap_or_default())?)
         }
-        ("schedule", Some("weekly")) => {
+        (Source::Schedule, Some("weekly")) => {
             let days: Vec<String> = serde_json::from_value(s["weekdays"].clone())?;
             ensure!(
                 !days.is_empty()
@@ -81,26 +84,26 @@ pub(super) fn source_summary(kind: &str, s: &Value) -> Result<String> {
                 days.join(", ")
             )
         }
-        ("schedule", Some("interval")) | ("poll", _) => {
+        (Source::Schedule, Some("interval")) | (Source::Poll, _) => {
             let seconds = s["interval_seconds"].as_u64().unwrap_or_default();
             ensure!(seconds > 0);
             let (unit, label) = [(86400, "d"), (3600, "h"), (60, "min"), (1, "s")]
                 .into_iter()
                 .find(|(n, _)| seconds.is_multiple_of(*n))
                 .unwrap();
-            let prefix = if kind == "poll" {
+            let prefix = if kind == Source::Poll {
                 "Poll every"
             } else {
                 "Every"
             };
             format!("{prefix} {} {label}", seconds / unit)
         }
-        ("board_reply", _) => match s["topic_id"].as_u64() {
+        (Source::BoardReply, _) => match s["topic_id"].as_u64() {
             Some(id) => format!("Board topic #{id}"),
             None => "Board topic".into(),
         },
-        ("webhook", _) => "Webhook".into(),
-        ("flow_event", _) => "Flow event (retired)".into(),
+        (Source::Webhook, _) => "Webhook".into(),
+        (Source::FlowEvent, _) => "Flow event (retired)".into(),
         _ => anyhow::bail!("Unknown trigger source"),
     })
 }
@@ -114,7 +117,7 @@ pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
         revision: String,
         enabled: bool,
         protected: bool,
-        source_type: String,
+        source_type: Source,
         source: Value,
         action: Action,
         state: State,
@@ -122,12 +125,16 @@ pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
     #[derive(Deserialize)]
     struct Action {
         mode: String,
+        flow_name: Option<String>,
+        mission_id: Option<String>,
+        role: Option<String>,
         conversation_id: Option<String>,
         message: Option<String>,
     }
     #[derive(Deserialize)]
     struct State {
         activation_error: Option<String>,
+        last_error: Option<String>,
         last_result: Option<String>,
         last_fired_at: Option<String>,
         next_run_at: Option<String>,
@@ -137,6 +144,7 @@ pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
     struct Entry {
         timestamp: String,
         status: String,
+        message: Option<String>,
     }
 
     let mut keys = std::collections::HashSet::new();
@@ -144,46 +152,75 @@ pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
     for t in serde_json::from_value::<Vec<Row>>(data)? {
         let key = (t.project_path, t.id);
         ensure!(!key.0.is_empty() && !key.1.is_empty() && keys.insert(key.clone()));
-        let retired = t.source_type == "flow_event";
+        let retired = t.source_type == Source::FlowEvent;
         let chat = t.action.mode == "conversation";
         let result = t.state.last_result.as_deref().map(outcome);
-        let problem = if t.state.activation_error.is_some_and(|e| !e.is_empty()) {
-            Some("Not running")
-        } else if retired {
+        let problem = if retired {
             Some("Retired source")
         } else if !chat {
             Some("Needs rebinding")
+        } else if t
+            .state
+            .activation_error
+            .as_ref()
+            .is_some_and(|e| !e.is_empty())
+        {
+            Some("Not running")
         } else if t.enabled && result == Some("Failed") {
             Some("Last firing failed")
         } else {
             None
         };
-        let board = t.source_type == "board_reply";
-        let schedule = (chat
-            && (t.source_type == "schedule"
-                || (board
-                    && t.source["topic_id"]
-                        .as_u64()
-                        .is_some_and(schedule::valid_topic)))
-            && !t.revision.is_empty()
-            && !matches!(key.1.as_str(), "." | ".."))
+        let legacy = match t.action.mode.as_str() {
+            "mission" => Some(t.action.mission_id.unwrap_or_else(|| "mission".into())),
+            "role" => Some(t.action.role.unwrap_or_else(|| "role".into())),
+            "static" => Some(t.action.flow_name.unwrap_or_else(|| "flow".into())),
+            _ => None,
+        };
+        let mut diagnostics = Vec::new();
+        if let Some(error) = t.state.activation_error.filter(|s| !s.is_empty()) {
+            diagnostics.push(format!("Activation · {error}"));
+        }
+        if let Some(error) = t.state.last_error.filter(|s| !s.is_empty()) {
+            diagnostics.push(format!("Last error · {error}"));
+        }
+        for entry in t.state.recent_history.iter().take(5) {
+            if let Some(msg) = entry.message.as_ref().filter(|s| !s.is_empty()) {
+                diagnostics.push(format!(
+                    "{} · {} · {msg}",
+                    utc(&entry.timestamp)?,
+                    outcome(&entry.status)
+                ));
+            }
+        }
+        let summary = source_summary(t.source_type, &t.source)?;
+        let definition = (!t.revision.is_empty()
+            && api::valid_segment(&key.1)
+            && (chat || legacy.is_some() || retired)
+            && !(t.protected && (retired || !chat))
+            && (t.source_type != Source::BoardReply
+                || t.source["topic_id"]
+                    .as_u64()
+                    .is_some_and(schedule::valid_topic)))
         .then(|| schedule::Definition {
-            board,
+            source_type: t.source_type,
+            legacy,
             revision: t.revision,
             protected: t.protected,
             name: t.name.clone(),
             enabled: t.enabled,
-            source: t.source.clone(),
-            chat: t.action.conversation_id.clone(),
-            reminder: t.action.message,
+            source: t.source,
+            chat: t.action.conversation_id.clone().filter(|_| chat),
+            reminder: t.action.message.filter(|_| chat),
         });
         items.push(Trigger {
-            schedule,
+            definition,
+            diagnostics,
             key,
             title: t.name,
             enabled: t.enabled,
             protected: t.protected,
-            source: source_summary(&t.source_type, &t.source)?,
+            source: summary,
             problem,
             last: t.state.last_fired_at.as_deref().map(utc).transpose()?,
             next: t.state.next_run_at.as_deref().map(utc).transpose()?,
@@ -379,6 +416,13 @@ mod tests {
         assert_eq!(t.source, "Once · 2046-06-01 15:15:00 UTC");
         assert_eq!(t.history, [("2026-01-01 00:00:00 UTC".into(), "Failed")]);
         assert!(t.problem.is_none());
+        assert_eq!(
+            t.diagnostics,
+            [
+                "Last error · private",
+                "2026-01-01 00:00:00 UTC · Failed · private"
+            ]
+        );
         data["enabled"] = json!(true);
         assert_eq!(read(&data).problem, Some("Last firing failed"));
         data["source_type"] = json!("poll");
@@ -396,7 +440,8 @@ mod tests {
         data["source_type"] = json!("flow_event");
         assert_eq!(read(&data).problem, Some("Retired source"));
         data["state"]["activation_error"] = json!("private");
-        assert_eq!(read(&data).problem, Some("Not running"));
+        assert_eq!(read(&data).problem, Some("Retired source"));
+        assert!(read(&data).diagnostics[0].contains("Activation · private"));
         assert!(read(&data).destination.is_none());
     }
 

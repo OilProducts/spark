@@ -1,7 +1,7 @@
 //! Project and chat choices, timing, private reminder and deletion review.
 use crate::board_view::project_display;
 use crate::graph_view::{chat_full, chat_meta, chat_name};
-use crate::schedule::{Action, Editor, Kind, Page};
+use crate::schedule::{Action, Editor, Kind, Page, Source};
 use crate::sidebar::{order_projects, project_label};
 use crate::ui::{colored_heading as heading, colored_note as note};
 use gpui::AnyElement;
@@ -31,36 +31,26 @@ pub(super) fn on_action(
     })
 }
 
-fn activation_effect(board: bool, enabled: bool) -> &'static str {
-    match (board, enabled) {
-        (true, true) => {
+fn activation_effect(source: Source, enabled: bool) -> &'static str {
+    if !enabled {
+        return "Saving disables deliveries until you enable them.";
+    }
+    match source {
+        Source::BoardReply => {
             "After saving, a new reply from someone else can wake the chat with topic ID, reply ID and author only, plus any reminder. No replay or Board posts."
         }
-        (true, false) => "Saving disables Board reply deliveries until you enable them.",
-        (false, true) => {
-            "Saving enables automatic chat delivery. Overdue schedules may run immediately."
+        Source::Poll => {
+            "Each check can send every item with an ID to the chat, including items seen before."
         }
-        (false, false) => "Saving disables scheduled deliveries until you enable them.",
+        Source::Webhook => "Requests with the key and secret can start work in this chat.",
+        _ => "Saving enables automatic chat delivery. Overdue schedules may run immediately.",
     }
 }
 
-fn delete_effect(board: bool) -> &'static str {
-    if board {
-        "This deletes the project’s trigger file and local settings. Board topics, chats and other files stay."
-    } else {
-        "This deletes the project’s schedule file and local settings. Chats and other files stay."
-    }
-}
+const DELETE_EFFECT: &str = "This deletes the project’s trigger file and local settings. Board topics, chats and other files stay.";
 
-fn confirm_delete_a11y(board: bool, name: &str, id: &str, project: &str, summary: &str) -> String {
-    let effect = delete_effect(board);
-    if board {
-        format!(
-            "Confirm delete Board reply trigger {name} (ID {id}, {summary} in {project}). {effect}"
-        )
-    } else {
-        format!("Confirm delete schedule {name} (ID {id} in {project}). {effect}")
-    }
+fn confirm_delete_a11y(name: &str, id: &str, project: &str, summary: &str) -> String {
+    format!("Confirm delete {name} (ID {id}, {summary} in {project}). {DELETE_EFFECT}")
 }
 
 impl Spark {
@@ -80,25 +70,17 @@ impl Spark {
 
     fn render_schedule_projects(&self, epoch: u64, busy: bool, cx: &Context<Self>) -> AnyElement {
         let colors = ui::colors(cx);
-        let board = self.schedule.new_board;
+        let noun = self.schedule.new_source.label();
         let mut col = v_flex()
             .w_full()
             .gap_2()
             .child(heading(
-                if board {
-                    "Choose project for new Board reply trigger"
-                } else {
-                    "Choose project for new schedule"
-                },
+                format!("Choose project for new {noun}"),
                 colors.muted,
             ))
             .child(note(
                 colors.muted,
-                if board {
-                    "The trigger file is saved in this project. Choose a local Board topic and chat in the same project."
-                } else {
-                    "The schedule file is saved in this project. Choose a chat in the same project."
-                },
+                "The trigger file is saved in this project. Choose a chat in the same project.",
             ));
 
         for p in order_projects(&self.projects)
@@ -114,14 +96,7 @@ impl Spark {
                     .p_2p5()
                     .disabled(busy)
                     .when(busy, |b| b.text_color(colors.muted))
-                    .accessibility_label(format!(
-                        "New {} in {label} ({path})",
-                        if board {
-                            "Board reply trigger"
-                        } else {
-                            "schedule"
-                        }
-                    ))
+                    .accessibility_label(format!("New {noun} in {label} ({path})"))
                     .on_click(on_action(epoch, Action::Project(path.clone()), cx))
                     .child(
                         v_flex()
@@ -240,13 +215,8 @@ impl Spark {
         let is_create = ed.id.is_none();
         let project = project_display(&ed.path, &self.projects);
         let blocked = busy || self.schedule_block().is_some();
-        let save_blocked = blocked || (ed.board && !self.topic_ready(ed, cx));
-        let noun = if ed.board {
-            "Board reply trigger"
-        } else {
-            "schedule"
-        };
-
+        let save_blocked = blocked || (ed.needs_topic(cx) && !self.topic_ready(ed, cx));
+        let noun = ed.source_type.label();
         let scope_line = match &ed.id {
             None => format!("New {noun} · {project}"),
             Some(id) if ed.protected => format!("System {noun} · {project} · ID {id}"),
@@ -265,14 +235,7 @@ impl Spark {
             .child(heading("Name", colors.muted))
             .child(
                 Input::new(&ed.name)
-                    .aria_label(format!(
-                        "{} name in {project}",
-                        if ed.board {
-                            "Board reply trigger"
-                        } else {
-                            "Schedule"
-                        }
-                    ))
+                    .aria_label(format!("{noun} name in {project}"))
                     .readonly(busy),
             );
 
@@ -295,6 +258,14 @@ impl Spark {
                 },
                 destination.to_owned(),
             ));
+        if let Some(legacy) = ed.retired_action() {
+            target_card = target_card.child(note(
+                colors.warning,
+                format!(
+                    "Retired action · {legacy}. Choose a chat to replace it or delete this trigger."
+                ),
+            ));
+        }
         if !ed.protected {
             target_card = target_card.child(
                 h_flex().child(
@@ -315,18 +286,48 @@ impl Spark {
             );
         }
 
-        let source_card = if ed.board {
+        let source_card = if ed.source_type == Source::BoardReply {
             self.render_board_fields(ed, &project, epoch, busy, cx)
         } else if ed.protected {
             colors
                 .card()
-                .child(heading("Schedule (read-only)", colors.muted))
+                .child(heading("Source (read-only)", colors.muted))
                 .child(note(colors.muted, ed.summary.clone()))
+        } else if ed.source_type == Source::Poll {
+            let mut card = colors.card().child(heading("Web poll", colors.muted));
+            for (label, field) in [
+                ("Web address", &ed.url),
+                ("Interval in seconds", &ed.seconds),
+                ("List path · e.g. data.items", &ed.items),
+                ("Item ID path · e.g. id", &ed.item_id),
+                (
+                    "Private headers · JSON object of strings (optional)",
+                    &ed.headers,
+                ),
+            ] {
+                card = card
+                    .child(note(colors.muted, label))
+                    .child(Input::new(field).aria_label(label).readonly(busy));
+            }
+            let masked = ed.headers.read(cx).presentation().is_masked();
+            card.child(h_flex().child(colors.panel_button("poll-mask", busy).small()
+                .label(if masked { "Show headers" } else { "Hide headers" })
+                .on_click(on_action(epoch, Action::Headers, cx))))
+                .child(note(colors.muted,"The URL and paths are saved in the project file. Put credentials in headers, which stay on this machine."))
+        } else if ed.source_type == Source::Webhook {
+            colors.card()
+                .child(heading("Webhook", colors.muted))
+                .child(note(colors.muted,"POST JSON to /workspace/api/webhooks. Copy the key and new secret from the trigger after saving."))
+                .when(!is_create, |card| card
+                    .child(h_flex().child(colors.panel_button("rotate-secret", busy).small()
+                        .label(if ed.regenerate { "✓ Replace secret on save" } else { "Regenerate secret on save" })
+                        .on_click(on_action(epoch, Action::Regenerate, cx))))
+                    .when(ed.regenerate, |c| c.child(note(colors.warning,"Saving invalidates the old secret. Update the calling service."))))
         } else {
             self.render_schedule_fields(ed, epoch, busy, cx)
         };
 
-        let effect = activation_effect(ed.board, ed.enabled);
+        let effect = activation_effect(ed.source_type, ed.enabled);
         let activation_card = colors
             .card()
             .child(heading("Activation", colors.muted))
@@ -357,23 +358,14 @@ impl Spark {
                 effect,
             ));
 
-        let save_label = match (is_create, ed.board) {
-            (true, true) => "Create trigger",
-            (true, false) => "Create schedule",
-            (false, _) => "Save changes",
-        };
-        let save_label = if ed.board && self.topic_ready(ed, cx) {
-            format!("{save_label} · #{}", ed.topic_id(cx).unwrap())
+        let save_label = if is_create {
+            format!("Create {noun}")
         } else {
-            save_label.to_owned()
+            "Save changes".to_owned()
         };
         let save_a11y = format!(
             "{save_label} · {} · {project} · {destination} · {effect}",
-            ed.id.as_deref().unwrap_or(if ed.board {
-                "New Board reply trigger"
-            } else {
-                "New schedule"
-            }),
+            ed.id.as_deref().unwrap_or(noun)
         );
         let actions = h_flex()
             .flex_wrap()
@@ -466,7 +458,7 @@ impl Spark {
             )
             .child(note(
                 colors.muted,
-                "Use the topic number from this project’s local Board thread.",
+                "Use the topic number on this project’s Board, including a shared Board.",
             ))
             .child(note(
                 if ready { colors.accent } else { colors.warning },
@@ -606,11 +598,7 @@ impl Spark {
             .border_color(colors.warning)
             .gap_2()
             .child(heading(
-                if ed.board {
-                    "Delete Board reply trigger?"
-                } else {
-                    "Delete schedule?"
-                },
+                format!("Delete {}?", ed.source_type.label()),
                 colors.warning,
             ))
             .child(
@@ -622,10 +610,10 @@ impl Spark {
             )
             .child(note(colors.muted, format!("Project: {project}")))
             .child(note(colors.muted, format!("ID: {id}")))
-            .when(ed.board && !ed.summary.is_empty(), |c| {
+            .when(!ed.summary.is_empty(), |c| {
                 c.child(note(colors.muted, ed.summary.clone()))
             })
-            .child(note(colors.muted, delete_effect(ed.board)))
+            .child(note(colors.muted, DELETE_EFFECT))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -636,16 +624,7 @@ impl Spark {
                             .panel_button("sched-delete-keep", busy)
                             .ghost()
                             .small()
-                            .label(if ed.board {
-                                "Keep trigger"
-                            } else {
-                                "Keep schedule"
-                            })
-                            .accessibility_label(if ed.board {
-                                "Keep trigger and return to editor"
-                            } else {
-                                "Keep schedule and return to editor"
-                            })
+                            .label("Keep trigger")
                             .on_click(on_action(epoch, Action::Back, cx)),
                     )
                     .child(
@@ -661,7 +640,6 @@ impl Spark {
                             .small()
                             .label("Confirm delete")
                             .accessibility_label(confirm_delete_a11y(
-                                ed.board,
                                 &ed.original_name,
                                 id,
                                 &project,
@@ -680,19 +658,7 @@ mod tests {
 
     #[test]
     fn confirm_delete_and_activation_copy_stay_explicit_and_private() {
-        let sched = confirm_delete_a11y(
-            false,
-            "Daily check",
-            "daily-1",
-            "Trail Atlas (/tmp/atlas-east)",
-            "",
-        );
-        assert_eq!(
-            sched,
-            "Confirm delete schedule Daily check (ID daily-1 in Trail Atlas (/tmp/atlas-east)). This deletes the project’s schedule file and local settings. Chats and other files stay."
-        );
         let board = confirm_delete_a11y(
-            true,
             "Reply watcher",
             "reply-1",
             "Trail Atlas (/tmp/atlas-east)",
@@ -700,14 +666,17 @@ mod tests {
         );
         assert_eq!(
             board,
-            "Confirm delete Board reply trigger Reply watcher (ID reply-1, Board topic #42 in Trail Atlas (/tmp/atlas-east)). This deletes the project’s trigger file and local settings. Board topics, chats and other files stay."
+            "Confirm delete Reply watcher (ID reply-1, Board topic #42 in Trail Atlas (/tmp/atlas-east)). This deletes the project’s trigger file and local settings. Board topics, chats and other files stay."
         );
-        assert!(activation_effect(false, true).contains("immediately"));
-        assert!(activation_effect(false, false).contains("disables"));
-        assert!(activation_effect(true, true).contains("from someone else"));
-        assert!(activation_effect(true, true).contains("topic ID, reply ID and author only"));
-        assert!(activation_effect(true, true).contains("No replay"));
-        assert!(activation_effect(true, true).contains("or Board posts"));
-        assert!(activation_effect(true, false).contains("disables"));
+        assert!(activation_effect(Source::Schedule, true).contains("immediately"));
+        assert!(activation_effect(Source::Schedule, false).contains("disables"));
+        assert!(activation_effect(Source::BoardReply, true).contains("from someone else"));
+        assert!(
+            activation_effect(Source::BoardReply, true)
+                .contains("topic ID, reply ID and author only")
+        );
+        assert!(activation_effect(Source::BoardReply, true).contains("No replay"));
+        assert!(activation_effect(Source::BoardReply, true).contains("or Board posts"));
+        assert!(activation_effect(Source::BoardReply, false).contains("disables"));
     }
 }

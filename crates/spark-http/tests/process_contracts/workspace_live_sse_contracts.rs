@@ -1963,13 +1963,39 @@ async fn live_route_streams_webhook_trigger_upserts() {
         .as_str()
         .expect("webhook key")
         .to_string();
-    let webhook_secret = created_body["webhook_secret"]
+    let original_secret = created_body["webhook_secret"]
         .as_str()
-        .expect("webhook secret")
-        .to_string();
+        .expect("webhook secret");
 
     let create_upsert = sse_data_json(&next_sse_chunk(&mut trigger_stream).await);
     assert_eq!(create_upsert["type"], "trigger.upsert");
+    assert!(create_upsert["payload"]["trigger"]
+        .get("webhook_secret")
+        .is_none());
+
+    let rotated = request(
+        app.clone(),
+        "PATCH",
+        &format!(
+            "/workspace/api/triggers/{trigger_id}?project_path={}",
+            url_encode(&project_path_text)
+        ),
+        Some(json!({
+            "expected_revision": created_body["revision"],
+            "regenerate_webhook_secret": true
+        })),
+    )
+    .await;
+    assert_eq!(rotated.status(), StatusCode::OK);
+    let rotated_body = json_body(rotated).await;
+    let secret = rotated_body["webhook_secret"].as_str().expect("new secret");
+    assert_ne!(secret, original_secret);
+
+    let update_upsert = sse_data_json(&next_sse_chunk(&mut trigger_stream).await);
+    assert_eq!(update_upsert["type"], "trigger.upsert");
+    assert!(update_upsert["payload"]["trigger"]
+        .get("webhook_secret")
+        .is_none());
 
     let accepted = request_with_headers(
         app,
@@ -1977,7 +2003,7 @@ async fn live_route_streams_webhook_trigger_upserts() {
         "/workspace/api/webhooks",
         &[
             ("X-Spark-Webhook-Key", webhook_key.as_str()),
-            ("X-Spark-Webhook-Secret", webhook_secret.as_str()),
+            ("X-Spark-Webhook-Secret", secret),
             ("X-Spark-Webhook-Request-Id", "live-request"),
         ],
         Some(json!({"payload": "live"})),
