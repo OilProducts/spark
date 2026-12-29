@@ -95,7 +95,7 @@ Check the machine ID on the saved link and choose **Open workspace**. The remote
 
 Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, read status, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Open **Overview → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to switch workspaces from the list, create codes or invites, change network sharing or manage appearance.
+Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Overview → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to switch workspaces from the list, create codes or invites, change network sharing or manage appearance.
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
@@ -230,7 +230,9 @@ Linux needs a working desktop file chooser portal for **Attach**. Provider restr
 
 **Needs you** takes priority over **Working…**, then **Unread**. A pending owner request counts for its chat, including an agent in a group. The first chat list starts read. New chats and later changes stay unread until the matching transcript is visible in the active native window or a visible browser tab. Opening another panel pauses marking. Returning to the chat resumes it.
 
-The preview saves the database generation, chat IDs and last seen summary revisions in `SPARK_HOME/gpui-read.json` or this origin’s `localStorage` key `spark.gpui.read.v1`. These markers stay separate from the shipping client. Unavailable or malformed storage shows a session-only notice. As in the shipping client, old IDs can remain after deletion. Windows merge newer markers on save, with no live synchronization or locking between simultaneous writers.
+The preview saves read revisions and Inbox snoozes in `SPARK_HOME/gpui-read.json` or this origin’s `localStorage` key `spark.gpui.read.v1`. A linked machine has its own file or key, named with a hash of the machine ID on desktop and the ID itself in the browser. A different database generation starts fresh. The shipping client keeps separate markers.
+
+Saved markers include IDs, revisions, update times and a hash of each snoozed chat prompt to distinguish reused question IDs. They omit message text, answers and drafts. Old IDs can remain after deletion. If storage is unavailable or malformed, the sidebar warns that markers last only for this session. Windows merge changes on save, with no live synchronization or locking between simultaneous writers.
 
 ### Thinking summaries and progress
 
@@ -327,12 +329,14 @@ The list loads only on request. Changing machines closes the list and keeps the 
 
 A submitted change continues after you leave the panel. If unconfirmed, check the host before trying again. Spark rechecks the local registration and destination, plus the machine link for a join. The server resolves the host project when joining and checks the current board key when leaving. Avoid concurrent project or link changes during this step. The API cannot lock those identities between the final check and the write.
 
-### Local Inbox
+### Inbox
 
-Open **Inbox** at the bottom of the sidebar to see what needs you across local projects. The count follows live updates. After a failed check, the last list may be stale. Use **Refresh** to check again.
+Open **Inbox** at the bottom of the sidebar to see what needs you across projects on the current machine. The count follows live updates. After a failed check, the last list may be stale. Use **Refresh** to check again.
 
-- For a chat question, **Open chat** reveals the source, including folded agents. Check the question and use the chat’s answer controls. **Snooze** moves a question below the active list for this session. **Restore** brings it back.
+- For a chat question, **Open chat** reveals the source, including folded agents. Check the question and use the chat’s answer controls.
 - For a request addressed to you, check the handle, path and short request ID. **Reply** opens a separate draft. Enter inserts a new line. Escape keeps the draft in memory while the request stays open. **Send reply** resolves that request as the local owner and can wake the requester. If confirmation fails, check the ID and status before retrying.
+
+**Snooze** moves a question or request below the active list and removes it from the Inbox count and Overview’s **Needs you** list. The chat can still show **Needs you**. **Restore** brings the item back. Snoozing closes an open reply and keeps the draft in this window. You can snooze a request while visiting a machine, but only its owner can reply.
 
 The Inbox API omits question segment IDs. GPUI matches the chat, request ID, timestamp and first prompt, then binds answers to the actual segment. If there is no unique match, check the warning and review the chat. An identical replacement in the same second can look the same in the list and retain a snooze if the client missed the closure.
 

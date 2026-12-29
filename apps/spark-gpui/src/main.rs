@@ -1580,9 +1580,7 @@ impl Spark {
                         continue;
                     }
                     if row.deleted || row.payload["needs_attention"] == false {
-                        self.inbox
-                            .snoozed
-                            .retain(|i| i.conversation_id.as_ref() != Some(&row.id));
+                        self.reads.clear_question(&self.api, &row.id, None);
                     }
                     if row.deleted {
                         if self.controls.selected.contains(&row.id) {
@@ -1799,11 +1797,10 @@ impl Spark {
                     if !reset {
                         for row in &batch.rows {
                             let request = &row.payload["request_user_input"];
-                            if request.is_object() && request["status"] != "pending" {
-                                self.inbox.snoozed.retain(|i| {
-                                    i.conversation_id.as_deref() != Some(id)
-                                        || request["request_id"] != i.id
-                                });
+                            if request["status"] != "pending"
+                                && let Some(request_id) = request["request_id"].as_str()
+                            {
+                                self.reads.clear_question(&self.api, id, Some(request_id));
                             }
                         }
                     }
