@@ -4,6 +4,10 @@ version.workspace = true
 edition = "2024"
 publish = false
 
+[[bin]]
+name = "spark-desktop"
+path = "src/main.rs"
+
 [dependencies]
 spark-common = { path = "../../crates/spark-common" }
 anyhow = "1"

@@ -1,6 +1,6 @@
-# Spark GPUI preview
+# Spark desktop and browser preview
 
-This opt-in client runs the same conversation, project sidebar and composer in a dedicated native window and in a WebAssembly preview. Shipping desktop, browser, headless and release builds are unchanged.
+The desktop runs natively with GPUI. The WebAssembly preview shares its conversation, project sidebar and composer.
 
 ## Asynchronous operations
 
@@ -29,15 +29,6 @@ cargo build --locked -p spark-cli --bin spark --target-dir target/gpui-native &&
 
 The embedded server puts the window’s binary directory first on the agent’s `PATH`. Without `spark` beside the window, agents may find a different CLI or none. When you [attach to a development server](#attach-to-a-development-server), that server sets the agent’s `PATH`.
 
-To move the pair together on Linux, run `./apps/spark-gpui/package-linux.sh` from the repository root. It builds both debug binaries for the host and prints the archive path under `target/gpui-native` (or `CARGO_TARGET_DIR` if set). The archive contains only `spark-gpui` and `spark`. It requires compatible Linux system libraries and does not install anything.
-
-Copy the archive to an empty directory on a compatible machine. For example, on x86-64 GNU/Linux, run these commands there from an owner shell with `SPARK_API_BASE_URL` unset. Choose a separate home, distinct from both Spark and Spark Preview.
-
-```sh
-tar -xzf spark-gpui-x86_64-unknown-linux-gnu.tar.gz &&
-  SPARK_HOME="$HOME/.spark-gpui-dev" ./spark-gpui/spark-gpui
-```
-
 **Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Overview → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. Agent rows appear while the program and sign-in checks finish. Refreshing keeps the previous rows visible.
 
 Choose **Settings** next to Codex or Claude Code to edit the stored workspace values. The labels show what the server currently uses, including environment overrides. **Save** can cause Spark to run the configured program immediately for discovery. Use only trusted executables. Clear Program to search PATH. Clear a directory to restore its default. Edited names cannot start or end with spaces.
@@ -47,15 +38,15 @@ Choose **Settings** next to Codex or Claude Code to edit the stored workspace va
 - For Claude Code, **Unset** normally bypasses permission checks. **Default** explicitly selects the CLI’s default mode. Spark automatically allows ordinary tool requests from the CLI. Chat Plan mode takes precedence over this setting.
 - Save checks the revision and verifies the complete stored settings on readback. A conflict or unconfirmed save leaves your draft open. Use **Recheck** before trying again. If settings changed, discard and reopen to edit the latest values. Unsupported settings require repair on the server.
 
-### Install Spark GPUI with its matching CLI
+### Install Spark with its matching CLI
 
-Close any Spark server using the same home before you start the installed app. **Desktop builds open your existing Spark data by default** (`SPARK_HOME` or `~/.spark`). A newer build can upgrade the database beyond what the older app can open. Use matching versions or set a separate `SPARK_HOME` for testing. The launcher, binaries and CLI stay separate from Spark Desktop. Leave `SPARK_API_BASE_URL` unset to host the server here.
+Close any Spark server using the same home before you start the installed app. **Desktop builds open your existing Spark data by default** (`SPARK_HOME` or `~/.spark`). A newer build can upgrade the database beyond what the older app can open. Use matching versions or set a separate `SPARK_HOME` for testing. Leave `SPARK_API_BASE_URL` unset to host the server here.
 
-Run `bash apps/spark-gpui/package-desktop.sh` from the repository root on the target OS. This builds a release package with offline dictation. See the [package checks](../../.github/workflows/gpui-desktop.yml) for the native libraries and build commands. Mac and Windows builds use Node and the Tauri CLI to bundle the compiled binaries. These test packages have no distribution signing or notarization.
+Run `bash apps/spark-gpui/package-desktop.sh` from the repository root on the target OS. This builds a release package with offline dictation. See the [package checks](../../.github/workflows/gpui-desktop.yml) for the native libraries and build commands. Use `--preview` before the optional target triple for Spark Preview. Packages land in `$CARGO_TARGET_DIR/<target>/release/bundle` with the target directory defaulting to `target/gpui-native`.
 
-- **Linux x64 (GNU)** — Extract the printed archive into an empty directory and run `./spark/spark-desktop --install` there. Open **Spark GPUI** from Applications. The pair lives under `${XDG_DATA_HOME:-$HOME/.local/share}/spark-gpui/spark/current/`.
-- **macOS (Apple silicon or Intel)** — Open the DMG and drag Spark GPUI into Applications. Pass the target triple as an argument to build for the other Mac architecture with the matching toolchain and libraries.
-- **Windows x64** — Build in Git Bash with the MSVC toolchain and run the generated NSIS installer.
+- **Linux x64 (GNU)** — Extract the printed archive into an empty directory and run `./spark/spark-desktop --install` there. Open **Spark** from Applications. The pair lives under `${XDG_DATA_HOME:-$HOME/.local/share}/spark/current/`.
+- **macOS (Apple silicon or Intel)** — Open the DMG and drag Spark into Applications. Pass the target triple as an argument to build for the other Mac architecture with the matching toolchain and libraries.
+- **Windows x64** — Build in Git Bash with NSIS and the MSVC toolchain and run the generated NSIS installer.
 
 ### Run Spark Preview alongside Spark
 
@@ -66,13 +57,13 @@ cargo build --locked --profile preview -p spark-cli --bin spark
 cargo run --locked --profile preview -p spark-gpui --features preview
 ```
 
-The `preview` feature includes `desktop`. Spark Preview uses `~/.spark-preview` even if `SPARK_HOME` is set. It refuses a symlink there, skips the stable desktop client ID and disables local updates. On Linux, to install the pair, copy the two binaries into an empty folder as `spark-desktop` and `spark`, then run `./spark-desktop --install` there. This creates the **Spark Preview** launcher and uses `${XDG_DATA_HOME:-$HOME/.local/share}/spark-preview/spark/current/`. The root `just preview` and `just run-release` commands still launch Tauri.
+The `preview` feature includes `desktop`. Spark Preview uses `~/.spark-preview` even if `SPARK_HOME` is set. It refuses a symlink there, skips the stable desktop client ID and disables local updates. On Linux, to install the pair, copy the two binaries into an empty folder as `spark-desktop` and `spark`, then run `./spark-desktop --install` there. This creates the **Spark Preview** launcher and uses `${XDG_DATA_HOME:-$HOME/.local/share}/spark-preview/spark/current/`. Use `just preview` or `just run-release` to build the matching CLI and launch Preview or stable directly.
 
 ### Desktop updates
 
 A configured desktop checks for updates on launch. Choose **Review update**, **Release notes** (for GitHub release feeds) or **Later**. For a manual check, open **Overview → Machines → Check this desktop for updates**.
 
-The app must host its own server. On Linux use the installed pair. On macOS put **Spark GPUI.app** in a writable Applications folder. On Windows, Spark shuts down sharing and its server before launching the verified NSIS installer. To configure updates, build with a separate HTTPS release manifest in `SPARK_GPUI_UPDATE_URL` and a dedicated base64-encoded Minisign public key file in `SPARK_GPUI_UPDATE_PUBKEY`. There is no default feed. Use the Spark release format with a newer version and sign that version in the signature’s trusted comment. The platform keys are `linux-x86_64-tar`, `darwin-aarch64`, `darwin-x86_64` and `windows-x86_64`. Use the Linux tarball, the matching Mac `.app.tar.gz` or the Windows NSIS executable. Debug builds also accept HTTP test fixtures on 127.0.0.1.
+The app must host its own server. On Linux use the installed pair. On macOS put **Spark.app** in a writable Applications folder. On Windows, Spark shuts down sharing and its server before launching the verified NSIS installer. To configure updates, build with the base64-encoded Minisign public key file in `SPARK_UPDATER_PUBKEY`. The feed defaults to [Spark releases](https://github.com/OilProducts/spark/releases/latest/download/latest.json). Override it at build time with `SPARK_UPDATE_URL`. Use the Spark release format with a newer version and sign that version in the signature’s trusted comment. The platform keys are `linux-x86_64-tar`, `darwin-aarch64`, `darwin-x86_64` and `windows-x86_64`. Use the Linux tarball, the matching Mac `.app.tar.gz` or the Windows NSIS executable. Debug builds also accept HTTP test fixtures on 127.0.0.1.
 
 On either client, choose **Check for updates** beside a saved link to check a directly paired desktop. The home server must support linked workspaces. The paired desktop uses its own update feed and key. **Existing paired machines can also install signed updates and restart this desktop** when updates are configured. Revoke access for machines you no longer trust.
 
