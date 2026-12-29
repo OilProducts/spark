@@ -129,8 +129,8 @@ pub(super) async fn web_image(url: reqwest::Url) -> Result<gpui::RenderImage> {
         .get(reqwest::header::CONTENT_TYPE)
         .context("missing type")?
         .to_str()?;
-    let format =
-        image_format(mime.split(';').next().unwrap().trim()).context("unsupported image")?;
+    let format = image_format(&mime.split(';').next().unwrap().trim().to_ascii_lowercase())
+        .context("unsupported image")?;
     preview(read_bytes(response, MAX_FILE).await?, format).await
 }
 
@@ -222,6 +222,11 @@ impl Spark {
                 .selected()
                 .is_some_and(|(id, c)| id == chat && c.project_path == project)
             && self.history.has_file(&sent.turn, &sent.file)
+    }
+
+    pub(super) fn clear_previews(&mut self, cx: &mut Context<Self>) {
+        self.clear_sent(cx);
+        self.transcript.update(cx, |t, cx| t.close_image(cx));
     }
 
     pub(super) fn clear_sent(&mut self, cx: &mut Context<Self>) {

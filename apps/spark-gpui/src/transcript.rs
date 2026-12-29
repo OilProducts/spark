@@ -136,6 +136,7 @@ impl Transcript {
         });
         // Programmatic scrolling and late text measurements notify the scroller.
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
+        cx.on_release(Self::close_image).detach();
         Self {
             read_only: false,
             retry_enabled: false,
@@ -765,6 +766,9 @@ impl Transcript {
                         cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                             if e.click_count() == 1 {
                                 Self::toggle_set(&mut this.collapsed_thinking, &tid);
+                                if expanded {
+                                    this.texts.remove(&format!("think:{tid}"));
+                                }
                                 this.remeasure_row(ix, cx);
                             }
                         })

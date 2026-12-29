@@ -45,6 +45,7 @@ pub(super) struct Preview {
     offset: usize,
     url: Url,
     result: Image,
+    _release: Subscription,
 }
 
 enum Image {
@@ -54,7 +55,7 @@ enum Image {
 }
 
 impl Transcript {
-    pub(super) fn close_image(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_image(&mut self, cx: &mut App) {
         if let Some(old) = self.web_image.take() {
             if let Image::Loaded(image) = old.result {
                 cx.drop_image(image, None);
@@ -70,6 +71,7 @@ impl Transcript {
         url: Url,
         cx: &mut Context<Self>,
     ) {
+        let Some(owner) = text.upgrade() else { return };
         self.close_image(cx);
         let target = url.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -92,6 +94,7 @@ impl Transcript {
             offset,
             url,
             result: Image::Loading { _task: task },
+            _release: cx.observe_release(&owner, |view, _, cx| view.close_image(cx)),
         });
     }
 }
@@ -141,16 +144,19 @@ impl MarkdownPlugin for Links {
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let target = node.data::<String>().unwrap();
         let offset = node.source_range().unwrap_or_default().start;
-        let mut row = h_flex()
-            .gap_1()
-            .text_xs()
-            .text_color(transcript_colors(cx.theme()).muted)
-            .child(
-                div()
-                    .max_w(px(170.))
-                    .whitespace_normal()
-                    .child(node.as_text().to_owned()),
-            );
+        // GPUI measures inline objects without a width constraint. Reserve
+        // room for indentation and the action beside the label.
+        let mut width = window.viewport_size().width;
+        if !crate::narrow_browser(window) {
+            width -= crate::sidebar::WIDTH;
+        }
+        let limit = (width * 0.65).min(px(460.));
+        let mut row = h_flex().gap_1().child(
+            div()
+                .max_w((limit - px(90.)).max(px(1.)))
+                .whitespace_normal()
+                .child(node.as_text().to_owned()),
+        );
         if path(target) {
             let path = target.clone();
             let button = Button::new(("copy-path", offset))
@@ -213,9 +219,7 @@ impl MarkdownPlugin for Links {
             }
             Some(Image::Loaded(image)) => {
                 let size = image.size(0);
-                let width = px(size.width.0 as f32)
-                    .min(px(460.))
-                    .min(window.viewport_size().width * 0.65);
+                let width = px(size.width.0 as f32).min(limit);
                 card = card.child(
                     img(ImageSource::Render(image.clone()))
                         .w(width)
@@ -253,6 +257,8 @@ impl MarkdownPlugin for Links {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
+                    .max_w(limit)
+                    .whitespace_normal()
                     .child(host),
             )
             .into_any_element()
@@ -262,6 +268,36 @@ impl MarkdownPlugin for Links {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_preview_ends_with_its_row_or_chat(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        let app = cx.update(|w, cx| cx.new(|cx| crate::Spark::new(crate::Api::offline(), w, cx)));
+        let transcript = app.update(cx, |v, _| {
+            v.live = None;
+            v.transcript.clone()
+        });
+        // Check ownership synchronously, before the test executor polls any HTTP.
+        for hide_thinking in [true, false] {
+            transcript.update(cx, |t, cx| {
+                let url = "https://example.invalid/map.png";
+                let row = Transcript::new_text("think:r", "Map", cx);
+                let text = row.state.downgrade();
+                t.texts.insert("think:r".into(), row);
+                t.show_thinking = true;
+                t.load_image(text, 0, web_url(url).unwrap(), cx);
+                assert!(t.web_image.is_some());
+                if hide_thinking {
+                    t.set_show_thinking(false, false, cx);
+                }
+            });
+            if !hide_thinking {
+                app.update(cx, |v, cx| v.reset_chat_state(cx));
+            }
+            transcript.read_with(cx, |t, _| assert!(t.web_image.is_none()));
+        }
+    }
 
     #[test]
     fn copy_destinations_never_navigate() {
