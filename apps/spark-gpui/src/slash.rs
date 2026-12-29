@@ -315,7 +315,7 @@ impl Spark {
                 self.usage = Some(if name == "/skills" {
                     usage::Usage::Skills
                 } else {
-                    usage::Usage::Status
+                    self.chat_status_panel(id, &c.project_path, cx)
                 });
                 self.picker_focus.focus(w, cx);
                 cx.notify();

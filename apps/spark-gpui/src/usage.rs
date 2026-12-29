@@ -22,7 +22,13 @@ pub(super) enum Usage {
         providers: Vec<Provider>,
         _reads: Vec<Task<()>>,
     },
-    Status,
+    Status {
+        chat: String,
+        project: String,
+        generation: Option<String>,
+        git: Option<String>,
+        _read: Task<()>,
+    },
     Skills,
 }
 
@@ -48,6 +54,27 @@ pub(super) struct Limit {
     pub used_percent: f64,
     #[serde(rename = "resets_at")]
     pub reset: Option<String>,
+}
+
+fn git_line(data: Value, project: &str) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Metadata {
+        directory: String,
+        branch: Option<String>,
+        commit: Option<String>,
+    }
+    let metadata: Metadata = serde_json::from_value(data)?;
+    ensure!(metadata.directory == project);
+    let mut fields = vec!["Git"];
+    if let Some(branch) = metadata.branch.as_deref().filter(|s| !s.is_empty()) {
+        ensure!(label(branch));
+        fields.push(branch);
+    }
+    if let Some(commit) = metadata.commit.as_deref().filter(|s| !s.is_empty()) {
+        ensure!(commit.bytes().all(|b| b.is_ascii_hexdigit()));
+        fields.push(&commit[..commit.len().min(7)]);
+    }
+    Ok((fields.len() > 1).then(|| fields.join(" · ")))
 }
 
 fn label(text: &str) -> bool {
@@ -268,6 +295,35 @@ impl Spark {
         matches!(self.usage, Some(Usage::Limits { .. }))
     }
 
+    pub(super) fn chat_status_panel(
+        &self,
+        id: &str,
+        project: &str,
+        cx: &mut Context<Self>,
+    ) -> Usage {
+        let project = project.to_owned();
+        let request = self.api.project_metadata(&project);
+        // The workspace entity owns this panel. Closing or replacing it cancels
+        // its read. Also check the chat identity on display after live resets.
+        Usage::Status {
+            chat: id.to_owned(),
+            project: project.clone(),
+            generation: self.summary_generation.clone(),
+            git: Some("Checking Git…".into()),
+            _read: cx.spawn(async move |this, cx| {
+                let line = api::json(request)
+                    .await
+                    .and_then(|data| git_line(data, &project));
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(Usage::Status { git, .. }) = &mut view.usage {
+                        *git = line.unwrap_or_else(|_| Some("Git unavailable.".into()));
+                        cx.notify();
+                    }
+                });
+            }),
+        }
+    }
+
     pub(super) fn status_lines(&self, cx: &App) -> Vec<(&'static str, Vec<String>)> {
         let mut rows = self.usage_lines();
         let Some((id, chat)) = self.selected() else {
@@ -282,7 +338,11 @@ impl Spark {
         let (pinned, dirty) = self.instructions_state(id, chat, cx);
         let mut details = vec![
             format!(
-                "This machine · {} · {}",
+                "{} · {} · {}",
+                self.api.linked_label.as_ref().map_or_else(
+                    || "This machine".into(),
+                    |label| format!("{label} (linked)")
+                ),
                 if chat.running { "Running turn" } else { "Idle" },
                 if chat.metadata.inbox_paused {
                     "Inbox paused"
@@ -316,6 +376,20 @@ impl Spark {
             Some(_) => self.model_label(PickerScope::Chat),
         };
         details.push(model);
+        if let Some(Usage::Status {
+            chat: owner,
+            project,
+            generation,
+            git: Some(line),
+            ..
+        }) = &self.usage
+            && owner == id
+            && project == &chat.project_path
+            && generation == &self.summary_generation
+            && generation == &self.history.generation
+        {
+            details.push(line.clone());
+        }
         rows.insert(1, ("Activity and model", details));
         rows
     }
@@ -519,6 +593,28 @@ mod tests {
             invalid["windows"][0][key] = value;
             assert!(reported(invalid, "codex", "Codex", false).is_err());
         }
+    }
+
+    #[test]
+    fn project_metadata_is_optional_and_must_match_the_request() {
+        let path = "/map & lake";
+        let request = Api::offline().project_metadata(path).build().unwrap();
+        assert_eq!(request.url().query(), Some("directory=%2Fmap+%26+lake"));
+        let mut data = json!({"directory":path, "branch":"trails", "commit":"123abcd987"});
+        assert_eq!(
+            git_line(data.clone(), path).unwrap().as_deref(),
+            Some("Git · trails · 123abcd")
+        );
+        assert!(git_line(data.clone(), "/other").is_err());
+        data["branch"] = Value::Null;
+        assert_eq!(
+            git_line(data.clone(), path).unwrap().as_deref(),
+            Some("Git · 123abcd")
+        );
+        data["commit"] = Value::Null;
+        assert!(git_line(data.clone(), path).unwrap().is_none());
+        data["branch"] = json!("main\nwrong");
+        assert!(git_line(data, path).is_err());
     }
 
     #[test]

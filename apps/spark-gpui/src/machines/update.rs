@@ -350,9 +350,8 @@ impl Spark {
         if self.api.updater.is_none() {
             return;
         }
-        // Linux activates the pair first. Close the window and drain the server before exec,
-        // regardless of whether a peer or this window requested the restart.
-        #[cfg(target_os = "linux")]
+        // Local and paired updates both drain the server before exec or NSIS.
+        #[cfg(any(target_os = "linux", windows))]
         cx.spawn_in(_window, async move |this, cx| {
             desktop::RESTART.wait().await;
             let _ = this.update_in(cx, |_, w, _| w.remove_window());

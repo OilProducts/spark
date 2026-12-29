@@ -37,6 +37,8 @@ pub(super) struct Workspace {
 #[derive(Clone)]
 pub struct Api {
     pub(super) remote: Option<std::sync::Arc<Workspace>>,
+    // A display label isn't part of the workspace key used for drafts.
+    pub(super) linked_label: Option<String>,
     client: Client,
     base: Url,
     #[cfg(not(target_family = "wasm"))]
@@ -62,6 +64,7 @@ impl Api {
         headers.insert(AUTHORIZATION, bearer);
         Ok(Self {
             remote: None,
+            linked_label: None,
             home: Some(home.to_owned()),
             read_file: Some(home.join("gpui-read.json")),
             sharing: None,
@@ -110,6 +113,7 @@ impl Api {
     pub fn offline() -> Self {
         Self {
             remote: None,
+            linked_label: None,
             home: None,
             read_file: None,
             sharing: None,
@@ -127,6 +131,7 @@ impl Api {
         Self {
             client: Client::new(),
             remote: None,
+            linked_label: None,
             base: Url::parse(&format!("{origin}/workspace/api/")).unwrap(),
         }
     }
@@ -137,6 +142,7 @@ impl Api {
         Ok(Self {
             client: self.client.clone(),
             base: self.linked_base(&link.environment_id)?,
+            linked_label: Some(crate::machines::link_name(&link.label)),
             remote: Some(std::sync::Arc::new(Workspace {
                 machine: link.environment_id.clone(),
                 revision: revision.clone(),
@@ -211,6 +217,11 @@ impl Api {
             .extend(["tool-output", segment]);
         self.request(Method::GET, url)
             .query(&[("project_path", project)])
+    }
+
+    pub fn project_metadata(&self, directory: &str) -> RequestBuilder {
+        self.request(Method::GET, self.base.join("projects/metadata").unwrap())
+            .query(&[("directory", directory)])
     }
 
     pub fn latest(&self, id: &str, project: &str) -> RequestBuilder {

@@ -350,7 +350,7 @@ mod tests {
                 v.receive(frame("conversation.window", 9), w, cx).unwrap();
                 v.mark_visible();
                 assert_eq!(status(v), Status::Unread);
-                v.usage = Some(crate::usage::Usage::Status);
+                v.usage = Some(v.chat_status_panel("a", "/east", cx));
                 v.receive(frame("conversation.changes", 10), w, cx).unwrap();
                 v.mark_visible();
                 assert_eq!(status(v), Status::Unread);

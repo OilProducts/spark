@@ -484,6 +484,7 @@ impl Transcript {
             ..TextViewStyle::default()
         }
         .table(table)
+        .table_head(StyleRefinement::default().text_color(theme.foreground))
         .code_block(code_block);
         // Code in a quote or other muted container otherwise inherits low-contrast text.
         if !theme.is_dark() {
@@ -1244,16 +1245,7 @@ impl Render for Transcript {
         .min_h_0()
         .w_full()
         .with_row_style(StyleRefinement::default().pb_2())
-        // Keep Jump to latest in the margin, clear of the last line of a focused panel.
-        .with_jump_button_style(StyleRefinement::default().ml_2().mr_auto())
-        // Supply the one required icon locally, including in the browser.
-        .with_jump_button_renderer(|button| {
-            button.icon(gpui_component::Icon::default().data(
-                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
-                <path d="M10 2v15M3 10l7 7 7-7" fill="none" stroke="currentColor" stroke-width="2"/>
-            </svg>"#,
-            ))
-        });
+        .jump_button(false);
 
         // The cached view lays out its contents as a separate root.
         let mut root = v_flex()
@@ -1308,6 +1300,25 @@ impl Render for Transcript {
             );
         }
         root = root.child(scroller);
+        if !self.rows.is_empty() && !self.scroller.read(cx).is_following_tail() {
+            let label = "Jump to bottom";
+            let button = Button::new("jump-to-bottom")
+                .small()
+                .label(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.scroller
+                        .update(cx, MessageScrollerState::scroll_to_end);
+                }));
+            root = root.child(
+                h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .justify_end()
+                    .px_6()
+                    .py_2()
+                    .child(crate::ui::chat_button(button, label, false)),
+            );
+        }
         if cfg!(target_family = "wasm") || window.is_a11y_active() {
             // Start quiet on each visit. Keep one status object until we leave,
             // then give it a fresh ID because Orca remembers removed objects.
@@ -1691,9 +1702,7 @@ impl Row {
 
     fn markdown_source(&self) -> Option<String> {
         match &self.kind {
-            RowKind::User { content, .. } if !content.is_empty() => {
-                Some(escape_user_typed_markdown(content))
-            }
+            RowKind::User { content, .. } if !content.is_empty() => Some(typed_markdown(content)),
             RowKind::Assistant {
                 content, status, ..
             } if status != "failed" && (status == "complete" || !content.trim().is_empty()) => {
@@ -2548,7 +2557,9 @@ impl gpui::RenderOnce for ToolScroll {
         let view = window.current_view();
         let primary = cx.theme().primary;
         // List rows render during prepaint, inside the transcript’s clip above the composer.
-        let available = window.content_mask().bounds.size.height;
+        // Leave room for the last row’s padding and the list’s bottom inset
+        // when tabbing to the output resumes tail following.
+        let available = (window.content_mask().bounds.size.height - window.rem_size()).max(px(0.));
         self.block
             .max_h(self.height.min(available))
             .on_children_prepainted(move |_, w, _| {
@@ -2696,18 +2707,127 @@ fn fence_if_raw_json(text: &str) -> String {
     }
 }
 
-fn escape_user_typed_markdown(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 16);
-    for (ix, line) in input.split('\n').enumerate() {
-        if ix > 0 {
-            out.push_str("  \n");
-        }
-        for ch in line.strip_suffix('\r').unwrap_or(line).chars() {
-            if ch.is_ascii_punctuation() {
-                out.push('\\');
+// TextView uses the same parser with full GFM enabled. Restrict the first pass
+// to the constructs people can type, then quote prose for TextView. Source
+// offsets keep the indentation that paragraph text nodes have already lost.
+fn typed_markdown(input: &str) -> String {
+    use markdown::{Constructs, ParseOptions, mdast::Node};
+
+    fn literal(out: &mut String, text: &str) {
+        // TextView trims ordinary leading whitespace even after a hard break.
+        let mut indent = out.is_empty() || out.ends_with('\n');
+        for ch in text.chars() {
+            match ch {
+                '\n' => out.push_str("  \n"),
+                ' ' if indent => out.push('\u{a0}'),
+                '\t' if indent => out.push_str("\u{a0}\u{a0}\u{a0}\u{a0}"),
+                _ => {
+                    if ch.is_ascii_punctuation() {
+                        out.push('\\');
+                    }
+                    out.push(ch);
+                }
             }
-            out.push(ch);
+            indent = ch == '\n' || (indent && matches!(ch, ' ' | '\t'));
         }
+    }
+
+    fn write(node: &Node, source: &str, out: &mut String) {
+        let pos = node.position().unwrap();
+        let mut start = pos.start.offset;
+        let end = pos.end.offset;
+        let raw = &source[start..end];
+        match node {
+            Node::Link(_) => {
+                let url = raw
+                    .split(['<', '>'])
+                    .next()
+                    .unwrap()
+                    .trim_end_matches(['"', '\'']);
+                if safe_http_url(url).is_some() {
+                    out.push('<');
+                    out.push_str(url);
+                    out.push('>');
+                    literal(out, &raw[url.len()..]);
+                } else {
+                    literal(out, raw);
+                }
+            }
+            // Only pass through spans that TextView will parse with the same boundaries.
+            // Input line endings are normalized below. Keep block markers inside the span.
+            Node::InlineCode(_) | Node::InlineMath(_) => out.push_str(&raw.replace('\n', " ")),
+            // Indented code starts at the indentation, fenced code at the marker.
+            Node::Code(_) if raw.starts_with("```") || raw.starts_with("~~~") => out.push_str(raw),
+            Node::Math(_) => out.push_str(raw),
+            // GFM reads a delimiter starting with "- " as a list before testing for tables.
+            Node::Table(_)
+                if raw.lines().nth(1).is_some_and(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("- ") || line.starts_with("-\t")
+                }) =>
+            {
+                literal(out, raw)
+            }
+            Node::Paragraph(_)
+            | Node::Root(_)
+            | Node::Table(_)
+            | Node::TableRow(_)
+            | Node::TableCell(_) => {
+                // Table separators and block boundaries stay verbatim.
+                for (index, child) in node.children().unwrap().iter().enumerate() {
+                    // A literalized indented line must not become another table row.
+                    if index > 0 && matches!(node, Node::Root(_)) {
+                        out.push('\n');
+                    }
+                    let span = child.position().unwrap();
+                    let gap = &source[start..span.start.offset];
+                    if matches!(node, Node::Paragraph(_)) {
+                        literal(out, gap);
+                    } else {
+                        out.push_str(gap);
+                    }
+                    write(child, source, out);
+                    start = span.end.offset;
+                }
+                out.push_str(&source[start..end]);
+            }
+            _ => literal(out, raw),
+        }
+    }
+
+    let options = ParseOptions {
+        constructs: Constructs {
+            attention: false,
+            autolink: false,
+            block_quote: false,
+            character_escape: false,
+            character_reference: false,
+            definition: false,
+            hard_break_escape: false,
+            hard_break_trailing: false,
+            heading_atx: false,
+            heading_setext: false,
+            html_flow: false,
+            html_text: false,
+            label_start_image: false,
+            label_start_link: false,
+            label_end: false,
+            list_item: false,
+            thematic_break: false,
+            gfm_table: true,
+            gfm_autolink_literal: true,
+            math_flow: true,
+            math_text: true,
+            ..Default::default()
+        },
+        math_text_single_dollar: false,
+        ..Default::default()
+    };
+    let source = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(source.len());
+    match markdown::to_mdast(&source, &options) {
+        Ok(root) => write(&root, &source, &mut out),
+        Err(_) => literal(&mut out, &source),
     }
     out
 }
@@ -3832,6 +3952,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn jump_to_bottom_only_appears_away_from_the_tail(cx: &mut TestAppContext) {
+        let (view, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let visible = |cx: &mut VisualTestContext| {
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Jump to bottom"))
+        };
+        assert!(!visible(&mut cx));
+        let turns = (0..40).map(|i| json!({"id":i.to_string(),"role":"user","kind":"message","content":format!("Turn {i}"),"status":"complete"})).collect::<Vec<_>>();
+        set_owned(&view, &turns, &[], true, &mut cx);
+        cx.run_until_parked();
+        assert!(!visible(&mut cx));
+        view.update(&mut cx, |v, cx| {
+            v.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx))
+        });
+        cx.run_until_parked();
+        assert!(visible(&mut cx));
+        cx.update(|w, cx| w.focus_prev(cx));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(!visible(&mut cx));
+        view.read_with(&cx, |v, cx| {
+            assert!(v.scroller.read(cx).is_following_tail())
+        });
+    }
+
+    #[gpui::test]
     fn long_chat_preserves_scroll_on_prepend_and_resets_on_switch(cx: &mut TestAppContext) {
         let (transcript, mut cx) = mount(cx);
         let make = |range: std::ops::Range<usize>| -> (Vec<Value>, Vec<Value>) {
@@ -4215,6 +4364,165 @@ mod tests {
         assert!(!tree(&mut cx).contains("Preview unavailable"));
     }
 
+    #[test]
+    fn typed_urls_only_link_web_addresses_outside_code() {
+        let source = "https://example.test/a_b?x=1&y=2. HTTP://example.test/ok\n\n`https://example.test/code` javascript:alert(1) file:///tmp/a [a](local) ![b](img) www.example.test";
+        let markdown = typed_markdown(source);
+        let root = markdown::to_mdast(&markdown, &markdown::ParseOptions::gfm()).unwrap();
+        let links: Vec<_> = root
+            .children()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p.children().unwrap())
+            .filter_map(|node| match node {
+                markdown_ast::Node::Link(link) => Some(link.url.as_str()),
+                markdown_ast::Node::Image(_) => panic!("Unexpected image"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            links,
+            ["https://example.test/a_b?x=1&y=2", "HTTP://example.test/ok"]
+        );
+    }
+
+    #[test]
+    fn typed_markdown_preserves_text_and_boundaries_in_text_view() {
+        use markdown::mdast::Node;
+
+        fn check<'a>(node: &'a Node, links: &mut Vec<&'a str>) {
+            match node {
+                Node::Root(_)
+                | Node::Paragraph(_)
+                | Node::Text(_)
+                | Node::Break(_)
+                | Node::InlineCode(_)
+                | Node::InlineMath(_)
+                | Node::Code(_)
+                | Node::Math(_)
+                | Node::Table(_)
+                | Node::TableRow(_)
+                | Node::TableCell(_) => {}
+                Node::Link(link) => {
+                    assert_eq!(node.to_string(), link.url);
+                    links.push(&link.url);
+                }
+                _ => panic!("unexpected formatting: {node:?}"),
+            }
+            if let Some(children) = node.children() {
+                for child in children {
+                    check(child, links);
+                }
+            }
+        }
+
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.math_flow = true;
+        options.constructs.math_text = true;
+        let web: &[&str] = &["https://a.test/x"];
+        for (input, expected, urls) in [
+            (r#"<a href="https://a.test/x">click</a>"#, None, web),
+            (r#"<a href="https://a.test/x">**now**</a>"#, None, web),
+            ("curl https://a.test/x>out.txt", None, web),
+            ("'https://a.test/x'<br>", None, web),
+            (
+                "https://example.test/a>[spoof](https://evil.test)",
+                None,
+                &["https://example.test/a", "https://evil.test"],
+            ),
+            (
+                "https://example.test/a>![img](https://evil.test/x.png)",
+                None,
+                &["https://example.test/a", "https://evil.test/x.png"],
+            ),
+            (
+                "a `x\r\n# h\r- l\n> q\n<div>` b",
+                Some("a x # h - l > q <div> b"),
+                &[],
+            ),
+            (
+                "a $$x\n# h\n- l\n> q\n<div>$$ b",
+                Some("a x # h - l > q <div> b"),
+                &[],
+            ),
+            ("    # *literal*", None, &[]),
+            ("    `hi` *x*", None, &[]),
+            ("    ```rust\n    # hi\n    ```", None, &[]),
+            ("    $$\n    *x*\n    $$", None, &[]),
+            ("    |a|b|\n    |-|-|\n    |# hi|x|", None, &[]),
+            (
+                "```\nfoo\n    ```\n# **hi**\n```",
+                Some("foo\n    ```\n# **hi**"),
+                &[],
+            ),
+            ("a\n- |", None, &[]),
+        ] {
+            let root = markdown::to_mdast(&typed_markdown(input), &options).unwrap();
+            let mut links = Vec::new();
+            check(&root, &mut links);
+            assert_eq!(links, urls, "{input:?}");
+            // mdast concatenates text across breaks and table cells.
+            assert_eq!(
+                root.to_string().replace('\u{a0}', " "),
+                expected
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| input.replace('\n', "")),
+                "{input:?}"
+            );
+        }
+
+        let table = typed_markdown("|a|b|\n|-|-|\n    *x*");
+        let root = markdown::to_mdast(&table, &options).unwrap();
+        let [Node::Table(_), Node::Paragraph(line)] = root.children().unwrap().as_slice() else {
+            panic!("expected a table followed by a separate line: {root:?}");
+        };
+        assert_eq!(
+            line.children[0].to_string().replace('\u{a0}', " "),
+            "    *x*"
+        );
+    }
+
+    #[gpui::test]
+    fn typed_messages_format_code_tables_and_math_but_copy_verbatim(cx: &mut TestAppContext) {
+        let (view, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let source = "  # *glob* __id__ \\ &amp; <b>\r\n    - item\n> quote `a*b` $$x^2$$\n<a href=\"https://a.test/x\">**now**</a>\na `x\n# h\n- l` b\n\n~~~rust\nlet a = *p;\n~~~\n\n| A | B |\n|---|---|\n| *raw* | `ok` |\n\n$$\nx^3\n$$";
+        let turn =
+            json!({"id":"u","role":"user","kind":"message","content":source,"status":"complete"});
+        set_owned(&view, &[turn], &[], true, &mut cx);
+        cx.run_until_parked();
+        view.read_with(&cx, |v, cx| {
+            let text = v.texts["user:u"].state.read(cx).rendered_text();
+            let text = text.as_str().replace('\u{a0}', " ");
+            assert!(
+                text.contains("  # *glob* __id__ \\ &amp; <b>\n    - item\n> quote a*b"),
+                "{text:?}"
+            );
+            assert!(
+                text.contains(r#"<a href="https://a.test/x">**now**</a>"#)
+                    && text.contains("a x # h - l b")
+                    && text.contains("let a = *p;")
+                    && text.contains("*raw*")
+                    && !text.contains("~~~")
+                    && !text.contains("---"),
+                "{text:?}"
+            );
+        });
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Formula x^2") && tree.contains("Formula x^3"));
+        cx.update(|w, cx| w.focus_prev(cx));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|s| s.text()))
+                .as_deref(),
+            Some(source)
+        );
+    }
+
     #[gpui::test]
     fn math_respects_message_kind_and_visibility(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
@@ -4230,7 +4538,7 @@ mod tests {
         set_owned(&t, &turns, &segments, true, &mut cx);
         cx.run_until_parked();
         let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-        assert!(tree.contains("$$x^2$$") && !tree.contains("Formula x^2"));
+        assert!(tree.contains("$$x^2$$") && tree.contains("Formula x^2"));
         assert!(tree.contains("Formula z^2") && tree.contains("Formula z^3"));
         assert!(!tree.contains("Formula y^2"));
         t.update(&mut cx, |t, cx| t.set_show_thinking(true, false, cx));

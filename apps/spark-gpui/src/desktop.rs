@@ -24,13 +24,32 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, SetOnce, mpsc};
 
 #[path = "../../spark-desktop/src/update_helpers.rs"]
 mod helpers;
 
 #[cfg(unix)]
-pub(super) static RESTART: tokio::sync::SetOnce<PathBuf> = tokio::sync::SetOnce::const_new();
+type Restart = PathBuf;
+#[cfg(windows)]
+type Restart = Vec<u8>;
+pub(super) static RESTART: SetOnce<Restart> = SetOnce::const_new();
+
+enum Update {
+    Stale,
+    Blocked(usize),
+    Ready(Restart),
+}
+
+#[cfg(windows)]
+pub(super) use helpers::launch_windows_installer;
+
+#[cfg(any(windows, test))]
+fn windows_installer(archive: Vec<u8>) -> Result<Vec<u8>> {
+    // Reject a signed package for the wrong platform before committing to quit.
+    ensure!(archive.starts_with(b"MZ"), "Expected a Windows executable");
+    Ok(archive)
+}
 
 #[cfg(target_os = "linux")]
 fn installation() -> Result<Installation> {
@@ -202,19 +221,46 @@ pub(super) fn updater(home: &Path) -> Option<DesktopUpdater> {
         let home = home.clone();
         Box::pin(async move {
             let mut state = status.try_lock_owned().map_err(|_| Error::Busy)?;
-            #[cfg(unix)]
             if RESTART.get().is_some() {
                 return Err(Error::Busy);
             }
             // Installation must keep the lock even if a requesting peer disconnects.
-            tokio::spawn(async move { respond(&mut state, home, action).await })
-                .await
-                .map_err(|_| Error::Failed)?
+            let (reply, mut response) = mpsc::channel(1);
+            tokio::spawn(async move {
+                let result = respond(&mut state, home, action).await;
+                deliver(result, reply, &RESTART).await;
+            });
+            response.recv().await.ok_or(Error::Failed)?
         })
     }))
 }
 
-async fn respond(state: &mut Value, home: PathBuf, action: Action) -> Result<Value, Error> {
+// Wait for the caller to take the reply or disconnect before waking the window.
+// Only the HTTP server can flush it to the wire. A peer can still lose the reply.
+async fn deliver(
+    result: Result<(Value, Option<Restart>), Error>,
+    reply: mpsc::Sender<Result<Value, Error>>,
+    restart: &SetOnce<Restart>,
+) {
+    match result {
+        Ok((value, Some(target))) => {
+            let _ = reply.send(Ok(value)).await;
+            reply.closed().await;
+            restart
+                .set(target)
+                .expect("updater holds the exclusive lock");
+        }
+        other => {
+            let _ = reply.send(other.map(|(value, _)| value)).await;
+        }
+    }
+}
+
+async fn respond(
+    state: &mut Value,
+    home: PathBuf,
+    action: Action,
+) -> Result<(Value, Option<Restart>), Error> {
     let failed = |error: anyhow::Error| {
         // A native error may contain local paths or download URLs.
         eprintln!("Desktop update failed: {error:#}");
@@ -233,23 +279,31 @@ async fn respond(state: &mut Value, home: PathBuf, action: Action) -> Result<Val
             if state["kind"] != "available" || state["version"] != expected_version {
                 return Err(Error::StaleVersion);
             }
-            let Some(count) = update(home, &expected_version, force_with_active_work)
+            match update(home, &expected_version, force_with_active_work)
                 .await
                 .map_err(failed)?
-            else {
-                *state = json!({"kind":"idle"});
-                return Err(Error::StaleVersion);
-            };
-            if count > 0 {
-                return Ok(
-                    json!({"kind":"blocked_by_active_work","active_work":{"active_sessions":count}}),
-                );
+            {
+                Update::Stale => {
+                    *state = json!({"kind":"idle"});
+                    return Err(Error::StaleVersion);
+                }
+                Update::Blocked(count) => {
+                    return Ok((
+                        json!({"kind":"blocked_by_active_work","active_work":{"active_sessions":count}}),
+                        None,
+                    ));
+                }
+                Update::Ready(target) => {
+                    *state = json!({"kind":"restarting"});
+                    return Ok((state.clone(), Some(target)));
+                }
             }
-            *state = json!({"kind":"restarting"});
-            return Ok(state.clone());
         }
     }
-    Ok(json!({"current_version":SPARK_VERSION, "state":state}))
+    Ok((
+        json!({"current_version":SPARK_VERSION, "state":state}),
+        None,
+    ))
 }
 
 fn active(home: &Path) -> Result<usize> {
@@ -257,17 +311,16 @@ fn active(home: &Path) -> Result<usize> {
         .read(|tx| Ok(tx.unsettled_conversations()?.len()))?)
 }
 
-// None means the feed no longer offers the confirmed release. Otherwise return the blocking session count.
-async fn update(home: PathBuf, expected: &str, force: bool) -> Result<Option<usize>> {
+async fn update(home: PathBuf, expected: &str, force: bool) -> Result<Update> {
     if !force {
         let path = home.clone();
         let count = tokio::task::spawn_blocking(move || active(&path)).await??;
         if count > 0 {
-            return Ok(Some(count));
+            return Ok(Update::Blocked(count));
         }
     }
     let Some((offer, key)) = release().await?.filter(|(o, _)| o.version == expected) else {
-        return Ok(None);
+        return Ok(Update::Stale);
     };
     let Upgrade {
         version, package, ..
@@ -278,33 +331,23 @@ async fn update(home: PathBuf, expected: &str, force: bool) -> Result<Option<usi
         if !force {
             let count = active(&home)?;
             if count > 0 {
-                return Ok(Some(count));
+                return Ok(Update::Blocked(count));
             }
         }
-        apply(&archive, &version)?;
-        Ok(Some(0))
+        #[cfg(windows)]
+        let target = windows_installer(archive);
+
+        #[cfg(unix)]
+        let target = apply(&archive, &version);
+        target.map(Update::Ready)
     })
     .await?
 }
 
 #[cfg(target_os = "linux")]
-fn apply(archive: &[u8], version: &str) -> Result<()> {
+fn apply(archive: &[u8], version: &str) -> Result<PathBuf> {
     let dir = managed()?.apply_update_archive(archive, version, validate_staged_pair)?;
-    restart(dir.join("spark-desktop"))
-}
-
-#[cfg(unix)]
-fn restart(path: PathBuf) -> Result<()> {
-    RESTART
-        .set(path)
-        .map_err(|_| anyhow::anyhow!("Restart already requested"))
-}
-
-#[cfg(windows)]
-fn apply(archive: &[u8], _: &str) -> Result<()> {
-    helpers::launch_windows_installer(archive)?;
-    // The NSIS installer waits for Spark to exit and relaunches it after installation.
-    std::process::exit(0)
+    Ok(dir.join("spark-desktop"))
 }
 
 #[cfg(target_os = "macos")]
@@ -324,7 +367,7 @@ fn app_bundle() -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn apply(archive: &[u8], version: &str) -> Result<()> {
+fn apply(archive: &[u8], version: &str) -> Result<PathBuf> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     use std::process::Command;
     let app = app_bundle()?;
@@ -342,12 +385,44 @@ fn apply(archive: &[u8], version: &str) -> Result<()> {
     // One filesystem exchange keeps the previous app in place if activation fails.
     renameat_with(CWD, &next, CWD, &app, RenameFlags::EXCHANGE)?;
     drop(staging);
-    restart(app)
+    Ok(app)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_stages_the_verified_bytes_without_launching() {
+        assert!(windows_installer(b"wrong package".to_vec()).is_err());
+        let bytes = b"MZ test package";
+        assert_eq!(windows_installer(bytes.to_vec()).unwrap(), bytes);
+    }
+
+    #[test]
+    fn restart_waits_for_the_caller_to_receive_or_disconnect() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for connected in [true, false] {
+                let restart = SetOnce::new();
+                let (send, mut receive) = mpsc::channel(1);
+                let message = json!({"kind":"restarting"});
+                let target = Restart::default();
+                let delivery = deliver(Ok((message.clone(), Some(target))), send, &restart);
+                let caller = async {
+                    if connected {
+                        assert_eq!(receive.recv().await.unwrap().unwrap(), message);
+                    }
+                    assert!(restart.get().is_none());
+                    drop(receive);
+                };
+                futures_util::future::join(delivery, caller).await;
+                assert!(restart.get().is_some());
+            }
+        });
+    }
 
     #[test]
     fn only_a_newer_matching_package_is_offered() -> Result<()> {
@@ -385,13 +460,14 @@ m9W3rJaiDxux+BIR7lFy/bNcHd+XHyqXTfa3EcVJ8r4VyRAIEz12SBiRl0yanAJwy9Zk2cM0EcarxrK6
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let mut state = json!({"kind":"available","version":"1.2.3"});
         let home = tempfile::tempdir()?;
-        let status = runtime
+        let (status, restart) = runtime
             .block_on(respond(
                 &mut state,
                 home.path().to_owned(),
                 Action::Status {},
             ))
             .unwrap();
+        assert!(restart.is_none());
         assert_eq!(
             status,
             json!({"current_version":SPARK_VERSION,"state":state})
@@ -439,9 +515,10 @@ m9W3rJaiDxux+BIR7lFy/bNcHd+XHyqXTfa3EcVJ8r4VyRAIEz12SBiRl0yanAJwy9Zk2cM0EcarxrK6
             expected_version: "1.2.3".into(),
             force_with_active_work: false,
         };
-        let result = runtime
+        let (result, restart) = runtime
             .block_on(respond(&mut state, home.path().to_owned(), action))
             .unwrap();
+        assert!(restart.is_none());
         assert_eq!(
             result,
             json!({"kind":"blocked_by_active_work","active_work":{"active_sessions":1}})
