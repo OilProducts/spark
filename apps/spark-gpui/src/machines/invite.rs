@@ -1,4 +1,4 @@
-//! Review the invite locally. Only Connect sends it to the server.
+//! Review either pairing method locally. Only Connect sends credentials.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
@@ -6,8 +6,8 @@ pub(super) struct Invite {
     pub server: String,
     id: String,
     name: String,
-    pin: String,
-    raw: String,
+    pin: Option<String>,
+    body: Value,
 }
 
 impl Invite {
@@ -59,13 +59,51 @@ impl Invite {
             server: server.into(),
             id: id.into(),
             name: visible(&data.display_name),
-            pin: pin.to_ascii_lowercase(),
-            raw: raw.into(),
+            pin: Some(pin.to_ascii_lowercase()),
+            body: json!({"invite":raw}),
+        })
+    }
+
+    fn manual(
+        server: &str,
+        origin: &str,
+        id: &str,
+        code: &str,
+        pin: &str,
+        label: &str,
+    ) -> Option<Self> {
+        let url = reqwest::Url::parse(origin).ok()?;
+        let loopback = url
+            .host_str()?
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+        if !(url.scheme() == "https" || (url.scheme() == "http" && loopback && pin.is_empty()))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !api::valid_segment(id)
+            || id.chars().any(formatting)
+            || code.is_empty()
+            || (!pin.is_empty() && (pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit())))
+        {
+            return None;
+        }
+        let origin = url.origin().ascii_serialization();
+        let pin = (!pin.is_empty()).then(|| pin.to_ascii_lowercase());
+        Some(Self {
+            server: server.into(),
+            id: id.into(),
+            name: origin.clone(),
+            body: json!({"origin":origin, "expected_id":id, "code":code, "cert_sha256":pin, "label":label}),
+            pin,
         })
     }
 
     pub(super) fn matches(&self, id: &str, pin: &str) -> bool {
-        self.id == id && self.pin == pin
+        self.id == id && self.pin.as_deref() == Some(pin)
     }
 
     pub fn destination(&self) -> String {
@@ -75,15 +113,18 @@ impl Invite {
     pub async fn submit(&self, api: &Api) -> Change {
         if !same_server(api, &self.server).await {
             return Change::Unconfirmed(
-                "Invite not sent. Could not verify this server. Refresh and check its ID.".into(),
+                "Nothing sent. Could not verify this server. Refresh and check its ID.".into(),
             );
         }
-        self.outcome(api::json(api.connect_machine(&self.raw)).await)
+        self.outcome(api::json(api.connect_machine(&self.body)).await)
     }
 
     fn outcome(&self, result: Result<Value>) -> Change {
         let status = match result {
-            Ok(data) if data["environment_id"] == self.id && data["cert_sha256"] == self.pin => {
+            Ok(data)
+                if data["environment_id"] == self.id
+                    && data["cert_sha256"].as_str() == self.pin.as_deref() =>
+            {
                 return Change::Confirmed(format!("Connected to {}.", self.destination()));
             }
             Err(error) => api::http_error(&error).map(|e| e.status.as_u16()),
@@ -92,10 +133,10 @@ impl Invite {
         // Pairing can succeed before the server saves the link or replies.
         let message = match status {
             Some(400 | 422) => {
-                "Could not verify the invite or the other machine. Check its ID and make sure both machines run compatible Spark versions. Then request a fresh invite."
+                "Could not verify the connection. Check the address, ID, certificate and Spark versions, then request a fresh invite or code."
             }
             Some(401 | 403) => {
-                "Connection rejected. Check permissions and request a fresh invite. Invites expire and work only once."
+                "Connection rejected. Check permissions and request a fresh invite or code. Both expire and work only once."
             }
             _ => {
                 "Connection unconfirmed. Check that Spark is sharing on the same network. Check saved links here and permissions there before trying again."
@@ -103,6 +144,13 @@ impl Invite {
         };
         Change::Unconfirmed(message.into())
     }
+}
+
+pub(super) struct Manual {
+    origin: Entity<InputState>,
+    id: Entity<InputState>,
+    pin: Entity<InputState>,
+    label: Entity<InputState>,
 }
 
 impl Machines {
@@ -129,15 +177,23 @@ impl Spark {
             return None;
         }
         panel.invite_server()?;
+        let manual = panel.manual.is_some();
         let field = panel
             .invite
             .get_or_insert_with(|| {
                 let input = cx.new(|cx| {
-                    InputState::new(w, cx)
-                        .masked(true)
-                        .placeholder("Paste a machine invite")
+                    InputState::new(w, cx).masked(true).placeholder(if manual {
+                        "Single-use pairing code"
+                    } else {
+                        "Paste a machine invite"
+                    })
                 });
                 cx.subscribe_in(&input, w, |v, field, event, w, cx| {
+                    // Browser insertion can leave the pasted text in the IME mirror.
+                    #[cfg(target_family = "wasm")]
+                    if matches!(event, InputEvent::Change) && !field.read(cx).is_composing() {
+                        browser::sync_input();
+                    }
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         v.review_invite(field, w, cx);
                     }
@@ -147,25 +203,73 @@ impl Spark {
             })
             .clone();
         let colors = ui::colors(cx);
+        let review = if manual {
+            "Review link"
+        } else {
+            "Review invite"
+        };
+        let toggle = if manual {
+            "Use invite"
+        } else {
+            "Manual pairing"
+        };
+        let form = v_flex()
+            .gap_2()
+            .when_some(panel.manual.as_ref(), |form, fields| {
+                form.child(Input::new(&fields.origin).aria_label("Remote origin"))
+                    .child(Input::new(&fields.id).aria_label("Remote environment ID"))
+                    .child(Input::new(&fields.pin).aria_label("Certificate SHA-256 (optional)"))
+                    .child(Input::new(&fields.label).aria_label("Link label (optional)"))
+            });
         Some(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    div()
-                        .flex_grow_1()
-                        .flex_basis(px(160.))
-                        .min_w_0()
-                        .child(Input::new(&field).aria_label("Machine invite")),
-                )
-                .child(colors.action_button(
-                    "review-invite".into(),
-                    "Review invite",
-                    "Review machine invite",
-                    false,
-                    false,
-                    cx.listener(move |v, _, w, cx| v.review_invite(&field, w, cx)),
-                )),
+            form.child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(div().flex_grow_1().flex_basis(px(160.)).min_w_0().child(
+                        Input::new(&field).aria_label(if manual {
+                            "Pairing code"
+                        } else {
+                            "Machine invite"
+                        }),
+                    ))
+                    .child(colors.action_button(
+                        "review-invite".into(),
+                        review,
+                        review,
+                        false,
+                        false,
+                        cx.listener(move |v, _, w, cx| v.review_invite(&field, w, cx)),
+                    ))
+                    .child(colors.action_button(
+                        "manual-pairing".into(),
+                        toggle,
+                        toggle,
+                        false,
+                        false,
+                        cx.listener(move |v, _, w, cx| {
+                            let Some(panel) =
+                                v.machines.as_mut().filter(|p| p.invite_server().is_some())
+                            else {
+                                return;
+                            };
+                            panel.invite = None;
+                            panel.manual = (!manual).then(|| {
+                                let mut input = |hint: &'static str| {
+                                    cx.new(|cx| InputState::new(w, cx).placeholder(hint))
+                                };
+                                Manual {
+                                    origin: input("Remote origin · https://host:port"),
+                                    id: input("Remote environment ID"),
+                                    pin: input("Certificate SHA-256 (optional)"),
+                                    label: input("Link label (optional)"),
+                                }
+                            });
+                            v.picker_focus.focus(w, cx);
+                            cx.notify();
+                        }),
+                    )),
+            ),
         )
     }
 
@@ -188,11 +292,31 @@ impl Spark {
         let Some(server) = panel.invite_server() else {
             return;
         };
-        let error = match Invite::parse(server, &field.read(cx).value()) {
-            Some(invite) if invite.id == server => {
-                "This invite belongs to this server. Use one from another machine."
+        let value = |f: &Entity<InputState>| f.read(cx).value().trim().to_owned();
+        let invite = if let Some(m) = &panel.manual {
+            if [&m.origin, &m.id, &m.pin, &m.label]
+                .iter()
+                .any(|f| f.read(cx).is_composing())
+            {
+                return;
             }
+            Invite::manual(
+                server,
+                &value(&m.origin),
+                &value(&m.id),
+                &value(field),
+                &value(&m.pin),
+                &value(&m.label),
+            )
+        } else {
+            Invite::parse(server, &value(field))
+        };
+        let error = match invite {
+            Some(invite) if invite.id == server => "Use a different machine’s ID.",
             Some(invite) => return self.show_review(Review::Connect(invite), w, cx),
+            None if panel.manual.is_some() => {
+                "Check the origin, ID and code. Use HTTPS or a loopback IP. A certificate fingerprint needs HTTPS and 64 hexadecimal digits."
+            }
             None => "Invalid invite. Paste a complete invite from the other machine.",
         };
         panel.invite = None;
@@ -218,6 +342,25 @@ mod tests {
     }
 
     #[test]
+    fn manual_pairing_keeps_the_code_private_and_checks_the_pin_when_supplied() {
+        let manual =
+            |origin, pin| Invite::manual("here", origin, "there", "private-code", pin, "Desk");
+        let pin = "A".repeat(64);
+        let invite = manual("https://desk.test:9000", &pin).unwrap();
+        assert_eq!(invite.destination(), "https://desk.test:9000 (ID there)");
+        assert_eq!(
+            invite.body,
+            json!({"origin":"https://desk.test:9000","expected_id":"there","code":"private-code","cert_sha256":"a".repeat(64),"label":"Desk"})
+        );
+        let receipt = || Ok(json!({"environment_id":"there"}));
+        assert!(matches!(invite.outcome(receipt()), Change::Unconfirmed(_)));
+        let tunnel = manual("http://127.0.0.1:8888", "").unwrap();
+        assert!(matches!(tunnel.outcome(receipt()), Change::Confirmed(_)));
+        assert!(manual("http://desk.test", "").is_none());
+        assert!(manual("https://desk.test", "bad pin").is_none());
+    }
+
+    #[test]
     fn review_exposes_only_the_name_and_id_and_checks_the_pairing_receipt() {
         let raw = encoded("there", "https://private.test");
         let invite = Invite::parse("here", &format!(" {raw}\n")).unwrap();
@@ -231,7 +374,10 @@ mod tests {
         }
         assert!(Invite::parse("here", "spark-invite-v1:!").is_none());
         assert!(Invite::parse("here", &encoded("..", "https://private.test")).is_none());
-        let req = Api::offline().connect_machine(&invite.raw).build().unwrap();
+        let req = Api::offline()
+            .connect_machine(&invite.body)
+            .build()
+            .unwrap();
         assert_eq!(req.method(), reqwest::Method::POST);
         assert_eq!(req.url().as_str(), "http://127.0.0.1:0/environments/links");
         assert_eq!(

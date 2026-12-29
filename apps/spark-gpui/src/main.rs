@@ -505,6 +505,7 @@ impl Spark {
             }
         })
         .detach();
+        cx.observe_self(Self::watch_graph).detach();
         let transcript = cx.new(Transcript::new);
         // Invalidate the cached transcript before drawing, even when the
         // request finishes after the last live event.
@@ -680,6 +681,15 @@ impl Spark {
         if !self.chat_visible() || !self.history.loaded() || self.disconnected {
             return;
         }
+        self.jump_to_peer(peer, window, cx);
+    }
+
+    fn jump_to_peer(
+        &mut self,
+        peer: &transcript::PeerChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if peer.machine.is_some() {
             if self.api.remote.is_some() {
                 cx.emit(peer.clone());
@@ -2813,7 +2823,7 @@ mod nav_tests {
                     machine: None,
                     id: "a".into(),
                     path: "/west".into(),
-                    handle: "blue-sky".into(),
+                    handle: Some("blue-sky".into()),
                 };
                 v.drafts.get_mut("b").unwrap().error = Some("Send failed".into());
                 v.open_peer(&peer, w, cx);
@@ -2822,11 +2832,11 @@ mod nav_tests {
                 assert_eq!(w.notifications(cx).len(), 1);
                 assert!(v.error.is_none());
                 peer.path = "/east".into();
-                peer.handle = "old-handle".into();
+                peer.handle = Some("old-handle".into());
                 v.open_peer(&peer, w, cx);
                 assert_eq!(v.active.as_deref(), Some("b"));
 
-                peer.handle = "blue-sky".into();
+                peer.handle = Some("blue-sky".into());
                 let target = actions::Target::Chat(peer.id.clone());
                 v.pending_actions
                     .insert(target.clone(), actions::Action::Delete);
@@ -2866,7 +2876,7 @@ mod nav_tests {
                     machine: Some("west".into()),
                     id: "a".into(),
                     path: "/east".into(),
-                    handle: "blue-sky".into(),
+                    handle: Some("blue-sky".into()),
                 };
                 v.open_peer(&peer, w, cx);
                 assert!(v.suspended && v.machine_reader(cx).is_some());

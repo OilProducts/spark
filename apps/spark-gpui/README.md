@@ -77,7 +77,7 @@ Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M**
 
 ### Machines
 
-Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists locally without contacting peers.
+Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists from the displayed server.
 
 On the machine you want to work on, open **Network sharing**. Choose **Turn on sharing** and confirm the server ID. Invite only trusted machines. They can open projects, run tasks and, on supported desktop builds, install signed updates and restart Spark.
 
@@ -85,7 +85,9 @@ Optionally name the machine you’re inviting, then choose **Create invite**. Us
 
 On the connecting machine, paste the invite into **Machines** and choose **Review invite**. Check both IDs before choosing **Connect**. **Cancel** or Escape discards the invite without sending it.
 
-Connecting shares this server’s name and ID with the other machine and lets you open projects and run tasks there. It replaces any saved link to that ID. It does not give the other machine access here. If the result is uncertain, check the links here and permissions there before using another invite.
+For **Manual pairing**, choose **Create pairing code** under **Network sharing** on the destination machine. Transfer the code privately along with the machine ID, HTTPS address and certificate SHA-256 fingerprint. For an SSH tunnel you can use an HTTP address with a literal loopback IP and leave the fingerprint empty. On the connecting machine choose **Manual pairing**, enter these details and optionally name the link. Choose **Review link**, check both IDs and the address, then **Connect**. If you cancel or the attempt fails, enter a fresh code.
+
+Connecting shares this server’s name and ID with the other machine and lets you open projects and run tasks there. It replaces any saved link to that ID. It does not give the other machine access here. If the result is uncertain, check the links here and permissions there before using another invite or code.
 
 **Turn off sharing** closes network connections and keeps permissions. Revoke unwanted access separately. The desktop build restores saved sharing on launch, including after an update. Development builds without the desktop feature start with sharing inactive. If sharing is saved but inactive, choose **Start sharing** to resume. When attached to a server that requires native confirmation, turn sharing on in the app hosting that server.
 
@@ -93,11 +95,11 @@ Check the machine ID on the saved link and choose **Open workspace**. The remote
 
 Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, read status, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Manage links and appearance at home.
+Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, read status, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Open **Overview → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to switch workspaces from the list, create codes or invites, change network sharing or manage appearance.
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
-Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or triggers, joining or leaving a shared Board, pausing inbox delivery and replying to Inbox requests addressed to the user. You cannot switch to a third machine through a linked workspace.
+Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or triggers, joining or leaving a shared Board, pausing inbox delivery and replying to Inbox requests addressed to the user. Links in messages and historical launches use the pairings saved at home. A historical chat or mission opens its chat when the machine, project and conversation match. A run is shown as text.
 
 With older servers **Open workspace** can show a chat list instead. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
 
@@ -293,9 +295,11 @@ The editor checks the registration, binding and current definition before writin
 
 Spark rechecks the topic and host for a new or changed topic and when saving an enabled follow. You can disable or delete a follow while the host is offline. The thread read and trigger write APIs accept no Board key precondition. A host change between the binding check and either request could therefore reach a different Board. Recheck the host and trigger after any membership change.
 
-### Local Agent graph
+### Agent graph
 
 Expand a **Collaborations** row to see its members across projects. **View graph** focuses that group. **Agent graph** on Overview offers all local chats, including isolated ones. In a chat header it starts with that chat focused. Choose a focus to inspect another group. Select a card or a **List** row to open its chat. Escape closes the focus picker or returns from the graph.
+
+Overview and Agent graph also show linked chats connected to this workspace. While either view is open, Spark reads snapshots from the other machines linked at home. A machine that cannot be reached is listed separately. An **Unavailable** sender can appear when a message arrived over a one-way link. Select a linked conversation to open it through its home pairing. Chat controls apply only to conversations on the displayed machine.
 
 Solid arrows show who created whom. Dashed lines connect peers. **Open requests only** keeps the same group and shows arrows from requester to assignee, even if the focus has no requests. Each ask has its own detail. Peer message counts include request traffic. Requests for you contribute to attention and stay in Inbox.
 

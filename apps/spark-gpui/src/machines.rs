@@ -186,6 +186,7 @@ pub(super) struct Machines {
     links: Listing,
     grants: Listing,
     invite: Option<Entity<InputState>>,
+    manual: Option<invite::Manual>,
     sharing: Option<sharing::Sharing>,
     review: Option<Rc<Review>>,
     projects: Option<Projects>,
@@ -306,6 +307,13 @@ impl Machines {
     }
 }
 
+fn copy_button(label: &'static str, value: &str, cx: &App) -> AnyElement {
+    let value = value.to_owned();
+    ui::colors(cx).workspace_button(label.into(), label, label, false, move |_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()));
+    })
+}
+
 impl Listing {
     fn server_lines(&self) -> Option<Vec<String>> {
         let snapshot = self.result.as_ref()?.as_ref().ok()?;
@@ -317,7 +325,7 @@ impl Listing {
         };
         let mut lines = vec![format!("{label} {id}")];
         if snapshot.rows.is_empty() {
-            lines.push("On the other machine, open Machines → Network sharing to create an invite. For manual pairing use the CLI (spark environment link add).".into());
+            lines.push("On the other machine, open Machines → Network sharing to create an invite. You can also use a pairing code.".into());
         }
         Some(lines)
     }
@@ -327,6 +335,7 @@ impl Listing {
         title: &'static str,
         empty: &'static str,
         projects: Option<&Projects>,
+        local: bool,
         cx: &Context<Spark>,
     ) -> impl IntoElement {
         let colors = ui::colors(cx);
@@ -381,7 +390,7 @@ impl Listing {
                         .when_some(row.target.clone(), |r, target| {
                             let r = r.when(matches!(target, Target::Link { .. }), |r| {
                                 let destination = target.clone();
-                                let r = r.child(colors.workspace_button(
+                                let r = r.when(local, |r| r.child(colors.workspace_button(
                                     format!("machine-switch-{i}"),
                                     "Open workspace",
                                     format!("Open workspace on {} · {}", row.name, row.detail),
@@ -389,8 +398,8 @@ impl Listing {
                                     cx.listener(move |v, _, w, cx| {
                                         v.switch_machine(&destination, w, cx)
                                     }),
-                                ));
-                                let r = r.when(matches!(&target, Target::Link { link, .. } if link.link_revision.as_deref().is_some_and(|s| !s.trim().is_empty())), |r| {
+                                )));
+                                let r = r.when(local && matches!(&target, Target::Link { link, .. } if link.link_revision.as_deref().is_some_and(|s| !s.trim().is_empty())), |r| {
                                     let target = Rc::new(target.clone());
                                     r.child(colors.action_button(
                                         format!("machine-update-{i}"),
@@ -485,7 +494,7 @@ impl Listing {
 
 impl Spark {
     pub(super) fn open_machines(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.api.remote.is_some() || !self.overview_visible() || self.disconnected {
+        if !self.overview_visible() || self.disconnected {
             return;
         }
         self.leave_overlays(cx);
@@ -621,7 +630,10 @@ impl Spark {
         if let Some(page) = &mut panel.sharing {
             page.issued = None;
         } else {
-            *panel = Machines::default();
+            *panel = Machines {
+                manual: panel.manual.take(),
+                ..Machines::default()
+            };
         }
         self.machine_change = Some(Change::Pending(match review.as_ref() {
             Review::Update(offer) => offer.pending(),
@@ -654,6 +666,12 @@ impl Spark {
                 Review::Sharing { server, enable } => sharing::change(&api, server, *enable).await,
             };
             let _ = this.update(cx, |v, cx| {
+                if matches!(review.as_ref(), Review::Connect(_))
+                    && matches!(outcome, Change::Confirmed(_))
+                    && let Some(panel) = &mut v.machines
+                {
+                    panel.manual = None;
+                }
                 v.machine_change = Some(outcome);
                 v.refresh_machines(cx);
             });
@@ -702,10 +720,13 @@ impl Spark {
 
     pub(super) fn machines_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let invite = self.invite_form(w, cx);
+        let local = self.api.remote.is_none();
         let colors = ui::colors(cx);
         let panel = self.machines.as_ref().unwrap();
         let pending = matches!(self.machine_change, Some(Change::Pending(_)));
-        let note = if panel.sharing.is_some() {
+        let note = if !local {
+            "These links and permissions belong to the paired machine. Return to switch machines."
+        } else if panel.sharing.is_some() {
             "Sharing lets other machines connect to this server on your network."
         } else {
             "Show projects asks one machine for its registered paths. Each pairing grants a separate permission."
@@ -718,10 +739,12 @@ impl Spark {
                     .flex_1()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if panel.sharing.is_some() {
-                        "Network sharing"
+                    .child(if let Some(peer) = &self.api.remote {
+                        format!("Machines · {}", peer.machine.escape_default())
+                    } else if panel.sharing.is_some() {
+                        "Network sharing".into()
                     } else {
-                        "Machines"
+                        "Machines".into()
                     }),
             )
             .when(panel.sharing.is_some() && panel.review.is_none(), |r| {
@@ -735,6 +758,9 @@ impl Spark {
                 ))
             })
             .when_some(panel.invite_server(), |r, server| {
+                r.child(copy_button("Copy ID", server, cx))
+            })
+            .when_some(panel.invite_server().filter(|_| local), |r, server| {
                 let server = server.to_owned();
                 r.child(colors.action_button(
                     "open-sharing".into(),
@@ -815,7 +841,14 @@ impl Spark {
                         verb,
                         cancel,
                         scope,
-                        format!("{verb} for {}?", removal.description),
+                        match &self.api.remote {
+                            Some(peer) => format!(
+                                "{verb} on {} for {}?",
+                                peer.machine.escape_default(),
+                                removal.description
+                            ),
+                            None => format!("{verb} for {}?", removal.description),
+                        },
                     )
                 }
             };
@@ -898,12 +931,14 @@ impl Spark {
                         "Saved links from this server",
                         "No saved links.",
                         panel.projects.as_ref(),
+                        local,
                         cx,
                     ))
                     .child(panel.grants.render(
                         "Permissions to access this server",
                         "No current permissions.",
                         None,
+                        local,
                         cx,
                     ))
                 })
@@ -1363,9 +1398,7 @@ mod tests {
             let lines = list.server_lines().unwrap();
             assert_eq!(lines[0], r"Environment ID here\u{202e}\\");
             assert_eq!(
-                lines
-                    .iter()
-                    .any(|s| s.contains("spark environment link add")),
+                lines.iter().any(|s| s.contains("pairing code")),
                 peers.is_empty()
             );
             list.read = Some(Task::ready(()));

@@ -21,6 +21,7 @@ pub(super) struct Sharing {
 
 pub(super) struct Issued {
     raw: String,
+    code: bool,
     copied: bool,
     expires: String,
     deadline: i64,
@@ -40,17 +41,22 @@ fn now() -> i64 {
 }
 
 impl Issued {
-    fn parse(data: Value, server: &str, pin: &str) -> Result<Self> {
-        let raw = data["invite"].as_str().unwrap_or_default();
+    fn parse(data: Value, server: &str, pin: Option<&str>) -> Result<Self> {
+        let raw = data[if pin.is_some() { "invite" } else { "code" }]
+            .as_str()
+            .unwrap_or_default();
         let expires = data["expires_at"].as_str().unwrap_or_default();
         let deadline = OffsetDateTime::parse(expires, &Rfc3339)?.unix_timestamp();
         ensure!(
             deadline > now()
                 && data["environment_id"] == server
-                && invite::Invite::parse(server, raw).is_some_and(|i| i.matches(server, pin))
+                && !raw.trim().is_empty()
+                && pin.is_none_or(|pin| invite::Invite::parse(server, raw)
+                    .is_some_and(|i| i.matches(server, pin)))
         );
         Ok(Self {
             raw: raw.into(),
+            code: pin.is_none(),
             copied: false,
             expires: triggers::utc(expires)?,
             deadline,
@@ -188,25 +194,39 @@ impl Sharing {
             .child(LiveRegion::new("sharing-status", summary))
             .child(LiveRegion::new("sharing-access", warning).text_sm())
             .child(controls);
-        if !status.active {
-            return card.into_any_element();
-        }
-        let target = status.clone();
+        let issue = |code, id: &str, label: &'static str| {
+            let target = status.clone();
+            colors.action_button(
+                id.into(),
+                label,
+                label,
+                false,
+                false,
+                cx.listener(move |v, _, w, cx| v.issue_invite(&target, code, w, cx)),
+            )
+        };
         card = card
             .child(Input::new(&self.label).aria_label("Invited machine’s name (optional)"))
-            .child(h_flex().child(colors.action_button(
-                "new-invite".into(),
-                "Create invite",
-                "Create invite",
-                false,
-                false,
-                cx.listener(move |v, _, w, cx| v.issue_invite(&target, w, cx)),
-            )));
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(status.active, |r| {
+                        r.child(issue(false, "new-invite", "Create invite"))
+                    })
+                    .child(issue(true, "new-code", "Create pairing code")),
+            );
         if let Some(issued) = &self.issued {
-            let title = if issued.revealed.is_none() {
-                "Show invite"
+            let noun = if issued.code {
+                "pairing code"
             } else {
-                "Hide invite"
+                "invite"
+            };
+            let title = match (issued.code, issued.revealed.is_none()) {
+                (false, true) => "Show invite",
+                (false, false) => "Hide invite",
+                (true, true) => "Show code",
+                (true, false) => "Hide code",
             };
             let button = |id: &str, label: &'static str, copy| {
                 let target = status.clone();
@@ -220,23 +240,32 @@ impl Sharing {
                 )
             };
             let notice = format!(
-                "Single-use invite · Expires {}. Keep it private. Paste it into Machines on the other machine.",
+                "Single-use {noun} · Expires {}. Keep it private. Paste it into Machines on the other machine.",
                 issued.expires
             );
+            let show_pin = issued.code && status.active && !status.cert_sha256.is_empty();
+            if show_pin {
+                card = card.child(ui::colored_note(
+                    colors.muted,
+                    format!("HTTPS certificate SHA-256 · {}", status.cert_sha256),
+                ));
+            }
             card = card
                 .child(LiveRegion::new("invite-expiry", notice).text_sm())
                 .child(
                     h_flex()
                         .gap_2()
                         .flex_wrap()
-                        .child(button("copy-invite", "Copy invite", true))
-                        .child(button("show-invite", title, false)),
+                        .child(button("copy-invite", if issued.code { "Copy code" } else { "Copy invite" }, true))
+                        .child(button("show-invite", title, false))
+                        .when(issued.code, |r| r.child(copy_button("Copy ID", &self.server, cx)))
+                        .when(show_pin, |r| r.child(copy_button("Copy fingerprint", &status.cert_sha256, cx))),
                 )
                 .when(issued.copied, |d| {
                     let message = if issued.revealed.is_some() {
                         "Copy requested."
                     } else {
-                        "Copy requested. If the clipboard is unavailable, choose Show invite."
+                        "Copy requested. If the clipboard is unavailable, show the value and copy it manually."
                     };
                     d.child(
                         LiveRegion::new("invite-copy", message)
@@ -245,7 +274,7 @@ impl Sharing {
                     )
                 })
                 .when_some(issued.revealed.as_ref(), |d, f| {
-                    d.child(Input::new(f).readonly(true).aria_label("Private invite"))
+                    d.child(Input::new(f).readonly(true).aria_label(format!("Private {noun}")))
                 });
         }
         card.into_any_element()
@@ -257,7 +286,11 @@ impl Spark {
         let Some(panel) = self.machines.as_mut() else {
             return;
         };
-        if self.disconnected || panel.invite_server() != Some(server) || w.has_active_dialog(cx) {
+        if self.api.remote.is_some()
+            || self.disconnected
+            || panel.invite_server() != Some(server)
+            || w.has_active_dialog(cx)
+        {
             return;
         }
         *panel = Machines::default();
@@ -269,7 +302,7 @@ impl Spark {
                 && field == &page.label
                 && let Some(target) = page.status.clone()
             {
-                v.issue_invite(&target, w, cx);
+                v.issue_invite(&target, !target.active, w, cx);
             }
         })
         .detach();
@@ -304,29 +337,42 @@ impl Spark {
         Rc::ptr_eq(page.status.as_ref()?, target).then_some(page)
     }
 
-    fn issue_invite(&mut self, target: &Rc<Status>, w: &mut Window, cx: &mut Context<Self>) {
+    fn issue_invite(
+        &mut self,
+        target: &Rc<Status>,
+        code: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(page) = self.current_sharing(target, w, cx) else {
             return;
         };
-        if !target.active || page.label.read(cx).is_composing() {
+        if (!code && !target.active) || page.label.read(cx).is_composing() {
             return;
         }
         let label = page.label.read(cx).value().trim().to_owned();
         let server = page.server.clone();
         let target = target.clone();
         page.issued = None;
-        self.machine_change = Some(Change::Pending("Creating invite…".into()));
+        self.machine_change = Some(Change::Pending(
+            if code {
+                "Creating pairing code…"
+            } else {
+                "Creating invite…"
+            }
+            .into(),
+        ));
         self.picker_focus.focus(w, cx);
         cx.notify();
         let api = self.api.clone();
         cx.spawn_in(w, async move |this, cx| {
             let result = if same_server(&api, &server).await {
-                api::json(api.create_invite(&label))
+                api::json(if code {api.pairing_code(&label)}else{api.create_invite(&label)})
                     .await
-                    .and_then(|v| Issued::parse(v, &server, &target.cert_sha256))
-                    .map_err(|_| "Could not confirm a usable invite. Check sharing and the network address before trying again.")
+                    .and_then(|v| Issued::parse(v, &server, (!code).then_some(target.cert_sha256.as_str())))
+                    .map_err(|_| "Could not confirm a usable invite or code. Check sharing and the network address before trying again.")
             } else {
-                Err("Invite request not sent. Return to Machines and check this server’s ID.")
+                Err("Request not sent. Return to Machines and check this server’s ID.")
             };
             let _ = this.update_in(cx, |v, w, cx| {
                 let page = v.machines.as_mut().and_then(|p| p.sharing.as_mut())
@@ -344,7 +390,7 @@ impl Spark {
                         None
                     }
                     (Ok(_), None) => Some(Change::Confirmed(
-                        "Invite created. Its private copy was discarded when you left sharing.".into(),
+                        "The private invite or code was discarded when you left sharing.".into(),
                     )),
                     (Err(message), _) => Some(Change::Unconfirmed(message.into())),
                 };
@@ -360,7 +406,7 @@ impl Spark {
         if let Some(page) = self.machines.as_mut().and_then(|p| p.sharing.as_mut()) {
             page.issued = None;
             self.machine_change = Some(Change::Unconfirmed(
-                "Invite expired. Create a new invite to connect a machine.".into(),
+                "Expired. Create a new invite or code to connect a machine.".into(),
             ));
             cx.notify();
         }
@@ -414,16 +460,18 @@ mod tests {
             "environment_id": "home", "invite": raw, "expires_at": "2099-01-01T12:00:00Z"
         });
         assert_eq!(
-            Issued::parse(receipt.clone(), "home", &pin).unwrap().raw,
+            Issued::parse(receipt.clone(), "home", Some(&pin))
+                .unwrap()
+                .raw,
             raw
         );
-        assert!(Issued::parse(receipt.clone(), "home", &"b".repeat(64)).is_err());
+        assert!(Issued::parse(receipt.clone(), "home", Some(&"b".repeat(64))).is_err());
         receipt["environment_id"] = json!("other");
-        assert!(Issued::parse(receipt.clone(), "other", &pin).is_err());
-        assert!(Issued::parse(receipt.clone(), "home", &pin).is_err());
+        assert!(Issued::parse(receipt.clone(), "other", Some(&pin)).is_err());
+        assert!(Issued::parse(receipt.clone(), "home", Some(&pin)).is_err());
         receipt["environment_id"] = json!("home");
         receipt["expires_at"] = json!("2020-01-01T12:00:00Z");
-        assert!(Issued::parse(receipt, "home", &pin).is_err());
+        assert!(Issued::parse(receipt, "home", Some(&pin)).is_err());
     }
 
     #[test]
@@ -480,6 +528,7 @@ mod tests {
                     page.read = None;
                     page.status = Some(status.clone());
                     page.issued = Some(Issued {
+                        code: false,
                         raw: "invite".into(),
                         copied: false,
                         expires: String::new(),

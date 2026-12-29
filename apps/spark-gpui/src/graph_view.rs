@@ -1,4 +1,4 @@
-//! Shared native and Wasm local Agent graph detail view: deterministic layered
+//! Shared native and Wasm Agent graph detail view: deterministic layered
 //! diagram painted with GPUI paths plus an equivalent keyboard-usable list view,
 //! focus switching, open-requests filtering, and exact-target navigation down
 //! to 386×420 (650×420 window).
@@ -111,7 +111,11 @@ pub(super) fn chat_meta(chat: &Chat, id: &str, projects: &[Project]) -> String {
         parts.push(format!("@{}", chat.handle.trim()));
     }
     if !chat.project_path.is_empty() {
-        parts.push(project_display(&chat.project_path, projects));
+        parts.push(if api::valid_segment(id) {
+            project_display(&chat.project_path, projects)
+        } else {
+            chat.project_path.clone()
+        });
     }
     if parts.is_empty() {
         id.to_owned()
@@ -121,7 +125,10 @@ pub(super) fn chat_meta(chat: &Chat, id: &str, projects: &[Project]) -> String {
 }
 
 pub(super) fn chat_full(id: &str, chats: &HashMap<String, Chat>, projects: &[Project]) -> String {
-    let chat = &chats[id];
+    description(id, &chats[id], projects)
+}
+
+fn description(id: &str, chat: &Chat, projects: &[Project]) -> String {
     let (name, meta) = (chat_name(chat, id), chat_meta(chat, id, projects));
     if meta == name {
         format!("{name} ({id})")
@@ -132,8 +139,8 @@ pub(super) fn chat_full(id: &str, chats: &HashMap<String, Chat>, projects: &[Pro
 
 // Use the same compact, unique endpoint on arrows and their Open buttons.
 // Full titles and paths stay in the focus picker, list and accessible names.
-fn endpoint(id: &str, chats: &HashMap<String, Chat>) -> String {
-    let handle = chats[id].handle.trim();
+fn endpoint(id: &str, chat: &Chat) -> String {
+    let handle = chat.handle.trim();
     if handle.is_empty() {
         id.to_owned()
     } else {
@@ -464,7 +471,7 @@ fn paint_edge(color: Hsla, edge: &RoutedEdge, origin: Point<gpui::Pixels>, windo
 fn member_relations<'a>(
     connections: &[Connection<'a>],
     requests_only: bool,
-    chats: &HashMap<String, Chat>,
+    agent: impl Fn(&str) -> &'a Chat,
 ) -> HashMap<&'a str, Vec<String>> {
     let mut lines: HashMap<_, Vec<_>> = HashMap::new();
     for c in connections {
@@ -478,11 +485,11 @@ fn member_relations<'a>(
         lines
             .entry(c.source)
             .or_default()
-            .push(format!("{from} {}", endpoint(c.target, chats)));
+            .push(format!("{from} {}", endpoint(c.target, agent(c.target))));
         lines
             .entry(c.target)
             .or_default()
-            .push(format!("{to} {}", endpoint(c.source, chats)));
+            .push(format!("{to} {}", endpoint(c.source, agent(c.source))));
     }
     lines
 }
@@ -505,7 +512,7 @@ impl Spark {
         }
         let focus_label = d
             .focus
-            .map(|id| chat_full(id, &self.chats, &self.projects))
+            .map(|id| description(id, self.agent(id), &self.projects))
             .unwrap_or_else(|| "Choose conversation".into());
 
         let header = self.graph_header(&d.members, !d.choices.is_empty(), &focus_label, status, cx);
@@ -604,6 +611,9 @@ impl Spark {
             .p_3()
             .gap_2p5()
             .child(header)
+            .when_some(self.other_status(), |body, warning| {
+                body.child(note(colors.warning, warning))
+            })
             .child(
                 div()
                     .flex_1()
@@ -821,8 +831,9 @@ impl Spark {
     ) -> Button {
         let (id, path) = (
             target_id.to_owned(),
-            self.chats[target_id].project_path.clone(),
+            self.agent(target_id).project_path.clone(),
         );
+        let disabled = disabled || self.agent(target_id).project_path.is_empty();
         Button::new(SharedString::from(btn_id))
             .ghost()
             .xsmall()
@@ -843,7 +854,7 @@ impl Spark {
         relations: Option<String>,
         details: Option<(Option<(Hsla, String)>, String)>,
     ) -> gpui::Div {
-        let chat = &self.chats[id];
+        let chat = self.agent(id);
         let state = self.agent_state(id);
         let badge = if is_focus {
             format!("{state} · Focused")
@@ -893,14 +904,14 @@ impl Spark {
         for &id in choices {
             let is_focus = focus == Some(id);
             let state = self.agent_state(id);
-            let (chat_id, path) = (id.to_owned(), self.chats[id].project_path.clone());
+            let (chat_id, path) = (id.to_owned(), self.agent(id).project_path.clone());
             col = col.child(
                 colors
                     .card_btn(format!("graph-choice:{id}"), is_focus)
                     .p_2p5()
                     .accessibility_label(format!(
                         "Focus {} · {state}{}",
-                        chat_full(id, &self.chats, &self.projects),
+                        description(id, self.agent(id), &self.projects),
                         if is_focus { " (current)" } else { "" }
                     ))
                     .on_click(cx.listener(move |v, _, w, cx| {
@@ -946,11 +957,12 @@ impl Spark {
             .child(edge_layer);
         for node in &layout.nodes {
             let id = node.id.as_str();
-            let chat = &self.chats[id];
+            let chat = self.agent(id);
             let is_focus = focus == Some(id);
             let state = self.agent_state(id);
             let due = due_counts.get(id).copied().unwrap_or(0);
             let (summary, footer) = card_details(&colors, chat, due);
+            let open_disabled = open_disabled || chat.project_path.is_empty();
             let (chat_id, path) = (node.id.clone(), chat.project_path.clone());
             let due_a11y = if due > 0 {
                 format!(" · {} to handle", plural(due, "request", "requests"))
@@ -967,7 +979,7 @@ impl Spark {
                 .when(open_disabled, |b| b.text_color(colors.muted))
                 .accessibility_label(format!(
                     "Open {} · {state}{due_a11y}",
-                    chat_full(id, &self.chats, &self.projects)
+                    description(id, self.agent(id), &self.projects)
                 ))
                 .on_click(cx.listener(move |v, _, w, cx| {
                     v.open_agent(chat_id.clone(), path.clone(), w, cx);
@@ -1044,14 +1056,17 @@ impl Spark {
     ) -> AnyElement {
         let colors = ui::colors(cx);
         let mut col = v_flex().gap_2();
-        let relations = member_relations(&d.connections, self.graph.requests_only, &self.chats);
+        let relations = member_relations(&d.connections, self.graph.requests_only, |id| {
+            self.agent(id)
+        });
         for &id in &d.members {
             let is_focus = d.focus == Some(id);
             let state = self.agent_state(id);
             let due = due_counts.get(id).copied().unwrap_or(0);
-            let details = card_details(&colors, &self.chats[id], due);
+            let details = card_details(&colors, self.agent(id), due);
+            let open_disabled = open_disabled || self.agent(id).project_path.is_empty();
             let rel = relations.get(id).map(|r| r.join(" · "));
-            let (chat_id, path) = (id.to_owned(), self.chats[id].project_path.clone());
+            let (chat_id, path) = (id.to_owned(), self.agent(id).project_path.clone());
             col = col.child(
                 colors
                     .card_btn(format!("graph-list:{id}"), is_focus)
@@ -1059,7 +1074,7 @@ impl Spark {
                     .when(open_disabled, |b| b.text_color(colors.muted))
                     .accessibility_label(format!(
                         "Open {} · {state} · {due} requests to handle · {}",
-                        chat_full(id, &self.chats, &self.projects),
+                        description(id, self.agent(id), &self.projects),
                         rel.as_deref().unwrap_or("")
                     ))
                     .on_click(cx.listener(move |v, _, w, cx| {
@@ -1095,8 +1110,8 @@ impl Spark {
             return col.into_any_element();
         }
         for req in requests {
-            let requester = endpoint(&req.requester, &self.chats);
-            let assignee = endpoint(&req.assignee, &self.chats);
+            let requester = endpoint(&req.requester, self.agent(&req.requester));
+            let assignee = endpoint(&req.assignee, self.agent(&req.assignee));
             let ts = readable_utc(&req.updated_at);
             col = col.child(
                 colors
@@ -1130,7 +1145,7 @@ impl Spark {
                         format!("Open {assignee} →"),
                         format!(
                             "Open {} for request {} from {requester} · {} · {}",
-                            chat_full(&req.assignee, &self.chats, &self.projects),
+                            description(&req.assignee, self.agent(&req.assignee), &self.projects),
                             req.id,
                             req.message,
                             req.update.as_deref().unwrap_or("")
@@ -1155,8 +1170,8 @@ impl Spark {
             colors.muted,
         ));
         for (ix, msg) in messages.iter().enumerate() {
-            let source = endpoint(&msg.source, &self.chats);
-            let target = endpoint(&msg.target, &self.chats);
+            let source = endpoint(&msg.source, self.agent(&msg.source));
+            let target = endpoint(&msg.target, self.agent(&msg.target));
             let ts = readable_utc(&msg.last_at);
             let count = format!(
                 "{} message{}",
@@ -1195,7 +1210,11 @@ impl Spark {
                                 format!("Open {source}"),
                                 format!(
                                     "Open sender {} · {source} to {target} · {meta}",
-                                    chat_full(&msg.source, &self.chats, &self.projects)
+                                    description(
+                                        &msg.source,
+                                        self.agent(&msg.source),
+                                        &self.projects
+                                    )
                                 ),
                                 open_disabled,
                                 cx,
@@ -1206,7 +1225,11 @@ impl Spark {
                                 format!("Open {target}"),
                                 format!(
                                     "Open recipient {} · {source} to {target} · {meta}",
-                                    chat_full(&msg.target, &self.chats, &self.projects)
+                                    description(
+                                        &msg.target,
+                                        self.agent(&msg.target),
+                                        &self.projects
+                                    )
                                 ),
                                 open_disabled,
                                 cx,
@@ -1379,8 +1402,8 @@ mod tests {
                 mk_chat("Unique chat", "harbor-lens", "/tmp/atlas-east"),
             ),
         ]);
-        assert_eq!(endpoint("c1", &chats), "@quiet-pine");
-        assert_eq!(endpoint("c2", &chats), "@bright-fern");
+        assert_eq!(endpoint("c1", &chats["c1"]), "@quiet-pine");
+        assert_eq!(endpoint("c2", &chats["c2"]), "@bright-fern");
         assert_eq!(
             chat_full("c1", &chats, &projects),
             "Trail review · @quiet-pine · Trail Atlas (/tmp/atlas-east)"
@@ -1390,7 +1413,7 @@ mod tests {
             conn("c2", "c1", true),
             conn("c1", "c3", false),
         ];
-        let lines = member_relations(&conns, true, &chats);
+        let lines = member_relations(&conns, true, |id| &chats[id]);
         assert_eq!(
             lines["c1"],
             [

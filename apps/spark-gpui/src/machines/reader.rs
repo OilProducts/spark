@@ -7,7 +7,12 @@ impl gpui::EventEmitter<PeerChat> for Spark {}
 
 impl PeerChat {
     pub(crate) fn matches(&self, chat: &Chat) -> bool {
-        chat.local() && chat.project_path == self.path && chat.handle == self.handle
+        chat.local()
+            && chat.project_path == self.path
+            && self
+                .handle
+                .as_ref()
+                .is_none_or(|handle| chat.handle == *handle)
     }
 }
 
@@ -244,10 +249,8 @@ pub(super) fn check_descriptor(data: &Value, expected: &str) -> Result<()> {
         data["environment_id"] == expected && data["display_name"].is_string(),
         "Could not confirm machine identity. Return and check the saved link."
     );
-    // Keep in sync with spark-storage/src/environment.rs (native only).
     ensure!(
-        data["protocol_version"] == 3
-            && data["ui_api_version"] == 5
+        api::compatible(data)
             && ["spark_version", "build_id"]
                 .iter()
                 .all(|k| data[k].as_str().is_some_and(|s| !s.trim().is_empty())),
@@ -428,7 +431,11 @@ impl Spark {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.panel_is(Panel::Machines) || self.disconnected || w.has_active_dialog(cx) {
+        if self.api.remote.is_some()
+            || !self.panel_is(Panel::Machines)
+            || self.disconnected
+            || w.has_active_dialog(cx)
+        {
             return;
         }
         let Some(panel) = &mut self.machines else {
@@ -443,6 +450,7 @@ impl Spark {
         let identity = format!("ID {} · {}", link.environment_id.escape_default(), row.name);
         panel.projects = None;
         panel.invite = None;
+        panel.manual = None;
         self.suspend(cx);
         self.read_machine(target.clone(), identity, None, None, w, cx);
     }
@@ -454,7 +462,7 @@ impl Spark {
         }
     }
 
-    pub(super) fn suspend(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn suspend(&mut self, cx: &mut Context<Self>) {
         self.peer_on_resume = None;
         #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         self.dictation.leave_draft();
@@ -468,8 +476,10 @@ impl Spark {
         if self.api.remote.is_some() {
             self.keys = Default::default();
             self.auth = None;
+            self.machines = None;
             self.clear_sent(cx);
         }
+        cx.notify();
     }
 
     pub(super) fn resume_workspace(&mut self, cx: &mut Context<Self>) {
@@ -529,7 +539,11 @@ impl Spark {
                     Ok((_, Access::Workspace(api))) => {
                         let key = api.remote.clone().unwrap();
                         let peer = v.workspaces.entry(key).or_insert_with(|| {
-                            let workspace = cx.new(|cx| Spark::new(api, w, cx));
+                            let workspace = cx.new(|cx| {
+                                let mut peer = Spark::new(api, w, cx);
+                                peer.graph.home = Some(v.api.clone());
+                                peer
+                            });
                             cx.subscribe_in(
                                 &workspace,
                                 w,
@@ -943,6 +957,15 @@ mod tests {
                 "conversations/a/turns/existing",
             ),
             (api.patch_settings(json!({})), "settings"),
+            (
+                api.link_projects("third").unwrap(),
+                "environments/links/third/projects",
+            ),
+            (api.peer_tokens(), "environment/tokens"),
+            (
+                api.revoke_peer_token("other"),
+                "environment/tokens/other/revoke",
+            ),
         ] {
             let request = build.build().unwrap();
             assert_eq!(request.headers()["x-spark-link-revision"], "first");
@@ -956,7 +979,7 @@ mod tests {
         assert!(api.sharing_status().build().is_err());
         assert!(api.create_invite("Studio").build().is_err());
         assert!(api.linked_read(&link, LinkedRead::Chats).is_err());
-        assert!(api.link_projects("third").is_err());
+        assert!(api.pairing_code("Studio").build().is_err());
         assert!(api.linked_update(&link, None).is_err());
         let request = home
             .linked_update(&link, Some(("1.2.3", false)))
@@ -1010,7 +1033,14 @@ mod tests {
                 v.receive(snapshot("db", summary()), w, cx).unwrap();
                 assert!(v.reads.session_only);
                 v.open_machines(w, cx);
+                assert!(v.machines.is_some());
+                v.back_from_machines(w, cx);
                 assert!(v.machines.is_none());
+                v.open_machines(w, cx);
+                assert!(v.machines.is_some());
+                v.suspend(cx);
+                assert!(v.machines.is_none());
+                v.resume_workspace(cx);
                 v.select("a".into(), w, cx);
                 v.composer
                     .update(cx, |input, cx| input.set_value("For the studio", w, cx));

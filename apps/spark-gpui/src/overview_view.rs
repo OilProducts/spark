@@ -127,17 +127,15 @@ impl Spark {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .when(self.api.remote.is_none(), |row| {
-                        row.child(ui::chat_button(
-                            Button::new("overview-machines")
-                                .xsmall()
-                                .label("Machines")
-                                .when(self.disconnected, |b| b.text_color(colors.muted))
-                                .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
-                            "Machines",
-                            self.disconnected,
-                        ))
-                    })
+                    .child(ui::chat_button(
+                        Button::new("overview-machines")
+                            .xsmall()
+                            .label("Machines")
+                            .when(self.disconnected, |b| b.text_color(colors.muted))
+                            .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
+                        "Machines",
+                        self.disconnected,
+                    ))
                     .child(
                         Button::new("overview-harnesses")
                             .xsmall()
@@ -242,6 +240,9 @@ impl Spark {
                 status.is_some(),
                 cx,
             ));
+            if let Some(error) = self.other_status() {
+                body = body.child(note(colors.warning, error));
+            }
             if !groups.is_empty() {
                 body = body.child(self.collaborations(&groups, cx));
             }
@@ -484,13 +485,19 @@ impl Spark {
         } else {
             4
         }) {
-            let lead = &self.chats[g.lead];
+            let lead = self.agent(g.lead);
             let members = &g.detail.members;
+            let machines: HashSet<_> = members
+                .iter()
+                .map(|id| id.split_once('\x1f').map(|(env, _)| env))
+                .collect();
             let paths: HashSet<_> = members
                 .iter()
-                .map(|id| &self.chats[*id].project_path)
+                .map(|id| &self.agent(id).project_path)
                 .collect();
-            let location = if paths.len() == 1 {
+            let location = if machines.len() > 1 {
+                format!("{} machines", machines.len())
+            } else if paths.len() == 1 {
                 project_display(&lead.project_path, &self.projects)
             } else {
                 format!("{} projects", paths.len())
@@ -556,14 +563,15 @@ impl Spark {
                         colors.warning,
                         format!(
                             "@{} → @{} · {}",
-                            self.chats[&r.requester].handle,
-                            self.chats[&r.assignee].handle,
+                            self.agent(&r.requester).handle,
+                            self.agent(&r.assignee).handle,
                             r.message
                         ),
                     ));
                 }
                 for &id in members {
-                    let chat = &self.chats[id];
+                    let chat = self.agent(id);
+                    let disabled = disabled || chat.project_path.is_empty();
                     let label = format!(
                         "{} · @{} · {}",
                         chat.title,
