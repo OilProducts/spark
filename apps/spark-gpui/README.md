@@ -422,7 +422,7 @@ SPARK_HOME="$PWD/target/gpui-home" SPARK_API_BASE_URL=http://127.0.0.1:8048 \
   cargo run --locked --manifest-path apps/spark-gpui/Cargo.toml
 ```
 
-Native requests use the owner token from that home with proxies and redirects disabled. Restart after rotating credentials. Closing an attached window leaves the server running.
+Native workspace requests use the owner token from that home with proxies and redirects disabled. Restart after rotating credentials. Closing an attached window leaves the server running.
 
 ## Try the same views in a browser
 
@@ -464,11 +464,11 @@ for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
 
 ## Scope and checks
 
-Use the shipping client for unsupported questions and for work on linked machines beyond what this guide covers. GPUI requires explicit boolean masking flags on ordinary questions and rejects ambiguous requests. It cannot recover missing or conflicting flags already normalized by the server. There is no installer or automatic switch to this preview.
+Use the shipping client for unsupported questions and for work on linked machines beyond what this guide covers. GPUI requires explicit boolean masking flags on ordinary questions and rejects ambiguous requests. It cannot recover missing or conflicting flags already normalized by the server. There is no automatic switch to this preview.
 
-In replies, peer messages and expanded thinking, **Copy path** copies the destination of a Markdown link or image such as `[Plan](docs/plan.md)`. Spark doesn't open the file. These actions work with destinations written directly in parentheses. Reference-style images keep their labels.
+In replies, peer messages and expanded thinking, **Copy path** copies the destination of a Markdown link or image such as `[Plan](docs/plan.md)`. Spark doesn't open the file. These actions work with destinations written directly in parentheses. Reference-style images keep their labels. An image inside a local link contributes its label to the link. **Copy path** copies the outer destination.
 
-For a web image, check the site shown below the label. **Load image** contacts that site, which can see your address and when you viewed it. The preview sends no Spark credentials. **Hide image** closes it. One web image can be open per transcript. The same image formats and dimension limits as sent files apply, with a 20 MiB download limit. A redirect or browser cross-origin policy can prevent preview. **Open URL** after a failed load opens the address in the browser, where normal site permissions and cookies apply. Read-only snapshots keep image loading off.
+For a web image, check the site shown below the label. **Load image** contacts that site, which can see your address and when you viewed it. The preview sends no Spark credentials. In the browser, the site can also see the origin of your Spark page. Native image requests respect proxy environment variables. **Hide image** closes it. One web image can be open per transcript. The same image formats and dimension limits as sent files apply, with a 20 MiB download limit. A redirect or browser cross-origin policy can prevent preview. **Open URL** after a failed load opens the address in the browser, where normal site permissions and cookies apply. Read-only snapshots keep image loading off.
 
 Trigger deliveries show the trigger name, source type and configured message when available. Inbox replies show the question and answer. The transcript omits raw external data and delivery instructions.
 
@@ -476,7 +476,7 @@ Replies, peer messages and expanded thinking can show inline math such as `$$x^2
 
 Use **View diagram** on a `mermaid` code block in a reply or peer message. It opens a snapshot. During a reply the diagram can be incomplete. Reopen it for the latest version. Press Escape or choose **Close** to return to the source. **Copy** is available when the reply finishes. Rendering runs locally on request with [mmdflux](https://crates.io/crates/mmdflux) ([license](mmdflux-license.txt)), resvg and the bundled STIX Two Text font.
 
-The preview accepts up to 1,024 bytes. Sequence diagrams can have up to 8 participants and 16 events. Flowcharts, class diagrams and state diagrams can have up to 16 nodes and 16 standard-length links. Flowcharts can have up to four nonempty subgraphs. Keep them separate and close each with `end`.
+The preview accepts up to 1,024 bytes. Sequence diagrams can have up to 8 participants and 16 events. Flowcharts, class diagrams and state diagrams can have up to 16 nodes and 16 standard-length links. Flowcharts can have up to four nonempty subgraphs. Keep them separate and close each with `end`. Quote titles that contain spaces, as in `subgraph studio["Print Studio"]`.
 
 For `classDiagram`, `stateDiagram` or `stateDiagram-v2`, put the header on its own line. Use one relationship per line with spaces around the arrow, as in `Trail <|-- LoopTrail` or `Open --> Closed : snow`. An optional label can use letters, digits, spaces and `_ - . , ! ?`. Names start with an ASCII letter and can include ASCII letters, digits and underscores. State transitions use `-->` and can start or end at `[*]`. Class relationships support `-->`, `<|--`, `--|>`, `..>`, `*--` and `o--`. Leave out declarations, members, notes and directives.
 

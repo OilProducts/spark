@@ -1835,14 +1835,12 @@ fn push_inbox(rows: &mut Vec<Row>, source: &Value, status: &str) -> bool {
             other => RowKind::Notice {
                 text: match other {
                     "thread.message" => "Peer message unavailable".into(),
-                    "user.response" => {
-                        let mut title = String::from("User replied in Inbox");
-                        if let Some(question) = opt_s(payload, "question") {
-                            title.push_str(" · ");
-                            title.push_str(&question);
+                    "user.response" => match opt_s(payload, "question") {
+                        Some(question) if !message.trim().is_empty() => {
+                            format!("Inbox question · {question}\nReply · {message}")
                         }
-                        with_message(title)
-                    }
+                        _ => with_message("User replied in Inbox".into()),
+                    },
                     "human.message" => with_message("User message".into()),
                     "trigger.fired" => match opt_s(payload, "trigger_name") {
                         Some(name) => {
@@ -4136,7 +4134,7 @@ mod tests {
         let (view, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
         let answer = json!({"id":"s","turn_id":"a","kind":"assistant_message","status":"complete",
-            "content":"[Plan](<docs/Gallery plan.md>) ![Print](art.png)\n\n![Landscape](https://example.test/map.png)\n\n![Bad](file:///a) [No](javascript:bad) `[Code](demo)`"});
+            "content":"[Plan](<docs/Gallery plan.md>) ![Print](art.png)\n\n[**See** ![Sunset](cover.png)](plan.md)\n\n![Landscape](https://example.test/map.png)\n\n![Bad](file:///a) [No](javascript:bad) `[Code](demo)`"});
         for offline in [true, false] {
             view.update(&mut cx, |v, _| v.read_only = offline);
             set_owned(
@@ -4152,6 +4150,10 @@ mod tests {
                 tree.contains("Copy path docs/Gallery plan.md")
                     && tree.contains("Copy path art.png")
             );
+            view.read_with(&cx, |v, app| {
+                let label = v.texts["msg:s"].state.read(app).rendered_text();
+                assert!(label.as_str().contains("Sunset"), "{}", label.as_str());
+            });
             assert_eq!(tree.contains("Load image · https://example.test"), !offline);
             assert!(
                 !tree.contains("Copy path file")
@@ -4341,7 +4343,7 @@ mod tests {
         let turn = json!({"id":"t","role":"user","content":"PRIVATE","inbox_events":[
             {"kind":"trigger.fired","payload":{"trigger_name":"Prints","source_type":"webhook",
                 "message":"Check sizes","source_payload":{"message":"PRIVATE"}}},
-            {"kind":"user.response","payload":{"question":"Ready?","message":"Yes\nPlease proceed."}},
+            {"kind":"user.response","payload":{"question":"Ready?\nAll sizes?","message":"Yes\nPlease proceed."}},
             {"kind":"human.message","payload":{"message":"Thanks."}},
             {"kind":"unknown","payload":{"message":"PRIVATE"}}
         ]});
@@ -4357,7 +4359,7 @@ mod tests {
             text,
             [
                 "Trigger fired · Prints (webhook)\nCheck sizes",
-                "User replied in Inbox · Ready?\nYes\nPlease proceed.",
+                "Inbox question · Ready?\nAll sizes?\nReply · Yes\nPlease proceed.",
                 "User message\nThanks.",
                 "Inbox event"
             ]

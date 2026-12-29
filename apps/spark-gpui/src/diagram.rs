@@ -230,6 +230,7 @@ mod tests {
             "\n\ngraph TD; A[stop]-->B[Café]",
             "flowchart LR\nA[stop] --> B{Open?}\nB -->|Yes| C[North]\nB -->|No| D[East]",
             "graph TD\nsubgraph Route\nA[stop]-->B\nend",
+            "graph TD\nsubgraph studio[\"Print Studio\"]\nA[stop]-->B\nend",
             "flowchart LR\nsubgraph stop\nA-->B\nend\nsubgraph Exit\nC-->D\nend\nB-->C",
             "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Done : stop\n  Done --> [*]",
             "stateDiagram\nIdle --> Done:stop in subgraph",

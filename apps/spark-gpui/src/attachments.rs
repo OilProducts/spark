@@ -115,9 +115,7 @@ async fn read_bytes(response: reqwest::Response, limit: usize) -> Result<Vec<u8>
 pub(super) async fn web_image(url: reqwest::Url) -> Result<gpui::RenderImage> {
     let client = reqwest::Client::builder();
     #[cfg(not(target_family = "wasm"))]
-    let client = client
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy();
+    let client = client.redirect(reqwest::redirect::Policy::none());
     let request = client.build()?.get(url.clone());
     #[cfg(target_family = "wasm")]
     let request = request.fetch_credentials_omit();

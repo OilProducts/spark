@@ -14,7 +14,12 @@ pub(super) fn web_url(raw: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(raw).ok()?;
-    (url.has_host() && url.username().is_empty() && url.password().is_none()).then_some(url)
+    url.has_host().then_some(url)
+}
+
+fn image_url(raw: &str) -> Option<Url> {
+    // A URL with userinfo can add an Authorization header to the request.
+    web_url(raw).filter(|url| url.username().is_empty() && url.password().is_none())
 }
 
 fn path(raw: &str) -> bool {
@@ -96,6 +101,23 @@ pub(super) struct Links {
     pub text: WeakEntity<TextViewState>,
 }
 
+// mdast's plain text skips images, including those inside a link.
+fn label(node: &markdown_ast::Node) -> String {
+    if let Some(children) = node.children() {
+        return children.iter().map(label).collect();
+    }
+    let alt = match node {
+        markdown_ast::Node::Image(img) => &img.alt,
+        markdown_ast::Node::ImageReference(img) => &img.alt,
+        _ => return node.to_string(),
+    };
+    if alt.trim().is_empty() {
+        "[image]".into()
+    } else {
+        format!("[image: {alt}]")
+    }
+}
+
 impl MarkdownPlugin for Links {
     fn name(&self) -> &str {
         "spark-links"
@@ -107,22 +129,13 @@ impl MarkdownPlugin for Links {
         _: &MarkdownParseContext<'_>,
     ) -> Option<MarkdownNode> {
         // Intercept *all* images before GPUI can create an automatic ImageNode.
-        let (alt, target) = match node {
-            markdown_ast::Node::Image(img) => (&img.alt, img.url.as_str()),
-            markdown_ast::Node::ImageReference(img) => (&img.alt, ""),
-            markdown_ast::Node::Link(link) if path(&link.url) => {
-                return Some(
-                    MarkdownNode::new(self.name(), link.url.clone()).text(node.to_string()),
-                );
-            }
+        let target = match node {
+            markdown_ast::Node::Image(img) => img.url.as_str(),
+            markdown_ast::Node::ImageReference(_) => "",
+            markdown_ast::Node::Link(link) if path(&link.url) => link.url.as_str(),
             _ => return None,
         };
-        let label = if alt.trim().is_empty() {
-            "[image]".into()
-        } else {
-            format!("[image: {alt}]")
-        };
-        Some(MarkdownNode::new(self.name(), target.to_owned()).text(label))
+        Some(MarkdownNode::new(self.name(), target.to_owned()).text(label(node)))
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -156,7 +169,7 @@ impl MarkdownPlugin for Links {
                 ))
                 .into_any_element();
         }
-        let Some(mut url) = web_url(target) else {
+        let Some(mut url) = image_url(target) else {
             return row.into_any_element();
         };
         url.set_fragment(None);
@@ -273,10 +286,11 @@ mod tests {
             "data:image/png,hello",
             "javascript:alert(1)",
             "https:example.test",
-            "https://demo@example.test",
-            "http://demo:code@example.test",
         ] {
             assert!(!path(raw) && web_url(raw).is_none(), "{raw}");
+        }
+        for raw in ["https://demo@example.test", "http://demo:code@example.test"] {
+            assert!(web_url(raw).is_some() && !path(raw) && image_url(raw).is_none());
         }
         assert!(!path("https://example.test"));
     }
