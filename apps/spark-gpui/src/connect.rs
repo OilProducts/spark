@@ -3,7 +3,7 @@
 //! never echoes login URLs, and never triggers login when viewing status.
 
 use crate::auth::{Action, Provider, valid_code};
-use gpui::AnyElement;
+use gpui::{AnyElement, ClipboardItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
 
@@ -83,12 +83,14 @@ impl Spark {
                             })),
                     ),
             )
-            .child(div().text_sm().whitespace_normal().child(status_text(
-                provider,
-                status,
-                has_login_url,
-                auth.error.is_some(),
-            )));
+            .child(
+                ui::status(
+                    "auth-status",
+                    status_text(provider, status, has_login_url, auth.error.is_some()),
+                )
+                .text_sm()
+                .whitespace_normal(),
+            );
 
         if let Some(code) = auth.pending().and_then(|c| c.user_code.clone()) {
             body = body.child(
@@ -96,12 +98,18 @@ impl Spark {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(div().text_xs().text_color(c.muted).child("Device code:"))
                     .child(
-                        div()
+                        ui::status("auth-device-code", format!("Device code: {code}"))
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(code),
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        c.panel_button("auth-copy-code", false)
+                            .small()
+                            .label("Copy code")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                            }),
                     ),
             );
         }
@@ -206,11 +214,10 @@ impl Spark {
 
         if let Some(error) = auth.error {
             body = body.child(
-                div()
+                ui::status("auth-error", error)
                     .text_xs()
                     .whitespace_normal()
-                    .text_color(c.error)
-                    .child(error),
+                    .text_color(c.error),
             );
         }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { describe, editor, field, mount, parse, sync, watch } from './src/browser.mjs'
+import { begin, describe, editor, field, mount, parse, sync, unmount, watch } from './src/browser.mjs'
 
 test('links use the shipping view names and distinguish project, item and machine', () => {
     assert.equal(parse('#/home').view, 'chats')
@@ -56,11 +56,25 @@ test('history waits for links, keeps chat selection in place and never switches 
     assert.equal(entries.at(-1)[1], '#/overview')
 })
 
-test('panel state, masked focus and modal isolation follow the GPUI frame', t => {
+function panelDocument(t) {
     const element = () => {
         const attrs = new Map()
         return {
             inert: false,
+            dataset: {},
+            addEventListener() {},
+            closest: () => null,
+            get isConnected() { return !!this.parentNode },
+            after(node) {
+                const siblings = this.parentNode.children
+                siblings.splice(siblings.indexOf(this) + 1, 0, node)
+                node.parentNode = this.parentNode
+            },
+            remove() {
+                const siblings = this.parentNode.children
+                siblings.splice(siblings.indexOf(this), 1)
+                this.parentNode = null
+            },
             focus() {
                 document.activeElement = this
                 this.onfocus?.()
@@ -80,13 +94,33 @@ test('panel state, masked focus and modal isolation follow the GPUI frame', t =>
             this.closed = value
         },
     }
-    const controls = { append(node) { node.isConnected = true } }
+    const controls = {
+        children: [],
+        prepend(node) {
+            this.children.unshift(node)
+            node.parentNode = this
+        },
+    }
+    const messages = {
+        children: [],
+        insertBefore(node) {
+            node.remove()
+            this.children.push(node)
+            node.parentNode = this
+        },
+    }
     globalThis.document = {
-        createElement: () => ({ ...element(), addEventListener() {}, closest: () => null }),
+        createElement: element,
         querySelector: () => textarea,
-        getElementById: id => ({ access, controls, 'dialog-controls': modal })[id],
+        getElementById: id => ({ access, controls, messages, 'dialog-controls': modal })[id],
     }
     t.after(() => { delete globalThis.document })
+    begin()
+    return { button, textarea, close, access, modal, controls }
+}
+
+test('panel state, masked focus and modal isolation follow the GPUI frame', t => {
+    const { button, textarea, close, access, modal } = panelDocument(t)
     describe(button, 'Allow', false, false, null, false)
     assert.equal(button.getAttribute('aria-pressed'), 'false')
     describe(button, 'Projects', true, false, null, null, true)
@@ -115,4 +149,31 @@ test('panel state, masked focus and modal isolation follow the GPUI frame', t =>
         assert.equal(textarea.inert, false)
         assert.equal(modal.hidden, !open)
     }
+})
+
+test('new controls follow render order without moving the focused control', t => {
+    const { controls } = panelDocument(t)
+    const a = mount('textbox')
+    field(a, 'A', false, true, false, false, false)
+    const c = mount('button')
+    describe(c, 'C', false, true)
+    assert.equal(document.activeElement, c)
+
+    begin()
+    field(a, 'A', false, true, false, false, false)
+    describe(mount('button'), 'Transcript', false, false, 1)
+    const b = mount('button')
+    describe(b, 'B', false, false)
+    assert.equal(document.activeElement, c)
+    describe(c, 'C', false, true)
+    assert.deepEqual(controls.children, [a, b, c])
+    assert.equal(document.activeElement, c)
+
+    begin()
+    field(a, 'A', false, true, false, false, false)
+    unmount(a)
+    const first = mount('button')
+    describe(first, 'First', false, false)
+    assert.deepEqual(controls.children, [first, b, c])
+    assert.equal(document.activeElement, c)
 })

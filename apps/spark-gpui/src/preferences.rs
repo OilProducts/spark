@@ -1,4 +1,4 @@
-//! Preview-only preferences. All controls replace the same revisioned section.
+//! Client preferences. All controls replace the same revisioned section.
 use super::{Api, Spark, api, sidebar};
 use gpui::{App, Context, Task, WindowAppearance};
 use gpui_component::{Theme, ThemeMode};
@@ -230,7 +230,7 @@ impl Spark {
         }
         let Some(client) = self.preferences.client.clone() else {
             self.preferences.notice = self.api.remote.is_none().then_some(
-                "No preview identity. Thinking is local. Order and appearance unavailable.",
+                "No client identity. Thinking is local. Order and appearance unavailable.",
             );
             self.sync_thinking(cx);
             return;
@@ -256,7 +256,7 @@ impl Spark {
                             Some("Preferences changed again. Check current settings.")
                         }
                         Some(Err(message)) => Some(message),
-                        // Other preview clients also broadcast settings changes.
+                        // Other clients also broadcast settings changes.
                         // An unrelated reload must not erase a save warning.
                         None if unchanged => prefs.notice,
                         _ => None,
@@ -340,7 +340,7 @@ impl Spark {
             let receipt = if !current {
                 Err("Order not saved. Check projects.")
             } else if identity(&api).as_ref() != Some(&client) {
-                Err("Preview identity changed. Reopen Spark.")
+                Err("Client identity changed. Reopen Spark.")
             } else {
                 let patch = json!({
                     "section": "client_preferences",
@@ -457,6 +457,39 @@ mod tests {
                     .starts_with("gpui-browser-")
             );
         }
+    }
+
+    #[gpui::test]
+    fn missing_and_changed_client_identity(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(gpui_component::init);
+        let app = cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.load_preferences(cx);
+                assert_eq!(
+                    v.preferences.notice,
+                    Some(
+                        "No client identity. Thinking is local. Order and appearance unavailable."
+                    )
+                );
+                v.preferences.client = Some("previous".into());
+                v.preferences.view = Some(Preferences {
+                    revision: "r1".into(),
+                    stored: Default::default(),
+                });
+                v.save_layout(v.preferences.epoch, Some(0.3), cx);
+            });
+            app
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |v, _| {
+            assert!(matches!(
+                v.preferences.receipt,
+                Some(Err("Client identity changed. Reopen Spark."))
+            ))
+        });
     }
 
     #[gpui::test]

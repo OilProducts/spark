@@ -372,6 +372,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pending_device_code_is_announced_and_copied(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let window = cx.open_window(size(px(650.), px(500.)), |w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                let mut auth = SignIn::new(Provider::Codex);
+                auth.apply(Ok(json!({
+                    "status":"pending", "login_url":"https://example.test/",
+                    "user_code":"ABC-123", "message":"private"
+                })));
+                v.auth = Some(auth);
+                v.picker_focus.focus(w, cx);
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(!tree.contains("private"));
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        for label in [
+            "Waiting for Codex sign-in…",
+            "Device code: ABC-123",
+            "The provider reported a problem. Check the code or restart sign-in.",
+        ] {
+            assert!(
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|n| n["aria"]["role"] == "Status" && n["aria"]["label"] == label),
+                "{label}"
+            );
+        }
+        cx.simulate_keystrokes("tab tab tab tab enter"); // Codex, Claude Code, Close, Copy code
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
+                .as_deref(),
+            Some("ABC-123")
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(!tree.contains("ABC-123") && !tree.contains("Copy code"));
+    }
+
+    #[gpui::test]
     fn tab_scrolls_short_sign_in_panel_both_ways(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (tx, rx) = std::sync::mpsc::channel();

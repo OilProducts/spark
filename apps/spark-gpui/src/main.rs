@@ -2266,6 +2266,10 @@ fn narrow_browser(window: &Window) -> bool {
 
 impl Render for Spark {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_family = "wasm")]
+        if self.api.remote.is_none() {
+            browser::begin();
+        }
         let colors = ui::colors(cx);
         #[cfg(target_family = "wasm")]
         if self.mounted_workspace().is_none() {

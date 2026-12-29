@@ -173,6 +173,7 @@ impl Spark {
 // Keep the browser nodes exactly as long as the corresponding GPUI elements.
 #[wasm_bindgen(module = "/src/browser.mjs")]
 extern "C" {
+    pub(super) fn begin();
     fn mount(role: &str, dialog: Option<&str>, activate: JsValue) -> JsValue;
     fn unmount(node: &JsValue);
     fn describe(
