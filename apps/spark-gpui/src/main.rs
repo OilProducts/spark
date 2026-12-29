@@ -266,10 +266,11 @@ struct Draft {
     blank: Option<Box<Chat>>,
     // A write belongs to its draft, even while another chat owns the composer.
     send: Option<Task<()>>,
-    stop: Option<Task<()>>,
+    // Stop and Retry act on a turn without locking or consuming the draft.
+    turn_action: Option<Task<()>>,
     saving_model: Option<Task<()>>,
     error: Option<String>,
-    stop_error: Option<String>,
+    turn_error: Option<String>,
     fork_notice: Option<&'static str>,
     composed_in: Option<mode::Mode>,
     instructions: Option<instructions::Editor>,
@@ -505,6 +506,18 @@ impl Spark {
         })
         .detach();
         let transcript = cx.new(Transcript::new);
+        // Invalidate the cached transcript before drawing, even when the
+        // request finishes after the last live event.
+        cx.observe_self(|view, cx| {
+            let enabled = view.can_retry_turn();
+            if view.transcript.read(cx).retry_enabled != enabled {
+                view.transcript.update(cx, |t, cx| {
+                    t.retry_enabled = enabled;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.subscribe(&transcript, |view, _, event, cx| {
             view.file_action(event, cx)
         })
@@ -514,9 +527,11 @@ impl Spark {
             |view, _, event: &transcript::ToggleThinking, cx| view.toggle_thinking(event.0, cx),
         )
         .detach();
-        cx.subscribe(&transcript, |view, _, retry: &transcript::RetryTurn, cx| {
-            view.retry_turn(&retry.0, cx)
-        })
+        cx.subscribe_in(
+            &transcript,
+            window,
+            |view, _, retry: &transcript::RetryTurn, w, cx| view.retry_turn(&retry.0, w, cx),
+        )
         .detach();
         cx.subscribe(&transcript, |view, _, _: &transcript::ToolOpened, cx| {
             view.load_tool_outputs(cx)
@@ -954,7 +969,7 @@ impl Spark {
                     && let Some(d) = view.active.as_ref().and_then(|id| view.drafts.get_mut(id))
                 {
                     d.error = None;
-                    d.stop_error = None;
+                    d.turn_error = None;
                 }
                 view.connect(cx);
                 // The retry can finish before the button unmounts. Preserve other controls.
@@ -2001,9 +2016,9 @@ impl Spark {
     }
 
     fn chat_write_pending(&self, id: &str) -> bool {
-        self.drafts
-            .get(id)
-            .is_some_and(|d| d.send.is_some() || d.stop.is_some() || d.saving_model.is_some())
+        self.drafts.get(id).is_some_and(|d| {
+            d.send.is_some() || d.turn_action.is_some() || d.saving_model.is_some()
+        })
     }
 
     fn can_create(&self) -> bool {
@@ -2109,7 +2124,7 @@ impl Spark {
             return false;
         };
         chat.running
-            && self.drafts.get(id).is_none_or(|d| d.stop.is_none())
+            && self.drafts.get(id).is_none_or(|d| d.turn_action.is_none())
             && !self.disconnected
             && self.overview.summaries
             && !self.awaiting_live_sync
@@ -2126,13 +2141,13 @@ impl Spark {
         let request = self.api.interrupt(id, &chat.project_path);
         let id = id.to_owned();
         let draft = self.drafts.entry(id.clone()).or_default();
-        draft.stop_error = None;
-        draft.stop = Some(cx.spawn(async move |this, cx| {
+        draft.turn_error = None;
+        draft.turn_action = Some(cx.spawn(async move |this, cx| {
             let result = api::json(request).await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(draft) = v.drafts.get_mut(&id) {
-                    draft.stop = None;
-                    draft.stop_error = match result {
+                    draft.turn_action = None;
+                    draft.turn_error = match result {
                         Ok(ack) if ack["interrupted"] == true => None,
                         Ok(ack) if ack["interrupted"] == false => {
                             Some("No running turn was interrupted.".into())
@@ -2380,7 +2395,7 @@ impl Render for Spark {
             .as_ref()
             .filter(|_| self.chat_visible())
             .and_then(|id| self.drafts.get(id))
-            .and_then(|draft| draft.error.as_ref().or(draft.stop_error.as_ref()));
+            .and_then(|draft| draft.error.as_ref().or(draft.turn_error.as_ref()));
         if let Some(error) = chat_error.or(self.error.as_ref()).or(self
             .project_error
             .as_ref()
@@ -2471,7 +2486,7 @@ impl Render for Spark {
                             && !mods.alt
                             && !e.is_held
                             && !w.has_active_dialog(cx)
-                            && !view.composer.read(cx).is_composing()
+                            && !keys::composing(w, cx)
                             && !view.models_locked(PickerScope::Chat)
                         {
                             view.open_models(PickerScope::Chat, w, cx);
@@ -2479,13 +2494,6 @@ impl Render for Spark {
                             cx.stop_propagation();
                         }
                     }));
-                let enabled = self.can_retry_turn();
-                if self.transcript.read(cx).retry_enabled != enabled {
-                    self.transcript.update(cx, |t, cx| {
-                        t.retry_enabled = enabled;
-                        cx.notify();
-                    });
-                }
                 let transcript = gpui_base::cached_unless_a11y(
                     self.transcript.clone().into(),
                     gpui::StyleRefinement::default()
@@ -3724,7 +3732,7 @@ mod nav_tests {
                 assert!(!v.can_send(cx));
                 assert!(!v.can_interrupt());
                 v.interrupt(cx);
-                assert!(v.drafts["a"].stop.is_none());
+                assert!(v.drafts["a"].turn_action.is_none());
 
                 // Rapid switch A -> B -> A while streams are held preserves both cached chats.
                 v.select("b".into(), w, cx);

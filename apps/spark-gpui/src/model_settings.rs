@@ -503,6 +503,7 @@ impl Spark {
     pub(super) fn models_locked(&self, scope: PickerScope) -> bool {
         self.model_busy(scope)
             || self.disconnected
+            || self.dictating()
             || self.picker.is_some()
             || self.model_view(scope).is_none()
             || (scope == PickerScope::Chat

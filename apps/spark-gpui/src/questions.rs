@@ -1454,6 +1454,16 @@ mod tests {
                     .focus(w, cx);
             });
             cx.run_until_parked();
+            cx.update(|w, cx| {
+                use gpui::EntityInputHandler as _;
+                let field = app.read(cx).drafts["a"].questions.fields[0].clone();
+                field.update(cx, |s, cx| {
+                    s.replace_and_mark_text_in_range(None, "山", None, w, cx)
+                });
+                assert!(keys::composing(w, cx));
+                field.update(cx, |s, cx| s.unmark_text(w, cx));
+                assert!(!keys::composing(w, cx));
+            });
             app.update(&mut cx, |v, cx| {
                 v.disconnected = true;
                 v.error = Some("Live connection closed".into());

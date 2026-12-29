@@ -8,6 +8,15 @@ use gpui::{App, Subscription};
 #[cfg(not(target_family = "wasm"))]
 use super::*;
 
+pub(super) fn composing(w: &mut gpui::Window, cx: &mut App) -> bool {
+    use gpui_component::{WindowExt as _, input::AnyInputState};
+    match w.focused_input(cx) {
+        Some(AnyInputState::Input(s)) => s.read(cx).is_composing(),
+        Some(AnyInputState::Textarea(s)) => s.read(cx).is_composing(),
+        _ => false,
+    }
+}
+
 // Input normally unmarks and propagates the same Escape to the panel.
 // End the composition before navigation or dictation can consume the key.
 pub(super) fn escape_composition(

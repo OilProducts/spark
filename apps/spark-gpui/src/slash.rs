@@ -79,6 +79,7 @@ pub(super) enum Intent<'a> {
     Fork,
     New,
     Send(Option<Mode>, &'a str),
+    Retry(&'a str),
 }
 
 // Match the JS composer's trim and token boundaries, including the BOM.

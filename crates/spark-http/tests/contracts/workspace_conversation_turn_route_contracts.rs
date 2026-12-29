@@ -1891,6 +1891,14 @@ async fn retry_route_resends_only_a_failed_turn() {
     )
     .await;
     assert_eq!(retried.0, StatusCode::OK, "{}", retried.1);
+    let accepted = retried.1["changes"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "conversation" && row["id"] == id)
+        .expect("retry returns the updated chat");
+    assert_eq!(accepted["revision"], retried.1["revision"]);
+    assert_eq!(accepted["payload"]["running"], true);
     let completed = wait_for_conversation_snapshot(&settings, id, project, |snapshot| {
         assistant_turn(snapshot, "complete").is_some()
     })
