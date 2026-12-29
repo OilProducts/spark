@@ -3,6 +3,10 @@ use super::*;
 use gpui::{RenderImage, WeakEntity};
 use reqwest::Url;
 
+fn image_limit(viewport: gpui::Pixels, sidebar: gpui::Pixels) -> gpui::Pixels {
+    ((viewport - sidebar) * 0.65).min(px(460.))
+}
+
 fn valid(raw: &str) -> bool {
     !raw.is_empty() && raw.trim() == raw && !raw.contains(char::is_control)
 }
@@ -146,11 +150,11 @@ impl MarkdownPlugin for Links {
         let offset = node.source_range().unwrap_or_default().start;
         // GPUI measures inline objects without a width constraint. Reserve
         // room for indentation and the action beside the label.
-        let mut width = window.viewport_size().width;
-        if !crate::narrow_browser(window) {
-            width -= crate::sidebar::WIDTH;
-        }
-        let limit = (width * 0.65).min(px(460.));
+        let Some(view) = self.view.upgrade() else {
+            return div().into_any_element();
+        };
+        let transcript = view.read(cx);
+        let limit = image_limit(window.viewport_size().width, transcript.sidebar_width);
         let mut row = h_flex().gap_1().child(
             div()
                 .max_w((limit - px(90.)).max(px(1.)))
@@ -179,10 +183,6 @@ impl MarkdownPlugin for Links {
             return row.into_any_element();
         };
         url.set_fragment(None);
-        let Some(view) = self.view.upgrade() else {
-            return row.into_any_element();
-        };
-        let transcript = view.read(cx);
         if transcript.read_only {
             return row.into_any_element();
         }
@@ -268,6 +268,13 @@ impl MarkdownPlugin for Links {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_fit_the_current_workspace() {
+        assert_eq!(image_limit(px(600.), px(0.)), px(390.));
+        assert_eq!(image_limit(px(800.), px(300.)), px(325.));
+        assert_eq!(image_limit(px(1500.), px(300.)), px(460.));
+    }
 
     #[gpui::test]
     fn a_preview_ends_with_its_row_or_chat(cx: &mut gpui::TestAppContext) {

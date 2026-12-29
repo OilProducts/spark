@@ -425,6 +425,132 @@ impl Spark {
         self.picker_focus.focus(w, cx);
     }
 
+    fn switch_from_bar(&mut self, target: Option<&Target>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.api.remote.is_some() || w.has_active_dialog(cx) {
+            return;
+        }
+        let Some(target) = target else {
+            if self.suspended {
+                if let Some(peer) = self.mounted_workspace() {
+                    peer.update(cx, |v, cx| v.suspend(cx));
+                }
+                self.machines = None;
+                self.resume_workspace(cx);
+                self.return_from_panel(w, cx);
+            }
+            return;
+        };
+        if self.disconnected
+            || matches!(self.machine_change, Some(Change::Pending(_)))
+            || !self
+                .switcher
+                .links
+                .as_ref()
+                .is_some_and(|s| s.rows.iter().any(|r| r.target.as_ref() == Some(target)))
+        {
+            return;
+        }
+        if let Some(active) = self.mounted_workspace() {
+            active.update(cx, |v, cx| v.suspend(cx));
+        } else if !self.suspended {
+            self.leave_overlays(cx);
+            self.suspend(cx);
+        }
+        self.machines = Some(Machines::default());
+        self.open_saved(target, w, cx);
+    }
+
+    fn open_saved(&mut self, target: &Target, w: &mut Window, cx: &mut Context<Self>) {
+        let Target::Link { link, .. } = target else {
+            return;
+        };
+        let identity = format!(
+            "ID {} · {}",
+            link.environment_id.escape_default(),
+            link_name(&link.label)
+        );
+        self.read_machine(target.clone(), identity, None, None, w, cx);
+    }
+
+    pub(crate) fn machine_switcher(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let links = self.switcher.links.as_ref();
+        let rows = links.map_or(&[][..], |s| s.rows.as_slice());
+        if rows.is_empty() && !self.suspended || self.api.remote.is_some() {
+            return None;
+        }
+        let reader = self.machines.as_ref().and_then(|m| m.reader.as_ref());
+        let local = links.and_then(|s| s.server.as_ref());
+        let name = self
+            .switcher
+            .local
+            .as_ref()
+            .filter(|(id, _)| Some(id) == local)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| local.map_or("This computer".into(), |id| visible(id)));
+        let colors = ui::colors(cx);
+        let label = if self.suspended {
+            format!("Local · {name}")
+        } else {
+            format!("Active · Local · {name}")
+        };
+        let mut bar = h_flex()
+            .id("environments")
+            .w_full()
+            .flex_shrink_0()
+            .flex_wrap()
+            .max_h(px(108.))
+            .overflow_y_scroll()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(colors.divider)
+            .role(Role::Group)
+            .aria_label("Spark environments")
+            .child(colors.workspace_button(
+                "machine-local".into(),
+                label.clone(),
+                label,
+                !self.suspended,
+                cx.listener(|v, _, w, cx| v.switch_from_bar(None, w, cx)),
+            ));
+        for (i, row) in rows.iter().enumerate() {
+            let Some(target @ Target::Link { link, .. }) = &row.target else {
+                continue;
+            };
+            let status = reader
+                .filter(|r| r.target.as_ref() == target)
+                .map(|r| match r.page {
+                    Page::Checking { .. } => "Checking",
+                    Page::Failed(_) => "Unavailable",
+                    _ => "Active",
+                });
+            let id = link.environment_id.escape_default();
+            let mut label = row.name.clone();
+            if rows
+                .iter()
+                .any(|other| other.name == row.name && other.target != row.target)
+            {
+                label = format!("{label} · {id}");
+            }
+            if let Some(status) = status {
+                label = format!("{status} · {label}");
+            }
+            let name = format!("{} · ID {id}", label);
+            let target = target.clone();
+            bar = bar.child(colors.workspace_button(
+                format!("machine-link-{i}"),
+                label,
+                name,
+                status.is_some()
+                    || self.disconnected
+                    || matches!(self.machine_change, Some(Change::Pending(_))),
+                cx.listener(move |v, _, w, cx| v.switch_from_bar(Some(&target), w, cx)),
+            ));
+        }
+        Some(bar.into_any_element())
+    }
+
     pub(super) fn switch_machine(
         &mut self,
         target: &Target,
@@ -441,18 +567,14 @@ impl Spark {
         let Some(panel) = &mut self.machines else {
             return;
         };
-        let Some(row) = panel.listed(target) else {
+        if !matches!(target, Target::Link { .. }) || panel.listed(target).is_none() {
             return;
-        };
-        let Target::Link { link, .. } = target else {
-            return;
-        };
-        let identity = format!("ID {} · {}", link.environment_id.escape_default(), row.name);
+        }
         panel.projects = None;
         panel.invite = None;
         panel.manual = None;
         self.suspend(cx);
-        self.read_machine(target.clone(), identity, None, None, w, cx);
+        self.open_saved(target, w, cx);
     }
 
     pub(crate) fn mounted_workspace(&self) -> Option<&Entity<Spark>> {
@@ -539,8 +661,10 @@ impl Spark {
                     Ok((_, Access::Workspace(api))) => {
                         let key = api.remote.clone().unwrap();
                         let peer = v.workspaces.entry(key).or_insert_with(|| {
+                            let home = cx.weak_entity();
                             let workspace = cx.new(|cx| {
                                 let mut peer = Spark::new(api, w, cx);
+                                peer.sidebar.home = Some(home);
                                 peer.graph.home = Some(v.api.clone());
                                 peer
                             });
@@ -1011,6 +1135,82 @@ mod tests {
         assert!(api.remote != key(&link, "reset"));
         link.link_revision = Some("second".into());
         assert!(api.remote != key(&link, "db"));
+    }
+
+    #[gpui::test]
+    fn switcher_cancels_checks_and_keeps_three_separate_drafts(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let home = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            w.replace_root(cx, |w, cx| Root::new(home.clone(), w, cx));
+            home.update(cx, |v, cx| {
+                let link = |name: &str| {
+                    json!({"environment_id":name,"label":"Studio","origin":"https://example.test",
+                    "created_at":"2026-01-31T09:05:12Z","link_revision":"first"})
+                };
+                v.switcher.links =
+                    Some(link_snapshot(json!({"environment_id":"here","links":[]})).unwrap());
+                assert!(v.machine_switcher(cx).is_none());
+                let links = link_snapshot(
+                    json!({"environment_id":"here","links":[link("west"),link("east")]}),
+                )
+                .unwrap();
+                let targets = links
+                    .rows
+                    .iter()
+                    .map(|r| r.target.clone().unwrap())
+                    .collect::<Vec<_>>();
+                v.switcher.links = Some(links);
+                assert!(v.machine_switcher(cx).is_some());
+                v.composer
+                    .update(cx, |input, cx| input.set_value("home", w, cx));
+                v.switch_from_bar(Some(&targets[0]), w, cx);
+                let cancelled = v
+                    .machines
+                    .as_ref()
+                    .unwrap()
+                    .reader
+                    .as_ref()
+                    .unwrap()
+                    .target
+                    .clone();
+                v.switch_from_bar(None, w, cx);
+                assert!(v.reader_page(&cancelled).is_none() && !v.suspended);
+                v.switch_from_bar(Some(&targets[0]), w, cx);
+                v.machines.as_mut().unwrap().reader.as_mut().unwrap().page =
+                    Page::Failed("Unavailable".into());
+                assert!(v.machine_switcher(cx).is_some());
+                v.switch_from_bar(None, w, cx);
+                // Simulate the verified response for each destination before switching again.
+                for target in &targets {
+                    v.switch_from_bar(Some(target), w, cx);
+                    let Target::Link { link, .. } = target else {
+                        panic!()
+                    };
+                    let api = v.api.workspace(link, "db".into()).unwrap();
+                    let key = api.remote.clone().unwrap();
+                    let peer = cx.new(|cx| Spark::new(api, w, cx));
+                    peer.read(cx).composer.clone().update(cx, |input, cx| {
+                        input.set_value(link.environment_id.clone(), w, cx)
+                    });
+                    v.workspaces.insert(key, peer.clone());
+                    let reader = v.machines.as_mut().unwrap().reader.as_mut().unwrap();
+                    assert!(
+                        reader.target.as_ref() == target
+                            && matches!(reader.page, Page::Checking { .. })
+                    );
+                    reader.page = Page::Workspace(peer);
+                }
+                v.switch_from_bar(None, w, cx);
+                assert!(!v.suspended && v.machines.is_none());
+                assert_eq!(v.composer.read(cx).value().as_ref(), "home");
+                for (key, peer) in &v.workspaces {
+                    let peer = peer.read(cx);
+                    assert!(peer.suspended && peer.live.is_none());
+                    assert_eq!(peer.composer.read(cx).value().as_ref(), key.machine);
+                }
+            });
+        });
     }
 
     #[gpui::test]

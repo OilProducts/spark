@@ -194,7 +194,7 @@ impl Colors {
     pub(super) fn workspace_button(
         &self,
         id: String,
-        label: &'static str,
+        label: impl Into<SharedString>,
         name: impl Into<SharedString>,
         disabled: bool,
         run: impl Fn(&(), &mut Window, &mut App) + 'static,

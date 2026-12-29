@@ -8,9 +8,59 @@ use spark_common::settings::{Appearance, ClientPreferences};
 
 #[cfg(not(target_family = "wasm"))]
 fn identity(api: &Api) -> Option<String> {
-    let file = api.home.as_ref()?.join("gpui-client-id");
+    #[cfg(all(feature = "desktop", not(test)))]
+    let config = dirs::config_dir();
+    #[cfg(any(not(feature = "desktop"), test))]
+    let config: Option<std::path::PathBuf> = None;
+    desktop_identity(api.home.as_ref()?, config.as_deref())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn desktop_identity(home: &std::path::Path, config: Option<&std::path::Path>) -> Option<String> {
+    use std::{fs, io::Write};
+    let file = home.join("gpui-client-id");
+    match file.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => return None,
+        Ok(_) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(config) = config.filter(|dir| dir.is_absolute())
+                && let dir = config.join("dev.spark.desktop")
+                && dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                && let legacy = dir.join("client-id")
+                && legacy
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == 40)
+                && let Ok(id) = fs::read_to_string(legacy)
+                && suffix(&id, "desktop-").is_some()
+            {
+                // Older GPUI files already contain desktop-… but address gpui-desktop-….
+                // Mark imports so both mappings survive a restart.
+                fs::File::create_new(&file)
+                    .ok()?
+                    .write_all(format!("imported-{id}").as_bytes())
+                    .ok()?;
+            }
+        }
+        Err(_) => return None,
+    }
     let id = spark_storage::settings::load_or_create_client_identity(&file).ok()?;
-    Some(format!("gpui-desktop-{}", suffix(&id, "desktop-")?))
+    if let Some(imported) = id.strip_prefix("imported-") {
+        suffix(imported, "desktop-")?;
+        return Some(imported.to_owned());
+    }
+    let desktop = id.strip_prefix("gpui-").unwrap_or(&id);
+    Some(format!("gpui-desktop-{}", suffix(desktop, "desktop-")?))
+}
+
+#[cfg(any(test, target_family = "wasm"))]
+fn browser_id(existing: Option<String>, legacy: Option<String>) -> Option<String> {
+    let id = existing.unwrap_or_else(|| {
+        legacy
+            .filter(|s| suffix(s, "browser-").is_some())
+            .unwrap_or_else(|| format!("gpui-browser-{}", uuid::Uuid::new_v4().simple()))
+    });
+    suffix(id.strip_prefix("gpui-").unwrap_or(&id), "browser-")?;
+    Some(id)
 }
 
 #[cfg(target_family = "wasm")]
@@ -18,12 +68,10 @@ fn identity(_: &Api) -> Option<String> {
     const KEY: &str = "spark.gpui.client_id";
     let storage = web_sys::window()?.local_storage().ok()??;
     if storage.get_item(KEY).ok()?.is_none() {
-        let id = format!("gpui-browser-{}", uuid::Uuid::new_v4().simple());
+        let id = browser_id(None, storage.get_item("spark.client_id").ok()?)?;
         storage.set_item(KEY, &id).ok()?;
     }
-    let id = storage.get_item(KEY).ok()??;
-    suffix(&id, "gpui-browser-")?;
-    Some(id)
+    browser_id(Some(storage.get_item(KEY).ok()??), None)
 }
 
 fn suffix<'a>(id: &'a str, prefix: &str) -> Option<&'a str> {
@@ -50,6 +98,8 @@ impl Preferences {
             && p["effective"]["appearance"]
                 == json!(view.stored.appearance.clone().unwrap_or_default())
             && p["effective"]["show_thinking"] == view.stored.show_thinking.unwrap_or(true)
+            && p["effective"]["home_sidebar_primary_split_ratio"]
+                == p["stored"]["home_sidebar_primary_split_ratio"]
             && p["effective"].get("chat_project_order") == Some(&p["stored"]["chat_project_order"]))
         .then_some(view)
     }
@@ -65,6 +115,7 @@ pub(super) struct State {
     receipt: Option<Result<Preferences, &'static str>>,
     // Keep the last confirmed display choices if a refresh invalidates the revision.
     appearance: Option<Appearance>,
+    pub ratio: Option<f64>,
     show: bool,
     pub keys: Vec<String>,
     pub epoch: u64,
@@ -104,11 +155,7 @@ impl State {
 
 impl Spark {
     pub(super) fn can_choose_appearance(&self) -> bool {
-        self.overview_visible()
-            && !self.overview.choosing
-            && !self.disconnected
-            && self.preferences.view.is_some()
-            && !self.preferences.busy()
+        self.overview_visible() && !self.overview.choosing && self.can_save_preferences()
     }
 
     pub(super) fn choose_appearance(&mut self, choice: Appearance, cx: &mut Context<Self>) {
@@ -118,6 +165,27 @@ impl Spark {
         {
             let mut desired = view.stored.clone();
             desired.appearance = Some(choice);
+            self.save_preferences(desired, cx);
+        }
+    }
+
+    pub(super) fn can_save_preferences(&self) -> bool {
+        !self.disconnected && self.preferences.view.is_some() && !self.preferences.busy()
+    }
+
+    pub(super) fn save_layout(&mut self, epoch: u64, ratio: Option<f64>, cx: &mut Context<Self>) {
+        if self.can_save_preferences()
+            && ratio.is_none_or(|r| r > 0. && r < 1.)
+            && self.preferences.epoch == epoch
+            && let Some(view) = &self.preferences.view
+            && view.stored.home_sidebar_primary_split_ratio != ratio
+        {
+            let mut desired = view.stored.clone();
+            desired.home_sidebar_primary_split_ratio = ratio;
+            if ratio.is_none() {
+                self.sidebar.collapsed = false;
+            }
+            self.preferences.ratio = ratio;
             self.save_preferences(desired, cx);
         }
     }
@@ -175,6 +243,7 @@ impl Spark {
                 prefs.notice = if let Some(view) = &prefs.view {
                     prefs.keys = view.stored.chat_project_order.clone().unwrap_or_default();
                     prefs.appearance = view.stored.appearance.clone();
+                    prefs.ratio = view.stored.home_sidebar_primary_split_ratio;
                     prefs.show = view.stored.show_thinking.unwrap_or(true);
                     match prefs.receipt.take() {
                         Some(Ok(saved)) if saved != *view => {
@@ -231,6 +300,8 @@ impl Spark {
         };
         let moving = desired.chat_project_order != view.stored.chat_project_order;
         let appearance = desired.appearance != view.stored.appearance;
+        let layout = desired.home_sidebar_primary_split_ratio
+            != view.stored.home_sidebar_primary_split_ratio;
         let revision = view.revision.clone();
         let api = self.api.clone();
         prefs.epoch += 1;
@@ -238,6 +309,8 @@ impl Spark {
         prefs.saving = true;
         prefs.notice = Some(if moving {
             "Saving project order…"
+        } else if layout {
+            "Saving layout…"
         } else if appearance {
             "Saving appearance…"
         } else {
@@ -280,6 +353,7 @@ impl Spark {
                         "Preference change rejected. Check current settings."
                     }
                     _ if moving => "Order not confirmed. Check the list.",
+                    _ if layout => "Layout not confirmed. Check Overview.",
                     _ if appearance => "Appearance not confirmed. Check Overview.",
                     _ => "Thinking preference not confirmed. Check the toggle.",
                 };
@@ -307,6 +381,96 @@ impl Spark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_upgrade_keeps_both_identity_mappings_and_ignores_bad_sources() {
+        use std::fs;
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let config = home.join("dev.spark.desktop");
+        fs::create_dir_all(&config).unwrap();
+        let file = home.join("gpui-client-id");
+        let source = config.join("client-id");
+        let old = "desktop-abcdef0123456789abcdef0123456789";
+        fs::write(&source, old).unwrap();
+        let open = || desktop_identity(&home, Some(&home));
+        let fresh = desktop_identity(&home, None).unwrap();
+        assert!(fresh.starts_with("gpui-desktop-"));
+        assert_eq!(open().unwrap(), fresh);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(open().unwrap(), old);
+        assert_eq!(fs::read_to_string(&source).unwrap(), old);
+        fs::write(&source, "desktop-../../bad").unwrap();
+        assert_eq!(open().unwrap(), old);
+        fs::remove_file(&file).unwrap();
+        assert!(open().unwrap().starts_with("gpui-desktop-"));
+        fs::write(&file, &fresh).unwrap();
+        assert_eq!(open().unwrap(), fresh);
+        fs::write(&file, "bad").unwrap();
+        assert_eq!(open(), None);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "bad");
+        #[cfg(unix)]
+        {
+            fs::remove_file(&file).unwrap();
+            fs::remove_file(&source).unwrap();
+            fs::write(home.join("other"), old).unwrap();
+            std::os::unix::fs::symlink(home.join("other"), &source).unwrap();
+            assert!(open().unwrap().starts_with("gpui-desktop-"));
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn browser_upgrade_prefers_existing_identity() {
+        let old = Some("browser-abcdef0123456789abcdef0123456789".to_string());
+        let fresh = browser_id(None, None);
+        assert!(fresh.as_ref().unwrap().starts_with("gpui-browser-"));
+        assert_eq!(browser_id(None, old.clone()), old);
+        assert_eq!(browser_id(old.clone(), None), old);
+        assert_eq!(browser_id(fresh.clone(), old.clone()), fresh);
+        assert_eq!(browser_id(Some("broken".into()), old), None);
+        for invalid in ["browser-xyz", "desktop-abcdef0123456789abcdef0123456789"] {
+            assert!(
+                browser_id(None, Some(invalid.into()))
+                    .unwrap()
+                    .starts_with("gpui-browser-")
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn layout_and_reset_use_the_current_revision_once(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            for ratio in [Some(0.3), None] {
+                let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+                app.update(cx, |v, cx| {
+                    let old = if ratio.is_some() { None } else { Some(0.3) };
+                    v.preferences.client = Some("test".into());
+                    v.preferences.view = Some(Preferences {
+                        revision: "r1".into(),
+                        stored: ClientPreferences {
+                            home_sidebar_primary_split_ratio: old,
+                            ..Default::default()
+                        },
+                    });
+                    v.preferences.ratio = old;
+                    let epoch = v.preferences.epoch;
+                    v.sidebar.collapsed = ratio.is_none();
+                    v.save_layout(epoch, Some(1.), cx);
+                    v.save_layout(epoch + 1, ratio, cx);
+                    v.save_layout(epoch, old, cx);
+                    assert!(!v.preferences.saving);
+                    v.save_layout(epoch, ratio, cx);
+                    v.save_layout(epoch + 1, old, cx);
+                    assert!(v.preferences.saving);
+                    assert_eq!(v.preferences.epoch, epoch + 1);
+                    assert_eq!(v.preferences.ratio, ratio);
+                    assert!(!v.sidebar.collapsed);
+                });
+            }
+        });
+    }
 
     #[gpui::test]
     fn only_explicit_system_tracks_window_changes(cx: &mut gpui::TestAppContext) {

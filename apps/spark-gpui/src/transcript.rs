@@ -101,6 +101,7 @@ pub(super) struct PeerChat {
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
     pub(super) read_only: bool,
+    pub(super) sidebar_width: gpui::Pixels,
     pub(super) retry_enabled: bool,
     scroller: Entity<MessageScrollerState>,
     pub(super) epoch: u64,
@@ -139,6 +140,7 @@ impl Transcript {
         cx.on_release(Self::close_image).detach();
         Self {
             read_only: false,
+            sidebar_width: px(0.),
             retry_enabled: false,
             scroller,
             epoch: 0,

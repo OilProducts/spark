@@ -18,6 +18,10 @@ pub(super) struct ReadState {
     revisions: HashMap<String, u64>,
     #[serde(default)]
     snoozed: Vec<Snooze>,
+    // 0.2.10 only had kind:id and a timestamp. Bind these to full prompt identities
+    // once the first Inbox snapshot is available, even across an interrupted upgrade.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pending_snoozes: HashMap<String, String>,
     #[serde(skip)]
     pub session_only: bool,
 }
@@ -31,6 +35,24 @@ struct Snooze {
     id: String,
     updated_at: String,
     prompt_sha256: Option<String>,
+}
+
+impl From<&AttentionItem> for Snooze {
+    fn from(item: &AttentionItem) -> Self {
+        Self {
+            kind: item.kind.clone(),
+            conversation_id: item.conversation_id.clone(),
+            id: item.id.clone(),
+            updated_at: item.updated_at.clone(),
+            prompt_sha256: item.prompt_stamp(),
+        }
+    }
+}
+
+fn timestamp(raw: &str) -> Option<i128> {
+    time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|t| t.unix_timestamp_nanos())
 }
 
 impl Snooze {
@@ -110,6 +132,8 @@ impl ReadState {
             return;
         }
         let loaded = load(api);
+        #[cfg(target_family = "wasm")]
+        let upgrade = matches!(loaded, Ok(None));
         self.session_only = loaded.is_err();
         if let Ok(Some(state)) = loaded
             && state.generation == generation
@@ -120,12 +144,74 @@ impl ReadState {
         // Baseline the first full list, including an empty list. Subsequent new IDs start unread.
         self.generation = generation;
         self.snoozed.clear();
+        self.pending_snoozes.clear();
         self.revisions = chats
             .iter()
             .filter(|(_, c)| c.local())
             .map(|(id, c)| (id.clone(), c.revision))
             .collect();
+        #[cfg(target_family = "wasm")]
+        if upgrade && let Ok(storage) = storage() {
+            let env = api.remote.as_ref().map_or("local", |r| r.machine.as_str());
+            self.import_browser(env, chats, |key| storage.get_item(key).ok().flatten());
+        }
         self.session_only = self.session_only || store(api, self).is_err();
+    }
+
+    #[cfg(any(test, target_family = "wasm"))]
+    fn import_browser(
+        &mut self,
+        env: &str,
+        chats: &HashMap<String, Chat>,
+        get: impl Fn(&str) -> Option<String>,
+    ) {
+        use serde_json::Value;
+        let read =
+            |name: &str| serde_json::from_str::<Value>(&get(&format!("spark.{name}:{env}"))?).ok();
+        if let Some(data) = read("chat_read_revisions")
+            && let Some(since) = data["since"].as_u64()
+            && let Some(seen) = data["revisions"].as_object()
+        {
+            for (id, revision) in &mut self.revisions {
+                if let Some(raw) = seen.get(id) {
+                    if let Some(n) = raw.as_str().and_then(|s| s.parse::<u64>().ok()) {
+                        *revision = n.min(*revision);
+                    }
+                } else if timestamp(&chats[id].updated_at)
+                    .is_some_and(|t| t / 1_000_000 > i128::from(since))
+                {
+                    *revision = 0;
+                }
+            }
+        }
+        if let Some(Value::Object(map)) = read("attention_snoozed") {
+            for (key, value) in map {
+                if let Some(("user_request" | "chat_question", id)) = key.split_once(':')
+                    && !id.is_empty()
+                    && let Some(at) = value.as_str().filter(|s| timestamp(s).is_some())
+                {
+                    self.pending_snoozes.insert(key, at.to_owned());
+                }
+            }
+        }
+    }
+
+    pub fn bind_snoozes(&mut self, api: &Api, items: &[AttentionItem]) {
+        if self.pending_snoozes.is_empty() {
+            return;
+        }
+        self.edit(api, |state| {
+            for item in items {
+                let key = format!("{}:{}", item.kind, item.id);
+                if let Some(at) = state.pending_snoozes.get(&key)
+                    && let Some(updated) = timestamp(&item.updated_at)
+                    && timestamp(at).is_some_and(|t| updated <= t)
+                {
+                    state.snoozed.push(Snooze::from(item));
+                }
+            }
+            state.pending_snoozes.clear();
+        });
     }
 
     pub fn is_snoozed(&self, item: &AttentionItem) -> bool {
@@ -136,13 +222,7 @@ impl ReadState {
         self.edit(api, |state| {
             state.snoozed.retain(|s| !s.matches(item));
             if hide {
-                state.snoozed.push(Snooze {
-                    kind: item.kind.clone(),
-                    conversation_id: item.conversation_id.clone(),
-                    id: item.id.clone(),
-                    updated_at: item.updated_at.clone(),
-                    prompt_sha256: item.prompt_stamp(),
-                });
+                state.snoozed.push(Snooze::from(item));
             }
         });
     }
@@ -164,6 +244,7 @@ impl ReadState {
             match load(api) {
                 Ok(Some(latest)) if latest.generation == self.generation => {
                     self.snoozed = latest.snoozed;
+                    self.pending_snoozes = latest.pending_snoozes;
                     for (id, revision) in latest.revisions {
                         let seen = self.revisions.entry(id).or_default();
                         *seen = (*seen).max(revision);
@@ -230,6 +311,61 @@ mod tests {
     use super::*;
     use gpui::AppContext as _;
     use serde_json::json;
+
+    #[test]
+    fn browser_receipts_and_snoozes_use_the_exact_environment_and_prompt() {
+        let chats: HashMap<_, _> = ["seen", "old", "new", "bad"]
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    Chat {
+                        updated_at: if id == "old" {
+                            "1970-01-01T00:00:01Z"
+                        } else {
+                            "1970-01-01T00:00:02Z"
+                        }
+                        .into(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .into();
+        for (env, n) in [("local", 1), ("studio", 2), ("other", 3)] {
+            let mut reads = ReadState {
+                revisions: chats.keys().cloned().map(|k| (k, 3)).collect(),
+                session_only: true,
+                ..Default::default()
+            };
+            reads.import_browser(env, &chats, |key| {
+                let raw = match key {
+                    "spark.chat_read_revisions:local" => {
+                        r#"{"since":1000,"revisions":{"seen":"1","bad":"x"}}"#
+                    }
+                    "spark.chat_read_revisions:studio" => {
+                        r#"{"since":1000,"revisions":{"seen":"2","bad":0}}"#
+                    }
+                    "spark.attention_snoozed:studio" => {
+                        r#"{"chat_question:q:1":"2026-05-20T10:00:00Z","user_request:r":"broken"}"#
+                    }
+                    _ => "bad",
+                };
+                Some(raw.into())
+            });
+            assert_eq!(reads.revisions["seen"], n);
+            assert_eq!(reads.unread("new", 3), env != "other");
+            assert!(!reads.unread("old", 3) && !reads.unread("bad", 3));
+            let mut item: AttentionItem = serde_json::from_value(json!({
+                "kind":"chat_question","id":"q:1","conversation_id":"c",
+                "project_path":"/Atlas","question":"Print?","updated_at":"2026-05-20T10:00:00Z"
+            }))
+            .unwrap();
+            reads.bind_snoozes(&Api::offline(), std::slice::from_ref(&item));
+            assert_eq!(reads.is_snoozed(&item), env == "studio");
+            item.question = Some("New question".into());
+            assert!(!reads.is_snoozed(&item));
+            assert!(reads.pending_snoozes.is_empty());
+        }
+    }
 
     #[test]
     fn snooze_tracks_the_item_and_only_question_closures_clear_questions() {

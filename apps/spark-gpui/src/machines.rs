@@ -14,6 +14,7 @@ use gpui_base::A11yDisabledExt as _;
 use gpui_component::{h_flex, live_region::LiveRegion, v_flex};
 use std::rc::Rc;
 
+#[derive(Clone)]
 struct Row {
     name: String,
     detail: String,
@@ -59,6 +60,7 @@ pub(super) fn link_name(label: &str) -> String {
     }
 }
 
+#[derive(Clone)]
 struct Snapshot {
     server: Option<String>,
     rows: Vec<Row>,
@@ -183,6 +185,60 @@ fn grants(data: Value) -> Result<Snapshot> {
 struct Listing {
     read: Option<Task<()>>,
     result: Option<Result<Snapshot, &'static str>>,
+}
+
+#[derive(Default)]
+pub(super) struct Switcher {
+    links: Option<Snapshot>,
+    local: Option<(String, String)>,
+    read: Option<Task<()>>,
+}
+
+impl Spark {
+    pub(super) fn refresh_switcher(&mut self, cx: &mut Context<Self>) {
+        if self.api.remote.is_some() {
+            return;
+        }
+        let api = self.api.clone();
+        self.switcher.read = Some(cx.spawn(async move |this, cx| {
+            let links = api::json(api.environment_links())
+                .await
+                .and_then(link_snapshot);
+            let Ok(links) = links else {
+                return;
+            };
+            let _ = this.update(cx, |v, cx| {
+                v.switcher.set_links(links, &v.api, cx);
+                cx.notify();
+            });
+        }));
+    }
+}
+
+impl Switcher {
+    fn set_links(&mut self, links: Snapshot, api: &Api, cx: &Context<Spark>) {
+        // A completed panel read also supersedes any pending Overview lookup.
+        self.read = None;
+        let linked = !links.rows.is_empty();
+        self.links = Some(links);
+        if !linked {
+            return;
+        }
+        let request = api.environment();
+        self.read = Some(cx.spawn(async move |this, cx| {
+            if let Ok(data) = api::json(request).await
+                && let (Some(id), Some(name)) = (
+                    data["environment_id"].as_str(),
+                    data["display_name"].as_str(),
+                )
+            {
+                let _ = this.update(cx, |v, cx| {
+                    v.switcher.local = Some((id.into(), link_name(name)));
+                    cx.notify();
+                });
+            }
+        }));
+    }
 }
 
 #[derive(Default)]
@@ -677,6 +733,7 @@ impl Spark {
                     panel.manual = None;
                 }
                 v.machine_change = Some(outcome);
+                v.refresh_switcher(cx);
                 v.refresh_machines(cx);
             });
         })
@@ -709,6 +766,12 @@ impl Spark {
                     if let Some(panel) = &mut v.machines {
                         let list = select(panel);
                         list.read = None;
+                        if v.api.remote.is_none()
+                            && let Ok(snapshot) = &result
+                            && snapshot.server.is_some()
+                        {
+                            v.switcher.set_links(snapshot.clone(), &v.api, cx);
+                        }
                         list.result = Some(result);
                         cx.notify();
                     }
@@ -729,7 +792,7 @@ impl Spark {
         let panel = self.machines.as_ref().unwrap();
         let pending = matches!(self.machine_change, Some(Change::Pending(_)));
         let note = if !local {
-            "These links and permissions belong to the paired machine. Return to switch machines."
+            "These links and permissions belong to the paired machine. The top bar shows links saved at home."
         } else if panel.sharing.is_some() {
             "Sharing lets other machines connect to this server on your network."
         } else {

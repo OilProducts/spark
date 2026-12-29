@@ -36,6 +36,25 @@ impl Spark {
     }
 }
 
+#[cfg(any(test, target_family = "wasm"))]
+fn legacy_models(raw: &str) -> Vec<Choice> {
+    let mut choices = Vec::new();
+    if let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
+        for item in items {
+            if let (Some(provider), Some(model)) =
+                (item["provider"].as_str(), item["model"].as_str())
+                && valid(provider, model)
+            {
+                let choice = (provider.to_owned(), model.to_owned());
+                if !choices.contains(&choice) {
+                    choices.push(choice);
+                }
+            }
+        }
+    }
+    choices
+}
+
 impl Favorites {
     pub fn reload(&mut self, api: &Api) {
         self.session_only |= api.remote.is_some();
@@ -142,12 +161,25 @@ mod web {
             .context("No storage")
     }
 
-    pub(super) fn load(_: &Api) -> Result<Option<Favorites>> {
-        let raw = storage()?
-            .get_item(KEY)
-            .ok()
-            .context("Cannot read models")?;
-        Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+    pub(super) fn load(api: &Api) -> Result<Option<Favorites>> {
+        let storage = storage()?;
+        let get = |key: &str| storage.get_item(key).ok().context("Cannot read models");
+        if let Some(raw) = get(KEY)? {
+            return Ok(Some(serde_json::from_str(&raw)?));
+        }
+        let pinned = get("spark.model_chooser.pinned")?;
+        let recent = get("spark.model_chooser.recents")?;
+        if pinned.is_none() && recent.is_none() {
+            return Ok(None);
+        }
+        let mut data = Favorites {
+            pinned: legacy_models(&pinned.unwrap_or_default()),
+            recent: legacy_models(&recent.unwrap_or_default()),
+            session_only: false,
+        };
+        data.recent.truncate(LIMIT);
+        data.session_only = save(api, &data).is_err();
+        Ok(Some(data))
     }
 
     pub(super) fn save(_: &Api, data: &Favorites) -> Result<()> {
@@ -219,6 +251,21 @@ mod web {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn browser_models_keep_valid_unique_choices_in_order() {
+        let refs = legacy_models(
+            r#"[null,{"provider":"codex","model":"a"},{"provider":"codex","model":"a"},{"provider":"unknown","model":"x"},{"provider":"acp:agent","model":""}]"#,
+        );
+        assert_eq!(
+            refs,
+            [
+                ("codex".into(), "a".into()),
+                ("acp:agent".into(), String::new())
+            ]
+        );
+        assert!(legacy_models("broken").is_empty());
+    }
 
     #[test]
     fn stale_windows_preserve_other_choices_and_refuse_lossy_writes() {
