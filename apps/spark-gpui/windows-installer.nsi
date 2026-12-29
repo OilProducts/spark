@@ -7,6 +7,7 @@ Icon "icon.ico"
 UninstallIcon "icon.ico"
 AllowSkipFiles off
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
+InstallDirRegKey HKCU "${UNINSTALL}" "UninstallString"
 
 ; The updater launches us just before exiting. Wait for write access to
 ; this installation only, so an open Preview never blocks stable updates.
@@ -22,7 +23,7 @@ Function WaitForExit
     Sleep 250
     IntOp $1 $1 - 1
     IntCmp $1 0 0 retry retry
-    MessageBox MB_OK|MB_ICONSTOP "Close $0 and run the installer again." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Close $0 and run the installer again."
     Abort
   done:
 FunctionEnd
@@ -46,11 +47,16 @@ Section
 SectionEnd
 
 Section "Uninstall"
+  ClearErrors
   Delete "$INSTDIR\spark-desktop.exe"
   Delete "$INSTDIR\spark.exe"
+  IfErrors 0 +3
+    MessageBox MB_OK|MB_ICONSTOP "Close ${NAME} and any spark commands, then uninstall again."
+    Abort
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\uninstall.exe"
   Delete "$SMPROGRAMS\${NAME}.lnk"
+  Delete "$DESKTOP\${NAME}.lnk"
   DeleteRegKey HKCU "${UNINSTALL}"
   RMDir "$INSTDIR"
 SectionEnd

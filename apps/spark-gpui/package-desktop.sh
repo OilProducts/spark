@@ -68,7 +68,10 @@ case "$target" in
       keychain="$stage/signing.keychain-db"
       password=$(openssl rand -hex 24)
       security create-keychain -p "$password" "$keychain"
+      trap 'security delete-keychain "$keychain" || :; rm -rf "$stage"' EXIT
       security unlock-keychain -p "$password" "$keychain"
+      security set-keychain-settings "$keychain"
+      security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
       echo "$APPLE_CERTIFICATE" | base64 -D > "$stage/signing.p12"
       security import "$stage/signing.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
       security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
@@ -90,7 +93,7 @@ case "$target" in
     dmg="$out/${prefix}_${arch/x86_64/x64}.dmg"
     hdiutil create -ov -format UDZO -volname "$name" -srcfolder "$stage/dmg" "$dmg"
     if [[ -n ${APPLE_CERTIFICATE:-} ]]; then
-      "${sign[@]}" "$dmg"
+      codesign --force --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$dmg"
       xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
       xcrun stapler staple "$dmg"
     fi

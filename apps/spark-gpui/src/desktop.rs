@@ -160,7 +160,6 @@ const KEY: Option<&str> = option_env!("SPARK_UPDATER_PUBKEY");
 
 fn feed() -> &'static str {
     option_env!("SPARK_UPDATE_URL")
-        .or(option_env!("SPARK_GPUI_UPDATE_URL"))
         .unwrap_or("https://github.com/OilProducts/spark/releases/latest/download/latest.json")
 }
 

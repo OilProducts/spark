@@ -172,6 +172,42 @@ jobs:
           $installer = Get-Item "$env:BUNDLE/*.exe"
           $files = 7z l $installer.FullName
           if (!($files -match 'spark-desktop\.exe$') -or !($files -match 'spark\.exe$')) { throw 'Missing desktop or CLI' }
+          if ($env:CHANNEL -eq 'preview') { exit 0 }
+
+          # Wait for NSIS alone. Start-Process -Wait would include the relaunched app.
+          function Invoke-SparkSetup($path, $arguments) {
+            $process = Start-Process -FilePath $path -ArgumentList $arguments -PassThru
+            if (!$process.WaitForExit(60000)) {
+              $process.Kill()
+              throw "$path timed out"
+            }
+            if ($process.ExitCode -ne 0) { throw "$path exited with $($process.ExitCode)" }
+          }
+
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Spark'
+          $customDir = "$env:RUNNER_TEMP\Custom Spark"
+          $uninstaller = "$customDir\uninstall.exe"
+          try {
+            New-Item -Path $key -Force | Out-Null
+            Set-ItemProperty -Path $key -Name UninstallString -Value ('"' + $uninstaller + '"')
+            try {
+              Invoke-SparkSetup $installer.FullName '/S'
+              foreach ($file in 'spark-desktop.exe', 'spark.exe', 'uninstall.exe') {
+                if (!(Test-Path "$customDir\$file" -PathType Leaf)) { throw "Missing $file in $customDir" }
+              }
+              & "$customDir\spark.exe" --version
+              if ($LASTEXITCODE) { throw 'Installed CLI failed' }
+            } finally {
+              Get-Process spark-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru | Wait-Process -Timeout 10
+            }
+            # NSIS requires _?= last and unquoted. It leaves the running uninstaller in place.
+            Invoke-SparkSetup $uninstaller "/S _?=$customDir"
+            foreach ($path in "$customDir\spark-desktop.exe", "$customDir\spark.exe", $key) {
+              if (Test-Path $path) { throw "Uninstall left $path behind" }
+            }
+          } finally {
+            Remove-Item -LiteralPath $customDir, $key -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         if: inputs.channel == 'preview' || inputs.channel == 'release'
         with:
