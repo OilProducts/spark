@@ -77,6 +77,8 @@ Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M**
 
 ### Machines
 
+After you save a link, use the top bar to switch directly between machines. Tab to a machine and press Enter or Space. **Local** returns to the home workspace or cancels a connection check. Drafts stay with each workspace.
+
 Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists from the displayed server.
 
 On the machine you want to work on, open **Network sharing**. Choose **Turn on sharing** and confirm the server ID. Invite only trusted machines. They can open projects, run tasks and, on supported desktop builds, install signed updates and restart Spark.
@@ -95,7 +97,7 @@ Check the machine ID on the saved link and choose **Open workspace**. The remote
 
 Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Overview → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to switch workspaces from the list, create codes or invites, change network sharing or manage appearance.
+Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Overview → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
@@ -251,6 +253,10 @@ The editor checks the saved text before writing and reads it back afterward. A c
 ### Local Overview
 
 The window and browser preview start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
+
+Use **«** or Ctrl+Alt+B to hide the sidebar and **Show sidebar** to reopen it. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** beside Appearance restores 264 px. Browser windows under 1024 px still use **Menu**.
+
+On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
 
 Scroll to **Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. The preview starts in Dark and applies the choice saved for this preview identity when preferences load. Only **System** follows changes to your desktop or browser appearance. With no saved choice the preview stays Dark.
 
@@ -441,7 +447,7 @@ If Spark restarts while the page is open, sign in again when prompted. If you ca
 
 Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close menu** or Escape. Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
 
-Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. Settings opens Models & accounts. Links only act on the current machine. Switch explicitly in Machines to work on a paired desktop. A reload starts at home.
+Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. Settings opens Models & accounts. Links only act on the current machine. Switch explicitly in the top bar or Machines to work on a paired desktop. A reload starts at home.
 
 The browser uses WebGL and downloads a large Wasm file on each page load, including reloads. Software WebGL worked in Chromium. Hardware graphics and physical phone input still need validation.
 

@@ -182,6 +182,9 @@ impl Spark {
         self.inbox.read = Some(cx.spawn(async move |this, cx| {
             let result = api::json(request).await.and_then(items);
             let _ = this.update(cx, |v, cx| {
+                if let Ok(items) = &result {
+                    v.reads.bind_snoozes(&v.api, items);
+                }
                 v.inbox.apply(result);
                 cx.notify();
             });

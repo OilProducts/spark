@@ -415,6 +415,7 @@ struct Spark {
     harnesses: Option<harnesses::Panel>,
     harness_editor: Option<harness_editor::Draft>,
     machines: Option<machines::Machines>,
+    switcher: machines::Switcher,
     linked_drafts: machines::LinkedDrafts,
     // Keep drafts and submitted writes on their original entity, even when
     // home and several peers have identical project paths and chat IDs.
@@ -618,6 +619,7 @@ impl Spark {
             harnesses: None,
             harness_editor: None,
             machines: None,
+            switcher: Default::default(),
             linked_drafts: Default::default(),
             workspaces: Default::default(),
             suspended: false,
@@ -709,6 +711,7 @@ impl Spark {
             #[cfg(target_family = "wasm")]
             {
                 this.picker_focus.focus(window, cx);
+                this.favorites.reload(&this.api);
                 favorites::watch(cx);
             }
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
@@ -1203,6 +1206,7 @@ impl Spark {
         self.discovery = None;
         self.peers_dirty = false;
         self.trigger_issues_dirty = false;
+        self.refresh_switcher(cx);
         self.open_live(None, cx);
         cx.notify();
     }
@@ -1667,6 +1671,9 @@ impl Spark {
                 }
                 if frame["type"] == "conversations.snapshot" {
                     self.reads.start(batch.generation, &self.chats, &self.api);
+                    if let Some(items) = &self.inbox.items {
+                        self.reads.bind_snoozes(&self.api, items);
+                    }
                 }
                 self.check_controls();
                 self.drafts
@@ -2305,8 +2312,10 @@ impl Render for Spark {
             }))
             .text_color(colors.fg)
             .bg(colors.workspace);
+        let shell = frame.flex_col().children(self.machine_switcher(cx));
+        let frame = div().flex().flex_1().min_h_0().w_full();
         if let Some(reader) = self.machine_reader(cx) {
-            return frame.child(reader);
+            return shell.child(frame.child(reader));
         }
         let visible = self.visible_panel();
         if !visible.is_chat() {
@@ -2317,6 +2326,7 @@ impl Render for Spark {
         }
         let narrow = narrow_browser(window);
         let frame = if narrow {
+            self.transcript.update(cx, |t, _| t.sidebar_width = px(0.));
             let label = if self.sidebar.open {
                 "Close menu"
             } else {
@@ -2339,9 +2349,11 @@ impl Render for Spark {
                 .flex_col()
                 .child(div().flex().flex_shrink_0().px_2().py_1().child(menu));
             if self.sidebar.open {
-                return frame
-                    .track_focus(&self.picker_focus)
-                    .child(self.sidebar(window, cx));
+                return shell.child(frame.track_focus(&self.picker_focus).child(self.sidebar(
+                    window,
+                    px(0.),
+                    cx,
+                )));
             }
             frame
         } else {
@@ -2365,7 +2377,7 @@ impl Render for Spark {
             self.mark_visible();
         }
 
-        let frame = frame.when(!narrow, |frame| frame.child(self.sidebar(window, cx)));
+        let frame = frame.when(!narrow, |frame| self.desktop_sidebar(frame, window, cx));
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
         if let Some(banner) = self.update_banner(cx) {
@@ -2722,7 +2734,7 @@ impl Render for Spark {
                 }
             }
         }
-        frame.child(panel)
+        shell.child(frame.child(panel))
     }
 }
 

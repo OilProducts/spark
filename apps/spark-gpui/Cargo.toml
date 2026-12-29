@@ -39,7 +39,7 @@ rustix = { version = "1", features = ["fs"], optional = true }
 
 [features]
 desktop = [
-    "dictation", "dep:flate2", "dep:minisign-verify", "dep:semver", "dep:rustix",
+    "dictation", "dep:dirs", "dep:flate2", "dep:minisign-verify", "dep:semver", "dep:rustix",
 ]
 dictation = [
     "dep:bzip2", "dep:cpal", "dep:sha2", "dep:sherpa-onnx", "dep:tar", "dep:tempfile",
@@ -47,6 +47,7 @@ dictation = [
 ]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+dirs = { version = "6", optional = true }
 flate2 = { version = "1", optional = true }
 minisign-verify = { version = "0.2.5", optional = true }
 semver = { version = "1", optional = true }

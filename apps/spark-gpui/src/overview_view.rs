@@ -284,7 +284,18 @@ impl Spark {
                         .aria_selected(selected),
                 );
             }
-            body = body.child(row);
+            let epoch = self.preferences.epoch;
+            body = body.child(row.child(colors.workspace_button(
+                "reset-layout".into(),
+                "Reset layout",
+                "Reset layout",
+                !self.can_choose_appearance() || self.preferences.ratio.is_none(),
+                cx.listener(move |v, _, _, cx| {
+                    if v.can_choose_appearance() {
+                        v.save_layout(epoch, None, cx);
+                    }
+                }),
+            )));
         }
 
         v_flex()

@@ -26,7 +26,14 @@ use crate::read_state::Status;
 
 use super::{Chat, Panel, Project, Spark};
 
-pub(super) const WIDTH: gpui::Pixels = px(264.);
+struct Resize(u64);
+
+fn clamp_width(width: gpui::Pixels, viewport: gpui::Pixels) -> gpui::Pixels {
+    width
+        .clamp(px(240.), (viewport - px(380.)).clamp(px(240.), px(480.)))
+        .round()
+}
+
 const RECENT_ROOTS: usize = 5;
 const RECENT_AGENTS: usize = 4;
 const MORE_CHATS: usize = 20;
@@ -117,6 +124,9 @@ fn reorder_key_delta(e: &KeyDownEvent) -> Option<isize> {
 #[derive(Default)]
 pub(super) struct SidebarState {
     pub(super) open: bool,
+    pub(super) home: Option<gpui::WeakEntity<Spark>>,
+    pub(super) collapsed: bool,
+    dragging: Option<gpui::Pixels>,
     expanded: HashMap<String, bool>,
     scroll: gpui::ScrollHandle,
     last_active: Option<String>,
@@ -127,6 +137,16 @@ pub(super) struct SidebarState {
 }
 
 impl SidebarState {
+    fn width(&self, viewport: gpui::Pixels, ratio: Option<f64>) -> gpui::Pixels {
+        if self.collapsed {
+            return px(0.);
+        }
+        let width = self
+            .dragging
+            .unwrap_or_else(|| ratio.map_or(px(264.), |r| viewport * r as f32));
+        clamp_width(width, viewport)
+    }
+
     pub(super) fn reveal(&mut self, path: &str) {
         self.expanded.insert(path.to_owned(), true);
         self.more.remove(path);
@@ -209,9 +229,93 @@ impl Spark {
         }
     }
 
+    fn toggle_sidebar(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.sidebar.collapsed = !self.sidebar.collapsed;
+        self.return_from_panel(w, cx);
+    }
+
+    fn sidebar_toggle(&self, cx: &Context<Self>) -> AnyElement {
+        let (label, name) = if self.sidebar.collapsed {
+            ("» Show sidebar", "Show sidebar")
+        } else {
+            ("«", "Hide sidebar")
+        };
+        crate::ui::chat_button(
+            Button::new("toggle-sidebar")
+                .small()
+                .ghost()
+                .label(label)
+                .on_click(cx.listener(|v, _, w, cx| v.toggle_sidebar(w, cx))),
+            name,
+            false,
+        )
+    }
+
+    pub(super) fn desktop_sidebar(
+        &mut self,
+        frame: gpui::Div,
+        w: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let frame = frame.capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+            let m = e.keystroke.modifiers;
+            if e.keystroke.key == "b" && m.control && m.alt && !m.shift && !m.platform {
+                if !e.is_held {
+                    v.keys.block("b", true, cx);
+                    v.toggle_sidebar(w, cx);
+                }
+                cx.stop_propagation();
+            }
+        }));
+        if !cx.has_active_drag() {
+            self.sidebar.dragging = None;
+        }
+        // A linked workspace uses the window owner's client preference, never a peer's.
+        let home = self.sidebar.home.as_ref().and_then(|h| h.upgrade());
+        let owner = home.as_ref().map_or(&*self, |h| h.read(cx));
+        let width = self
+            .sidebar
+            .width(w.viewport_size().width, owner.preferences.ratio);
+        let epoch = owner
+            .can_save_preferences()
+            .then_some(owner.preferences.epoch);
+        self.transcript.update(cx, |t, _| t.sidebar_width = width);
+        if self.sidebar.collapsed {
+            return frame
+                .flex_col()
+                .child(div().flex().px_2().py_1().child(self.sidebar_toggle(cx)));
+        }
+        let home = home.unwrap_or_else(|| cx.entity());
+        let sidebar = div()
+            .relative()
+            .flex()
+            .flex_shrink_0()
+            .child(self.sidebar(w, width, cx))
+            .when_some(epoch, |col, epoch| {
+                col.child(
+                    gpui_base::resize_handle("sidebar-resize", gpui::Axis::Horizontal)
+                        .inside(gpui_base::HandleEdge::Trailing)
+                        .on_drag(Resize(epoch), |_, _, _, cx| cx.new(|_| gpui::Empty)),
+                )
+            });
+        frame
+            .child(sidebar)
+            .on_drag_move::<Resize>(cx.listener(|v, _, w, cx| {
+                v.sidebar.dragging = Some(w.mouse_position().x);
+                cx.notify();
+            }))
+            .on_drop(move |drag: &Resize, w, cx| {
+                let viewport = w.viewport_size().width;
+                let width = clamp_width(w.mouse_position().x, viewport);
+                let ratio = f64::from(width) / f64::from(viewport);
+                home.update(cx, |v, cx| v.save_layout(drag.0, Some(ratio), cx));
+            })
+    }
+
     pub(super) fn sidebar(
         &mut self,
         window: &gpui::Window,
+        width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         self.sidebar
@@ -295,7 +399,7 @@ impl Spark {
                 if self.sidebar.open {
                     col.flex_1().min_h_0().w_full()
                 } else {
-                    col.w(WIDTH).flex_shrink_0()
+                    col.w(width).flex_shrink_0()
                 }
             })
             .bg(colors.bg)
@@ -305,15 +409,18 @@ impl Spark {
             .child(
                 h_flex()
                     .justify_between()
-                    .gap_2()
-                    .px_4()
+                    .gap_1()
+                    .px_2()
                     .h_16()
+                    .when(!self.sidebar.open, |row| row.child(self.sidebar_toggle(cx)))
                     .child(
                         h_flex()
                             .gap_2()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(gpui::img(self.icon.clone()).size_7())
+                            .when(self.sidebar.open || width >= px(256.), |row| {
+                                row.child(gpui::img(self.icon.clone()).size_7())
+                            })
                             .child("Spark"),
                     )
                     .child(
@@ -1935,6 +2042,21 @@ mod tests {
             }
             assert!(notices.next().is_none());
         }
+    }
+
+    #[test]
+    fn desktop_sidebar_respects_both_panes_and_restores_the_ratio() {
+        let mut s = SidebarState::default();
+        assert_eq!(s.width(px(650.), None), px(264.));
+        assert_eq!(s.width(px(650.), Some(0.9)), px(270.));
+        assert_eq!(s.width(px(1200.), Some(0.01)), px(240.));
+        assert_eq!(s.width(px(1200.), Some(0.9)), px(480.));
+        s.collapsed = true;
+        assert_eq!(s.width(px(1200.), Some(0.3)), px(0.));
+        s.collapsed = false;
+        assert_eq!(s.width(px(1200.), Some(0.3)), px(360.));
+        s.dragging = Some(px(1000.));
+        assert_eq!(s.width(px(650.), None), px(270.));
     }
 
     #[gpui::test]
