@@ -457,7 +457,7 @@ impl Spark {
                                     summary_card.child(note(colors.fg, secret.to_owned()));
                             }
                         } else if !t.protected {
-                            summary_card = summary_card.child(note(colors.muted, "Need a new X-Spark-Webhook-Secret? Choose Edit, then Regenerate secret on save."));
+                            summary_card = summary_card.child(note(colors.muted, "Need a new X-Spark-Webhook-Secret? Open the editor and choose Regenerate secret on save."));
                         }
                     } else {
                         summary_card = summary_card.child(note(
