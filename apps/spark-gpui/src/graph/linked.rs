@@ -127,6 +127,7 @@ impl Spark {
                 self.graph.update_senders();
             }
             self.graph.link_error = false;
+            self.graph.linked_ready = false;
             return;
         }
         if self.graph.poll.is_some() {
@@ -175,6 +176,7 @@ impl Spark {
                 if this
                     .update(cx, |v, cx| {
                         v.graph.link_error = links.is_err();
+                        v.graph.linked_ready |= reads.is_empty();
                         v.graph.other.retain(|id, _| targets.contains(id));
                         v.graph_changed(cx);
                     })
@@ -186,6 +188,7 @@ impl Spark {
                     if this
                         .update(cx, |v, cx| {
                             v.graph.other.insert(id, result);
+                            v.graph.linked_ready |= reads.is_empty();
                             v.graph_changed(cx);
                         })
                         .is_err()
@@ -256,10 +259,24 @@ mod tests {
                     "a".into(),
                     serde_json::from_value(row("a")["payload"].take()).unwrap(),
                 )]);
+                let mut newer: Chat =
+                    serde_json::from_value(row("memo")["payload"].take()).unwrap();
+                newer.updated_at = "tomorrow".into();
+                v.chats.insert("memo".into(), newer);
+                v.open_graph(None, w, cx);
+                v.graph.reset_feeds();
+                v.inbox.read = None;
+                v.initial_focus();
+                assert_eq!(v.graph_detail().focus, Some("memo"));
+                assert!(v.graph.focus.is_none());
+
                 v.graph.other.insert("west".into(), Ok(other));
-                v.open_graph(Some(("a".into(), "/Atlas".into())), w, cx);
+                v.graph.linked_ready = true;
+                v.initial_focus();
                 let d = v.graph_detail();
-                assert_eq!(d.choices.len(), 3);
+                assert!(v.graph.focus.is_some());
+                assert_eq!(d.focus, Some("a"));
+                assert_eq!(d.choices.len(), 4);
                 assert_eq!(d.members.len(), 3);
                 assert_eq!(d.messages[0].source, "a");
                 assert_eq!(d.messages[0].target, key("west", "a"));

@@ -111,6 +111,7 @@ pub(super) struct Graph {
     other: BTreeMap<String, Result<linked::Snapshot, String>>,
     senders: HashMap<String, Chat>,
     link_error: bool,
+    linked_ready: bool,
     pub choosing: bool,
     pub requests_only: bool,
     pub list: bool,
@@ -396,6 +397,7 @@ impl Graph {
     pub(super) fn reset_feeds(&mut self) {
         self.poll = None;
         self.other.clear();
+        self.linked_ready = false;
         self.senders.clear();
         self.links_task = None;
         self.requests_task = None;
@@ -502,14 +504,12 @@ impl Spark {
     }
 
     pub(super) fn graph_detail(&self) -> Detail<'_> {
-        let focus = self
-            .graph
-            .focus
-            .as_ref()
-            .filter(|(id, path)| self.graph_target(id, path))
-            .map(|(id, _)| id.as_str());
         let network = self.network();
-        let focus = focus.filter(|id| network.choices.contains(id));
+        let focus = match &self.graph.focus {
+            Some((id, path)) => Some(id.as_str())
+                .filter(|id| self.graph_target(id, path) && network.choices.contains(id)),
+            None => network.choices.first().copied(),
+        };
         let mut detail = network.detail(focus, self.graph.requests_only);
         if self.controls.open {
             detail
@@ -582,6 +582,7 @@ impl Spark {
     pub(super) fn initial_focus(&mut self) {
         if self.graph.focus.is_none()
             && self.overview.summaries
+            && self.graph.linked_ready
             && self.graph.links_task.is_none()
             && self.graph.requests_task.is_none()
             && self.inbox.read.is_none()

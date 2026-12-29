@@ -659,6 +659,12 @@ impl Spark {
                 Review::Sharing { server, enable } => sharing::change(&api, server, *enable).await,
             };
             let _ = this.update(cx, |v, cx| {
+                if matches!(review.as_ref(), Review::Connect(_))
+                    && matches!(outcome, Change::Confirmed(_))
+                    && let Some(panel) = &mut v.machines
+                {
+                    panel.manual = None;
+                }
                 v.machine_change = Some(outcome);
                 v.refresh_machines(cx);
             });
