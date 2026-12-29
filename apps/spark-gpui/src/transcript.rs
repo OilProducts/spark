@@ -162,18 +162,27 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) {
         let (all_rows, has_thinking) = build_all_rows(turns, segments, workflows);
-        // Opening history, paging back or expanding an older tool isn't a new reply.
+        // A queued follow-up can sit below the answer that's still arriving.
+        fn latest_reply(rows: &[Row]) -> Option<&Row> {
+            rows.iter().rfind(|row| {
+                row.parent.is_none()
+                    && matches!(&row.kind, RowKind::Assistant { status, .. }
+                        if matches!(status.as_str(), "complete" | "failed"))
+            })
+        }
         if reset {
             self.reply = None;
-        } else if self.all_rows.last() != all_rows.last() {
-            self.reply = all_rows.last().and_then(|row| match &row.kind {
-                RowKind::Assistant { status, .. }
-                    if row.parent.is_none() && matches!(status.as_str(), "complete" | "failed") =>
-                {
-                    Some(row.reading_text(false).into())
-                }
-                _ => None,
-            });
+        } else if let Some(reply) = latest_reply(&all_rows)
+            && Some(reply) != latest_reply(&self.all_rows)
+            // An earlier page can supply the first assistant row in memory.
+            && (self.all_rows.is_empty() || !all_rows.ends_with(&self.all_rows))
+        {
+            self.reply = Some(reply.reading_text(false).into());
+        } else if let Some(last) = all_rows.last()
+            && matches!(last.kind, RowKind::User { .. })
+            && self.all_rows.last().is_none_or(|old| old.key != last.key)
+        {
+            self.reply = None;
         }
         self.all_rows = all_rows;
         self.has_thinking = has_thinking;
@@ -2935,6 +2944,36 @@ mod tests {
         let (reopened, name) = status(&mut cx);
         assert_eq!(name, Value::Null);
         assert_ne!(id, reopened);
+    }
+
+    #[gpui::test]
+    fn a_queued_message_does_not_hide_an_incoming_reply(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let mut turns = vec![
+            json!({"id":"older","role":"assistant","status":"complete","content":"Earlier"}),
+            json!({"id":"q","role":"user","content":"Question"}),
+            json!({"id":"a","role":"assistant","status":"streaming"}),
+            json!({"id":"b","role":"user","status":"queued","content":"Next?"}),
+        ];
+        let mut segments = [json!({"id":"s","turn_id":"a","kind":"assistant_message",
+            "content":"First","status":"streaming"})];
+        set_owned(&t, &turns[1..], &segments, true, &mut cx);
+        set_owned(&t, &turns, &segments, false, &mut cx);
+        t.read_with(&cx, |t, _| assert!(t.reply.is_none()));
+
+        turns[2]["status"] = json!("complete");
+        segments[0]["status"] = json!("complete");
+        set_owned(&t, &turns, &segments, false, &mut cx);
+        t.read_with(&cx, |t, _| {
+            assert_eq!(t.reply.as_deref(), Some("Spark · First"))
+        });
+
+        turns[3]["status"] = json!("complete");
+        turns.push(json!({"id":"c","role":"assistant","status":"streaming"}));
+        set_owned(&t, &turns, &segments, false, &mut cx);
+        t.read_with(&cx, |t, _| {
+            assert_eq!(t.reply.as_deref(), Some("Spark · First"))
+        });
     }
 
     #[gpui::test]
