@@ -144,18 +144,12 @@ pub fn default_spark_data_dir(env: &impl Environment) -> Result<PathBuf, String>
     spark_common::settings::resolve_data_dir(env).map_err(|error| error.to_string())
 }
 
+#[path = "../../spark-gpui/src/preview.rs"]
+mod preview;
+
 /// Call only at startup, before spawning threads or loading any Spark settings.
 pub fn configure_preview_home() -> Result<(), String> {
-    let home = spark_common::paths::user_home_dir()
-        .filter(|path| path.is_absolute() && path.to_str().is_some())
-        .ok_or("Spark Preview requires an absolute UTF-8 home directory.")?;
-    let preview = home.join(".spark-preview");
-    if preview.is_symlink() {
-        return Err(format!(
-            "Spark Preview won't open a symlink at {}.",
-            preview.display()
-        ));
-    }
+    let preview = preview::home(&spark_common::paths::ProcessEnvironment)?;
     // An agent launching Preview can pass down the stable app's home and UI.
     std::env::set_var("SPARK_HOME", preview);
     std::env::remove_var("SPARK_UI_DIR");

@@ -4,9 +4,11 @@
 #[cfg(target_os = "linux")]
 #[allow(dead_code, clippy::collapsible_if)]
 #[rustfmt::skip]
-#[path = "../../spark-desktop/src/linux_install.rs"]
+#[path = "linux_install.rs"]
 mod linux_install;
 
+#[cfg(target_os = "linux")]
+use crate::{APP_ID, native::APP_NAME};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(target_os = "linux")]
@@ -26,7 +28,7 @@ use std::{
 };
 use tokio::sync::{Mutex, SetOnce, mpsc};
 
-#[path = "../../spark-desktop/src/update_helpers.rs"]
+#[path = "update_helpers.rs"]
 mod helpers;
 
 #[cfg(unix)]
@@ -53,15 +55,19 @@ fn windows_installer(archive: Vec<u8>) -> Result<Vec<u8>> {
 
 #[cfg(target_os = "linux")]
 fn installation() -> Result<Installation> {
-    let system = Installation::from_env()?;
-    let root = system.root.with_file_name("spark-gpui");
-    Ok(Installation {
-        launcher: system.launcher.with_file_name("spark-gpui.desktop"),
+    Ok(profile_installation(Installation::from_env()?))
+}
+
+#[cfg(target_os = "linux")]
+fn profile_installation(system: Installation) -> Installation {
+    let root = system.root.with_file_name(APP_ID);
+    Installation {
+        launcher: system.launcher.with_file_name(format!("{APP_ID}.desktop")),
         icon_theme: system.icon_theme,
-        app_name: "Spark GPUI",
-        app_id: "spark-gpui",
+        app_name: APP_NAME,
+        app_id: APP_ID,
         ..Installation::new(&root, &root)
-    })
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -73,7 +79,7 @@ pub(super) fn install() -> Result<()> {
         validate_staged_pair,
     )?;
     println!(
-        "Installed Spark GPUI {SPARK_VERSION}. Open Spark GPUI from Applications or run {}",
+        "Installed {APP_NAME} {SPARK_VERSION}. Open {APP_NAME} from Applications or run {}",
         summary.current_desktop.display()
     );
     Ok(())
@@ -88,7 +94,10 @@ fn managed() -> Result<Installation> {
     Ok(pair)
 }
 
-pub(super) fn installed() -> bool {
+pub(super) fn supports_updates() -> bool {
+    if cfg!(feature = "preview") {
+        return false;
+    }
     #[cfg(target_os = "linux")]
     return cfg!(target_arch = "x86_64") && managed().is_ok();
     #[cfg(target_os = "macos")]
@@ -209,7 +218,7 @@ async fn check() -> Result<Value> {
 pub(super) fn updater(home: &Path) -> Option<DesktopUpdater> {
     if !FEED.is_some_and(|s| !s.trim().is_empty())
         || !option_env!("SPARK_GPUI_UPDATE_PUBKEY").is_some_and(|s| !s.trim().is_empty())
-        || !installed()
+        || !supports_updates()
     {
         return None;
     }
@@ -391,6 +400,55 @@ fn apply(archive: &[u8], version: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "preview")]
+    #[test]
+    fn preview_has_no_local_update_control_or_server_updater() {
+        assert!(!supports_updates());
+        assert!(updater(Path::new(".")).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_install_keeps_the_profile_pair_launcher_and_icon_together() -> Result<()> {
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        let pair = profile_installation(Installation::new(dir.path(), &data));
+        let (id, name, icon): (_, _, &[u8]) = if cfg!(feature = "preview") {
+            (
+                "spark-preview",
+                "Spark Preview",
+                include_bytes!("../icons/preview/128x128@2x.png"),
+            )
+        } else {
+            (
+                "spark-gpui",
+                "Spark GPUI",
+                include_bytes!("../icons/128x128@2x.png"),
+            )
+        };
+        fs::write(dir.path().join("spark"), "cli")?;
+        fs::write(dir.path().join("spark-desktop"), "desktop")?;
+        let installed = pair.install_from_directory(dir.path(), SPARK_VERSION, |_, _| Ok(()))?;
+        assert_eq!(
+            installed.current_desktop,
+            data.join(id).join("spark/current/spark-desktop")
+        );
+        assert_eq!(
+            installed.launcher,
+            data.join(format!("applications/{id}.desktop"))
+        );
+        let entry = fs::read_to_string(installed.launcher)?;
+        assert!(entry.contains(&format!("Name={name}\n")));
+        assert!(entry.contains(&format!("Icon={id}\nStartupWMClass={id}\n")));
+        assert_eq!(
+            fs::read(data.join(format!("icons/hicolor/256x256/apps/{id}.png")))?,
+            icon
+        );
+        assert!(!dir.path().join(".local/bin/spark").exists());
+        Ok(())
+    }
 
     #[test]
     fn windows_stages_the_verified_bytes_without_launching() {

@@ -1,7 +1,5 @@
 //! The window owns one cancellable draft operation. Only the worker owns audio.
-#[path = "../../spark-desktop/src/dictation/capture.rs"]
 mod capture;
-#[path = "../../spark-desktop/src/dictation/model.rs"]
 mod model;
 
 use super::*;

@@ -1,14 +1,8 @@
 [package]
 name = "spark-gpui"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
-
-# Keep GPUI and its platform dependencies out of the shipping workspace.
-[workspace]
-
-[profile.dev]
-debug = 0
 
 [dependencies]
 spark-common = { path = "../../crates/spark-common" }
@@ -38,6 +32,7 @@ x11rb = "0.13"
 rustix = { version = "1", features = ["fs"], optional = true }
 
 [features]
+preview = ["desktop"]
 desktop = [
     "dictation", "dep:dirs", "dep:flate2", "dep:minisign-verify", "dep:semver", "dep:rustix",
 ]
@@ -70,5 +65,5 @@ js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Location", "File", "Storage"] }
 
-[dev-dependencies]
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }

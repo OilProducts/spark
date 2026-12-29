@@ -4,6 +4,12 @@ use anyhow::{Context, Result, ensure};
 use spark_common::paths::{Environment, ProcessEnvironment};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
+pub(super) const APP_NAME: &str = if cfg!(feature = "preview") {
+    crate::TITLE
+} else {
+    "Spark GPUI"
+};
+
 fn owner_shell(env: &impl Environment) -> Result<()> {
     // Mirror spark-cli's refusal to borrow owner authority in agent sessions.
     for key in [
@@ -16,7 +22,7 @@ fn owner_shell(env: &impl Environment) -> Result<()> {
     ] {
         ensure!(
             !env.is_set(key),
-            "Start Spark GPUI from an owner shell without {key}"
+            "Start {APP_NAME} from an owner shell without {key}"
         );
     }
     Ok(())
@@ -75,6 +81,16 @@ pub fn run() -> Result<()> {
         Some("--install") => anyhow::bail!("--install is only available on Linux"),
         _ => {}
     }
+    #[cfg(feature = "preview")]
+    {
+        let home = crate::preview::home(&env).map_err(anyhow::Error::msg)?;
+        // SAFETY: native startup is still single-threaded, before GPUI or Tokio.
+        unsafe {
+            std::env::set_var("SPARK_HOME", home);
+            std::env::remove_var("SPARK_UI_DIR");
+            std::env::remove_var("TAURI_CONFIG");
+        }
+    }
     let launch = target(&env);
     #[cfg(target_os = "linux")]
     if env.is_set("GPUI_HEADLESS")
@@ -82,7 +98,7 @@ pub fn run() -> Result<()> {
     {
         // A headless GPUI window would run indefinitely with no way to close it.
         launch?;
-        anyhow::bail!("Spark GPUI needs an X11 or Wayland display");
+        anyhow::bail!("{APP_NAME} needs an X11 or Wayland display");
     }
     let (home, attach) = launch.inspect_err(startup_error)?;
     #[cfg(feature = "desktop")]
@@ -211,7 +227,7 @@ fn startup_error(error: &anyhow::Error) {
                 .child(gpui::text!(self.0.clone()))
         }
     }
-    let message = format!("Spark GPUI could not start. {error:#}");
+    let message = format!("{APP_NAME} could not start. {error:#}");
     let app = gpui_platform::application();
     // On Linux the initial connection panics for an unreachable display.
     // Request it explicitly so the original startup error still reaches main.
@@ -232,11 +248,11 @@ fn startup_error(error: &anyhow::Error) {
                 let window = cx.open_window(
                     WindowOptions {
                         titlebar: Some(TitlebarOptions {
-                            title: Some("Spark GPUI".into()),
+                            title: Some(APP_NAME.into()),
                             ..Default::default()
                         }),
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        app_id: Some("spark-gpui".into()),
+                        app_id: Some(crate::APP_ID.into()),
                         ..Default::default()
                     },
                     move |_, cx| cx.new(|_| StartupError(message)),

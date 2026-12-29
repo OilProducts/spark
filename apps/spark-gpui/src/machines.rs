@@ -970,8 +970,9 @@ impl Spark {
                         return body.child(sharing.render(cx));
                     }
                     #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
-                    let body =
-                        body.when(self.api.sharing.is_some() && desktop::installed(), |body| {
+                    let body = body.when(
+                        self.api.sharing.is_some() && desktop::supports_updates(),
+                        |body| {
                             body.child(colors.action_button(
                                 "local-update".into(),
                                 format!(
@@ -988,7 +989,8 @@ impl Spark {
                                     v.check_desktop(update::Desktop::Here, w, cx)
                                 }),
                             ))
-                        });
+                        },
+                    );
                     body.when_some(panel.links.server_lines(), |body, lines| {
                         body.child(colors.section("This server", lines))
                     })

@@ -22,6 +22,7 @@ pub mod desktop_core;
 mod dictation;
 pub use spark_common::gui_path;
 #[cfg(target_os = "linux")]
+#[path = "../../spark-gpui/src/linux_install.rs"]
 pub mod linux_install;
 pub mod updater;
 

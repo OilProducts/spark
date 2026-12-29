@@ -12,7 +12,7 @@ run-release: frontend-deps
   cargo build --release -p spark-cli --bin spark
   cargo run --release -p spark-desktop --bin spark-desktop --all-features
 
-# Repository validation gate: fmt check, all Rust tests, frontend unit tests, frontend build.
+# Repository validation gate: fmt, Rust, GPUI browser, frontend unit tests and build.
 [parallel]
 test: rust-tests frontend-tests
   npm --prefix frontend run build
@@ -21,6 +21,7 @@ test: rust-tests frontend-tests
 rust-tests:
   cargo fmt --all -- --check
   {{ if os() == "windows" { "" } else { "ulimit -Sn 4096 && " } }}cargo test --workspace --all-features
+  node --test apps/spark-gpui/browser.test.mjs
 
 [private]
 frontend-tests: frontend-deps
