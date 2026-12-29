@@ -79,13 +79,13 @@ impl Spark {
                     nav = nav.child(
                         folder("browse-parent".into(), parent)
                             .child("Parent")
-                            .accessibility_label(format!("Open parent folder {parent}")),
+                            .map(|b| ui::base_button(b, format!("Open parent folder {parent}"))),
                     );
                 }
                 for (ix, root) in dir.roots.iter().enumerate() {
                     let btn = folder(format!("browse-root:{ix}").into(), root)
                         .child(div().min_w_0().whitespace_normal().child(root.clone()))
-                        .accessibility_label(format!("Open root folder {root}"))
+                        .map(|b| ui::base_button(b, format!("Open root folder {root}")))
                         .when(root == &dir.current_path, |b| {
                             b.bg(c.border).text_color(c.accent)
                         });
@@ -115,7 +115,7 @@ impl Spark {
                             .px_2()
                             .py_1p5()
                             .justify_start()
-                            .accessibility_label(entry_a11y(&name, &entry.path))
+                            .map(|b| ui::base_button(b, entry_a11y(&name, &entry.path)))
                             .child(
                                 div()
                                     .w_full()

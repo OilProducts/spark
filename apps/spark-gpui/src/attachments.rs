@@ -755,7 +755,7 @@ pub(super) mod web {
             }, true)
             // Chromium exposes uncommitted IME text in GPUI's shared textarea
             // even when the canvas shows dots. Compose in a masked input and
-            // deliver only the commit to the same, still-focused answer.
+            // deliver only the commit to the same, still-focused field.
             input.addEventListener('compositionstart', e => {
                 const owner = masked()
                 if (!owner) return
@@ -763,7 +763,7 @@ pub(super) mod web {
                 const field = document.createElement('input')
                 field.type = 'password'
                 field.autocomplete = 'off'
-                field.setAttribute('aria-label', 'Masked answer')
+                field.setAttribute('aria-label', input.getAttribute('aria-label'))
                 field.style.cssText = input.style.cssText
                 field.onblur = () => {
                     field.value = ''
@@ -851,17 +851,15 @@ pub(super) mod web {
     pub(crate) fn watch(window: &Window, cx: &App, view: gpui::WeakEntity<Spark>) {
         use gpui::{FileDropEvent::*, PlatformInput::FileDrop};
         let mut ime = window.to_async(cx);
-        let target = view.clone();
         let masked = Closure::new(move |owner: Option<u64>, data: Option<String>| {
             use gpui::EntityInputHandler;
             ime.update(|w, cx| {
-                let field = current(&target, cx)
-                    .read_with(cx, |v, cx| {
-                        let q = &v.drafts.get(v.active.as_ref()?)?.questions;
-                        let f = q.focused_input(w, cx)?;
-                        f.read(cx).presentation().is_masked().then(|| f.clone())
-                    })
-                    .ok()??;
+                let field = w.focused_input(cx)?;
+                let field = field.as_input()?;
+                let presentation = field.read(cx).presentation();
+                if !presentation.is_masked() || presentation.is_readonly() {
+                    return None;
+                }
                 let id = field.entity_id().as_u64();
                 if owner == Some(id)
                     && let Some(text) = data
@@ -880,20 +878,8 @@ pub(super) mod web {
                     current(&view, cx)
                         .update(cx, |v, cx| {
                             if !v.paste_focused(w, cx) {
-                                // Let the browser paste text in search and answer fields.
                                 // Actual files still belong only to the composer.
-                                return files.is_undefined()
-                                    && (v
-                                        .picker
-                                        .as_ref()
-                                        .and_then(|p| p.search.as_ref())
-                                        .is_some_and(|s| s.focus_handle(cx).is_focused(w))
-                                        || v.active
-                                            .as_ref()
-                                            .and_then(|id| v.drafts.get(id))
-                                            .is_some_and(|d| {
-                                                d.questions.focused_input(w, cx).is_some()
-                                            }));
+                                return files.is_undefined() && w.has_focused_input(cx);
                             }
                             if !files.is_undefined() {
                                 v.change_files(

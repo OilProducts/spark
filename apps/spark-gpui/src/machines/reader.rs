@@ -808,7 +808,7 @@ impl Spark {
                         false,
                         cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
                     ))
-                    .child(LiveRegion::new("peer-lookup", "Checking saved links…"))
+                    .child(ui::status("peer-lookup", "Checking saved links…"))
                     .into_any_element(),
             );
         }
@@ -853,7 +853,7 @@ impl Spark {
             ))
             .child(
                 div().flex_1().min_w_0().child(
-                    LiveRegion::new(
+                    ui::status(
                         "remote-identity",
                         format!("Remote · {status} · {}", reader.identity),
                     )
@@ -884,25 +884,20 @@ impl Spark {
                 if *chat {
                     header = header.child(list_button("chats", "Chats", "Back to chats"));
                 }
-                LiveRegion::new("remote-check", "Checking access… Return to cancel.")
-                    .into_any_element()
+                ui::status("remote-check", "Checking access… Return to cancel.").into_any_element()
             }
             Page::Failed(message) => {
                 header = header.child(list_button("retry", "Retry", "Retry loading chats"));
-                LiveRegion::new("remote-error", message.clone())
+                ui::status("remote-error", message.clone())
                     .text_color(colors.warning)
                     .into_any_element()
             }
             Page::Chats(chats) => {
                 header = header.child(list_button("refresh", "Refresh", "Refresh chat list"));
-                let mut list = v_flex()
-                    .gap_2()
-                    .w_full()
-                    .max_w(px(760.))
-                    .child(LiveRegion::new(
-                        "remote-count",
-                        format!("Chats · {}", chats.len()),
-                    ));
+                let mut list = v_flex().gap_2().w_full().max_w(px(760.)).child(ui::status(
+                    "remote-count",
+                    format!("Chats · {}", chats.len()),
+                ));
                 // ponytail: render the single summary batch like Overview. Virtualize for large lists.
                 for (i, chat) in chats.iter().enumerate() {
                     let select = open(Some(chat.clone()));
@@ -910,7 +905,7 @@ impl Spark {
                         colors.action_card(
                             format!("remote-{i}"),
                             format!("Open {}", chat.label(&chat.chat.title)),
-                            false,
+                            None,
                             false,
                             v_flex()
                                 .w_full()
@@ -942,7 +937,7 @@ impl Spark {
                             .gap_2()
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    LiveRegion::new("remote-title", label.clone())
+                                    ui::status("remote-title", label.clone())
                                         .text_sm()
                                         .truncate(),
                                 ),

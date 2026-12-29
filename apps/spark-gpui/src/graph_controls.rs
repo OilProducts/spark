@@ -183,7 +183,7 @@ impl Spark {
                 colors.action_card(
                     format!("graph-ctrl-chat:{id}"),
                     toggle_a11y(id, &self.chats, &self.projects, state, paused, checked),
-                    checked,
+                    Some(checked),
                     !ready,
                     v_flex()
                         .w_full()

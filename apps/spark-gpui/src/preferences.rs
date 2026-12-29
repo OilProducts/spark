@@ -17,7 +17,7 @@ fn identity(api: &Api) -> Option<String> {
 
 #[cfg(not(target_family = "wasm"))]
 fn desktop_identity(home: &std::path::Path, config: Option<&std::path::Path>) -> Option<String> {
-    use std::{fs, io::Write};
+    use std::fs;
     let file = home.join("gpui-client-id");
     match file.symlink_metadata() {
         Ok(meta) if !meta.is_file() => return None,
@@ -35,10 +35,7 @@ fn desktop_identity(home: &std::path::Path, config: Option<&std::path::Path>) ->
             {
                 // Older GPUI files already contain desktop-… but address gpui-desktop-….
                 // Mark imports so both mappings survive a restart.
-                fs::File::create_new(&file)
-                    .ok()?
-                    .write_all(format!("imported-{id}").as_bytes())
-                    .ok()?;
+                spark_storage::write_atomic(&file, format!("imported-{id}")).ok()?;
             }
         }
         Err(_) => return None,
@@ -397,7 +394,15 @@ mod tests {
         assert!(fresh.starts_with("gpui-desktop-"));
         assert_eq!(open().unwrap(), fresh);
         fs::remove_file(&file).unwrap();
-        assert_eq!(open().unwrap(), old);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(open);
+            assert_eq!(open().unwrap(), old);
+            assert_eq!(other.join().unwrap().unwrap(), old);
+        });
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("imported-{old}")
+        );
         assert_eq!(fs::read_to_string(&source).unwrap(), old);
         fs::write(&source, "desktop-../../bad").unwrap();
         assert_eq!(open().unwrap(), old);

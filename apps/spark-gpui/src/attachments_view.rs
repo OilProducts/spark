@@ -135,7 +135,6 @@ impl Spark {
                                 .focus_visible(|b| b.border_color(colors.accent))
                                 .hover(|b| b.bg(colors.border))
                                 .child("Remove")
-                                .accessibility_label(remove_a11y(pos, total, file))
                                 .disabled(locked || busy)
                                 .when(locked || busy, |b| b.text_color(colors.muted))
                                 .when(!locked && !busy, |b| {
@@ -146,7 +145,8 @@ impl Spark {
                                             accessible_remove(&gpui::ClickEvent::default(), w, cx)
                                         },
                                     )
-                                }),
+                                })
+                                .map(|b| ui::base_button(b, remove_a11y(pos, total, file))),
                         )
                 }))
                 .overflow_y_scrollbar()

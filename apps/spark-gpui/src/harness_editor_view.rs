@@ -3,7 +3,7 @@
 use crate::harness_editor::{Draft, Edit, Editor, PRESETS};
 use crate::harnesses_view::{ALLOW_NOTE, DENY_NOTE};
 use crate::ui::{colored_heading as heading, colored_note as note, scroll_box};
-use gpui::{AnyElement, Role};
+use gpui::AnyElement;
 use gpui_component::{h_flex, scroll::ScrollableElement as _, v_flex};
 
 use super::*;
@@ -188,13 +188,10 @@ impl Spark {
                         .border_color(c.border)
                         .child(
                             div()
-                                .id("agent-editor-status")
                                 .flex_1()
                                 .min_w_0()
                                 .when_some(notice, |el, msg| {
-                                    el.role(Role::Status)
-                                        .aria_label(msg.clone())
-                                        .child(note(c.warning, msg))
+                                    el.child(ui::status("agent-editor-status", msg).text_xs().whitespace_normal().text_color(c.warning))
                                 }),
                         )
                         .child(
@@ -378,7 +375,7 @@ impl Spark {
 
         let policy_btn = |deny: bool, label: &'static str, detail: &'static str| {
             let selected = ed.deny == deny;
-            c.action_button(
+            c.choice_button(
                 format!(
                     "harness-ed-policy-{}:{epoch}",
                     if deny { "deny" } else { "allow" }

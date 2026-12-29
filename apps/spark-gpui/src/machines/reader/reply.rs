@@ -212,20 +212,11 @@ impl Spark {
 
     // A read-only transcript also owns the live region, even without an input.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn reader_editor(&self) -> Option<(String, Option<&Entity<TextareaState>>)> {
-        let reader = self.machines.as_ref()?.reader.as_ref()?;
-        let Page::Transcript(chat) = &reader.page else {
-            return None;
-        };
-        let input = chat
-            .destination
+    pub(crate) fn reading_transcript(&self) -> bool {
+        self.machines
             .as_ref()
-            .and_then(|key| self.linked_drafts.0.get(key))
-            .map(|draft| &draft.input);
-        Some((
-            format!("Message {} on {}", chat.label, reader.identity),
-            input,
-        ))
+            .and_then(|m| m.reader.as_ref())
+            .is_some_and(|reader| matches!(reader.page, Page::Transcript(_)))
     }
 
     pub(super) fn linked_composer(
@@ -240,7 +231,7 @@ impl Spark {
             .as_ref()
             .and_then(|key| self.linked_drafts.0.get(key))
         else {
-            return LiveRegion::new(
+            return ui::status(
                 "remote-read-only",
                 "Read-only · Sending requires a workspace chat and compatible servers.",
             )
@@ -263,7 +254,7 @@ impl Spark {
             .gap_1()
             .when_some(hint, |row, hint| {
                 row.child(
-                    LiveRegion::new("remote-send-status", hint)
+                    ui::status("remote-send-status", hint)
                         .text_xs()
                         .text_color(colors.warning),
                 )

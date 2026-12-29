@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parse, sync, watch } from './src/browser.mjs'
+import { describe, editor, field, parse, sync, watch } from './src/browser.mjs'
 
 test('links use the shipping view names and distinguish project, item and machine', () => {
     assert.equal(parse('#/home').view, 'chats')
@@ -54,4 +54,44 @@ test('history waits for links, keeps chat selection in place and never switches 
     assert.equal(JSON.parse(sync('settings')).view, 'overview')
     sync('overview', null, undefined, undefined, true)
     assert.equal(entries.at(-1)[1], '#/overview')
+})
+
+test('panel state, masked focus and modal isolation follow the GPUI frame', t => {
+    const element = () => {
+        const attrs = new Map()
+        return {
+            getAttribute: key => attrs.get(key),
+            setAttribute: (key, value) => attrs.set(key, String(value)),
+            removeAttribute: key => attrs.delete(key),
+        }
+    }
+    const button = element(), proxy = element(), textarea = element()
+    const access = { contains: () => false }, modal = { hidden: true }
+    globalThis.document = {
+        querySelector: () => textarea,
+        getElementById: id => id === 'access' ? access : modal,
+    }
+    t.after(() => { delete globalThis.document })
+    describe(button, 'Allow', false, false, null, false)
+    assert.equal(button.getAttribute('aria-pressed'), 'false')
+    describe(button, 'Projects', true, false, null, null, true)
+    assert.equal(button.disabled, true)
+    assert.equal(button.getAttribute('aria-pressed'), undefined)
+    assert.equal(button.getAttribute('aria-expanded'), 'true')
+
+    field(proxy, 'Code', false, true, true, false, false)
+    assert.match(proxy.getAttribute('aria-label'), /Code.*masked/)
+    t.mock.method(globalThis, 'queueMicrotask', () => {})
+    field(proxy, 'Code', true, true, true, false, false)
+    assert.equal(proxy.hidden, true)
+    assert.equal(textarea.getAttribute('aria-label'), proxy.getAttribute('aria-label'))
+    field(proxy, 'Instructions', true, false, false, true, true)
+    assert.equal(textarea.getAttribute('aria-label'), 'Instructions')
+    assert.equal(textarea.getAttribute('aria-readonly'), 'true')
+    for (const open of [true, false]) {
+        editor(null, false, open)
+        assert.equal(access.inert, open)
+        assert.equal(textarea.inert, open)
+        assert.equal(modal.hidden, !open)
+    }
 })

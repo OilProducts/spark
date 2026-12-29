@@ -68,16 +68,23 @@ mod usage_view;
 
 use anyhow::{Result, ensure};
 use api::Api;
+#[cfg(target_family = "wasm")]
+use browser::{Button, Input, Textarea};
 use gpui::{
     App, Bounds, Context, Entity, FontWeight, Task, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Disableable, Root, Sizable, Theme, ThemeMode, WindowExt,
-    button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    button::ButtonVariants,
+    input::{InputEvent, InputState, TextareaState},
     notification::Notification,
     scroll::ScrollableElement as _,
+};
+#[cfg(not(target_family = "wasm"))]
+use gpui_component::{
+    button::Button,
+    input::{Input, Textarea},
 };
 use history::{Batch, History};
 use model_settings::{Model, ModelDiscovery, ModelSettingsView};
@@ -2249,31 +2256,20 @@ impl Render for Spark {
         let colors = ui::colors(cx);
         #[cfg(target_family = "wasm")]
         if self.mounted_workspace().is_none() {
-            use gpui::Focusable;
-            let mut label = None;
-            let mut empty = false;
-            if self.chat_visible() && !self.sidebar.open {
-                if !self.history.loaded() {
-                    browser::announce(None);
-                }
-                // While the first messages load, focus goes through the picker.
-                // Orca reads the input's name at focus time, before the rename.
-                let opening = self.active.is_some()
-                    && !self.history.loaded()
-                    && self.picker_focus.is_focused(window);
-                if opening || self.composer.focus_handle(cx).is_focused(window) {
-                    label = Some(self.message_label());
-                    empty = self.composer.read(cx).value().is_empty();
-                }
-            } else if let Some((name, input)) = self.reader_editor() {
-                if let Some(input) = input.filter(|i| i.focus_handle(cx).is_focused(window)) {
-                    label = Some(name);
-                    empty = input.read(cx).value().is_empty();
-                }
-            } else {
+            let chat = self.chat_visible() && !self.sidebar.open;
+            if !(chat && self.history.loaded() || self.reading_transcript()) {
                 browser::announce(None);
             }
-            browser::editor(label.as_deref(), empty, window.has_active_dialog(cx));
+            // Orca reads the name when focus first goes through the picker.
+            let opening = chat
+                && self.active.is_some()
+                && !self.history.loaded()
+                && self.picker_focus.is_focused(window);
+            browser::editor(
+                opening.then(|| self.message_label()).as_deref(),
+                window.has_focused_input(cx),
+                window.has_active_dialog(cx),
+            );
         }
         let frame = div()
             .size_full()
@@ -2333,6 +2329,7 @@ impl Render for Spark {
                 "Menu"
             };
             let menu = Button::new("navigation")
+                .aria_expanded(self.sidebar.open)
                 .ghost()
                 .label(label)
                 .on_click(cx.listener(|view, _, w, cx| {

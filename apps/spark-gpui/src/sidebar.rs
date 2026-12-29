@@ -13,10 +13,9 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Theme,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputEvent, InputState},
-    live_region::LiveRegion,
+    input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
     v_flex,
 };
@@ -24,7 +23,7 @@ use gpui_component::{
 use crate::actions::Target;
 use crate::read_state::Status;
 
-use super::{Chat, Panel, Project, Spark};
+use super::{Button, Chat, Input, Panel, Project, Spark, ui};
 
 struct Resize(u64);
 
@@ -242,6 +241,7 @@ impl Spark {
         };
         crate::ui::chat_button(
             Button::new("toggle-sidebar")
+                .aria_expanded(!self.sidebar.collapsed)
                 .small()
                 .ghost()
                 .label(label)
@@ -471,7 +471,7 @@ impl Spark {
             })
             .when_some(self.preferences.notice, |col, notice| {
                 col.child(
-                    LiveRegion::new("preference-notice", notice)
+                    ui::status("preference-notice", notice)
                         .px_3()
                         .text_xs()
                         .whitespace_normal()

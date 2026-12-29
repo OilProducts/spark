@@ -1,3 +1,4 @@
+use crate::Button;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Theme,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     live_region::LiveRegion,
     message_scroller::{MessageScroller, MessageScrollerState},

@@ -166,6 +166,7 @@ impl Spark {
                     })
                     .child(
                         Button::new("overview-new-project-toggle")
+                            .aria_expanded(self.overview.choosing)
                             .xsmall()
                             .ghost()
                             .label(if self.overview.choosing {

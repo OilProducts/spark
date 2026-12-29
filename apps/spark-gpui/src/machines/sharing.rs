@@ -138,7 +138,7 @@ impl Sharing {
                 "Could not check sharing. Return to Machines to verify this server, or refresh to retry."
             };
             return card
-                .child(LiveRegion::new("sharing-status", message))
+                .child(ui::status("sharing-status", message))
                 .into_any_element();
         };
         let state = if status.active {
@@ -191,8 +191,8 @@ impl Sharing {
             });
         let warning = "Invite only trusted machines. They can open projects and run tasks here. On configured desktops they can also install signed updates and restart Spark.";
         let mut card = card
-            .child(LiveRegion::new("sharing-status", summary))
-            .child(LiveRegion::new("sharing-access", warning).text_sm())
+            .child(ui::status("sharing-status", summary))
+            .child(ui::status("sharing-access", warning).text_sm())
             .child(controls);
         let issue = |code, id: &str, label: &'static str| {
             let target = status.clone();
@@ -251,7 +251,7 @@ impl Sharing {
                 ));
             }
             card = card
-                .child(LiveRegion::new("invite-expiry", notice).text_sm())
+                .child(ui::status("invite-expiry", notice).text_sm())
                 .child(
                     h_flex()
                         .gap_2()
@@ -268,7 +268,7 @@ impl Sharing {
                         "Copy requested. If the clipboard is unavailable, show the value and copy it manually."
                     };
                     d.child(
-                        LiveRegion::new("invite-copy", message)
+                        ui::status("invite-copy", message)
                             .text_sm()
                             .text_color(colors.accent),
                     )

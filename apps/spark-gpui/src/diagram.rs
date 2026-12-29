@@ -187,19 +187,36 @@ fn preview(source: &str, dark: bool) -> Option<RenderImage> {
 pub(super) fn open(source: gpui::SharedString, streaming: bool, window: &mut Window, cx: &mut App) {
     let diagram = preview(&source, cx.theme().is_dark()).map(Arc::new);
     window.open_dialog(cx, move |dialog, window, _| {
-        let dialog = dialog.centered().close_button(false).footer(
-            DialogFooter::new().child(DialogClose::new().trigger(|button| button.label("Close"))),
+        let title = match (&diagram, streaming) {
+            (None, _) => "Preview unavailable",
+            (_, true) => "Mermaid diagram · Reply in progress",
+            _ => "Mermaid diagram",
+        };
+        let dialog = dialog.title(title).centered().close_button(false).footer(
+            DialogFooter::new().child(DialogClose::new().trigger(|button| {
+                let button = button.label("Close");
+                #[cfg(target_family = "wasm")]
+                return crate::browser::Control {
+                    item: button,
+                    label: "Close".into(),
+                    disabled: false,
+                    kind: crate::browser::Kind::Dialog(title),
+                    row: None,
+                    reading: None,
+                    track: gpui_component::button::Button::track_focus,
+                };
+                #[cfg(not(target_family = "wasm"))]
+                button
+            })),
         );
         let Some(image) = &diagram else {
             return dialog
-                .title("Preview unavailable")
                 .child("Try a small flowchart, sequence diagram, or one class relationship or state transition per line. Omit styles and comments. Check the source for unfinished lines.");
         };
         let size = image.size(0);
         let width = px(size.width.0 as f32 / 2.);
         let height = px(size.height.0 as f32 / 2.);
         dialog
-            .title(if streaming { "Mermaid diagram · Reply in progress" } else { "Mermaid diagram" })
             .width((width + px(60.)).max(px(360.)))
             .child(
                 gpui::div()

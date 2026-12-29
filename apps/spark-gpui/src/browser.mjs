@@ -83,10 +83,15 @@ export function sync(view, env, project, id, applied) {
 const input = () => document.querySelector('textarea')
 const focusInput = () => input().focus({ preventScroll: true })
 
-export function mount(button, activate) {
+let syncing = false
+
+export function mount(role, dialog, activate) {
+    const button = role === 'button'
     const node = document.createElement(button ? 'button' : 'div')
     node.tabIndex = -1
-    if (!button) node.setAttribute('role', 'group')
+    if (!button) node.setAttribute('role', role)
+    const parent = document.getElementById(dialog ? 'dialog-controls' : 'controls')
+    if (dialog) parent.setAttribute('aria-label', dialog)
     for (const type of ['keydown', 'keyup']) {
         node.addEventListener(type, event => {
             const propagate = input().dispatchEvent(new KeyboardEvent(type, event))
@@ -95,10 +100,14 @@ export function mount(button, activate) {
             if (!propagate || event.key === 'Enter' || event.key === ' ') event.preventDefault()
         })
     }
-    if (button) node.onclick = () => {
-        if (node.isConnected && !node.disabled) activate()
+    const enabled = () => node.isConnected && !node.disabled && !node.closest('[inert],[hidden]')
+    node.onfocus = () => {
+        if (!syncing && enabled()) activate(false)
     }
-    document.getElementById('controls').append(node)
+    node.onclick = () => {
+        if (enabled()) activate(true)
+    }
+    parent.append(node)
     return node
 }
 
@@ -107,7 +116,12 @@ export function unmount(node) {
     node.remove()
 }
 
-export function describe(node, label, disabled, focused, row) {
+function aria(node, name, value) {
+    if (value == null) node.removeAttribute(name)
+    else if (node.getAttribute(name) !== String(value)) node.setAttribute(name, value)
+}
+
+export function describe(node, label, disabled, focused, row, pressed, expanded) {
     // GPUI lays out a list following the tail from the bottom up.
     if (row != null && node.dataset.row !== String(row)) {
         node.dataset.row = row
@@ -119,24 +133,49 @@ export function describe(node, label, disabled, focused, row) {
         node.textContent = label
         if (node.tagName === 'DIV') node.setAttribute('aria-label', label)
     }
+    // Selected choices are toggle buttons. aria-selected is invalid on button.
+    aria(node, 'aria-pressed', pressed)
+    aria(node, 'aria-expanded', expanded)
     if (disabled && document.activeElement === node) focusInput()
     if (node.disabled !== disabled) node.disabled = disabled
-    if (focused && !disabled && document.activeElement !== node) node.focus({ preventScroll: true })
+    if (focused && !disabled && document.activeElement !== node) {
+        syncing = true
+        try { node.focus({ preventScroll: true }) } finally { syncing = false }
+    }
     if (!focused && document.activeElement === node) focusInput()
 }
 
-export function editor(label, empty, dialog) {
+// Keep inactive editors discoverable without copying their contents. Only the
+// focused field uses GPUI's own IME textarea, including its masked text mirror.
+export function field(node, label, focused, empty, masked, readonly, multiline) {
+    const name = masked ? label + ' · Secret, masked' : label
+    const target = focused ? input() : node
+    const changed = target.getAttribute('aria-label') !== name
+    aria(target, 'aria-label', name)
+    aria(target, 'aria-readonly', readonly)
+    aria(target, 'aria-multiline', multiline)
+    if (focused) {
+        if (document.activeElement === node) focusInput()
+        if (!node.hidden || changed || empty !== !target.value) syncInput()
+    }
+    if (node.hidden !== focused) node.hidden = focused
+}
+
+export function editor(opening, editing, dialog) {
     const access = document.getElementById('access')
+    const modal = document.getElementById('dialog-controls')
     if (dialog && access.contains(document.activeElement)) focusInput()
     if (access.inert !== dialog) access.inert = dialog
+    if (modal.hidden === dialog) modal.hidden = !dialog
     const field = input()
+    if (field.inert !== dialog) field.inert = dialog
     if (document.activeElement?.tagName === 'CANVAS') focusInput()
-    const changed = field.getAttribute('aria-label') !== (label || 'Spark')
-    if (changed) {
-        field.setAttribute('aria-label', label || 'Spark')
+    if (!editing && field.getAttribute('aria-label') !== (opening || 'Spark')) {
+        field.setAttribute('aria-label', opening || 'Spark')
+        field.removeAttribute('aria-readonly')
+        field.removeAttribute('aria-multiline')
+        syncInput()
     }
-    // Programmatic draft replacement doesn't trigger GPUI's mirror update.
-    if (changed || (label && empty !== !field.value)) syncInput()
 }
 
 export function syncInput() {

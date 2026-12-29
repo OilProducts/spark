@@ -10,8 +10,7 @@ pub(crate) use update::Offer;
 use super::*;
 use board::Inspection;
 use gpui::{AnyElement, Role};
-use gpui_base::A11yDisabledExt as _;
-use gpui_component::{h_flex, live_region::LiveRegion, v_flex};
+use gpui_component::{h_flex, v_flex};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -412,7 +411,7 @@ impl Listing {
         };
         let heading = format!("{title} · {status}");
         let mut list = colors.card().id(title).child(
-            LiveRegion::new("status", heading.clone())
+            ui::status("status", heading.clone())
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color),
@@ -501,7 +500,7 @@ impl Listing {
                                 cx.listener(move |v, _, w, cx| v.review_change(&target, w, cx)),
                             ))
                         })
-                        .a11y_disabled(false),
+                        .map(ui::group),
                 );
                 let (status, color) = match inspection {
                     Inspection::Closed => continue,
@@ -517,7 +516,7 @@ impl Listing {
                     ),
                 };
                 list = list.child(
-                    LiveRegion::new("projects-status", status)
+                    ui::status("projects-status", status)
                         .text_sm()
                         .text_color(color),
                 );
@@ -536,7 +535,7 @@ impl Listing {
                                 .text_sm()
                                 .whitespace_normal()
                                 .child(path.clone())
-                                .a11y_disabled(false),
+                                .map(ui::group),
                         );
                     }
                 }
@@ -548,7 +547,7 @@ impl Listing {
                 .tab_index(0)
                 .focus_visible(|s| s.border_color(colors.accent));
         }
-        list.a11y_disabled(false)
+        list.map(ui::group)
     }
 }
 
@@ -945,11 +944,11 @@ impl Spark {
             colors
                 .card()
                 .gap_3()
-                .child(LiveRegion::new("change-review", question).text_color(colors.warning))
+                .child(ui::status("change-review", question).text_color(colors.warning))
                 .when_some(notes, |card, notes| {
                     card.child(div().text_sm().child(gpui::text!(notes)))
                 })
-                .child(LiveRegion::new("change-scope", scope).text_sm())
+                .child(ui::status("change-scope", scope).text_sm())
                 .child(controls)
         } else {
             v_flex()
@@ -961,7 +960,7 @@ impl Spark {
                         Change::Unconfirmed(text) => (text, colors.warning),
                     };
                     body.child(
-                        LiveRegion::new("change-status", text.clone())
+                        ui::status("change-status", text.clone())
                             .text_sm()
                             .text_color(color),
                     )
@@ -1028,7 +1027,7 @@ impl Spark {
                     .gap_1()
                     .child(header)
                     .child(
-                        LiveRegion::new("machines-note", note)
+                        ui::status("machines-note", note)
                             .text_xs()
                             .text_color(colors.muted),
                     ),

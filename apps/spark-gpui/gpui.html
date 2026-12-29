@@ -4,7 +4,14 @@
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spark · GPUI</title>
+<link rel="icon" type="image/png" href="/favicon.ico">
 <style>
+  #startup { position: fixed; inset: 0; z-index: 1; display: grid; place-content: center; padding: 2rem;
+             text-align: center; background: #1d1e24; font-weight: 600; }
+  #startup[hidden] { display: none; }
+  @media (prefers-color-scheme: light) {
+    #startup { background: #fafafa; color: #1d1e24; }
+  }
   html, body { margin: 0; height: 100%; background: #1d1e24; color: #fafafa; font: 16px/1.5 system-ui; }
   dialog { max-width: min(23rem, 100% - 3rem); margin: 12vh auto 0; padding: 0 1.5rem 1rem;
            color: inherit; background: inherit; border: none; border-radius: .75rem; }
@@ -17,9 +24,11 @@
   input { border: 1px solid #686c7b; background: #14151a; color: inherit; margin: .75rem 0; }
   button { background: #b4d4ff; color: #151a25; border: none; font-weight: 600; cursor: pointer; }
   [role=alert] { color: #ffb3ae; }
-  #access { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); pointer-events: none; }
+  #access, #dialog-controls { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); pointer-events: none; }
 </style>
 <body>
+<div id="startup" role="status">Loading Spark…</div>
+<div id="dialog-controls" role="dialog" aria-modal="true" hidden></div>
 <div id="access">
   <div id="controls"></div>
   <div id="messages" role="region" aria-label="Transcript"></div>
@@ -38,6 +47,7 @@
   <button id="cancel" hidden>Cancel</button>
 </dialog>
 <script type="module">
+  const startup = document.getElementById('startup')
   const dialog = document.querySelector('dialog')
   const form = dialog.querySelector('form')
   const input = form.querySelector('input')
@@ -79,20 +89,38 @@
   }
 
   async function font(name) {
-    const response = await fetch(`./${name}.ttf`)
+    const response = await fetch(name)
     if (!response.ok) throw new Error(`Cannot load ${name}`)
     return new Uint8Array(await response.arrayBuffer())
   }
   try {
     const session = await fetch('/workspace/api/environment', { cache: 'no-store', redirect: 'error' })
-    if (session.status === 401) await window.sparkSignIn(true)
-    else if (!session.ok) throw new Error(`Could not open Spark (HTTP ${session.status})`)
+    if (session.status === 401) {
+      startup.hidden = true
+      await window.sparkSignIn(true)
+      startup.hidden = false
+    } else if (!session.ok) throw new Error(`Could not open Spark (HTTP ${session.status})`)
     const { default: init, launch } = await import('./spark.js')
-    const [, sans, bold, mono] = await Promise.all([init(), font('DejaVuSans'), font('DejaVuSans-Bold'), font('DejaVuSansMono')])
-    launch(sans, bold, mono)
+    const [, sans, bold, mono] = await Promise.all([init(), font('./DejaVuSans.ttf'), font('./DejaVuSans-Bold.ttf'), font('./DejaVuSansMono.ttf')])
+    // GPUI initializes WebGL asynchronously after launch returns. It adds
+    // the IME textarea on success or a paragraph with the graphics error.
+    await new Promise((resolve, reject) => {
+      const observer = new MutationObserver(() => {
+        const failure = document.querySelector('body > p')
+        if (failure) reject(new Error(failure.textContent))
+        else if (document.querySelector('textarea')) resolve()
+        else return
+        observer.disconnect()
+        failure?.remove()
+      })
+      observer.observe(document.body, { childList: true })
+      launch(sans, bold, mono)
+    })
+    startup.remove()
   } catch (error) {
-    document.body.textContent = String(error)
-    throw error
+    startup.setAttribute('role', 'alert')
+    startup.textContent = 'Spark could not start. Check your connection and WebGL support, then reload.'
+    console.error(error)
   }
 </script>
 </body>

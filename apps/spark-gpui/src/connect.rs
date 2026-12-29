@@ -66,6 +66,7 @@ impl Spark {
                                 Button::new(id)
                                     .small()
                                     .label(tab.label())
+                                    .aria_selected(tab == provider)
                                     .when(tab == provider, |b| b.primary())
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         view.open_auth(tab, window, cx);

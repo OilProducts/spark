@@ -229,14 +229,35 @@ async fn ui_is_gzipped_on_request_and_only_hashed_bundles_are_cached_for_good() 
         "let x = 1;\n".repeat(100),
     )
     .expect("js");
-    fs::create_dir(ui_root.join("assets/spark-gpui")).unwrap();
-    fs::write(ui_root.join("assets/spark-gpui/spark_bg.wasm"), b"wasm").unwrap();
+    let gpui = ui_root.join("assets/spark-gpui");
+    fs::create_dir(&gpui).unwrap();
+    let immutable = "public, max-age=31536000, immutable";
+    let files = [
+        ("index.html", "text/html; charset=utf-8", "no-cache"),
+        ("spark_bg.wasm", "application/wasm", "no-cache"),
+        (
+            "spark-abcdefghijkl.js",
+            "text/javascript; charset=utf-8",
+            "no-cache",
+        ),
+        (
+            "spark-012345abcdef.js",
+            "text/javascript; charset=utf-8",
+            immutable,
+        ),
+        ("spark-012345abcdef_bg.wasm", "application/wasm", immutable),
+        ("DejaVuSans-Bold-012345abcdef.ttf", "font/ttf", immutable),
+    ];
+    for (name, _, _) in files {
+        fs::write(gpui.join(name), b"test").unwrap();
+    }
     fs::write(ui_root.join("assets/spark-app-icon.png"), b"icon").expect("icon");
     let mut settings = settings(temp.path());
     settings.ui_dir = Some(ui_root);
     let app = build_app(settings).expect("app");
 
-    let headers = |uri: &'static str| {
+    let headers = |uri: &str| {
+        let uri = uri.to_owned();
         let app = app.clone();
         async move {
             let request = Request::builder()
@@ -251,27 +272,25 @@ async fn ui_is_gzipped_on_request_and_only_hashed_bundles_are_cached_for_good() 
                     .get(name)
                     .map(|value| value.to_str().expect("header").to_string())
             };
-            (header("content-encoding"), header("cache-control"))
+            assert_eq!(response.status(), StatusCode::OK);
+            (
+                header("content-encoding"),
+                header("cache-control"),
+                header("content-type"),
+            )
         }
     };
-    assert_eq!(
-        headers("/assets/index-AbCd1234.js").await,
-        (
-            Some("gzip".to_string()),
-            Some("public, max-age=31536000, immutable".to_string())
-        )
-    );
-    assert_eq!(
-        headers("/").await,
-        (Some("gzip".to_string()), Some("no-cache".to_string()))
-    );
-    assert_eq!(
-        headers("/assets/spark-gpui/spark_bg.wasm")
-            .await
-            .1
-            .as_deref(),
-        Some("no-cache")
-    );
+    let (encoding, cache, _) = headers("/assets/index-AbCd1234.js").await;
+    assert_eq!(encoding.as_deref(), Some("gzip"));
+    assert_eq!(cache.as_deref(), Some(immutable));
+    let (encoding, cache, _) = headers("/").await;
+    assert_eq!(encoding.as_deref(), Some("gzip"));
+    assert_eq!(cache.as_deref(), Some("no-cache"));
+    for (name, mime, policy) in files {
+        let (_, cache, content_type) = headers(&format!("/assets/spark-gpui/{name}")).await;
+        assert_eq!(content_type.as_deref(), Some(mime), "{name}");
+        assert_eq!(cache.as_deref(), Some(policy), "{name}");
+    }
     assert_eq!(
         headers("/assets/spark-app-icon.png").await.1,
         Some("no-cache".to_string())

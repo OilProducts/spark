@@ -161,6 +161,7 @@ impl Spark {
                     .gap_2()
                     .child(
                         Button::new("board-project-toggle")
+                            .aria_expanded(show_chooser)
                             .max_w_full()
                             .min_w_0()
                             .small()
@@ -330,6 +331,7 @@ impl Spark {
                     .h_auto()
                     .py_1p5()
                     .justify_start()
+                    .when(board, |b| b.aria_selected(selected))
                     .when(!selected, |b| b.ghost())
                     .when(selected, |b| b.primary())
                     .disabled(disabled)

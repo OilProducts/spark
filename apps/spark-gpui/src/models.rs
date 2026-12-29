@@ -610,12 +610,10 @@ fn note_line(color: Hsla, text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 fn model_status(id: &'static str, color: Hsla, text: impl Into<SharedString>) -> impl IntoElement {
-    let text = text.into();
-    div()
-        .id(id)
-        .role(gpui::Role::Status)
-        .aria_label(text.clone())
-        .child(note_line(color, text))
+    ui::status(id, text)
+        .text_xs()
+        .whitespace_normal()
+        .text_color(color)
 }
 
 impl Spark {
@@ -738,7 +736,7 @@ impl Spark {
                 } else {
                     label.to_owned()
                 };
-                row = row.child(c.action_button(
+                row = row.child(c.choice_button(
                     id.into(),
                     title,
                     a11y,
@@ -875,7 +873,7 @@ impl Spark {
                     .map(|e| format_effort(e, &effort_names))
                     .unwrap_or_else(|| default_caption.clone());
                 let value = effort.cloned();
-                effort_row = effort_row.child(c.action_button(
+                effort_row = effort_row.child(c.choice_button(
                     format!("model-effort-{value:?}"),
                     caption.clone(),
                     format!("Reasoning effort: {caption}"),
