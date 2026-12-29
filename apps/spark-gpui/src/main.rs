@@ -1209,7 +1209,7 @@ impl Spark {
         self.chat_epoch += 1;
         self.slash.reset(false);
         self.instructions_epoch += 1;
-        self.clear_sent(cx);
+        self.clear_previews(cx);
         self.transcript.update(cx, |t, _| t.close_tools());
         self.history = History::default();
         self.history_syncing = false;
@@ -1318,7 +1318,7 @@ impl Spark {
                         view.error = Some(error.to_string());
                         view.disconnected = true;
                         view.machines = None;
-                        view.clear_sent(cx);
+                        view.clear_previews(cx);
                         view.invalidate_usage(None);
                         view.history.clear_transient();
                         view.sync_progress(cx);
@@ -2262,7 +2262,7 @@ impl Render for Spark {
         }
         let visible = self.visible_panel();
         if !visible.is_chat() {
-            self.clear_sent(cx);
+            self.clear_previews(cx);
         }
         if self.slash.open && !self.slash_enabled(cx) {
             self.slash.reset(false);

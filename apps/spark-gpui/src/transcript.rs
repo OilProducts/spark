@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod links;
+
 use crate::attachments::{Attachment, FileAction, FileEvent, Sent};
 use crate::history::Workflows;
 use crate::questions::{form_fields, prop_choices, public_question};
@@ -103,6 +105,7 @@ pub struct Transcript {
     scroller: Entity<MessageScrollerState>,
     pub(super) epoch: u64,
     pub(super) sent: Option<Sent>,
+    web_image: Option<links::Preview>,
     all_rows: Vec<Row>,
     reply: Option<SharedString>,
     has_thinking: bool,
@@ -133,12 +136,14 @@ impl Transcript {
         });
         // Programmatic scrolling and late text measurements notify the scroller.
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
+        cx.on_release(Self::close_image).detach();
         Self {
             read_only: false,
             retry_enabled: false,
             scroller,
             epoch: 0,
             sent: None,
+            web_image: None,
             all_rows: Vec::new(),
             reply: None,
             has_thinking: false,
@@ -195,6 +200,7 @@ impl Transcript {
             if let Some(old_img) = self.sent.take().and_then(|s| s.image) {
                 cx.drop_image(old_img, None);
             }
+            self.close_image(cx);
             self.reading = None;
             self.texts.clear();
             self.close_tools();
@@ -501,9 +507,12 @@ impl Transcript {
             .style(Self::markdown_style(cx.theme()))
             .markdown_extensions(
                 MarkdownExtensions::default()
-                    .parser_revision(2)
+                    .parser_revision(3)
                     .raw_html(false)
-                    .plugin(NoFetchImagePlugin)
+                    .plugin(links::Links {
+                        view: cx.weak_entity(),
+                        text: state.downgrade(),
+                    })
                     .plugin(crate::math::Math::Inline)
                     .plugin(crate::math::Math::Display),
             )
@@ -519,7 +528,13 @@ impl Transcript {
                 }
             })
             .code_block_actions(move |block, _, cx| {
-                render_code_actions(block.lang(), block.code(), enable_copy, read_only, cx)
+                render_code_actions(
+                    block.lang(),
+                    block.code(),
+                    enable_copy,
+                    !read_only && (streaming || enable_copy),
+                    cx,
+                )
             })
     }
 
@@ -751,6 +766,9 @@ impl Transcript {
                         cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                             if e.click_count() == 1 {
                                 Self::toggle_set(&mut this.collapsed_thinking, &tid);
+                                if expanded {
+                                    this.texts.remove(&format!("think:{tid}"));
+                                }
                                 this.remeasure_row(ix, cx);
                             }
                         })
@@ -1801,6 +1819,13 @@ fn push_inbox(rows: &mut Vec<Row>, source: &Value, status: &str) -> bool {
         let ev_id = opt_s(ev, "id").unwrap_or_else(|| format!("{id}:{i}"));
         let payload = &ev["payload"];
         let message = s(payload, "message");
+        let with_message = |mut title: String| {
+            if !message.trim().is_empty() {
+                title.push('\n');
+                title.push_str(message);
+            }
+            title
+        };
         let key = format!("inbox:{ev_id}");
         // A batch can mix peer messages with user replies and runtime events.
         let kind = match s(ev, "kind") {
@@ -1809,15 +1834,30 @@ fn push_inbox(rows: &mut Vec<Row>, source: &Value, status: &str) -> bool {
                 Some(s(ev, "source")),
                 message.to_owned(),
             ),
+            // Never split the delivery prompt on event markers. They can occur
+            // inside a peer's message, and the prompt includes raw external data.
             other => RowKind::Notice {
                 text: match other {
-                    "thread.message" => "Peer message unavailable",
-                    "user.response" => "User replied in Inbox",
-                    "human.message" => "User message",
-                    "trigger.fired" => "Trigger fired",
-                    _ => "Inbox event",
-                }
-                .into(),
+                    "thread.message" => "Peer message unavailable".into(),
+                    "user.response" => match opt_s(payload, "question") {
+                        Some(question) if !message.trim().is_empty() => {
+                            format!("Inbox question · {question}\nReply · {message}")
+                        }
+                        _ => with_message("User replied in Inbox".into()),
+                    },
+                    "human.message" => with_message("User message".into()),
+                    "trigger.fired" => match opt_s(payload, "trigger_name") {
+                        Some(name) => {
+                            let mut title = format!("Trigger fired · {name}");
+                            if let Some(kind) = opt_s(payload, "source_type") {
+                                title.push_str(&format!(" ({kind})"));
+                            }
+                            with_message(title)
+                        }
+                        None => "Trigger fired".into(),
+                    },
+                    _ => "Inbox event".into(),
+                },
                 warning: false,
             },
         };
@@ -2641,14 +2681,8 @@ fn live_thinking_text(elapsed_secs: u64, estimated_tokens: Option<u64>) -> Strin
     }
 }
 
-/// Only allows `http://` and `https://` URLs with a non-empty host and no
-/// control characters or surrounding whitespace. Everything else renders as plain text.
 fn safe_http_url(raw: &str) -> Option<String> {
-    if raw.is_empty() || raw.trim() != raw || raw.bytes().any(|b| b <= 0x1f || b == 0x7f) {
-        return None;
-    }
-    let url = reqwest::Url::parse(raw).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| url.to_string())
+    links::web_url(raw).map(|url| url.to_string())
 }
 
 fn fence_if_raw_json(text: &str) -> String {
@@ -2690,53 +2724,17 @@ fn copy_button(id: impl Into<SharedString>, text: String, muted: gpui::Hsla) -> 
     crate::ui::chat_button(button, "Copy", false)
 }
 
-/// Intercepts all Markdown images before `gpui-base` creates an `ImageNode`,
-/// guaranteeing zero automatic network/local/data image fetches.
-struct NoFetchImagePlugin;
-
-impl MarkdownPlugin for NoFetchImagePlugin {
-    fn name(&self) -> &str {
-        "spark-no-fetch-image"
-    }
-
-    fn parse(
-        &self,
-        node: &markdown_ast::Node,
-        cx: &MarkdownParseContext<'_>,
-    ) -> Option<MarkdownNode> {
-        let alt = match node {
-            markdown_ast::Node::Image(img) => img.alt.as_str(),
-            markdown_ast::Node::ImageReference(img) => img.alt.as_str(),
-            _ => return None,
-        };
-        let label = if alt.trim().is_empty() {
-            "[image]".into()
-        } else {
-            format!("[image: {alt}]")
-        };
-        let raw = cx.node_source(node).unwrap_or(&label).to_string();
-        Some(MarkdownNode::new(self.name(), ()).text(label).markdown(raw))
-    }
-
-    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .text_xs()
-            .text_color(transcript_colors(cx.theme()).muted)
-            .child(node.as_text().to_string())
-    }
-}
-
 fn render_code_actions(
     lang: Option<SharedString>,
     code: SharedString,
     enable_copy: bool,
-    read_only: bool,
+    preview: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = transcript_colors(theme).muted;
     // The window owns the dialog, so it could outlive a remote snapshot.
-    let diagram = !read_only && lang.as_deref() == Some("mermaid") && enable_copy;
+    let diagram = preview && lang.as_deref() == Some("mermaid");
 
     h_flex()
         .items_center()
@@ -2758,11 +2756,14 @@ fn render_code_actions(
         )
         .children(diagram.then(|| {
             let source = code.clone();
-            Button::new("view-diagram")
+            let button = Button::new("view-diagram")
                 .ghost()
                 .xsmall()
                 .label("View diagram")
-                .on_click(move |_, window, cx| crate::diagram::open(source.clone(), window, cx))
+                .on_click(move |_, window, cx| {
+                    crate::diagram::open(source.clone(), !enable_copy, window, cx)
+                });
+            crate::ui::chat_button(button, "View diagram", false)
         }))
         .children(enable_copy.then(|| copy_button("code-copy", code.to_string(), muted)))
         .into_any_element()
@@ -4133,6 +4134,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn markdown_actions_are_explicit_and_snapshot_images_stay_offline(cx: &mut TestAppContext) {
+        let (view, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let answer = json!({"id":"s","turn_id":"a","kind":"assistant_message","status":"complete",
+            "content":"[Plan](<docs/Gallery plan.md>) ![Print](art.png)\n\n[**See** ![Sunset](cover.png)](plan.md)\n\n![Landscape](https://example.test/map.png)\n\n![Bad](file:///a) [No](javascript:bad) `[Code](demo)`"});
+        for offline in [true, false] {
+            view.update(&mut cx, |v, _| v.read_only = offline);
+            set_owned(
+                &view,
+                &[json!({"id":"a","role":"assistant","status":"complete"})],
+                std::slice::from_ref(&answer),
+                true,
+                &mut cx,
+            );
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert!(
+                tree.contains("Copy path docs/Gallery plan.md")
+                    && tree.contains("Copy path art.png")
+            );
+            view.read_with(&cx, |v, app| {
+                let label = v.texts["msg:s"].state.read(app).rendered_text();
+                assert!(label.as_str().contains("Sunset"), "{}", label.as_str());
+            });
+            assert_eq!(tree.contains("Load image · https://example.test"), !offline);
+            assert!(
+                !tree.contains("Copy path file")
+                    && !tree.contains("Copy path javascript")
+                    && !tree.contains("Copy path demo")
+            );
+            assert!(view.read_with(&cx, |v, _| v.web_image.is_none()));
+        }
+    }
+
+    #[gpui::test]
     fn mermaid_preview_opens_only_on_request_and_closes_on_escape(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
@@ -4142,7 +4178,7 @@ mod tests {
         let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         set_owned(&t, &turns, std::slice::from_ref(&answer), true, &mut cx);
         cx.run_until_parked();
-        assert!(!tree(&mut cx).contains("View diagram"));
+        assert!(tree(&mut cx).contains("View diagram"));
         answer["status"] = json!("complete");
         set_owned(&t, &turns, &[answer], false, &mut cx);
         cx.run_until_parked();
@@ -4172,7 +4208,7 @@ mod tests {
         set_owned(&t, &turns, &[peer], true, &mut cx);
         cx.run_until_parked();
         assert!(tree(&mut cx).contains("View diagram"));
-        cx.update(|w, cx| crate::diagram::open("graph TD; A-->".into(), w, cx));
+        cx.update(|w, cx| crate::diagram::open("graph TD; A-->".into(), false, w, cx));
         cx.run_until_parked();
         assert!(tree(&mut cx).contains("Preview unavailable"));
         enter(&mut cx);
@@ -4304,6 +4340,34 @@ mod tests {
                 assert!(peer.handle.is_none());
             }
         }
+    }
+
+    #[test]
+    fn inbox_details_exclude_delivery_instructions_and_external_data() {
+        let turn = json!({"id":"t","role":"user","content":"PRIVATE","inbox_events":[
+            {"kind":"trigger.fired","payload":{"trigger_name":"Prints","source_type":"webhook",
+                "message":"Check sizes","source_payload":{"message":"PRIVATE"}}},
+            {"kind":"user.response","payload":{"question":"Ready?\nAll sizes?","message":"Yes\nPlease proceed."}},
+            {"kind":"human.message","payload":{"message":"Thanks."}},
+            {"kind":"unknown","payload":{"message":"PRIVATE"}}
+        ]});
+        let (rows, _) = build_all_rows(&[&turn], &[], &Workflows::default());
+        let text: Vec<_> = rows
+            .iter()
+            .map(|row| match &row.kind {
+                RowKind::Notice { text, .. } => text.as_str(),
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "Trigger fired · Prints (webhook)\nCheck sizes",
+                "Inbox question · Ready?\nAll sizes?\nReply · Yes\nPlease proceed.",
+                "User message\nThanks.",
+                "Inbox event"
+            ]
+        );
     }
 
     #[test]

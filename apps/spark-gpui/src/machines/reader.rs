@@ -477,8 +477,8 @@ impl Spark {
             self.keys = Default::default();
             self.auth = None;
             self.machines = None;
-            self.clear_sent(cx);
         }
+        self.clear_previews(cx);
         cx.notify();
     }
 

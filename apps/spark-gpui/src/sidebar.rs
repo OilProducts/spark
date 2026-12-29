@@ -26,6 +26,7 @@ use crate::read_state::Status;
 
 use super::{Chat, Panel, Project, Spark};
 
+pub(super) const WIDTH: gpui::Pixels = px(264.);
 const RECENT_ROOTS: usize = 5;
 const RECENT_AGENTS: usize = 4;
 const MORE_CHATS: usize = 20;
@@ -294,7 +295,7 @@ impl Spark {
                 if self.sidebar.open {
                     col.flex_1().min_h_0().w_full()
                 } else {
-                    col.w(px(264.)).flex_shrink_0()
+                    col.w(WIDTH).flex_shrink_0()
                 }
             })
             .bg(colors.bg)

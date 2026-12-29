@@ -41,9 +41,9 @@ fn supported(node: &MathNode) -> bool {
                 return false;
             };
             let columns = cells.len();
-            rows.len() <= 4
-                && (1..=4).contains(&columns)
-                && (*style != MatrixStyle::Aligned || columns == 2)
+            rows.len() <= 8
+                && (1..=8).contains(&columns)
+                && (*style != MatrixStyle::Aligned || (columns == 2 && rows.len() <= 4))
                 && rows.iter().all(|row| matches!(row,
                     EnvRow::Cells { cells, number: EqNumber::Default, labels }
                         if labels.is_empty() && cells.len() == columns && cells.iter().all(supported)
@@ -96,9 +96,17 @@ fn typeset(value: &str, style: MathStyle) -> Option<SvgImage> {
     if let Some((_, env)) = value.split_once(r"\begin")
         && (env.contains(r"\begin")
             || env.contains('[')
-            || !["{matrix}", "{pmatrix}", "{bmatrix}", "{aligned}"]
-                .iter()
-                .any(|name| env.starts_with(name)))
+            || ![
+                "{matrix}",
+                "{pmatrix}",
+                "{bmatrix}",
+                "{Bmatrix}",
+                "{vmatrix}",
+                "{Vmatrix}",
+                "{aligned}",
+            ]
+            .iter()
+            .any(|name| env.starts_with(name)))
     {
         return None;
     }
@@ -112,14 +120,14 @@ fn typeset(value: &str, style: MathStyle) -> Option<SvgImage> {
         .get_or_init(|| MathFont::stix_two_math().ok())
         .as_ref()?;
     let tree = layout(&expression, font, style).ok()?;
-    if tree.width > Dim::from_i64(16) || &tree.height + &tree.depth > Dim::from_i64(10) {
+    if tree.width > Dim::from_i64(16) || &tree.height + &tree.depth > Dim::from_i64(16) {
         return None;
     }
     let image = render_svg_with_metrics(&tree, font, &SvgOptions::new()).ok()?;
     // Inline objects can't wrap. Keep oversized expressions selectable as source.
     let width = em(&image.width_pt);
     let height = em(&image.height_pt);
-    (width > 0. && width <= 16. && height > 0. && height <= 10.).then_some(image)
+    (width > 0. && width <= 16. && height > 0. && height <= 16.).then_some(image)
 }
 
 fn formula(image: &SvgImage, size: Pixels, color: Hsla, scale: f32) -> impl IntoElement {
@@ -234,8 +242,15 @@ mod tests {
     }
 
     #[test]
-    fn small_matrices_and_aligned_equations_render() {
+    fn matrices_and_aligned_equations_render() {
         for source in [
+            &format!(
+                r"\begin{{bmatrix}}{}\end{{bmatrix}}",
+                [r"1&2&3&4&5&6&7&8"; 8].join(r"\\")
+            ),
+            r"\begin{vmatrix}1&2\\3&4\end{vmatrix}",
+            r"\begin{Vmatrix}1&2\\3&4\end{Vmatrix}",
+            r"\begin{Bmatrix}1&2\\3&4\end{Bmatrix}",
             r"\begin{matrix}1&2&3&4\\5&6&7&8\\9&0&1&2\\3&4&5&6\end{matrix}",
             r"A = \begin{bmatrix}1&2\\3&4\end{bmatrix}",
             r"\begin{pmatrix}\frac{1}{2}\\x^2\end{pmatrix}",
@@ -258,8 +273,8 @@ mod tests {
             r"\begin{bmatrix}1&2\\3",
             r"\begin{matrix}1\end{matrix}+\begin{matrix}2\end{matrix}",
             r"\begin{pmatrix}1&2\end{bmatrix}",
-            r"\begin{matrix}1&2&3&4&5\end{matrix}",
-            r"\begin{matrix}1\\2\\3\\4\\5\end{matrix}",
+            r"\begin{matrix}1&2&3&4&5&6&7&8&9\end{matrix}",
+            r"\begin{matrix}1\\2\\3\\4\\5\\6\\7\\8\\9\end{matrix}",
             r"\begin{matrix}1&2\\3\end{matrix}",
             r"\begin{matrix}1\\[2pt]2\end{matrix}",
             r"\begin{matrix}1\\\hline 2\end{matrix}",
