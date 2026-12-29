@@ -1,0 +1,4089 @@
+// GPUI’s test harness requires native threads and sockets. Browser tests run in Node.
+#![cfg(not(all(test, target_family = "wasm")))]
+#![cfg_attr(
+    all(windows, feature = "desktop", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+#![cfg_attr(target_family = "wasm", no_main)]
+
+mod acp_sign_in;
+mod acp_sign_in_view;
+mod actions;
+mod api;
+mod attachments;
+mod attention;
+mod auth;
+mod board;
+mod board_view;
+mod browse;
+mod browse_view;
+#[cfg(target_family = "wasm")]
+mod browser;
+mod connect;
+mod controls;
+#[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+mod desktop;
+mod diagram;
+#[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+mod dictation;
+mod favorites;
+mod graph;
+mod graph_controls;
+mod graph_view;
+mod harness_editor;
+mod harness_editor_view;
+mod harnesses;
+mod harnesses_view;
+mod history;
+mod inbox_view;
+mod instructions;
+mod instructions_view;
+mod keys;
+mod machines;
+mod manage;
+mod math;
+mod mode;
+mod mode_view;
+mod model_settings;
+mod models;
+#[cfg(not(target_family = "wasm"))]
+mod native;
+mod native_settings;
+mod native_settings_view;
+mod overview;
+mod overview_view;
+mod preferences;
+#[cfg(all(not(target_family = "wasm"), feature = "preview"))]
+mod preview;
+mod questions;
+mod read_state;
+mod schedule;
+mod server_settings;
+mod sidebar;
+mod slash;
+mod slash_view;
+mod transcript;
+mod trigger_editor;
+mod triggers;
+mod triggers_view;
+mod ui;
+mod usage;
+mod usage_view;
+
+use anyhow::{Result, ensure};
+use api::Api;
+#[cfg(target_family = "wasm")]
+use browser::{Button, Input, Textarea};
+use gpui::{
+    App, Bounds, Context, Entity, FontWeight, Task, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
+};
+use gpui_component::{
+    Disableable, Root, Sizable, Theme, ThemeMode, WindowExt,
+    button::ButtonVariants,
+    input::{InputEvent, InputState, TextareaState},
+    notification::Notification,
+    scroll::ScrollableElement as _,
+};
+#[cfg(not(target_family = "wasm"))]
+use gpui_component::{
+    button::Button,
+    input::{Input, Textarea},
+};
+use history::{Batch, History};
+use model_settings::{Model, ModelDiscovery, ModelSettingsView};
+use models::{ModelPicker, PickerScope};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use spark_common::settings::ModelSettings;
+use std::{collections::HashMap, time::Duration};
+use transcript::Transcript;
+
+const APP_ID: &str = if cfg!(feature = "preview") {
+    "spark-preview"
+} else {
+    "spark-desktop"
+};
+const TITLE: &str = if cfg!(feature = "preview") {
+    "Spark Preview"
+} else {
+    "Spark"
+};
+
+#[cfg(not(target_family = "wasm"))]
+fn main() -> Result<()> {
+    native::run()
+}
+
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn launch(sans: Vec<u8>, bold: Vec<u8>, mono: Vec<u8>) {
+    use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
+
+    gpui_platform::web_init();
+    let platform = WebPlatform::new_with_backend_and_font_fallback(
+        true,
+        WebBackendPreference::WebGl,
+        CanvasFontFallback::EmojiAndCjk,
+    );
+    run(
+        gpui::Application::with_platform(std::rc::Rc::new(platform)),
+        Api::browser(),
+        vec![sans, bold, mono],
+    );
+}
+
+fn configure_focus_rings(theme: &mut Theme) {
+    // Theme::change reloads these configs. gpui-component paints the band at 50% opacity.
+    // ponytail: a future ThemeRegistry reload would replace both configs.
+    for config in [&mut theme.light_theme, &mut theme.dark_theme] {
+        let colors = &mut std::rc::Rc::make_mut(config).colors;
+        colors.ring = colors.foreground.clone();
+    }
+
+    // Dark also uses the input edge to tint field backgrounds.
+    let colors = &mut std::rc::Rc::make_mut(&mut theme.light_theme).colors;
+    colors.input = colors.muted_foreground.clone();
+    // Keep the original button fills. GPUI otherwise derives both from the input edge.
+    colors.button_hover = Some("neutral-200/50".into());
+    colors.button_active = Some("neutral-200/70".into());
+}
+
+fn configure_code_colors(theme: &mut Theme) {
+    // Selection tints the muted code background without changing the syntax colors.
+    if let Some(highlight) = &mut std::rc::Rc::make_mut(&mut theme.dark_theme).highlight {
+        let syntax = &mut highlight.syntax;
+        for style in [&mut syntax.variable_special, &mut syntax.tag]
+            .into_iter()
+            .flatten()
+        {
+            style.color = Some(gpui_component::blue_400());
+        }
+    }
+    if let Some(highlight) = &mut std::rc::Rc::make_mut(&mut theme.light_theme).highlight {
+        let syntax = &mut highlight.syntax;
+        for (style, color) in [
+            (&mut syntax.comment, gpui_component::sky_800()),
+            (&mut syntax.attribute, gpui_component::amber_800()),
+            (&mut syntax.link_uri, gpui_component::slate_700()),
+            (&mut syntax.boolean, gpui_component::red_800()),
+            (&mut syntax.constant, gpui_component::red_800()),
+            (&mut syntax.variable_special, gpui_component::red_800()),
+        ] {
+            if let Some(style) = style {
+                style.color = Some(color);
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mac_menus(cx: &mut App) {
+    use gpui::{KeyBinding, Menu, MenuItem, OsAction};
+    use gpui_component::input;
+    gpui::actions!(spark, [Quit]);
+    cx.on_action(|_: &Quit, cx| {
+        cx.defer(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+    });
+
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    cx.set_menus([
+        Menu::new(TITLE).items([MenuItem::action(format!("Quit {TITLE}"), Quit)]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+        ]),
+    ]);
+}
+
+fn run(
+    app: gpui::Application,
+    api: Api,
+    fonts: Vec<Vec<u8>>,
+    #[cfg(target_os = "macos")] shutdown: impl Future<Output = Result<()>> + 'static,
+) {
+    app.run(move |cx| {
+        // gpui-component caches the available fonts when it initializes the theme.
+        if !fonts.is_empty() {
+            cx.text_system()
+                .add_fonts(fonts.into_iter().map(Into::into).collect())
+                .expect("Load browser fonts");
+        }
+        gpui_component::init(cx);
+        slash::bind_keys(cx);
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+        if let Some(home) = &api.home {
+            dictation::init(home, cx);
+        }
+        cx.bind_keys([gpui::KeyBinding::new(
+            "enter",
+            gpui::NoAction,
+            Some("BrowsePath > Input"),
+        )]);
+        configure_focus_rings(Theme::global_mut(cx));
+        configure_code_colors(Theme::global_mut(cx));
+        Theme::change(ThemeMode::Dark, None, cx);
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
+        #[cfg(target_os = "macos")]
+        mac_menus(cx);
+        let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
+        let window = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some(TITLE.into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(650.), px(420.))),
+                app_id: Some(APP_ID.into()),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let view = cx.new(|cx| Spark::new(api, window, cx));
+                // NSApplication termination need not return to the caller of run().
+                #[cfg(target_os = "macos")]
+                cx.observe_release(&view, move |_, cx| {
+                    cx.spawn(async move |cx| {
+                        if let Err(error) = shutdown.await {
+                            eprintln!("Error stopping Spark: {error:#}");
+                        }
+                        cx.update(|cx| cx.quit());
+                    })
+                    .detach();
+                })
+                .detach();
+                #[cfg(target_family = "wasm")]
+                attachments::web::watch(window, cx, view.downgrade());
+                cx.new(|cx| Root::new(view, window, cx))
+            },
+        );
+        #[cfg(target_family = "wasm")]
+        window.detach_and_log_err(cx);
+        #[cfg(not(target_family = "wasm"))]
+        native::open_window(window, cx);
+        cx.activate(true);
+    });
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
+struct Project {
+    project_path: String,
+    display_name: String,
+    created_at: String,
+    is_default: bool,
+    is_favorite: bool,
+    folder_exists: bool,
+}
+
+impl Project {
+    fn matches(&self, path: &str, registered: &str) -> bool {
+        self.folder_exists
+            && !registered.is_empty()
+            && self.project_path == path
+            && self.created_at == registered
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct ChatMetadata {
+    #[serde(default)]
+    manual_title: bool,
+    chat_mode: Option<mode::Mode>,
+    settings_revision: Option<i64>,
+    instructions: Option<String>,
+    #[serde(default)]
+    revision: i64,
+    #[serde(default)]
+    inbox_paused: bool,
+    last_user_activity_at: Option<String>,
+    created_by_conversation_id: Option<String>,
+    created_by_environment_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Chat {
+    #[serde(skip)]
+    revision: u64,
+    // Only the local placeholder in Draft has a project registration.
+    #[serde(skip)]
+    registration: Option<String>,
+    #[serde(default)]
+    scope: String,
+    metadata: ChatMetadata,
+    created_at: String,
+    needs_attention: bool,
+    preview: String,
+    preview_role: Option<String>,
+    title: String,
+    handle: String,
+    project_path: String,
+    updated_at: String,
+    running: bool,
+}
+
+#[derive(Default)]
+struct Draft {
+    blank: Option<Box<Chat>>,
+    // A write belongs to its draft, even while another chat owns the composer.
+    send: Option<Task<()>>,
+    // Stop and Retry act on a turn without locking or consuming the draft.
+    turn_action: Option<Task<()>>,
+    saving_model: Option<Task<()>>,
+    error: Option<String>,
+    turn_error: Option<String>,
+    fork_notice: Option<&'static str>,
+    composed_in: Option<mode::Mode>,
+    instructions: Option<instructions::Editor>,
+    attachments: attachments::Attachments,
+    questions: questions::Questions,
+    other_questions: HashMap<String, questions::Questions>,
+    text: String,
+    selections: Vec<(std::ops::Range<usize>, bool)>,
+    // A lost HTTP reply can follow a committed send. Reuse its ID on retry.
+    retry: Option<(Value, String, Option<mode::Mode>)>,
+}
+
+fn client_turn_id() -> String {
+    format!("turn-{}", uuid::Uuid::new_v4().simple())
+}
+
+impl Draft {
+    fn turn(
+        &self,
+        project: &str,
+        message: &str,
+        requested: Option<mode::Mode>,
+    ) -> (Value, String, Option<mode::Mode>) {
+        let mut body = json!({"message":message, "project_path":project});
+        if let Some(requested) = requested {
+            body["chat_mode"] = json!(requested);
+        }
+        self.attachments.add_to(&mut body);
+        let mode = requested.or(self.composed_in);
+        let turn = self
+            .retry
+            .as_ref()
+            .filter(|(previous, _, prior)| previous == &body && *prior == mode)
+            .map(|(_, turn, _)| turn.clone())
+            .unwrap_or_else(client_turn_id);
+        (body, turn, mode)
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Panel {
+    Browse,
+    Board,
+    Inbox,
+    Manage,
+    Machines,
+    Auth,
+    ModelPicker,
+    Graph,
+    Triggers,
+    Instructions,
+    Usage,
+    Harnesses,
+    ServerSettings(server_settings::Section),
+    Overview,
+    Chat,
+}
+
+impl Panel {
+    fn is_chat(self) -> bool {
+        self == Self::Chat
+    }
+
+    /// Auth and ModelPicker keep the chat header visible when opened from a chat.
+    fn keeps_chat_header(self) -> bool {
+        matches!(self, Self::Chat | Self::Auth | Self::ModelPicker)
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum BasePage {
+    Chat,
+    Overview,
+    Triggers,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Overlay {
+    Board,
+    Inbox,
+    Graph,
+    Instructions,
+    ServerSettings(server_settings::Section),
+}
+
+struct Spark {
+    reads: read_state::ReadState,
+    favorites: favorites::Favorites,
+    preferences: preferences::State,
+    sidebar: sidebar::SidebarState,
+    inbox: attention::Inbox,
+    graph: graph::Graph,
+    controls: controls::Controls,
+    acp_sign_in: Option<acp_sign_in::SignIn>,
+    harnesses: Option<harnesses::Panel>,
+    harness_editor: Option<harness_editor::Draft>,
+    machines: Option<machines::Machines>,
+    switcher: machines::Switcher,
+    linked_drafts: machines::LinkedDrafts,
+    // Keep drafts and submitted writes on their original entity, even when
+    // home and several peers have identical project paths and chat IDs.
+    workspaces: HashMap<std::sync::Arc<api::Workspace>, Entity<Spark>>,
+    suspended: bool,
+    peer_on_resume: Option<transcript::PeerChat>,
+    machine_change: Option<machines::Change>,
+    #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+    update_notice: Option<machines::Offer>,
+    usage: Option<usage::Usage>,
+    page: BasePage,
+    overlay: Option<Overlay>,
+    instructions_epoch: u64,
+    overview: overview::Overview,
+    triggers: triggers::Triggers,
+    schedule: schedule::Schedule,
+    board: board::Board,
+    projects: Vec<Project>,
+    project_list: Option<Task<()>>,
+    project_error: Option<String>,
+    path: Entity<InputState>,
+    adding: Option<browse::Browser>,
+    target: Option<actions::Target>,
+    management: manage::Management,
+    pending_actions: HashMap<actions::Target, actions::Action>,
+    registering: std::collections::HashSet<String>,
+    usage_cache: usage::Cache,
+    harness_write: harnesses::WriteState,
+    summary_revision: u64,
+    summary_generation: Option<String>,
+    draft_number: usize,
+    auth: Option<auth::SignIn>,
+    auth_writes: HashMap<auth::Provider, Task<()>>,
+    picker: Option<ModelPicker>,
+    mode_focus: gpui::FocusHandle,
+    picker_focus: gpui::FocusHandle,
+    workspace_model: Option<ModelSettingsView>,
+    utility_model: Option<ModelSettingsView>,
+    chat_model: Option<ModelSettingsView>,
+    settings_task: Option<Task<()>>,
+    discovery: Option<ModelDiscovery>,
+    catalog_failed: bool,
+    chat_settings_failed: bool,
+    workspace_settings_failed: bool,
+    model_list: Option<Task<()>>,
+    peers_dirty: bool,
+    trigger_issues_dirty: bool,
+    awaiting_live_sync: bool,
+    icon: std::sync::Arc<gpui::Image>,
+    api: Api,
+    chats: HashMap<String, Chat>,
+    active: Option<String>,
+    drafts: HashMap<String, Draft>,
+    keys: keys::HeldKeys,
+    slash: slash::Picker,
+    #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+    dictation: dictation::State,
+    composer: Entity<TextareaState>,
+    compact_caption: bool,
+    transcript: Entity<Transcript>,
+    sent_task: Option<Task<()>>,
+    history: History,
+    history_cache: history::HistoryCache,
+    history_syncing: bool,
+    thinking_clock: Option<Task<()>>,
+    live_epoch: u64,
+    chat_epoch: u64,
+    live: Option<Task<()>>,
+    older: Option<Task<()>>,
+    saving_workspace_model: Option<Task<()>>,
+    model_epoch: u64,
+    chat_settings_task: Option<Task<()>>,
+    error: Option<String>,
+    disconnected: bool,
+}
+
+impl Spark {
+    fn new(api: Api, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Message Spark")
+                .auto_grow(2, 7)
+                .submit_on_enter(true)
+        });
+        cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event, window, cx| match event {
+                // Shift can be released while Enter is still repeating.
+                InputEvent::PressEnter { shift: true, .. } => this.keys.hold("enter", cx),
+                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                InputEvent::Change => {
+                    this.track_draft_mode(cx);
+                    this.slash
+                        .reset(!this.slash_matches(cx).is_empty() && this.slash_enabled(cx));
+                    cx.notify()
+                }
+                InputEvent::Blur if this.slash.open => {
+                    this.slash.reset(false);
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
+        .detach();
+        #[cfg(not(target_family = "wasm"))]
+        if api.remote.is_none() {
+            keys::guard_paste(window, cx);
+        }
+        let path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Absolute project folder path"));
+        cx.subscribe(&path, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(browser) = &mut this.adding
+                && !browser.submitting
+            {
+                browser.edited();
+                cx.notify();
+            }
+        })
+        .detach();
+        // A live update can remove the entire focused subtree. Keep Tab inside
+        // GPUI's Root without forwarding further typing into a different input.
+        cx.on_focus_lost(window, |view, window, cx| {
+            if view.suspended && (view.api.remote.is_some() || view.mounted_workspace().is_some()) {
+                return;
+            }
+            let target = window.focus_lost_restore_target(cx);
+            if target.as_ref() == Some(&view.mode_focus) {
+                view.mode_focus.focus(window, cx);
+                // GPUI suppresses refresh inside the focus-lost draw pass.
+                window.defer(cx, |window, _| window.refresh());
+            } else if view.picker_focus.is_rendered(window) {
+                view.picker_focus.focus(window, cx);
+            }
+        })
+        .detach();
+        cx.observe_self(Self::watch_graph).detach();
+        let transcript = cx.new(Transcript::new);
+        // Invalidate the cached transcript before drawing, even when the
+        // request finishes after the last live event.
+        cx.observe_self(|view, cx| {
+            let enabled = view.can_retry_turn();
+            if view.transcript.read(cx).retry_enabled != enabled {
+                view.transcript.update(cx, |t, cx| {
+                    t.retry_enabled = enabled;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.subscribe(&transcript, |view, _, event, cx| {
+            view.file_action(event, cx)
+        })
+        .detach();
+        cx.subscribe(
+            &transcript,
+            |view, _, event: &transcript::ToggleThinking, cx| view.toggle_thinking(event.0, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &transcript,
+            window,
+            |view, _, retry: &transcript::RetryTurn, w, cx| view.retry_turn(&retry.0, w, cx),
+        )
+        .detach();
+        cx.subscribe(&transcript, |view, _, _: &transcript::ToolOpened, cx| {
+            view.load_tool_outputs(cx)
+        })
+        .detach();
+        cx.subscribe_in(&transcript, window, |view, _, peer, window, cx| {
+            view.open_peer(peer, window, cx)
+        })
+        .detach();
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
+        if api.remote.is_none() {
+            cx.observe_window_appearance(window, |view, window, cx| {
+                view.preferences.sync_appearance(window.appearance(), cx)
+            })
+            .detach();
+        }
+        cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
+            .detach();
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+        dictation::watch(window, cx);
+        let mut this = Self {
+            reads: Default::default(),
+            favorites: Default::default(),
+            preferences: preferences::State::new(&api),
+            sidebar: Default::default(),
+            projects: Vec::new(),
+            project_list: None,
+            project_error: None,
+            inbox: Default::default(),
+            graph: Default::default(),
+            controls: Default::default(),
+            triggers: Default::default(),
+            schedule: Default::default(),
+            acp_sign_in: None,
+            harnesses: None,
+            harness_editor: None,
+            machines: None,
+            switcher: Default::default(),
+            linked_drafts: Default::default(),
+            workspaces: Default::default(),
+            suspended: false,
+            peer_on_resume: None,
+            machine_change: None,
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+            update_notice: None,
+            usage: None,
+            page: BasePage::Overview,
+            overlay: None,
+            instructions_epoch: 0,
+            overview: Default::default(),
+            board: board::Board::new(window, cx),
+            path,
+            adding: None,
+            target: None,
+            management: Default::default(),
+            pending_actions: Default::default(),
+            registering: Default::default(),
+            usage_cache: Default::default(),
+            harness_write: Default::default(),
+            summary_revision: 0,
+            summary_generation: None,
+            draft_number: 0,
+            auth: None,
+            auth_writes: Default::default(),
+            picker: None,
+            mode_focus: cx.focus_handle(),
+            picker_focus: cx.focus_handle(),
+            workspace_model: None,
+            utility_model: None,
+            chat_model: None,
+            settings_task: None,
+            discovery: None,
+            catalog_failed: false,
+            chat_settings_failed: false,
+            workspace_settings_failed: false,
+            model_list: None,
+            peers_dirty: false,
+            trigger_issues_dirty: false,
+            awaiting_live_sync: false,
+            icon: gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                #[cfg(feature = "preview")]
+                include_bytes!("../icons/preview/128x128@2x.png").to_vec(),
+                #[cfg(not(feature = "preview"))]
+                include_bytes!("../icons/32x32.png").to_vec(),
+            )
+            .into(),
+            api,
+            keys: Default::default(),
+            slash: Default::default(),
+            #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+            dictation: Default::default(),
+            composer,
+            compact_caption: false,
+            chats: HashMap::new(),
+            drafts: HashMap::new(),
+            active: None,
+            transcript,
+            sent_task: None,
+            history: History::default(),
+            history_cache: Default::default(),
+            history_syncing: false,
+            thinking_clock: None,
+            live_epoch: 0,
+            chat_epoch: 0,
+            live: None,
+            older: None,
+            saving_workspace_model: None,
+            model_epoch: 0,
+            chat_settings_task: None,
+            error: None,
+            disconnected: false,
+        };
+        if this.api.remote.is_none() {
+            // Only the window owner quits. Cancel both live streams before
+            // stopping the UI executor, including when a peer is visible.
+            cx.on_release(|view, cx| {
+                view.live = None;
+                for workspace in view.workspaces.values() {
+                    workspace.update(cx, |peer, _| {
+                        peer.live = None;
+                        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+                        peer.dictation.leave_draft();
+                    });
+                }
+                #[cfg(not(target_os = "macos"))]
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+            })
+            .detach();
+            #[cfg(target_family = "wasm")]
+            {
+                this.picker_focus.focus(window, cx);
+                this.favorites.reload(&this.api);
+                favorites::watch(cx);
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+            this.watch_updates(window, cx);
+        }
+        #[cfg(target_family = "wasm")]
+        browser::observe(this.api.remote.is_none(), window, cx);
+        this.connect(cx);
+        this
+    }
+
+    fn open_peer(
+        &mut self,
+        peer: &transcript::PeerChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.chat_visible() || !self.history.loaded() || self.disconnected {
+            return;
+        }
+        self.jump_to_peer(peer, window, cx);
+    }
+
+    fn jump_to_peer(
+        &mut self,
+        peer: &transcript::PeerChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if peer.machine.is_some() {
+            if self.api.remote.is_some() {
+                cx.emit(peer.clone());
+            } else {
+                self.follow_peer(peer.clone(), window, cx);
+            }
+        } else {
+            self.select_peer(peer, window, cx);
+        }
+    }
+
+    fn select_peer(
+        &mut self,
+        peer: &transcript::PeerChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.deleting_chat(&peer.id)
+            && self
+                .chats
+                .get(&peer.id)
+                .is_some_and(|chat| peer.matches(chat))
+        {
+            self.sidebar.reveal(&peer.path);
+            self.select(peer.id.clone(), window, cx);
+            cx.notify();
+        } else {
+            Self::peer_unavailable(window, cx);
+        }
+    }
+
+    fn peer_unavailable(window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(
+            Notification::new()
+                .id::<transcript::PeerChat>()
+                .content(|_, _, _| {
+                    ui::status("peer-unavailable", "Peer chat unavailable.")
+                        .text_sm()
+                        .into_any_element()
+                }),
+            cx,
+        );
+    }
+
+    fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let from_menu = std::mem::take(&mut self.sidebar.open);
+        self.peer_on_resume = None;
+        let switching = self.active.as_ref() != Some(&id);
+        let keep_overlay = matches!(self.overlay, Some(Overlay::Board | Overlay::Inbox));
+        if !keep_overlay && !self.chat_visible() {
+            // Avoid reloading the old chat's models when switching straight to another chat.
+            if switching
+                && self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.scope != PickerScope::Chat)
+            {
+                self.picker = None;
+                self.discovery = None;
+                self.model_list = None;
+            }
+            self.leave_overlays(cx);
+            self.page = BasePage::Chat;
+            self.overview.resume_board = false;
+            if !switching {
+                self.return_from_panel(window, cx);
+                return;
+            }
+        }
+        if !switching {
+            if from_menu {
+                self.return_from_panel(window, cx);
+            }
+            return;
+        }
+        if self.model_scope() != self.chat_or_draft(&id).map(|c| c.project_path.clone()) {
+            self.discovery = None;
+            self.catalog_failed = false;
+        }
+        self.stash_active_history();
+        if let Some(previous) = self.active.replace(id.clone())
+            && let Some(draft) = self.drafts.get_mut(&previous)
+        {
+            let input = self.composer.read(cx);
+            draft.text = input.text().to_string();
+            if !draft.text.is_empty() {
+                draft.selections = input.selections();
+            }
+            if draft.blank.is_some()
+                && draft.send.is_none()
+                && draft.saving_model.is_none()
+                && draft.error.is_none()
+                && draft.text.is_empty()
+                && !draft.attachments.has_files()
+                && !draft.attachments.pending()
+            {
+                self.drafts.remove(&previous);
+            }
+        }
+        let draft = self.drafts.entry(id).or_default();
+        let selections = std::mem::take(&mut draft.selections);
+        self.composer.update(cx, |input, cx| {
+            // A completed send or command may have cleared the draft while away.
+            let restore = !draft.text.is_empty();
+            input.set_value(std::mem::take(&mut draft.text), window, cx);
+            if restore {
+                input.set_selections(selections, cx);
+                // GPUI scrolls against the previous draft's layout. Let the new
+                // layout clamp the caret row into view instead.
+                if let Some(height) = input.line_height() {
+                    let row = input
+                        .display_map()
+                        .offset_to_display_row(input.cursor(), false);
+                    input.set_scroll_offset(gpui::point(px(0.), -height * row as f32), cx);
+                }
+            }
+        });
+        // History can switch between nonempty drafts with the same chat title.
+        #[cfg(target_family = "wasm")]
+        browser::sync_input();
+        // set_value is silent. File operations may have finished while away.
+        self.track_draft_mode(cx);
+        self.switch_chat(cx);
+        if self.chat_visible() {
+            self.return_from_panel(window, cx);
+        }
+    }
+
+    fn message_label(&self) -> String {
+        let machine = self.api.remote.as_ref().map_or("local", |r| &r.machine);
+        let title = self
+            .selected()
+            .filter(|(_, c)| c.registration.is_none())
+            .map_or("New chat", |(_, c)| c.title.as_str());
+        format!("Message Spark · {title} · {machine}")
+    }
+
+    fn selected(&self) -> Option<(&str, &Chat)> {
+        let id = self.active.as_deref()?;
+        Some((id, self.chat_or_draft(id)?))
+    }
+
+    fn chat_or_draft(&self, id: &str) -> Option<&Chat> {
+        self.chats
+            .get(id)
+            .or_else(|| self.drafts.get(id)?.blank.as_deref())
+    }
+
+    fn draft_available(&self, chat: &Chat) -> bool {
+        chat.registration.as_ref().is_none_or(|stamp| {
+            !self.disconnected
+                && self.overview.summaries
+                && !self.awaiting_live_sync
+                && !self.removing_project(&chat.project_path)
+                && self.project_error.is_none()
+                && self
+                    .projects
+                    .iter()
+                    .any(|p| p.matches(&chat.project_path, stamp))
+        })
+    }
+
+    fn blank_current(&self, id: &str, stamp: &str) -> bool {
+        self.drafts
+            .get(id)
+            .and_then(|d| d.blank.as_deref())
+            .is_some_and(|c| {
+                c.registration.as_deref() == Some(stamp)
+                    && self
+                        .projects
+                        .iter()
+                        .any(|p| p.matches(&c.project_path, stamp))
+            })
+    }
+
+    fn visible_panel(&self) -> Panel {
+        if self.adding.is_some() {
+            Panel::Browse
+        } else if self.overlay == Some(Overlay::Board) {
+            Panel::Board
+        } else if self.overlay == Some(Overlay::Inbox) {
+            Panel::Inbox
+        } else if self.machines.is_some() {
+            Panel::Machines
+        } else if self.target.is_some() {
+            Panel::Manage
+        } else if self.auth.is_some() {
+            Panel::Auth
+        } else if self.picker.is_some() {
+            Panel::ModelPicker
+        } else if self.overlay == Some(Overlay::Graph) {
+            Panel::Graph
+        } else if self.overlay == Some(Overlay::Instructions) {
+            Panel::Instructions
+        } else if let Some(Overlay::ServerSettings(section)) = self.overlay {
+            Panel::ServerSettings(section)
+        } else if self.usage.is_some() {
+            Panel::Usage
+        } else if self.harnesses.is_some() {
+            Panel::Harnesses
+        } else {
+            match self.page {
+                BasePage::Triggers => Panel::Triggers,
+                BasePage::Overview => Panel::Overview,
+                BasePage::Chat => Panel::Chat,
+            }
+        }
+    }
+
+    fn panel_is(&self, panel: Panel) -> bool {
+        !self.suspended && self.visible_panel() == panel
+    }
+
+    fn chat_visible(&self) -> bool {
+        !self.suspended && self.visible_panel().is_chat()
+    }
+
+    fn overview_visible(&self) -> bool {
+        self.panel_is(Panel::Overview)
+    }
+
+    fn show_chat_header(&self) -> bool {
+        self.page == BasePage::Chat
+            && self.visible_panel().keeps_chat_header()
+            && self.selected().is_some()
+    }
+
+    /// Exit any open overlay or tool panel and disarm an active schedule edit
+    /// or confirmation while preserving the underlying base page (including the
+    /// Triggers inspector), drafts, board state, and an active ACP sign-in.
+    fn leave_overlays(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.open = false;
+        self.peer_on_resume = None;
+        self.adding = None;
+        self.harnesses = None;
+        if self
+            .acp_sign_in
+            .as_ref()
+            .is_some_and(|s| s.phase == acp_sign_in::Phase::Choose)
+        {
+            self.acp_sign_in = None;
+        }
+        self.machines = None;
+        self.usage = None;
+        self.clear_management();
+        self.auth = None;
+        self.close_models(cx);
+        self.overview.choosing = false;
+        if self.page == BasePage::Triggers {
+            self.schedule.leave(cx);
+        }
+        match self.overlay.take() {
+            Some(Overlay::Board) => self.board.cancel_read(),
+            Some(Overlay::Inbox) => {
+                self.inbox.replying = None;
+                self.inbox.notice = None;
+            }
+            Some(Overlay::Graph) => self.controls.close(),
+            Some(Overlay::Instructions) => self.instructions_epoch += 1,
+            Some(Overlay::ServerSettings(_)) | None => {}
+        }
+    }
+
+    fn composer_draft(&self) -> Option<(&str, &Draft)> {
+        let (id, _) = self.selected()?;
+        let draft = self.drafts.get(id)?;
+        // Keep focus (and the Enter key-up) through /new's initial live window.
+        (draft.blank.is_some() || self.history.loaded()).then_some((id, draft))
+    }
+
+    fn reload_button(window: &mut Window, cx: &mut Context<Self>) -> Button {
+        let reload = window
+            .use_keyed_state("reload-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        Button::new("reload")
+            .small()
+            .label("Reload")
+            .track_focus(&reload)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if view.chat_visible()
+                    && let Some(d) = view.active.as_ref().and_then(|id| view.drafts.get_mut(id))
+                {
+                    d.error = None;
+                    d.turn_error = None;
+                }
+                view.connect(cx);
+                // The retry can finish before the button unmounts. Preserve other controls.
+                if view.chat_visible() && reload.is_focused(window) {
+                    view.return_from_panel(window, cx);
+                }
+            }))
+    }
+
+    fn return_from_panel(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.suspended {
+            return;
+        }
+        if self.chat_visible() && self.composer_draft().is_some() {
+            self.composer.update(cx, |s, cx| s.focus(w, cx));
+        } else {
+            self.picker_focus.focus(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn handle_panel_escape(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.is_held || event.keystroke.key != "escape" || event.keystroke.modifiers.modified()
+        {
+            return;
+        }
+        let handled = match self.visible_panel() {
+            _ if self.sidebar.open => {
+                self.sidebar.open = false;
+                self.return_from_panel(window, cx);
+                true
+            }
+            Panel::Browse => {
+                self.cancel_browse(self.adding.as_ref().unwrap().epoch, window, cx);
+                true
+            }
+            Panel::Harnesses => {
+                let p = self.harnesses.as_ref().unwrap();
+                if p.login
+                    && let Some(s) = &self.acp_sign_in
+                {
+                    self.acp_action(s.epoch, acp_sign_in::Action::Back, window, cx);
+                } else if self.harness_editor.is_some() {
+                    self.edit_harness(p.epoch, harness_editor::Edit::Cancel, window, cx);
+                } else {
+                    self.close_harnesses(p.epoch, window, cx);
+                }
+                true
+            }
+            Panel::Chat if self.api.remote.is_some() && window.focused_input(cx).is_some() => {
+                self.picker_focus.focus(window, cx);
+                true
+            }
+            Panel::Board => {
+                if self.board.choosing && !self.board.project_path.is_empty() {
+                    self.board.choosing = false;
+                    cx.notify();
+                } else if self.board.page != board::Page::List {
+                    self.board_page(board::Page::List, self.board.epoch, window, cx);
+                } else {
+                    self.close_board(window, cx);
+                }
+                true
+            }
+            Panel::Inbox => {
+                if self.inbox.replying.take().is_some() {
+                    self.picker_focus.focus(window, cx);
+                    cx.notify();
+                } else {
+                    self.close_inbox(window, cx);
+                }
+                true
+            }
+            Panel::Machines => {
+                self.back_from_machines(window, cx);
+                true
+            }
+            Panel::Manage => {
+                self.close_management(window, cx);
+                true
+            }
+            Panel::Auth => {
+                self.close_auth(window, cx);
+                true
+            }
+            Panel::ModelPicker => {
+                self.cancel_models(window, cx);
+                true
+            }
+            Panel::Graph => {
+                if self.controls.confirming() {
+                    self.control_action(
+                        self.controls.epoch,
+                        crate::controls::Action::Cancel,
+                        window,
+                        cx,
+                    );
+                } else if self.controls.open {
+                    self.controls.close();
+                    self.picker_focus.focus(window, cx);
+                    cx.notify();
+                } else if self.graph.choosing {
+                    self.graph.choosing = false;
+                    cx.notify();
+                } else {
+                    self.close_graph(window, cx);
+                }
+                true
+            }
+            Panel::Triggers => {
+                if self.schedule.page != schedule::Page::Inspector {
+                    self.schedule_action(self.schedule.epoch, schedule::Action::Back, window, cx);
+                } else if self.triggers.selected.is_some() {
+                    self.open_triggers(None, window, cx);
+                } else {
+                    self.close_triggers(window, cx);
+                }
+                true
+            }
+            Panel::Usage => {
+                self.close_usage(window, cx);
+                true
+            }
+            Panel::ServerSettings(_) => {
+                self.open_overview(window, cx);
+                true
+            }
+            Panel::Overview if self.overview.choosing => {
+                self.overview.choosing = false;
+                cx.notify();
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
+    /// Full window resynchronization: resets workspace and active-chat state
+    /// and opens a cursorless live stream for a full snapshot.
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        self.peer_on_resume = None;
+        self.history_cache.clear();
+        self.reset_chat_state(cx);
+        self.error = None;
+        self.disconnected = false;
+        self.summary_generation = None;
+        self.overview.summaries = false;
+        self.triggers.reset_reads();
+        self.machines = None;
+        self.board.close_inspection();
+        self.schedule.reset_topic();
+        self.project_list = None;
+        self.inbox.read = None;
+        self.graph.reset_feeds();
+        self.controls.invalidate();
+        self.clear_management();
+        self.auth = None;
+        self.picker = None;
+        self.invalidate_usage(None);
+        self.settings_task = None;
+        self.workspace_model = None;
+        self.workspace_settings_failed = false;
+        self.overview.server_settings.clear();
+        self.utility_model = None;
+        self.discovery = None;
+        self.peers_dirty = false;
+        self.trigger_issues_dirty = false;
+        self.refresh_switcher(cx);
+        self.open_live(None, cx);
+        cx.notify();
+    }
+
+    fn history_ready(&self) -> bool {
+        self.history.loaded() && !self.history_syncing
+    }
+
+    fn history_identity(&self, id: &str) -> Option<history::HistoryIdentity> {
+        let chat = self.chats.get(id)?;
+        let generation = self.summary_generation.as_ref()?;
+        (!chat.handle.is_empty()).then(|| history::HistoryIdentity {
+            project_path: chat.project_path.clone(),
+            created_at: chat.created_at.clone(),
+            handle: chat.handle.clone(),
+            generation: generation.clone(),
+        })
+    }
+
+    fn resumable_history(&self) -> Option<(&str, history::HistoryIdentity, u64)> {
+        let id = self.active.as_deref()?;
+        let identity = self.history_identity(id)?;
+        let revision = self.history.cursor_revision?;
+        (self.history.generation.as_ref() == Some(&identity.generation))
+            .then_some((id, identity, revision))
+    }
+
+    fn stash_active_history(&mut self) {
+        let Some((id, identity, _)) = self.resumable_history() else {
+            return;
+        };
+        let id = id.to_owned();
+        let history = std::mem::take(&mut self.history);
+        self.history_cache.put(id, identity, history);
+    }
+
+    fn restore_cached_history(&mut self, cx: &mut Context<Self>) -> Option<(String, u64)> {
+        let id = self.active.as_deref()?;
+        let identity = self.history_identity(id)?;
+        let history = self.history_cache.take(id, &identity)?;
+        let revision = history.cursor_revision?;
+        self.history = history;
+        self.history_syncing = true;
+        self.show(true, cx);
+        Some((identity.generation, revision))
+    }
+
+    /// Reset only active-chat state while preserving valid window-wide state.
+    fn reset_chat_state(&mut self, cx: &mut Context<Self>) {
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+        self.dictation.leave_draft();
+        self.chat_epoch += 1;
+        self.slash.reset(false);
+        self.instructions_epoch += 1;
+        self.clear_previews(cx);
+        self.transcript.update(cx, |t, _| t.close_tools());
+        self.history = History::default();
+        self.history_syncing = false;
+        self.sync_progress(cx);
+        self.inbox.question = None;
+        self.chat_model = None;
+        self.chat_settings_failed = false;
+        self.chat_settings_task = None;
+        self.model_list = None;
+        self.older = None;
+    }
+
+    fn resume_live(&mut self, cx: &mut Context<Self>) {
+        let cursor = self
+            .resumable_history()
+            .map(|(_, identity, revision)| (identity.generation, revision));
+        self.history_syncing = cursor.is_some();
+        self.open_live(cursor, cx);
+    }
+
+    fn open_live(&mut self, conversation_cursor: Option<(String, u64)>, cx: &mut Context<Self>) {
+        if self.suspended {
+            return;
+        }
+        // A replacement subscription may have missed the probe's completion.
+        if let Some(s) = &mut self.acp_sign_in
+            && s.phase == acp_sign_in::Phase::Checking
+        {
+            s.invalidate();
+        }
+        self.live_epoch += 1;
+        self.awaiting_live_sync = self.summary_generation.is_some();
+        let epoch = self.live_epoch;
+        #[cfg(target_family = "wasm")]
+        let home = self.api.remote.is_none();
+        let scope = self.active.clone();
+        let request = self.api.live(
+            self.selected()
+                .map(|(id, chat)| (id, chat.project_path.as_str())),
+            conversation_cursor.as_ref().map(|(g, r)| (g.as_str(), *r)),
+            self.summary_generation
+                .as_deref()
+                .filter(|_| self.overview.summaries)
+                .map(|g| (g, self.summary_revision)),
+        );
+        // Replacing the task closes the old SSE subscription and its in-flight page.
+        self.live = Some(cx.spawn(async move |this, cx| {
+            let result = api::listen(request, |frame| {
+                this.update_in(cx, |view, window, cx| {
+                    if view.live_epoch != epoch || view.active != scope {
+                        return Ok(());
+                    }
+                    if view.disconnected {
+                        view.disconnected = false;
+                        view.error = None;
+                        cx.notify();
+                    }
+                    view.receive(frame, window, cx)
+                })?
+            })
+            .await;
+            if api::reconnect(&result) {
+                let _ = this.update(cx, |view, cx| {
+                    if view.live_epoch == epoch && view.active == scope {
+                        view.disconnected = true;
+                        view.error = Some("Connection lost. Reconnecting…".into());
+                        view.history.clear_transient();
+                        view.sync_progress(cx);
+                        cx.notify();
+                    }
+                });
+                // This delay belongs to the subscription. Switching chats,
+                // Reload and leaving a workspace cancel it with the old stream.
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.live_epoch == epoch && view.active == scope {
+                        view.resume_live(cx);
+                    }
+                });
+                return;
+            }
+            if let Err(error) = result {
+                // An expired owner session needs a new cookie. Reconnect in this
+                // window so drafts survive. A peer's 401 belongs to its link.
+                #[cfg(target_family = "wasm")]
+                let error = if home
+                    && error
+                        .downcast_ref::<reqwest::Error>()
+                        .and_then(reqwest::Error::status)
+                        == Some(reqwest::StatusCode::UNAUTHORIZED)
+                {
+                    if browser::sign_in().await.is_truthy() {
+                        let _ = this.update(cx, |view, cx| view.connect(cx));
+                        return;
+                    }
+                    anyhow::anyhow!("Session ended. Choose Reload to sign in again.")
+                } else {
+                    error
+                };
+                let _ = this.update(cx, |view, cx| {
+                    if view.live_epoch == epoch && view.active == scope {
+                        view.awaiting_live_sync = false;
+                        view.history_syncing = false;
+                        view.error = Some(error.to_string());
+                        view.disconnected = true;
+                        view.machines = None;
+                        view.clear_previews(cx);
+                        view.invalidate_usage(None);
+                        view.history.clear_transient();
+                        view.sync_progress(cx);
+                        view.controls.invalidate();
+                        view.clear_management();
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+    }
+
+    /// Switch the active chat on the single live stream using the summary
+    /// cursor and, for visited chats, the cached conversation cursor so the
+    /// transcript appears immediately while reconciling in the background.
+    fn switch_chat(&mut self, cx: &mut Context<Self>) {
+        if self.disconnected || self.summary_generation.is_none() {
+            self.connect(cx);
+            return;
+        }
+        self.reset_chat_state(cx);
+        self.error = None;
+        let conversation_cursor = self.restore_cached_history(cx);
+        self.open_live(conversation_cursor, cx);
+        cx.notify();
+    }
+
+    /// Refresh cursorless workspace and active-chat resources after a live
+    /// stream has subscribed on the server, closing the switch/reconnect gap.
+    fn refresh_after_subscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(peer) = self.peer_on_resume.take()
+            && self.overview_visible()
+            && !window.has_active_dialog(cx)
+        {
+            let epoch = self.live_epoch;
+            self.select_peer(&peer, window, cx);
+            if self.live_epoch != epoch {
+                // The new chat subscription will refresh its own resources.
+                return;
+            }
+        }
+        self.usage_changed(None, cx);
+        self.load_projects(cx);
+        self.load_preferences(cx);
+        self.load_settings(cx);
+        self.load_harnesses(false, cx);
+        self.load_models(false, cx);
+    }
+
+    fn sync_visible_feeds(&mut self, cx: &mut Context<Self>) {
+        if self.disconnected {
+            return;
+        }
+        if self.peers_dirty && (self.page == BasePage::Overview || self.panel_is(Panel::Graph)) {
+            self.peers_dirty = false;
+            self.load_peers(cx);
+        }
+        if self.trigger_issues_dirty && self.page != BasePage::Chat {
+            self.trigger_issues_dirty = false;
+            self.check_definitions(cx);
+        }
+    }
+
+    // Validate before replacing the previous summary or advancing its cursor.
+    // A peer reset or a reused ID must never reassign an open draft.
+    fn checked_batch(&self, data: Value) -> Result<Batch> {
+        let batch: Batch = serde_json::from_value(data)?;
+        if let Some(remote) = &self.api.remote {
+            ensure!(
+                batch.generation == remote.generation,
+                "Remote data changed. Return and reopen the workspace."
+            );
+            for row in &batch.rows {
+                if row.kind == "conversation" && !row.deleted {
+                    ensure!(
+                        row.id == row.conversation_id && api::valid_segment(&row.id),
+                        "Invalid remote chat ID."
+                    );
+                    if let Some(previous) = self.chats.get(&row.id) {
+                        ensure!(
+                            row.payload["project_path"] == previous.project_path
+                                && row.payload["handle"] == previous.handle
+                                && row.payload["created_at"] == previous.created_at,
+                            "Remote chat replaced. Return and check the machine."
+                        );
+                    }
+                }
+            }
+        }
+        Ok(batch)
+    }
+
+    fn receive(
+        &mut self,
+        mut frame: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(payload) = frame.get_mut("payload").map(Value::take) else {
+            anyhow::bail!("Missing event payload")
+        };
+        match frame["type"].as_str() {
+            Some("peers.changed") => {
+                self.peers_dirty = true;
+                self.sync_visible_feeds(cx);
+                if payload["attention_changed"] == true {
+                    self.refresh_inbox(cx);
+                }
+            }
+            Some("resync_required") if frame["resource"]["kind"] == "peers" => {
+                self.controls.invalidate();
+                self.peers_dirty = true;
+                self.sync_visible_feeds(cx);
+                self.refresh_inbox(cx)
+            }
+            Some("trigger.snapshot") => {
+                self.schedule.reset_topic();
+                let mut payload = payload;
+                self.triggers.apply(Ok(payload
+                    .get_mut("triggers")
+                    .map(Value::take)
+                    .unwrap_or_default()));
+                self.trigger_issues_dirty = true;
+                self.sync_visible_feeds(cx);
+            }
+            Some("trigger.upsert" | "trigger.delete") => self.refresh_triggers(cx),
+            Some("resync_required") if frame["resource"]["kind"] == "trigger" => {
+                self.refresh_triggers(cx)
+            }
+            Some("projects.changed") => {
+                self.load_projects(cx);
+                self.refresh_triggers(cx);
+            }
+            Some("resync_required") if frame["resource"]["kind"] == "projects" => {
+                self.load_projects(cx);
+                self.refresh_triggers(cx);
+            }
+            Some("harness.checked") => {
+                if let Some(s) = &mut self.acp_sign_in
+                    && s.phase == acp_sign_in::Phase::Checking
+                {
+                    s.checked |= payload["provider"] == format!("acp:{}", s.id);
+                    return Ok(());
+                }
+                self.load_models(false, cx);
+                // Only the selected ACP default depends on this probe.
+                if payload["provider"].as_str().is_some_and(|id| {
+                    id.starts_with("acp:")
+                        && self
+                            .chat_model
+                            .as_ref()
+                            .and_then(|m| m.effective.as_ref())
+                            .and_then(|m| m.provider.as_deref())
+                            == Some(id)
+                }) {
+                    self.load_chat_settings(cx);
+                }
+                self.check_harnesses(false, cx);
+            }
+            Some("settings.changed") if payload["section"] == "preferences" => {
+                self.load_preferences(cx)
+            }
+            Some("settings.changed") => {
+                if payload["section"] == "triggers" {
+                    self.schedule.reset_topic();
+                    self.triggers.generation += 1;
+                    return Ok(());
+                }
+                if payload["scope"] == "workspace" {
+                    self.load_workspace_settings(cx);
+                    if payload["section"] == "models" {
+                        self.model_epoch += 1;
+                    }
+                    if payload["section"] == "agents"
+                        && let Some(s) = &mut self.acp_sign_in
+                    {
+                        s.invalidate();
+                    }
+                    self.load_harnesses(false, cx);
+                }
+                if payload["scope"] == "conversation" {
+                    if self.selected().is_some_and(|(_, chat)| {
+                        frame["project_path"].is_null()
+                            || frame["project_path"] == chat.project_path
+                    }) {
+                        self.load_chat_settings(cx);
+                    }
+                } else if matches!(
+                    payload["section"].as_str(),
+                    Some("agents" | "models" | "codex" | "claude_code")
+                ) {
+                    self.load_chat_settings(cx);
+                }
+                if matches!(
+                    payload["section"].as_str(),
+                    Some("agents" | "codex" | "claude_code")
+                ) {
+                    self.usage_changed(
+                        match payload["section"].as_str() {
+                            Some("codex") => Some("codex"),
+                            Some("claude_code") => Some("claude"),
+                            _ => None,
+                        },
+                        cx,
+                    );
+                    self.load_models(false, cx);
+                }
+            }
+            Some("resync_required") if frame["resource"]["kind"] == "settings" => {
+                self.usage_changed(None, cx);
+                self.model_epoch += 1;
+                self.load_preferences(cx);
+                self.schedule.reset_topic();
+                self.triggers.generation += 1;
+                self.load_settings(cx);
+                self.load_harnesses(false, cx);
+                self.load_models(false, cx);
+            }
+            Some("conversations.snapshot" | "conversations.changes") => {
+                let batch = self.checked_batch(payload)?;
+                self.summary_revision = batch.watermark.parse()?;
+                let previous = self.selected().map(|(_, c)| c.project_path.clone());
+                self.check_management(&batch);
+                if frame["type"] == "conversations.changes"
+                    && batch.rows.iter().any(|r| {
+                        r.deleted
+                            || r.payload["needs_attention"] == true
+                            || self.chats.get(&r.id).is_some_and(|c| c.needs_attention)
+                    })
+                {
+                    self.refresh_inbox(cx);
+                }
+                let snapshot = frame["type"] == "conversations.snapshot";
+                let initial_sync = std::mem::take(&mut self.awaiting_live_sync);
+                if snapshot {
+                    self.summary_generation = Some(batch.generation.clone());
+                    self.overview.summaries = true;
+                    self.chats.clear();
+                    self.history_cache.clear();
+                } else if batch.rows.is_empty() {
+                    if initial_sync {
+                        self.refresh_after_subscribe(window, cx);
+                        cx.notify();
+                    }
+                    return Ok(());
+                }
+                for row in batch.rows {
+                    ensure!(
+                        row.conversation_id == row.id
+                            && (row.deleted || row.kind == "conversation"),
+                        "Unexpected summary"
+                    );
+                    let revision = row.revision.parse()?;
+                    if self
+                        .chats
+                        .get(&row.id)
+                        .is_some_and(|c| c.revision > revision)
+                    {
+                        continue;
+                    }
+                    if row.deleted || row.payload["needs_attention"] == false {
+                        self.reads.clear_question(&self.api, &row.id, None);
+                    }
+                    if row.deleted {
+                        if self.controls.selected.contains(&row.id) {
+                            self.controls.invalidate();
+                        }
+                        self.chats.remove(&row.id);
+                        self.history_cache.remove(&row.id);
+                        if let Some(draft) = self.drafts.get_mut(&row.id)
+                            && let Some(blank) = &mut draft.blank
+                        {
+                            // Removing a project also deletes unlisted uploads.
+                            // Invalidate this ID, but keep the local text recoverable.
+                            blank.registration = Some(String::new());
+                            draft.attachments = Default::default();
+                        }
+                    } else {
+                        let mut chat: Chat = serde_json::from_value(row.payload)?;
+                        chat.revision = revision;
+                        if let Some(old) = self.chats.get(&row.id) {
+                            chat.keep_newer_mode(old);
+                        }
+                        self.controls
+                            .observe(&row.id, self.chats.get(&row.id), &chat);
+                        self.sync_instructions(&row.id, &chat, &batch.generation, window, cx);
+                        if let Some(draft) = self.drafts.get_mut(&row.id)
+                            && let Some(blank) = &draft.blank
+                        {
+                            // Uploads alone have no saved chat and must not publish a handle.
+                            if !chat.local() || chat.project_path != blank.project_path {
+                                continue;
+                            }
+                            draft.blank = None;
+                        }
+                        self.chats.insert(row.id, chat);
+                    }
+                }
+                if frame["type"] == "conversations.snapshot" {
+                    self.reads.start(batch.generation, &self.chats, &self.api);
+                    if let Some(items) = &self.inbox.items {
+                        self.reads.bind_snoozes(&self.api, items);
+                    }
+                }
+                self.check_controls();
+                self.drafts
+                    .retain(|id, d| d.blank.is_some() || self.chats.contains_key(id));
+                let summary_gen = self.summary_generation.as_deref();
+                self.history_cache.retain_identities(|id, ident| {
+                    summary_gen == Some(ident.generation.as_str())
+                        && self.chats.get(id).is_some_and(|c| {
+                            c.project_path == ident.project_path
+                                && c.created_at == ident.created_at
+                                && c.handle == ident.handle
+                        })
+                });
+                if self.active.is_some()
+                    && self.selected().is_none()
+                    && (self.chats.is_empty()
+                        || self.page != BasePage::Chat
+                        || matches!(
+                            self.visible_panel(),
+                            Panel::Graph | Panel::Usage | Panel::Instructions
+                        ))
+                {
+                    if self.overlay == Some(Overlay::Instructions) {
+                        self.overlay = None;
+                        self.instructions_epoch += 1;
+                    }
+                    self.active = None;
+                    if self.page == BasePage::Chat {
+                        self.page = BasePage::Overview;
+                    }
+                    self.sync_visible_feeds(cx);
+                    self.switch_chat(cx);
+                } else if self.active.is_some()
+                    && self.selected().is_none()
+                    && let Some(id) = self.first_chat_in(previous.as_deref())
+                {
+                    self.select(id, window, cx);
+                }
+                if (initial_sync || snapshot) && !self.awaiting_live_sync {
+                    self.refresh_after_subscribe(window, cx);
+                }
+                cx.notify();
+            }
+            Some("conversation.reset") => {
+                let same_gen = self.summary_generation.as_deref() == payload["generation"].as_str()
+                    && payload["reason"] != "generation_changed";
+                if same_gen
+                    && self.history_syncing
+                    && let Some(id) = self.active.as_deref()
+                    && frame["resource"]["id"] == id
+                {
+                    self.history_cache.remove(id);
+                    self.history = History::default();
+                    self.history_syncing = false;
+                    self.show(true, cx);
+                    self.switch_chat(cx);
+                    return Ok(());
+                }
+                anyhow::bail!("Conversation data was reset")
+            }
+            Some("conversations.reset") => {
+                ensure!(
+                    self.overview.summaries
+                        && payload["reason"] == "catchup_limit"
+                        && payload["generation"].as_str() == self.summary_generation.as_deref(),
+                    "Conversation data was reset"
+                );
+                // Only the summary cursor expired. Keep the open chat and its loaded pages.
+                self.overview.summaries = false;
+                self.resume_live(cx);
+                cx.notify();
+            }
+            Some("conversation.window" | "conversation.changes" | "conversation.stream_delta") => {
+                let Some(id) = self.active.as_deref() else {
+                    return Ok(());
+                };
+                if frame["resource"]["id"] != id {
+                    return Ok(());
+                }
+                let reset = frame["type"] == "conversation.window";
+                if frame["type"] == "conversation.stream_delta" {
+                    if self.history_syncing {
+                        return Ok(());
+                    }
+                    if payload["delta_kind"] == "thinking" {
+                        if frame["resource"]["kind"] == "conversation"
+                            && self
+                                .selected()
+                                .is_some_and(|(_, chat)| frame["project_path"] == chat.project_path)
+                        {
+                            self.history.report_thinking(id, &payload);
+                            self.sync_progress(cx);
+                        }
+                        return Ok(());
+                    }
+                    let Some(segment) = self.history.delta(&payload) else {
+                        return Ok(());
+                    };
+                    if self
+                        .transcript
+                        .update(cx, |t, cx| t.update_stream(segment, cx))
+                    {
+                        return Ok(());
+                    }
+                } else {
+                    let batch = self.checked_batch(payload)?;
+                    let watermark: Option<u64> = (!batch.watermark.is_empty())
+                        .then(|| batch.watermark.parse())
+                        .transpose()?;
+                    if self
+                        .summary_generation
+                        .as_deref()
+                        .is_some_and(|g| g != batch.generation)
+                    {
+                        anyhow::bail!("Conversation data was reset");
+                    }
+                    // An update to another chat can advance the cursor without changing this one.
+                    if !reset && batch.rows.is_empty() {
+                        if self
+                            .history
+                            .generation
+                            .as_deref()
+                            .is_some_and(|g| g != batch.generation)
+                        {
+                            anyhow::bail!("Conversation data was reset");
+                        }
+                        if let Some(w) = watermark {
+                            self.history.cursor_revision =
+                                Some(self.history.cursor_revision.map_or(w, |old| old.max(w)));
+                        }
+                        if std::mem::take(&mut self.history_syncing) {
+                            self.load_tool_outputs(cx);
+                            let segments = self.history.ordered_segments();
+                            sync_active_questions(
+                                self.active.as_deref(),
+                                &mut self.drafts,
+                                &mut self.inbox.question,
+                                &mut self.error,
+                                &segments,
+                            );
+                            cx.notify();
+                        }
+                        return Ok(());
+                    }
+                    // The scoped live stream starts with an empty window for a new ID.
+                    if reset
+                        && batch.rows.is_empty()
+                        && self.drafts.get(id).is_some_and(|d| d.blank.is_some())
+                    {
+                        self.history.generation = Some(batch.generation);
+                        self.history.cursor_revision = watermark;
+                        self.history_syncing = false;
+                        self.show(true, cx);
+                        cx.notify();
+                        return Ok(());
+                    }
+                    // Spark emits the window or tombstone before the summary frame.
+                    // Let that frame select the next chat, even after the last one disappears.
+                    if batch.rows.is_empty()
+                        || batch
+                            .rows
+                            .iter()
+                            .any(|r| r.kind == "conversation" && r.deleted)
+                    {
+                        let had_cached = self.history.loaded();
+                        self.history_cache.remove(id);
+                        self.history = History::default();
+                        self.history_syncing = false;
+                        self.sync_progress(cx);
+                        if had_cached {
+                            self.show(true, cx);
+                            cx.notify();
+                        }
+                        return Ok(());
+                    }
+                    if !reset {
+                        for row in &batch.rows {
+                            let request = &row.payload["request_user_input"];
+                            if request["status"] != "pending"
+                                && let Some(request_id) = request["request_id"].as_str()
+                            {
+                                self.reads.clear_question(&self.api, id, Some(request_id));
+                            }
+                        }
+                    }
+                    let changed = batch.rows.iter().any(|row| {
+                        row.kind == "conversation"
+                            && self.chat_model.as_ref().is_some_and(|model| {
+                                row.payload["settings"]["models"]["revision"] != model.revision
+                            })
+                    });
+                    // Older HTTP pages and stream deltas cannot confirm a new summary.
+                    if let Some(row) = batch.rows.iter().find(|r| r.kind == "conversation") {
+                        let Some((_, chat)) = self.selected() else {
+                            return Ok(());
+                        };
+                        ensure!(
+                            row.id == id
+                                && frame["project_path"] == chat.project_path
+                                && row.payload["project_path"] == chat.project_path
+                                && (chat.handle.is_empty() || row.payload["handle"] == chat.handle),
+                            "Unexpected chat window"
+                        );
+                        self.history.live_revision =
+                            self.history.live_revision.max(row.revision.parse()?);
+                    }
+                    if reset {
+                        self.history.thinking = Default::default();
+                        self.history.cursor_revision = watermark;
+                    } else if let Some(w) = watermark {
+                        self.history.cursor_revision =
+                            Some(self.history.cursor_revision.map_or(w, |old| old.max(w)));
+                    }
+                    let first_load = !self.history.loaded();
+                    self.history.merge(id, batch, reset)?;
+                    if first_load && self.chat_visible() && self.picker_focus.is_focused(window) {
+                        self.return_from_panel(window, cx);
+                    }
+                    self.history_syncing = false;
+                    self.sync_progress(cx);
+                    if changed {
+                        self.load_chat_settings(cx);
+                    }
+                    cx.notify();
+                }
+                self.show(reset, cx);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn sync_progress(&mut self, cx: &mut Context<Self>) {
+        let thinking = &self.history.thinking;
+        if thinking.elapsed.is_none() && self.thinking_clock.is_none() {
+            return;
+        }
+        let live = thinking.elapsed.map(|d| (d.as_secs(), thinking.tokens));
+        self.transcript
+            .update(cx, |t, cx| t.set_live_thinking(live, cx));
+        let Some(offset) = thinking.elapsed else {
+            self.thinking_clock = None;
+            return;
+        };
+        if self.thinking_clock.is_some() {
+            return;
+        }
+        // Anchor to the reported elapsed time. A throttled background tab can skip ticks.
+        let started = cx.background_executor().now();
+        self.thinking_clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let elapsed = offset + started.elapsed();
+                cx.background_executor()
+                    .timer(Duration::from_millis(
+                        1000 - u64::from(elapsed.subsec_millis()),
+                    ))
+                    .await;
+                if this
+                    .update(cx, |v, cx| {
+                        let elapsed = offset + started.elapsed();
+                        let progress = &mut v.history.thinking;
+                        progress.elapsed = Some(elapsed);
+                        v.transcript.update(cx, |t, cx| {
+                            t.set_live_thinking(Some((elapsed.as_secs(), progress.tokens)), cx)
+                        });
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn show(&mut self, reset: bool, cx: &mut Context<Self>) {
+        if reset
+            || self
+                .transcript
+                .read(cx)
+                .sent
+                .as_ref()
+                .is_some_and(|s| !self.history.has_file(&s.turn, &s.file))
+        {
+            self.clear_sent(cx);
+        }
+        let (turns, segments) = self.history.ordered();
+        if !self.history_syncing {
+            sync_active_questions(
+                self.active.as_deref(),
+                &mut self.drafts,
+                &mut self.inbox.question,
+                &mut self.error,
+                &segments,
+            );
+        }
+        self.transcript.update(cx, |view, cx| {
+            view.set(&turns, &segments, &self.history.workflows, reset, cx)
+        });
+        self.load_tool_outputs(cx);
+    }
+
+    fn load_tool_outputs(&self, cx: &mut Context<Self>) {
+        // As with attachments, wait for the server to confirm the cached chat.
+        if !self.history_ready() || self.disconnected {
+            return;
+        }
+        let Some((id, chat)) = self.selected() else {
+            return;
+        };
+        self.transcript.update(cx, |t, cx| {
+            t.load_tool_outputs(
+                &self.history,
+                |segment| {
+                    let request = self.api.tool_output(id, &chat.project_path, segment);
+                    async move { api::json(request).await.and_then(api::parse_tool_output) }
+                },
+                cx,
+            );
+        });
+    }
+
+    fn earlier(&mut self, cx: &mut Context<Self>) {
+        if self.history_syncing || self.disconnected {
+            return;
+        }
+        let (Some((id, chat)), Some(before)) = (self.selected(), &self.history.before) else {
+            return;
+        };
+        let request = self.api.older(id, &chat.project_path, before);
+        let id = id.to_owned();
+        let epoch = self.chat_epoch;
+        self.older = Some(cx.spawn(async move |this, cx| {
+            let result = api::json(request).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.active.as_deref() != Some(id.as_str()) || view.chat_epoch != epoch {
+                    return;
+                }
+                view.older = None;
+                match result
+                    .and_then(|page| view.checked_batch(page))
+                    .and_then(|page| view.history.merge(&id, page, true))
+                {
+                    Ok(()) => view.show(false, cx),
+                    Err(error) => view.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn dictating(&self) -> bool {
+        #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+        return self.dictation.active();
+
+        #[cfg(not(all(not(target_family = "wasm"), feature = "dictation")))]
+        false
+    }
+
+    fn can_send(&self, cx: &App) -> bool {
+        self.active
+            .as_deref()
+            .is_some_and(|id| !self.chat_write_pending(id) && !self.chat_action_pending(id))
+            && self.ready_to_send(cx)
+    }
+
+    fn load_projects(&mut self, cx: &mut Context<Self>) {
+        self.preferences.epoch += 1;
+        let api = self.api.clone();
+        self.project_list = Some(cx.spawn(async move |this, cx| {
+            let result = api.list_projects().await;
+            let finish = this.update(cx, |view, cx| {
+                view.project_list = None;
+                view.project_error = None;
+                match result {
+                    Ok(projects) => {
+                        view.projects = projects;
+                        if view.panel_is(Panel::Board) {
+                            view.board.check_project(&view.projects);
+                        }
+                        if view.target.as_ref().is_some_and(|t| t.path(view).is_none()) {
+                            view.clear_management();
+                        }
+                    }
+                    Err(error) => {
+                        view.project_error = Some(format!("Could not list projects. {error}"))
+                    }
+                }
+                cx.notify();
+                view.adding.as_mut()?.registered.take()
+            });
+            if let Ok(Some((window, project))) = finish {
+                let _ = window.update(cx, |_, w, cx| {
+                    this.update(cx, |v, cx| v.finish_registration(project, w, cx))
+                });
+            }
+        }));
+    }
+
+    fn send_pending(&self, id: &str) -> bool {
+        self.drafts.get(id).is_some_and(|d| d.send.is_some())
+    }
+
+    fn chat_write_pending(&self, id: &str) -> bool {
+        self.drafts.get(id).is_some_and(|d| {
+            d.send.is_some() || d.turn_action.is_some() || d.saving_model.is_some()
+        })
+    }
+
+    fn can_create(&self) -> bool {
+        self.registry_ready()
+    }
+
+    fn projects_busy(&self) -> bool {
+        self.project_list.is_some() || self.awaiting_live_sync
+    }
+
+    fn registry_ready(&self) -> bool {
+        !self.disconnected
+            && self.overview.summaries
+            && !self.projects_busy()
+            && self.project_error.is_none()
+    }
+
+    fn new_chat(
+        &mut self,
+        path: String,
+        registered: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_create()
+            || self.removing_project(&path)
+            || !self.projects.iter().any(|p| p.matches(&path, registered))
+        {
+            return;
+        }
+        let id = format!(
+            "conversation-{}-{}",
+            spark_common::project::slugify(&path),
+            uuid::Uuid::new_v4().simple()
+        );
+        self.draft_number += 1;
+        self.drafts.entry(id.clone()).or_default().blank = Some(Box::new(Chat {
+            title: format!("Draft {}", self.draft_number),
+            project_path: path,
+            registration: Some(registered.into()),
+            metadata: ChatMetadata {
+                settings_revision: Some(0),
+                chat_mode: Some(mode::Mode::Chat),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        self.leave_overlays(cx);
+        self.select(id, window, cx);
+    }
+
+    fn open_created(
+        &mut self,
+        path: &str,
+        source: Option<&str>,
+        data: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(id) = data["conversation_id"].as_str() else {
+            anyhow::bail!("Missing conversation ID")
+        };
+        ensure!(
+            !id.is_empty() && Some(id) != source && data["project_path"] == path,
+            "Unexpected conversation"
+        );
+        // A POST may beat its summary. Never recreate a chat already removed
+        // in a newer live update while the response was in flight.
+        if let Some(chat) = self.chats.get(id) {
+            ensure!(
+                chat.project_path == path
+                    && data["conversation_handle"]
+                        .as_str()
+                        .is_none_or(|h| h == chat.handle),
+                "Unexpected conversation"
+            );
+        } else {
+            ensure!(
+                data["revision"]
+                    .as_u64()
+                    .is_some_and(|r| r > self.summary_revision),
+                "This chat is no longer available."
+            );
+            self.chats.insert(
+                id.to_owned(),
+                Chat {
+                    title: "New chat".into(),
+                    project_path: path.to_owned(),
+                    handle: data["conversation_handle"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    ..Default::default()
+                },
+            );
+        }
+        self.select(id.to_owned(), window, cx);
+        Ok(())
+    }
+
+    fn can_interrupt(&self) -> bool {
+        let Some((id, chat)) = self.selected() else {
+            return false;
+        };
+        chat.running
+            && self.drafts.get(id).is_none_or(|d| d.turn_action.is_none())
+            && !self.disconnected
+            && self.overview.summaries
+            && !self.awaiting_live_sync
+            && self.history_ready()
+            && self.history.generation.as_deref() == self.summary_generation.as_deref()
+            && self.history.live_revision == chat.revision
+    }
+
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
+        if !self.can_interrupt() {
+            return;
+        }
+        let (id, chat) = self.selected().unwrap();
+        let request = self.api.interrupt(id, &chat.project_path);
+        let id = id.to_owned();
+        let draft = self.drafts.entry(id.clone()).or_default();
+        draft.turn_error = None;
+        draft.turn_action = Some(cx.spawn(async move |this, cx| {
+            let result = api::json(request).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(draft) = v.drafts.get_mut(&id) {
+                    draft.turn_action = None;
+                    draft.turn_error = match result {
+                        Ok(ack) if ack["interrupted"] == true => None,
+                        Ok(ack) if ack["interrupted"] == false => {
+                            Some("No running turn was interrupted.".into())
+                        }
+                        _ => Some("Stop unconfirmed. Check this chat before trying again.".into()),
+                    };
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+}
+
+fn sync_active_questions(
+    active: Option<&str>,
+    drafts: &mut HashMap<String, Draft>,
+    inbox_question: &mut Option<attention::AttentionItem>,
+    error: &mut Option<String>,
+    segments: &[&Value],
+) {
+    if let Some(draft) = active.and_then(|id| drafts.get_mut(id))
+        && !draft.sync_questions(segments, inbox_question.take().as_ref())
+    {
+        *error = Some(
+            "Could not match that Inbox question. Review the current chat before answering.".into(),
+        );
+    }
+}
+
+fn narrow_browser(window: &Window) -> bool {
+    cfg!(target_family = "wasm") && window.viewport_size().width < px(1024.)
+}
+
+impl Render for Spark {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_family = "wasm")]
+        if self.api.remote.is_none() {
+            browser::begin();
+        }
+        let colors = ui::colors(cx);
+        #[cfg(target_family = "wasm")]
+        if self.mounted_workspace().is_none() {
+            let chat = self.chat_visible() && !self.sidebar.open;
+            if !(chat && self.history.loaded() || self.reading_transcript()) {
+                browser::announce(None);
+            }
+            // Orca reads the name when focus first goes through the picker.
+            let opening = chat
+                && self.active.is_some()
+                && !self.history.loaded()
+                && self.picker_focus.is_focused(window);
+            browser::editor(
+                opening.then(|| self.message_label()).as_deref(),
+                window.has_focused_input(cx),
+                window.has_active_dialog(cx),
+            );
+        }
+        let frame = div()
+            .size_full()
+            .flex()
+            .capture_action(keys::escape_composition)
+            // Handle Escape across the entire workspace, including the sidebar
+            // and the link lookup. A nested workspace gets the first chance.
+            .on_key_down(cx.listener(Self::handle_panel_escape))
+            // Focus can move while Enter or Space is held. Only the
+            // original press may arm a click or reach the composer.
+            .capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
+                let key = match e.keystroke.key.as_str() {
+                    "enter" => "enter",
+                    "space" => "space",
+                    // Keep a held shortcut blocked even if the paired view
+                    // is suspended before key-up. Ordinary typing still repeats.
+                    #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+                    "m" if dictation::shortcut(e.keystroke.modifiers) => {
+                        return view.keys.block("m", true, cx);
+                    }
+                    _ => return,
+                };
+                if (key == "enter" && view.dictating())
+                    || w.context_stack().iter().any(|k| {
+                        k.contains("Dictation")
+                            || k.contains("Transcript")
+                            || k.contains("ModelPicker")
+                            || k.contains("QuestionPanel")
+                    })
+                {
+                    view.keys.hold(key, cx);
+                }
+            }))
+            .capture_key_up(cx.listener(|view, e: &gpui::KeyUpEvent, _, _| {
+                view.keys.release(&e.keystroke.key);
+            }))
+            .text_color(colors.fg)
+            .bg(colors.workspace);
+        let shell = frame.flex_col().children(self.machine_switcher(cx));
+        let frame = div().flex().flex_1().min_h_0().w_full();
+        if let Some(reader) = self.machine_reader(cx) {
+            return shell.child(frame.child(reader));
+        }
+        let visible = self.visible_panel();
+        if !visible.is_chat() {
+            self.clear_previews(cx);
+        }
+        if self.slash.open && !self.slash_enabled(cx) {
+            self.slash.reset(false);
+        }
+        let narrow = narrow_browser(window);
+        let frame = if narrow {
+            self.transcript.update(cx, |t, _| t.sidebar_width = px(0.));
+            let label = if self.sidebar.open {
+                "Close menu"
+            } else {
+                "Menu"
+            };
+            let menu = Button::new("navigation")
+                .aria_expanded(self.sidebar.open)
+                .ghost()
+                .label(label)
+                .on_click(cx.listener(|view, _, w, cx| {
+                    view.sidebar.open = !view.sidebar.open;
+                    if view.sidebar.open {
+                        view.picker_focus.focus(w, cx);
+                        cx.notify();
+                    } else {
+                        view.return_from_panel(w, cx);
+                    }
+                }));
+            let menu = ui::chat_button(menu, label, false);
+            let frame = frame
+                .flex_col()
+                .child(div().flex().flex_shrink_0().px_2().py_1().child(menu));
+            if self.sidebar.open {
+                return shell.child(frame.track_focus(&self.picker_focus).child(self.sidebar(
+                    window,
+                    px(0.),
+                    cx,
+                )));
+            }
+            frame
+        } else {
+            self.sidebar.open = false;
+            frame
+        };
+        let short = window.viewport_size().height < px(590.);
+        let compact = short
+            && self
+                .active
+                .as_ref()
+                .and_then(|id| self.drafts.get(id))
+                .is_some_and(|d| d.attachments.visible());
+        if self.compact_caption != compact {
+            self.compact_caption = compact;
+            self.composer.update(cx, |s, cx| {
+                s.set_auto_grow(2, if compact { 3 } else { 7 }, cx)
+            });
+        }
+        if window.is_visible() && (cfg!(target_family = "wasm") || window.is_window_active()) {
+            self.mark_visible();
+        }
+
+        let frame = frame.when(!narrow, |frame| self.desktop_sidebar(frame, window, cx));
+        let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
+        #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
+        if let Some(banner) = self.update_banner(cx) {
+            panel = panel.child(banner);
+        }
+        if self.show_chat_header()
+            && let Some((id, chat)) = self.selected()
+        {
+            let target = (id.to_owned(), chat.revision);
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .gap_y_1()
+                    .min_h_16()
+                    .py_2()
+                    .px_6()
+                    .border_b_1()
+                    .bg(colors.workspace)
+                    .text_color(colors.fg)
+                    .border_color(colors.divider)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_24()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if chat.registration.is_some() {
+                                "New chat".into()
+                            } else {
+                                chat.title.clone()
+                            }),
+                    )
+                    .when(chat.running, |row| {
+                        row.child(div().text_sm().text_color(colors.accent).child("Working…"))
+                            .child(ui::chat_button(
+                                Button::new(("interrupt", self.chat_epoch))
+                                    .small()
+                                    .label("Stop")
+                                    .on_click(cx.listener(
+                                        move |view, e: &gpui::ClickEvent, _, cx| {
+                                            if e.click_count() == 1
+                                                && view.selected().is_some_and(|(id, chat)| {
+                                                    id == target.0 && chat.revision == target.1
+                                                })
+                                            {
+                                                view.interrupt(cx)
+                                            }
+                                        },
+                                    )),
+                                "Interrupt this turn",
+                                !self.can_interrupt(),
+                            ))
+                    })
+                    .when(self.auth.is_none(), |row| {
+                        row.when(chat.local() && self.api.remote.is_none(), |row| {
+                            row.child(self.instructions_button(id, chat, cx))
+                        })
+                        .when(chat.registration.is_none(), |row| {
+                            row.child(self.graph_button(true, cx))
+                        })
+                        .child(self.model_button(PickerScope::Workspace, cx))
+                        .child(self.auth_button(cx))
+                    })
+                    .when(self.history.before.is_some(), |row| {
+                        row.child(ui::chat_button(
+                            Button::new("older")
+                                .small()
+                                .label("Load earlier")
+                                .on_click(cx.listener(|view, _, _, cx| view.earlier(cx))),
+                            "Load earlier",
+                            self.older.is_some() || self.disconnected || self.history_syncing,
+                        ))
+                    }),
+            );
+        }
+        let chat_error = self
+            .active
+            .as_ref()
+            .filter(|_| self.chat_visible())
+            .and_then(|id| self.drafts.get(id))
+            .and_then(|draft| match (&draft.turn_error, &draft.error) {
+                (Some(turn), Some(send)) => Some(format!("{turn}\n{send}")),
+                (turn, send) => turn.as_ref().or(send.as_ref()).cloned(),
+            });
+        if let Some(error) = chat_error.or_else(|| self.error.clone()).or_else(|| {
+            self.project_error
+                .as_ref()
+                .filter(|_| visible != Panel::Overview)
+                .cloned()
+        }) {
+            let error = gpui::SharedString::from(error);
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .bg(colors.workspace)
+                    .px_6()
+                    .py_2()
+                    .text_sm()
+                    .child(
+                        ui::status("error-message", error)
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(colors.error),
+                    )
+                    .child(Self::reload_button(window, cx)),
+            );
+        }
+        match visible {
+            Panel::Browse => {
+                if let Some(browser) = &self.adding {
+                    panel = panel.child(self.browse_panel(browser, cx));
+                }
+            }
+            Panel::Board => panel = panel.child(self.board_panel(window, cx)),
+            Panel::Inbox => panel = panel.child(self.inbox_panel(cx)),
+            Panel::Machines => panel = panel.child(self.machines_panel(window, cx)),
+            Panel::Manage => panel = panel.child(self.management_panel(cx)),
+            Panel::Auth => {
+                panel = panel
+                    .bg(colors.workspace)
+                    .text_color(colors.fg)
+                    .child(self.connect_panel(window, cx));
+            }
+            Panel::ModelPicker => {
+                if let Some(picker) = &self.picker {
+                    panel = panel.child(
+                        div()
+                            .bg(colors.workspace)
+                            .text_color(colors.fg)
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(
+                                div()
+                                    .id("choose-settings")
+                                    .size_full()
+                                    .py_4()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&picker.scroll)
+                                    .child(self.model_panel(picker, cx)),
+                            )
+                            .vertical_scrollbar(&picker.scroll),
+                    );
+                }
+            }
+            Panel::Graph => {
+                self.initial_focus();
+                self.check_controls();
+                panel = panel.child(self.graph_panel(cx));
+            }
+            Panel::Triggers => panel = panel.child(self.triggers_panel(cx)),
+            Panel::Instructions => panel = panel.child(self.instructions_panel(window, cx)),
+            Panel::Usage => panel = panel.child(self.usage_panel(cx)),
+            Panel::Harnesses => panel = panel.child(self.harnesses_panel(cx)),
+            Panel::ServerSettings(section) => {
+                panel = panel.child(self.server_panel(section, window, cx))
+            }
+            Panel::Overview => panel = panel.child(self.overview_panel(cx)),
+            Panel::Chat => {
+                panel =
+                    panel.capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
+                        let mods = e.keystroke.modifiers;
+                        if e.keystroke.key == "/"
+                            && (mods.control || mods.platform)
+                            && !mods.shift
+                            && !mods.alt
+                            && !e.is_held
+                            && !w.has_active_dialog(cx)
+                            && !keys::composing(w, cx)
+                            && !view.models_locked(PickerScope::Chat)
+                        {
+                            view.open_models(PickerScope::Chat, w, cx);
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }));
+                let transcript = gpui_base::cached_unless_a11y(
+                    self.transcript.clone().into(),
+                    gpui::StyleRefinement::default()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .min_w_0(),
+                    window,
+                );
+                let questions = self.question_panel(window, cx);
+                // The question panel tracks this handle itself. Otherwise use an
+                // empty sibling so clicking the transcript doesn't move focus.
+                if questions.is_none() {
+                    panel = panel.child(div().track_focus(&self.picker_focus));
+                }
+                if let Some(questions) = questions {
+                    panel = panel.child(transcript).child(questions);
+                } else if let Some((id, draft)) = self.composer_draft() {
+                    let epoch = self.slash.epoch;
+                    let completing = self.completion(cx).is_some();
+                    let (action, hint) = if self.dictating() {
+                        ("Send", "Finish dictation before sending")
+                    } else if draft.send.is_some() {
+                        ("Sending…", "Waiting for confirmation")
+                    } else if completing {
+                        ("Insert", "Enter to insert")
+                    } else {
+                        match slash::parse(&self.composer.read(cx).value()) {
+                            Ok(slash::Intent::New) => ("New chat", "Enter to start a draft"),
+                            Ok(slash::Intent::Fork) => ("Fork", "Enter to open a copy"),
+                            Ok(slash::Intent::Rename(_)) => ("Rename", "Enter to set this title"),
+                            Ok(slash::Intent::Local(_)) => ("Open", "Enter to open"),
+                            Ok(slash::Intent::Setting(..)) => {
+                                ("Save", "Enter to save for this chat")
+                            }
+                            _ => ("Send", "Enter to send · Shift+Enter for newline"),
+                        }
+                    };
+                    let composer = div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .map(|col| {
+                            if narrow {
+                                col.mx_2().mb_2()
+                            } else {
+                                col.mx_6().mb_5()
+                            }
+                        })
+                        .p_3()
+                        .rounded_xl()
+                        .bg(colors.composer)
+                        .text_color(colors.fg)
+                        .border_1()
+                        .border_color(colors.border)
+                        .child(self.mode_row(cx))
+                        .child(self.file_rows(draft, short, cx));
+                    #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
+                    let composer = composer
+                        .on_key_down(cx.listener(Self::dictation_key))
+                        .child(self.dictation_row(cx));
+                    let composer = composer
+                        .child(
+                            div()
+                                .key_context(if self.slash.open {
+                                    "Composer Suggestions"
+                                } else {
+                                    "Composer"
+                                })
+                                .capture_key_down(cx.listener(Self::composer_key))
+                                .child(
+                                    Textarea::new(&self.composer)
+                                        .aria_label(self.message_label())
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .readonly(draft.send.is_some() || self.deleting_chat(id)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .mt_2()
+                                .gap_1()
+                                .child(self.attach_button(draft, cx))
+                                .child(self.slash_button(cx))
+                                .child(self.model_button(PickerScope::Chat, cx))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(colors.muted)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_center()
+                                        .child(hint),
+                                )
+                                .child(ui::chat_button(
+                                    Button::new("send").primary().label(action).on_click(
+                                        cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                            if e.click_count() == 1 && epoch == this.slash.epoch {
+                                                this.send(w, cx)
+                                            }
+                                        }),
+                                    ),
+                                    action,
+                                    !completing && !self.can_send(cx),
+                                )),
+                        );
+                    if let Some(blank) = &draft.blank {
+                        let name = format!("{} · {}", blank.title, blank.project_path);
+                        panel = panel.child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .id("blank-chat")
+                                .overflow_y_scroll()
+                                .px_6()
+                                .py_2()
+                                .child(ui::colored_note(colors.accent, name))
+                                .child(ui::colored_note(
+                                    colors.muted,
+                                    if blank.registration.as_deref() == Some("") {
+                                        "Draft uploads removed. Copy your text into a new draft."
+                                    } else {
+                                        "Saved on your first message or chat settings change."
+                                    },
+                                )),
+                        );
+                    } else {
+                        panel = panel.child(transcript);
+                    }
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .when(self.slash.open, |area| {
+                                area.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    this.slash.reset(false);
+                                    cx.notify();
+                                }))
+                                .child(self.slash_panel(cx))
+                            })
+                            .child(self.file_target(composer, draft, cx)),
+                    );
+                } else {
+                    let status = if self.disconnected {
+                        Some("Disconnected")
+                    } else {
+                        self.active.is_some().then_some("Loading conversation…")
+                    };
+                    let empty = div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_4()
+                        .text_color(colors.muted)
+                        .when_some(status, |el, text| {
+                            el.child(ui::status("connection-status", text))
+                        });
+                    panel = panel.child(empty);
+                }
+            }
+        }
+        shell.child(frame.child(panel))
+    }
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+    use crate::read_state::Status;
+    use gpui::Focusable;
+
+    #[gpui::test]
+    fn mac_quit_closes_the_window(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
+            mac_menus(cx);
+            let menus = cx.get_menus().unwrap();
+            assert_eq!(menus[0].name, TITLE);
+            assert_eq!(menus[1].name, "Edit");
+        });
+        cx.add_empty_window().simulate_keystrokes("cmd-q");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+    }
+
+    fn chat_frame(kind: &str, rev: u64) -> Value {
+        json!({
+            "type": kind,
+            "resource": {"id": "a"},
+            "project_path": "/east",
+            "payload": {
+                "generation": "db",
+                "watermark": "300",
+                "rows": [{
+                    "kind": "conversation",
+                    "id": "a",
+                    "conversation_id": "a",
+                    "revision": rev.to_string(),
+                    "deleted": false,
+                    "payload": {
+                        "title": "Lake",
+                        "scope": "workspace",
+                        "project_path": "/east",
+                        "created_at": "now",
+                        "updated_at": "now",
+                        "handle": "blue-sky",
+                        "preview": "",
+                        "running": false,
+                        "needs_attention": false,
+                        "metadata": {"revision": 1, "settings_revision": 2}
+                    }
+                }]
+            }
+        })
+    }
+
+    #[gpui::test]
+    fn status_scopes_git_to_the_open_chat_and_machine(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let link = serde_json::from_value(json!({
+                "environment_id":"west", "label":"Studio", "origin":"https://example.test",
+                "created_at":"2026-01-31T09:05:12Z","link_revision":"first"
+            }))
+            .unwrap();
+            let home = Api::offline();
+            let remote = home.workspace(&link, "db".into()).unwrap();
+            for (api, machine) in [(home, "This machine"), (remote, "Studio (linked)")] {
+                let app = cx.new(|cx| Spark::new(api, w, cx));
+                app.update(cx, |v, cx| {
+                    v.receive(chat_frame("conversations.snapshot", 1), w, cx)
+                        .unwrap();
+                    v.select("a".into(), w, cx);
+                    v.live = None;
+                    v.receive(chat_frame("conversation.window", 1), w, cx)
+                        .unwrap();
+                    v.run_shortcut("/status", w, cx);
+                    let line = "Git · trail · abcdef0";
+                    let Some(usage::Usage::Status { git, .. }) = &mut v.usage else {
+                        panic!()
+                    };
+                    *git = Some(line.into());
+                    let details = &v.status_lines(cx)[1].1;
+                    assert!(details[0].starts_with(&format!("{machine} · ")));
+                    assert!(details.iter().any(|s| s == line));
+                    v.chats.get_mut("a").unwrap().project_path = "/west".into();
+                    assert!(!v.status_lines(cx)[1].1.iter().any(|s| s == line));
+                    v.chats.get_mut("a").unwrap().project_path = "/east".into();
+                    v.summary_generation = Some("replacement".into());
+                    assert!(!v.status_lines(cx)[1].1.iter().any(|s| s == line));
+                });
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn failed_window_keeps_the_previous_transcript_hidden_until_reload(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, _| {
+                v.live = None;
+                for id in ["a", "b"] {
+                    v.chats.entry(id.into()).or_default().project_path = "/east".into();
+                }
+            });
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+
+        let status_count = |tree: &str, message: &str| {
+            let tree: serde_json::Value = serde_json::from_str(tree).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Status" && aria["label"] == message && aria["value"] == message
+                })
+                .count()
+        };
+        for (id, turns, fail) in [("a", 1, false), ("b", 2, true), ("b", 2, false)] {
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
+                    if v.disconnected {
+                        v.connect(cx);
+                    } else {
+                        v.select(id.into(), w, cx);
+                    }
+                    v.live = None;
+                })
+            });
+            cx.run_until_parked();
+            let loading = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert_eq!(status_count(&loading, "Loading conversation…"), 1);
+            assert!(!loading.contains("Disconnected"));
+            assert!(!loading.contains("Missing turn position"));
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
+                    let mut rows = vec![json!({
+                        "kind":"conversation","id":id,"conversation_id":id,"revision":"1",
+                        "deleted":false,"payload":{"project_path":"/east"}
+                    })];
+                    for turn in 1..=turns {
+                        let position = (!fail || turn < turns).then(|| turn.to_string());
+                        rows.push(json!({
+                            "kind":"turn","id":turn.to_string(),"conversation_id":id,"revision":"1",
+                            "deleted":false,"position":position,
+                            "payload":{"id":turn.to_string(),"role":"user","content":id}
+                        }));
+                    }
+                    let frame = json!({
+                        "type":"conversation.window","resource":{"id":id},"project_path":"/east",
+                        "payload":{"generation":"db","older_cursor":"older","rows":rows}
+                    });
+                    let result = v.receive(frame, w, cx);
+                    if fail {
+                        // Simulate open_live reporting the rejected frame.
+                        let error = result.unwrap_err().to_string();
+                        assert_eq!(error, "Missing turn position");
+                        v.error = Some(error);
+                        v.disconnected = true;
+                        cx.notify();
+                    } else {
+                        result.unwrap();
+                    }
+                })
+            });
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert_eq!(tree.contains("\"Reload\""), fail);
+            assert!(!tree.contains("Loading conversation…"));
+            for message in ["Missing turn position", "Disconnected"] {
+                assert_eq!(status_count(&tree, message), fail as usize, "{message}");
+            }
+            assert_eq!(
+                tree.matches("\"Copy\"").count(),
+                if fail { 0 } else { turns }
+            );
+            assert_eq!(tree.contains("\"Load earlier\""), !fail);
+        }
+    }
+
+    #[gpui::test]
+    fn peer_navigation_checks_current_chat_identity_and_preserves_drafts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            let _root = cx.new(|cx| Root::new(app.clone(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.receive(chat_frame("conversations.snapshot", 10), w, cx)
+                    .unwrap();
+                v.page = BasePage::Chat;
+                v.active = Some("b".into());
+                v.drafts.entry("b".into()).or_default();
+                v.composer
+                    .update(cx, |s, cx| s.set_value("Keep this", w, cx));
+                v.history.generation = Some("db".into());
+                let mut peer = transcript::PeerChat {
+                    machine: None,
+                    id: "a".into(),
+                    path: "/west".into(),
+                    handle: Some("blue-sky".into()),
+                };
+                v.drafts.get_mut("b").unwrap().error = Some("Send failed".into());
+                v.open_peer(&peer, w, cx);
+                assert_eq!(v.active.as_deref(), Some("b"));
+                assert_eq!(v.drafts["b"].error.as_deref(), Some("Send failed"));
+                assert_eq!(w.notifications(cx).len(), 1);
+                assert!(v.error.is_none());
+                peer.path = "/east".into();
+                peer.handle = Some("old-handle".into());
+                v.open_peer(&peer, w, cx);
+                assert_eq!(v.active.as_deref(), Some("b"));
+
+                peer.handle = Some("blue-sky".into());
+                let target = actions::Target::Chat(peer.id.clone());
+                v.pending_actions
+                    .insert(target.clone(), actions::Action::Delete);
+                v.open_peer(&peer, w, cx);
+                assert_eq!(v.active.as_deref(), Some("b"));
+                assert_eq!(w.notifications(cx).len(), 1);
+                v.pending_actions.remove(&target);
+                v.drafts.entry("a".into()).or_default().text = "Other draft".into();
+                v.open_peer(&peer, w, cx);
+                assert_eq!(v.active.as_deref(), Some("a"));
+                assert_eq!(v.drafts["b"].text, "Keep this");
+                assert_eq!(v.composer.read(cx).value(), "Other draft");
+                assert!(v.error.is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn remote_peer_never_uses_a_matching_home_chat(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.receive(chat_frame("conversations.snapshot", 10), w, cx)
+                    .unwrap();
+                v.page = BasePage::Chat;
+                v.history.generation = Some("db".into());
+                let peer = transcript::PeerChat {
+                    machine: Some("west".into()),
+                    id: "a".into(),
+                    path: "/east".into(),
+                    handle: Some("blue-sky".into()),
+                };
+                v.open_peer(&peer, w, cx);
+                assert!(v.suspended && v.machine_reader(cx).is_some());
+                assert!(v.active.is_none());
+            });
+            // Dispatch before the lookup task has a chance to run.
+            w.draw(cx).clear(cx);
+            assert!(app.read(cx).picker_focus.is_rendered(w));
+            assert!(w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx));
+            app.update(cx, |v, cx| {
+                assert!(!v.suspended && v.machine_reader(cx).is_none());
+                assert!(v.active.is_none());
+            });
+            w.remove_window();
+        });
+    }
+
+    #[gpui::test]
+    fn switching_drafts_resumes_each_edit(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.select("a".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    s.set_value("🌲 trail", w, cx);
+                    s.set_selected_range(4..4, cx);
+                });
+                v.select("b".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, "Map", w, cx);
+                });
+                v.select("a".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, " lake", w, cx);
+                    assert_eq!(s.value(), "🌲 lake trail");
+                    s.set_selected_range_with_direction(5..9, true, cx);
+                });
+                v.select("b".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, " notes", w, cx);
+                    assert_eq!(s.value(), "Map notes");
+                });
+                v.select("a".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    assert!(s.is_selection_reversed());
+                    s.replace_text_in_range(None, "ridge", w, cx);
+                    assert_eq!(s.value(), "🌲 ridge trail");
+                    s.replace_and_mark_text_in_range(None, "山", None, w, cx);
+                    assert!(s.is_composing());
+                });
+                // A background completion consumed B's text while A was active.
+                v.drafts.get_mut("b").unwrap().text.clear();
+                v.select("b".into(), w, cx);
+                v.composer.update(cx, |s, cx| {
+                    assert!(!s.is_composing());
+                    s.replace_text_in_range(None, "New", w, cx);
+                    assert_eq!(s.value(), "New");
+                });
+                v.select("a".into(), w, cx);
+                assert!(!v.composer.read(cx).is_composing());
+                assert_eq!(v.composer.read(cx).value(), "🌲 ridge山 trail");
+                v.live = None;
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn chat_load_keeps_keyboard_navigation_and_respects_user_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let select = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
+                    let chat = v.chats.entry(id.into()).or_default();
+                    chat.project_path = "/east".into();
+                    chat.scope = "workspace".into();
+                    chat.metadata.revision = 1;
+                    chat.metadata.settings_revision = Some(0);
+                    chat.metadata.chat_mode = Some(mode::Mode::Chat);
+                    v.select(id.into(), w, cx);
+                    if id == "b" {
+                        // Lay out the empty composer before restoring the long draft.
+                        v.history.generation = Some("db".into());
+                    }
+                    v.live = None;
+                });
+            });
+            cx.run_until_parked();
+        };
+        let load = |w: &mut Window, cx: &mut App| {
+            app.update(cx, |v, cx| {
+                v.receive(chat_frame("conversation.window", 1), w, cx)
+                    .unwrap();
+            });
+        };
+        let tab = |cx: &mut gpui::VisualTestContext, key| {
+            // GPUI web must consume Tab or the browser moves focus off the canvas.
+            cx.update(|w, cx| {
+                assert!(w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+            });
+            cx.run_until_parked();
+        };
+
+        select(&mut cx, "a");
+        cx.update(load);
+        cx.run_until_parked();
+        let draft = "line\n".repeat(15) + "draft";
+        cx.simulate_input(&draft);
+
+        select(&mut cx, "b");
+        select(&mut cx, "a");
+        app.update(&mut cx, |v, cx| {
+            v.disconnected = true;
+            v.error = Some("Load failed".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        tab(&mut cx, "tab");
+        tab(&mut cx, "shift-tab");
+        cx.update(|w, cx| {
+            let enter = gpui::Keystroke::parse("enter").unwrap();
+            w.dispatch_keystroke(enter.clone(), cx);
+            w.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: enter }),
+                cx,
+            );
+            app.update(cx, |v, _| {
+                assert!(v.error.is_none() && !v.disconnected);
+                assert!(v.live.take().is_some());
+            });
+            // The retry can succeed before the loading frame draws.
+            load(w, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let composer = app.read(cx).composer.read(cx);
+            assert!(composer.focus_handle(cx).is_focused(w));
+            assert_eq!(composer.cursor(), draft.len());
+            assert!(composer.visible_row_range().unwrap().contains(&15));
+        });
+
+        // A reset can unmount a focused mode row while a cached chat catches up.
+        cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                v.summary_generation = Some("db".into());
+                v.history_syncing = true;
+                v.mode_focus.focus(w, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                assert!(v.mode_focus.is_rendered(w));
+                v.receive(chat_frame("conversation.reset", 1), w, cx)
+                    .unwrap();
+                v.live = None;
+            });
+        });
+        cx.run_until_parked();
+        tab(&mut cx, "shift-tab");
+        let chosen = cx.update(|w, cx| w.focused(cx).unwrap());
+        cx.update(load);
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            assert!(chosen.is_focused(w));
+            assert!(!app.read(cx).composer.focus_handle(cx).is_focused(w));
+            assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), draft);
+        });
+    }
+
+    #[gpui::test]
+    fn board_overview_board_schedule_interruption_and_picker_unread_lifecycle(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.overview.summaries = true;
+                v.projects.push(Project {
+                    project_path: "/east".into(),
+                    display_name: "East".into(),
+                    created_at: "reg-1".into(),
+                    is_default: true,
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                v.receive(chat_frame("conversations.snapshot", 10), w, cx)
+                    .unwrap();
+                v.project_list = None;
+                v.select("a".into(), w, cx);
+                v.live = None;
+                v.awaiting_live_sync = false;
+                v.overview.summaries = true;
+                v.settings_task = None;
+                v.model_list = None;
+                v.receive(chat_frame("conversation.window", 10), w, cx)
+                    .unwrap();
+                v.mark_visible();
+                v.composer
+                    .update(cx, |s, cx| s.set_value("Keep this draft", w, cx));
+
+                // 1. Chat -> Board -> Overview -> Board preserves destination and focus.
+                v.open_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Board);
+                assert!(!v.show_chat_header());
+                v.board.page = board::Page::Topic(7);
+                v.open_overview(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert!(v.overview.resume_board);
+                assert!(v.picker_focus.is_focused(w));
+                v.open_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Board);
+                assert_eq!(v.board.project_path, "/east");
+                assert_eq!(v.board.page, board::Page::Topic(7));
+                assert!(!v.overview.resume_board);
+                v.close_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert!(v.picker_focus.is_focused(w));
+
+                // 2. Schedule confirmation interrupted by Add project, Board, or Inbox exits
+                // immediately outside render, disarms Confirm, and preserves the edited draft.
+                let trigger = json!([{
+                    "id": "daily",
+                    "project_path": "/east",
+                    "name": "Trail check",
+                    "revision": "1",
+                    "enabled": false,
+                    "protected": false,
+                    "action": {"mode": "conversation", "conversation_id": "a", "message": "hi"},
+                    "source_type": "schedule",
+                    "source": {"kind": "once", "run_at": "2046-06-01T09:15:00Z"},
+                    "state": {"recent_history": []}
+                }]);
+                v.triggers.apply(Ok(trigger));
+                let key = ("/east".to_owned(), "daily".to_owned());
+                v.open_triggers(Some(key.clone()), w, cx);
+                v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
+                v.schedule
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .name
+                    .update(cx, |s, cx| s.set_value("Edited check", w, cx));
+                v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
+                assert_eq!(v.schedule.page, schedule::Page::Confirm);
+
+                // Interrupt via Add project, then Escape (cancel_browse) returns to the
+                // same trigger inspector with Confirm disarmed and the edited draft kept.
+                v.add_project(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Browse);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                assert!(v.schedule.editor.is_none());
+                let browse_epoch = v.adding.as_ref().unwrap().epoch;
+                v.cancel_browse(browse_epoch, w, cx);
+                assert_eq!(v.visible_panel(), Panel::Triggers);
+                assert_eq!(v.triggers.selected.as_ref(), Some(&key));
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                assert!(v.picker_focus.is_focused(w));
+
+                // Reopening Edit restores the preserved draft; interrupting via Board, Inbox,
+                // or Manage also disarms Confirm and returns to the same trigger inspector.
+                v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
+                assert_eq!(
+                    v.schedule
+                        .editor
+                        .as_ref()
+                        .unwrap()
+                        .name
+                        .read(cx)
+                        .value()
+                        .as_ref(),
+                    "Edited check"
+                );
+                v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
+                assert_eq!(v.schedule.page, schedule::Page::Confirm);
+                v.open_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Board);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                v.close_board(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Triggers);
+                assert_eq!(v.triggers.selected.as_ref(), Some(&key));
+
+                v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
+                v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
+                assert_eq!(v.schedule.page, schedule::Page::Confirm);
+                v.open_inbox(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Inbox);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                v.close_inbox(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Triggers);
+                assert_eq!(v.triggers.selected.as_ref(), Some(&key));
+
+                v.schedule_action(v.schedule.epoch, schedule::Action::Edit, w, cx);
+                v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
+                assert_eq!(v.schedule.page, schedule::Page::Confirm);
+                v.manage(actions::Target::Chat("a".into()), w, cx);
+                assert_eq!(v.visible_panel(), Panel::Manage);
+                assert_eq!(v.schedule.page, schedule::Page::Inspector);
+                v.close_management(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Triggers);
+                assert_eq!(v.triggers.selected.as_ref(), Some(&key));
+                assert!(v.picker_focus.is_focused(w));
+
+                // 3. Incoming reply behind ModelPicker keeps chat header visible, stays unread
+                // until dismissed, preserves draft, and restores composer focus.
+                v.select("a".into(), w, cx);
+                assert_eq!(v.visible_panel(), Panel::Chat);
+                assert!(v.composer.focus_handle(cx).is_focused(w));
+                let settings = ModelSettingsView {
+                    revision: "1".into(),
+                    stored: None,
+                    effective: None,
+                    source: "conversation".into(),
+                    validation_errors: vec![],
+                };
+                v.chat_model = Some(settings);
+                v.open_models(PickerScope::Chat, w, cx);
+                assert_eq!(v.visible_panel(), Panel::ModelPicker);
+                assert!(v.show_chat_header());
+                assert!(!v.chat_visible());
+                v.receive(chat_frame("conversations.changes", 11), w, cx)
+                    .unwrap();
+                v.receive(chat_frame("conversation.changes", 11), w, cx)
+                    .unwrap();
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+                v.cancel_models(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Chat);
+                assert!(v.composer.focus_handle(cx).is_focused(w));
+                assert_eq!(v.composer.read(cx).value().as_ref(), "Keep this draft");
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Read);
+
+                // From Overview, ModelPicker hides the chat header and returns to Overview.
+                v.open_overview(w, cx);
+                v.settings_task = None;
+                v.workspace_model = Some(ModelSettingsView {
+                    revision: "1".into(),
+                    stored: None,
+                    effective: None,
+                    source: "workspace".into(),
+                    validation_errors: vec![],
+                });
+                v.open_models(PickerScope::Workspace, w, cx);
+                assert_eq!(v.visible_panel(), Panel::ModelPicker);
+                assert!(!v.show_chat_header());
+                v.cancel_models(w, cx);
+                assert_eq!(v.visible_panel(), Panel::Overview);
+                assert!(v.picker_focus.is_focused(w));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn chat_switch_preserves_window_state_and_guards_stale_scoped_updates(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Cursored live URL carries independent conversation and summary cursors.
+        let full = Api::offline()
+            .live(Some(("a", "/east")), None, None)
+            .build()
+            .unwrap();
+        let full_query = full.url().query().unwrap();
+        assert!(!full_query.contains("conversations_revision"));
+        assert!(!full_query.contains("conversation_revision"));
+        let cursored = Api::offline()
+            .live(Some(("b", "/east")), Some(("db", 9)), Some(("db", 12)))
+            .build()
+            .unwrap();
+        let query = cursored.url().query().unwrap();
+        assert!(query.contains("conversation_id=b"));
+        assert!(query.contains("conversation_generation=db"));
+        assert!(query.contains("conversation_revision=9"));
+        assert!(query.contains("conversations_generation=db"));
+        assert!(query.contains("conversations_revision=12"));
+        let overview_only = Api::offline()
+            .live(None, Some(("db", 9)), Some(("db", 12)))
+            .build()
+            .unwrap();
+        assert!(
+            !overview_only
+                .url()
+                .query()
+                .unwrap()
+                .contains("conversation_revision")
+        );
+
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.projects.push(Project {
+                    project_path: "/east".into(),
+                    display_name: "East".into(),
+                    created_at: "reg-1".into(),
+                    is_default: true,
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                v.projects.push(Project {
+                    project_path: "/west".into(),
+                    display_name: "West".into(),
+                    created_at: "reg-2".into(),
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                v.receive(
+                    json!({
+                        "type": "conversations.snapshot",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "12",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "12", "deleted": false, "payload": {
+                                    "title": "Map reader", "scope": "workspace", "project_path": "/east",
+                                    "created_at": "now", "updated_at": "now", "handle": "map",
+                                    "preview": "", "running": false, "needs_attention": false,
+                                    "metadata": {"revision": 1, "settings_revision": 1}
+                                 }},
+                                {"kind": "conversation", "id": "b", "conversation_id": "b",
+                                 "revision": "11", "deleted": false, "payload": {
+                                    "title": "Path finder", "scope": "workspace", "project_path": "/east",
+                                    "created_at": "now", "updated_at": "now", "handle": "path",
+                                    "preview": "", "running": false, "needs_attention": false,
+                                    "metadata": {"revision": 1, "settings_revision": 1}
+                                 }},
+                                {"kind": "conversation", "id": "c", "conversation_id": "c",
+                                 "revision": "10", "deleted": false, "payload": {
+                                    "title": "West chat", "scope": "workspace", "project_path": "/west",
+                                    "created_at": "now", "updated_at": "now", "handle": "west",
+                                    "preview": "", "running": false, "needs_attention": false,
+                                    "metadata": {"revision": 1, "settings_revision": 1}
+                                 }}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.project_list = None;
+                v.settings_task = None;
+
+                let ws_model = ModelSettingsView {
+                    revision: "ws-1".into(),
+                    stored: None,
+                    effective: None,
+                    source: "workspace".into(),
+                    validation_errors: vec![],
+                };
+                v.workspace_model = Some(ws_model.clone());
+                v.utility_model = Some(ws_model.clone());
+                v.discovery = Some(ModelDiscovery {
+                    models: vec![],
+                    providers: HashMap::new(),
+                });
+
+                // Select chat a in /east: keeps last-known workspace state visible and waits
+                // until the replacement stream subscribes before refreshing cursorless resources.
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(v.overview.summaries);
+                assert!(v.awaiting_live_sync);
+                assert_eq!(v.summary_generation.as_deref(), Some("db"));
+                assert_eq!(v.workspace_model.as_ref(), Some(&ws_model));
+                assert_eq!(v.utility_model.as_ref(), Some(&ws_model));
+                assert!(v.settings_task.is_none());
+                assert!(v.project_list.is_none());
+                assert!(v.model_list.is_none());
+                assert!(v.models_locked(PickerScope::Workspace));
+
+                // First conversations.changes (even empty) arrives after subscribe and triggers
+                // gap-safe refreshes of projects, preferences, settings, and discovery.
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {"generation": "db", "watermark": "12", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.awaiting_live_sync);
+                assert!(v.project_list.is_some());
+                assert!(v.settings_task.is_some());
+                assert!(v.model_list.is_some());
+                v.project_list = None;
+                v.settings_task = None;
+                v.model_list = None;
+
+                // Subsequent empty conversations.changes do not re-fetch.
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {"generation": "db", "watermark": "12", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(v.project_list.is_none());
+                assert!(v.settings_task.is_none());
+                assert!(v.model_list.is_none());
+
+                // Off-screen peer & trigger-issue refreshes defer while on Chat, while Inbox updates.
+                v.receive(
+                    json!({"type": "peers.changed", "payload": {"attention_changed": true}}),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.receive(
+                    json!({"type": "trigger.snapshot", "payload": {"triggers": []}}),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(v.peers_dirty && v.trigger_issues_dirty);
+                assert_ne!(v.peer_status(), Some("Refreshing connections…"));
+                assert_eq!(v.triggers.status(), None);
+                assert!(v.inbox.read.is_some());
+
+                // Delayed chat window at rev 10 cannot mark summary rev 13 read.
+                v.receive(
+                    json!({
+                        "type": "conversation.window",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "rows": [{
+                                "kind": "conversation", "id": "a", "conversation_id": "a",
+                                "revision": "10", "deleted": false, "payload": {
+                                    "project_path": "/east", "handle": "map"
+                                }
+                            }]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.chats.get_mut("a").unwrap().revision = 13;
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+
+                // Generation mismatch on conversation.window fails cleanly into resync.
+                assert!(
+                    v.receive(
+                        json!({
+                            "type": "conversation.window",
+                            "resource": {"id": "a"},
+                            "project_path": "/east",
+                            "payload": {"generation": "db-reset", "rows": []}
+                        }),
+                        w,
+                        cx,
+                    )
+                    .is_err()
+                );
+
+                // Rapid switch a -> b -> a rejects late scoped settings from the earlier epoch.
+                let old_epoch = v.chat_epoch;
+                v.select("b".into(), w, cx);
+                v.live = None;
+                v.select("a".into(), w, cx);
+                v.live = None;
+                let stale = ModelSettingsView {
+                    revision: "old".into(),
+                    stored: None,
+                    effective: None,
+                    source: "conversation".into(),
+                    validation_errors: vec![],
+                };
+                v.apply_chat_settings("a", old_epoch, Ok(stale), cx);
+                assert!(v.chat_model.is_none());
+
+                // Deleting the newly selected chat while its stream was held replaces the
+                // stream and keeps awaiting_live_sync armed until the fallback stream subscribes.
+                v.select("b".into(), w, cx);
+                v.live = None;
+                v.project_list = None;
+                v.settings_task = None;
+                assert!(v.awaiting_live_sync);
+                assert!(!v.registry_ready());
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "14",
+                            "rows": [{
+                                "kind": "conversation", "id": "b", "conversation_id": "b",
+                                "revision": "14", "deleted": true, "payload": {}
+                            }]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.live = None;
+                assert_eq!(v.active.as_deref(), Some("a"));
+                assert!(v.awaiting_live_sync);
+                assert!(v.project_list.is_none());
+                assert!(v.settings_task.is_none());
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {"generation": "db", "watermark": "14", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.awaiting_live_sync);
+                assert!(v.project_list.is_some());
+                assert!(v.settings_task.is_some());
+                assert!(v.model_list.is_some());
+                v.project_list = None;
+                v.settings_task = None;
+                v.model_list = None;
+
+                // Switching chats invalidates an in-flight ACP sign-in probe whose
+                // harness.checked completion could be missed across stream replacement.
+                let make_panel = |rev: &str| {
+                    let mut p = harnesses::Panel::default();
+                    p.login = true;
+                    p.agents = harnesses::Agents::parse(json!({
+                        "agents": {
+                            "revision": rev,
+                            "acp_harnesses": {
+                                "demo": {"registration": {"name": "Demo"}, "error": null}
+                            },
+                            "detected_acp_harnesses": []
+                        }
+                    }));
+                    p.rows = vec![harnesses::Row {
+                        id: "demo".into(),
+                        name: "Demo".into(),
+                        kind: harnesses::Kind::Registered,
+                        status: "Signed out".into(),
+                        methods: Some(vec![]),
+                        capabilities: vec![],
+                    }];
+                    p
+                };
+                v.harnesses = Some(make_panel("rev-1"));
+                let h_epoch = v.harnesses.as_ref().unwrap().epoch;
+                v.open_acp_sign_in(h_epoch, "demo", w, cx);
+                v.acp_sign_in.as_mut().unwrap().phase = acp_sign_in::Phase::Checking;
+                v.select("c".into(), w, cx);
+                v.live = None;
+                assert!(v.acp_sign_in.as_ref().unwrap().is_stale());
+
+                // Waiting sign-in stays valid across switch when agents are unchanged,
+                // and becomes stale when post-subscribe settings report a changed revision.
+                v.acp_sign_in = None;
+                v.harnesses = Some(make_panel("rev-1"));
+                let h_epoch = v.harnesses.as_ref().unwrap().epoch;
+                v.open_acp_sign_in(h_epoch, "demo", w, cx);
+                v.acp_sign_in.as_mut().unwrap().phase = acp_sign_in::Phase::Waiting;
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(!v.acp_sign_in.as_ref().unwrap().is_stale());
+                let same_agents = make_panel("rev-1").agents;
+
+                v.apply_workspace_settings(Ok(ws_model.clone()), Some(ws_model.clone()), same_agents, cx);
+                assert!(!v.acp_sign_in.as_ref().unwrap().is_stale());
+                let changed_agents = make_panel("rev-2").agents;
+                v.apply_workspace_settings(Ok(ws_model.clone()), Some(ws_model.clone()), changed_agents, cx);
+                assert!(v.acp_sign_in.as_ref().unwrap().is_stale());
+                v.acp_sign_in = None;
+
+                // Returning to Overview flushes deferred peer and trigger-issue refreshes.
+                v.open_overview(w, cx);
+                assert!(!v.peers_dirty && !v.trigger_issues_dirty);
+                assert_eq!(v.peer_status(), Some("Refreshing connections…"));
+                assert!(v.triggers.status().is_some());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn cached_chat_return_displays_immediately_and_reconciles_safely(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.disconnected = false;
+                v.receive(
+                    json!({
+                        "type": "conversations.snapshot",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "20",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "18", "deleted": false, "payload": {
+                                    "title": "Alpha", "scope": "workspace", "project_path": "/east",
+                                    "created_at": "c-a", "updated_at": "now", "handle": "alpha",
+                                    "preview": "", "running": false, "needs_attention": true,
+                                    "metadata": {"revision": 18, "settings_revision": 1, "chat_mode": "chat"}
+                                 }},
+                                {"kind": "conversation", "id": "b", "conversation_id": "b",
+                                 "revision": "20", "deleted": false, "payload": {
+                                    "title": "Beta", "scope": "workspace", "project_path": "/east",
+                                    "created_at": "c-b", "updated_at": "now", "handle": "beta",
+                                    "preview": "", "running": false, "needs_attention": false,
+                                    "metadata": {"revision": 20, "settings_revision": 1, "chat_mode": "chat"}
+                                 }}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.project_list = None;
+                v.settings_task = None;
+
+                // 1. Cold visit A: load window + older page + active thinking + pending question + draft.
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(!v.history.loaded());
+                assert!(!v.history_syncing);
+                v.receive(
+                    json!({
+                        "type": "conversation.window",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "20",
+                            "older_cursor": "older-a-1",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "18", "deleted": false, "payload": {
+                                    "project_path": "/east", "handle": "alpha"
+                                 }},
+                                {"kind": "turn", "id": "ta2", "conversation_id": "a",
+                                 "revision": "18", "position": "2", "deleted": false,
+                                 "payload": {"id": "ta2", "role": "assistant", "status": "streaming"}},
+                                {"kind": "segment", "id": "sa-q", "conversation_id": "a",
+                                 "revision": "18", "deleted": false,
+                                 "payload": {
+                                    "id": "sa-q", "turn_id": "ta2", "order": 1,
+                                    "kind": "request_user_input",
+                                    "request_user_input": {
+                                        "request_id": "req-a",
+                                        "status": "pending",
+                                        "questions": [{"id": "q1", "question": "Proceed?"}]
+                                    }
+                                 }}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                // Simulate a loaded older page on A (updates before without touching cursor_revision).
+                v.history
+                    .merge(
+                        "a",
+                        serde_json::from_value(json!({
+                            "generation": "db",
+                            "older_cursor": "older-a-2",
+                            "rows": [{
+                                "kind": "turn", "id": "ta1", "conversation_id": "a",
+                                "revision": "10", "position": "1", "deleted": false,
+                                "payload": {"id": "ta1", "role": "user", "content": "Earlier"}
+                            }]
+                        }))
+                        .unwrap(),
+                        true,
+                    )
+                    .unwrap();
+                v.show(false, cx);
+                v.receive(
+                    json!({
+                        "type": "conversation.stream_delta",
+                        "resource": {"kind": "conversation", "id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "delta_kind": "thinking",
+                            "conversation_id": "a",
+                            "turn_id": "ta2",
+                            "active": true,
+                            "stream_sequence": 5,
+                            "elapsed_ms": 9000
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(v.history.thinking.elapsed.is_some());
+                assert!(v.drafts["a"].questions.is_pending());
+                v.composer.update(cx, |s, cx| s.set_value("Draft A", w, cx));
+
+                // 2. Switch A -> B (cold B): A is stashed, B loads cold.
+                v.select("b".into(), w, cx);
+                v.live = None;
+                assert!(!v.history.loaded());
+                assert_eq!(v.history_cache.len(), 1);
+                v.receive(
+                    json!({
+                        "type": "conversation.window",
+                        "resource": {"id": "b"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "21",
+                            "rows": [
+                                {"kind": "conversation", "id": "b", "conversation_id": "b",
+                                 "revision": "20", "deleted": false, "payload": {
+                                    "project_path": "/east", "handle": "beta"
+                                 }},
+                                {"kind": "turn", "id": "tb1", "conversation_id": "b",
+                                 "revision": "20", "position": "1", "deleted": false,
+                                 "payload": {"id": "tb1", "role": "user", "content": "Hello B"}}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.composer.update(cx, |s, cx| s.set_value("Draft B", w, cx));
+
+                // 3. Return B -> A BEFORE any network response resolves:
+                // A's cached transcript (including older page) + draft display immediately,
+                // stale thinking is cleared, and actions/questions/Stop/read-marking wait for catch-up.
+                v.chats.get_mut("a").unwrap().running = true;
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded());
+                assert!(v.history_syncing);
+                assert!(!v.history_ready());
+                assert_eq!(v.history.before.as_deref(), Some("older-a-2"));
+                assert_eq!(v.history.ordered_turns().len(), 2);
+                assert!(v.transcript.read(cx).row_count() > 0);
+                assert_eq!(v.composer.read(cx).value().as_ref(), "Draft A");
+                assert!(v.history.thinking.elapsed.is_none());
+                assert!(v.question_panel(w, cx).is_none());
+                assert!(!v.can_send(cx));
+                assert!(!v.can_interrupt());
+                v.interrupt(cx);
+                assert!(v.drafts["a"].turn_action.is_none());
+
+                // Rapid switch A -> B -> A while streams are held preserves both cached chats.
+                v.select("b".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded() && v.history_syncing);
+                assert_eq!(v.composer.read(cx).value().as_ref(), "Draft B");
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded() && v.history_syncing);
+                assert_eq!(v.history.before.as_deref(), Some("older-a-2"));
+
+                // Summary moves ahead on A before conversation catch-up arrives:
+                // must NOT mark rev 22 read while cached history is still at rev 18.
+                v.chats.get_mut("a").unwrap().needs_attention = false;
+                v.chats.get_mut("a").unwrap().revision = 22;
+                v.mark_visible();
+                v.chats.get_mut("a").unwrap().running = false;
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+                v.chats.get_mut("a").unwrap().running = true;
+
+                // 4. Catch-up arrives on A: empty conversation.changes advances watermark and
+                // reconciles without losing older pages; post-subscribe workspace sync still fires.
+                v.project_list = None;
+                v.settings_task = None;
+                v.receive(
+                    json!({
+                        "type": "conversation.changes",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {"generation": "db", "watermark": "22", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.history_syncing);
+                assert!(v.history_ready());
+                assert_eq!(v.history.cursor_revision, Some(22));
+                assert_eq!(v.history.before.as_deref(), Some("older-a-2"));
+                // Still unread and Stop stays disabled while awaiting summary sync or rev mismatch.
+                assert!(!v.can_interrupt());
+                v.mark_visible();
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {"generation": "db", "watermark": "22", "rows": []}
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.awaiting_live_sync);
+                assert!(v.project_list.is_some());
+                assert!(v.settings_task.is_some());
+                assert!(!v.can_interrupt());
+
+                // 5. Real delta updates A (question answered + rev 22): Stop is now enabled even
+                // while settings/model discovery are still running, disabled on disconnect, and
+                // read marking resumes once idle.
+                v.receive(
+                    json!({
+                        "type": "conversation.changes",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "23",
+                            "rows": [
+                                {"kind": "conversation", "id": "a", "conversation_id": "a",
+                                 "revision": "22", "deleted": false, "payload": {
+                                    "project_path": "/east", "handle": "alpha"
+                                 }},
+                                {"kind": "segment", "id": "sa-q", "conversation_id": "a",
+                                 "revision": "22", "deleted": false,
+                                 "payload": {
+                                    "id": "sa-q", "turn_id": "ta2", "order": 1,
+                                    "kind": "request_user_input",
+                                    "request_user_input": {
+                                        "request_id": "req-a",
+                                        "status": "answered"
+                                    }
+                                 }}
+                            ]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.drafts["a"].questions.is_pending());
+                assert_eq!(v.history.live_revision, 22);
+                assert!(v.settings_task.is_some() && v.model_list.is_some());
+                assert!(v.can_interrupt());
+                v.drafts.get_mut("a").unwrap().send = Some(Task::ready(()));
+                assert!(v.can_interrupt());
+                v.drafts.get_mut("a").unwrap().send = None;
+                v.disconnected = true;
+                assert!(!v.can_interrupt());
+                v.disconnected = false;
+                v.chats.get_mut("a").unwrap().running = false;
+                assert!(!v.can_interrupt());
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+                v.mark_visible();
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Read);
+
+                // 6. conversation.reset (catchup_limit) on cached B recovers via cursorless
+                // switch_chat without disconnecting; generation_changed still bails.
+                v.select("b".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded() && v.history_syncing);
+                v.receive(
+                    json!({
+                        "type": "conversation.reset",
+                        "resource": {"id": "b"},
+                        "payload": {
+                            "code": "resync_required",
+                            "reason": "catchup_limit",
+                            "generation": "db",
+                            "watermark": "900"
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                v.live = None;
+                assert!(!v.disconnected);
+                assert!(!v.history.loaded());
+                assert!(!v.history_syncing);
+                assert!(
+                    v.receive(
+                        json!({
+                            "type": "conversation.reset",
+                            "resource": {"id": "b"},
+                            "payload": {
+                                "code": "resync_required",
+                                "reason": "generation_changed",
+                                "generation": "db-2",
+                                "watermark": "1"
+                            }
+                        }),
+                        w,
+                        cx,
+                    )
+                    .is_err()
+                );
+
+                // 7. Deletion while away evicts cached chat A; tombstone on active cached chat
+                // clears the displayed transcript immediately; full connect clears cache.
+                assert_eq!(v.history_cache.len(), 1);
+                v.select("a".into(), w, cx);
+                v.live = None;
+                assert!(v.history.loaded() && v.transcript.read(cx).row_count() > 0);
+                v.receive(
+                    json!({
+                        "type": "conversation.changes",
+                        "resource": {"id": "a"},
+                        "project_path": "/east",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "24",
+                            "rows": [{
+                                "kind": "conversation", "id": "a", "conversation_id": "a",
+                                "revision": "24", "deleted": true, "payload": {}
+                            }]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert!(!v.history.loaded());
+                assert!(!v.history_syncing);
+                assert_eq!(v.transcript.read(cx).row_count(), 0);
+                v.receive(
+                    json!({
+                        "type": "conversations.changes",
+                        "payload": {
+                            "generation": "db",
+                            "watermark": "24",
+                            "rows": [{
+                                "kind": "conversation", "id": "a", "conversation_id": "a",
+                                "revision": "24", "deleted": true, "payload": {}
+                            }]
+                        }
+                    }),
+                    w,
+                    cx,
+                )
+                .unwrap();
+                assert_eq!(v.history_cache.len(), 0);
+
+                let reset = |generation| json!({
+                    "type":"conversations.reset",
+                    "payload":{"reason":"catchup_limit", "generation":generation}
+                });
+                assert!(v.receive(reset("different"), w, cx).is_err());
+                v.receive(reset("db"), w, cx).unwrap();
+                assert!(!v.overview.summaries && v.awaiting_live_sync);
+                assert!(v.receive(reset("db"), w, cx).is_err());
+
+                v.connect(cx);
+                v.live = None;
+                assert_eq!(v.history_cache.len(), 0);
+            });
+        });
+    }
+}

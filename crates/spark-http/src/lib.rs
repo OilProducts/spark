@@ -2,6 +2,8 @@
 
 //! Axum HTTP composition for the Spark Workspace routes.
 
+pub const SPARK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 mod app;
 mod background;
 mod claude_auth;

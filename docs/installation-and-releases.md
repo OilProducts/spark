@@ -17,14 +17,14 @@ Download the installer for your platform from the GitHub Releases page:
 
 - **macOS (Gatekeeper / unnotarized builds):**
   - Open the `.dmg` and drag **Spark.app** into `/Applications`.
-  - When a release is built without Apple Developer signing and notarization secrets, CI ad-hoc seals the bundle (`signingIdentity: "-"`) so Apple Silicon Gatekeeper does not report it as damaged, but macOS will still warn that the developer cannot be verified on first launch.
+  - When a release is built without Apple Developer signing and notarization secrets, CI ad-hoc seals the bundle with `codesign` so Apple Silicon Gatekeeper does not report it as damaged, but macOS will still warn that the developer cannot be verified on first launch.
   - To open an unnotarized build: try opening **Spark.app**, dismiss the prompt, open **System Settings → Privacy & Security**, and click **Open Anyway**. Alternatively, remove the quarantine attribute after verifying the download checksum: `xattr -dr com.apple.quarantine /Applications/Spark.app`.
 - **Linux (per-user `.tar.gz` archive):**
-  - Spark Desktop uses your system's WebKitGTK 4.1, GTK 3, and ALSA libraries directly (no AppImage or FUSE runtime). Make sure they are installed before installing or updating Spark:
-    - Ubuntu 24.04+ / Debian 13+: `sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libasound2t64`
-    - Ubuntu 22.04 / Debian 12: `sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libasound2`
-    - Fedora: `sudo dnf install webkit2gtk4.1 alsa-lib`
-    - Arch: `sudo pacman -S webkit2gtk-4.1 alsa-lib`
+  - Spark Desktop uses xkbcommon X11, fontconfig and ALSA. Make sure they are installed before installing or updating Spark:
+    - Ubuntu 24.04+ / Debian 13+: `sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 libfontconfig1 libasound2t64`
+    - Ubuntu 22.04 / Debian 12: `sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 libfontconfig1 libasound2`
+    - Fedora: `sudo dnf install libxkbcommon-x11 fontconfig alsa-lib`
+    - Arch: `sudo pacman -S libxkbcommon-x11 fontconfig alsa-lib`
   - Unpack the downloaded archive and run the per-user installer:
     ```bash
     # Optional: verify checksum
@@ -34,7 +34,7 @@ Download the installer for your platform from the GitHub Releases page:
     ./spark/install.sh
     ```
   - `./spark/install.sh` checks shared-library prerequisites before modifying anything, stages the matching `spark-desktop` and `spark` pair under `${XDG_DATA_HOME:-$HOME/.local/share}/spark/versions/<version>/`, switches `${XDG_DATA_HOME:-$HOME/.local/share}/spark/current` atomically, and installs the **Spark** launcher and icon into your applications menu. Once installed, you can delete the downloaded tarball and extracted `spark/` folder.
-  - To run directly without installing a launcher or CLI link, launch `./spark/spark-desktop` from the extracted folder. Uninstalled copies check for updates but require an installed copy (or manual replacement) to apply them.
+  - To run directly without installing a launcher or CLI link, launch `./spark/spark-desktop` from the extracted folder. The built-in updater is disabled for uninstalled copies. Run `./spark/install.sh` to enable updates or replace the extracted copy manually.
   - Running `just run-release` from source leaves the applications menu unchanged.
   - Linux archives are built on Ubuntu 22.04 for broad glibc compatibility.
   - **Migrating from a legacy Linux AppImage (0.2.9 and earlier):** Legacy AppImages continue to run and are never served `.tar.gz` bundles by the update feed. To switch to the per-user archive, install the runtime libraries above and run `./spark/install.sh` once from the extracted archive. The installer keeps `~/.spark` data, unrelated `~/.local/bin/spark` binaries, and custom `.desktop` files intact, updates only the Spark-managed launcher and managed `~/.local/bin/spark` symlink, and leaves `~/Applications/Spark.AppImage` untouched so you can remove it after confirming the new install works.
@@ -66,7 +66,7 @@ On Linux, `./spark/install.sh` adds `~/.local/bin/spark` pointing to `${XDG_DATA
 
 ### Runtime prerequisites
 
-Spark Desktop and `spark-server` embed the React UI and bundled skills and guides, so you do **not** need Rust, Node.js, or a source checkout to run Spark. Install at least one agent CLI on `PATH` or configure it in **Settings → Models & accounts → Agent harnesses**. Spark supports Codex, Claude Code 2.1.281+ and ACP-compatible agents.
+Spark Desktop runs GPUI natively. The headless server includes the GPUI WebAssembly app for browsers with WebGL. Both packages include skills and guides and run without a build toolchain or source checkout. Install at least one agent CLI on `PATH` or configure it in **Overview → Models & accounts**. Spark supports Codex, Claude Code 2.1.281+ and ACP-compatible agents.
 
 On macOS and Linux, Spark Desktop hydrates its process `PATH` at startup from your interactive login shell (`-ilc`, bounded by a 2-second deadline) merged with standard user/Homebrew directories (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`), so tools configured in `~/.zprofile`, `~/.zshrc`, or `~/.bashrc` work when launched from Finder, Spotlight, Dock, or a desktop launcher.
 
@@ -76,7 +76,7 @@ Keep Spark Desktop open while you try a change. Run `just preview` at the root o
 
 1. In [GitHub Actions → Spark Preview](https://github.com/OilProducts/spark/actions/workflows/preview.yml), open the successful `dev` run for the commit you want.
 2. Download the artifact for your platform and unzip it. Choose `aarch64` for Apple Silicon or `x86_64` for Intel Macs, Linux or Windows.
-3. On macOS, drag **Spark Preview.app** from the DMG into Applications. On Windows, run the Preview installer. On Linux, unpack `Spark-Preview_*_linux_x86_64.tar.gz` and run `./spark-preview/spark-preview` directly. Preview skips the Linux launcher installation.
+3. On macOS, drag **Spark Preview.app** from the DMG into Applications. On Windows, manually uninstall any Tauri-based Spark Preview before installing the GPUI Preview. Leave your regular Spark installation in place. On Linux, unpack `Spark-Preview_*_linux_x86_64.tar.gz` and run `./spark/spark-desktop` directly. To install a Preview launcher, run `./spark/spark-desktop --install` from the extracted archive.
 
 Look for the purple icon and **Preview** label. Each build includes its matching CLI for agents. Preview starts fresh and reuses `~/.spark-preview` across launches, even if the shell has `SPARK_HOME` set. Choose a model and sign in as needed. Close Preview before switching builds. A newer build can upgrade the Preview database.
 
@@ -102,24 +102,21 @@ spark-server init
 spark-server serve --host 127.0.0.1 --port 8000
 ```
 
-Each headless archive embeds the production frontend and bundled assets directly in `bin/spark-server` and includes the matching `bin/spark` CLI. Headless installations do not include a self-updater; upgrade by downloading and unpacking the newer archive.
+Open the one-time local link printed by the server or visit [Spark](http://127.0.0.1:8000/) and paste the private owner token from `$SPARK_HOME/runtime/owner.token`. Each archive includes the matching `bin/spark` CLI. `bin/spark-server` serves the embedded GPUI Wasm app at `/` without a separate UI directory. Upgrade by downloading and unpacking the newer archive.
 
 ## Desktop updates and stored data
 
-- Spark Desktop uses Tauri 2's updater to check `latest.json` and verify signed updates. The machine being updated uses its own release feed and signing key configuration.
-- When an update is available, the local Desktop app shows a banner with **Restart to update**, **Release notes**, and **Remind me later**. You can also check and install manually under **Settings → System → Desktop updates**.
-- On Windows, Spark downloads and verifies the update in the background before showing the banner. Choosing **Restart to update** runs the installer silently and reopens Spark. Other platforms download when you choose to restart.
-- Spark checks for active sessions before installing and asks for confirmation if restarting would interrupt work.
+Spark Desktop checks the public `latest.json` feed at launch and verifies packages with its embedded signing key. Choose **Review update**, **Release notes** or **Later**. For a manual check, open **Overview → Machines → Check this desktop for updates**. Use the installed pair on Linux or a writable Applications folder on macOS. On Windows the app stops sharing and closes its server before launching the verified NSIS installer.
+
+Save drafts and check the machine and version before choosing **Install and restart**. If Spark reports active sessions, wait for them to finish or explicitly choose **Interrupt and restart**.
 
 ### Update a linked workstation
 
-1. On the laptop, select the workstation's tab in Spark Desktop or the local browser UI. Open **Settings → System → Desktop updates** and choose **Check for updates**.
-2. Select **Restart to update** and confirm the workstation name and version. If the workstation has active sessions, wait for them to finish or explicitly choose **Interrupt and restart**.
-3. Stay in **Settings** on the workstation tab until Spark reconnects and verifies the installed version. Leaving Settings clears the progress message. A dropped connection can mean the installer has already started. Spark never repeats the installation automatically. If verification times out, check the workstation's version before trying again.
+In **Overview → Machines**, choose **Check for updates** beside the directly paired desktop. The workstation uses its own feed and key. Confirm the machine and version as above. A restart can disconnect the request. Spark checks the installed version for up to 90 seconds without repeating the installation. If verification times out, check the workstation before trying again.
 
 Both machines need a version supporting linked updates. For 0.2.7 and earlier, upgrade locally once. The controls appear only for a directly connected, compatible Desktop target with signed updates configured. Preview and headless servers cannot install updates this way.
 
-Pair only machines you trust. An existing machine-bound pairing grants this access too. Only the local owner can initiate an update through the link. Agents and other linked machines cannot relay the command. To withdraw access, revoke the pairing under **Settings → System → Machines** on the workstation.
+Pair only machines you trust. An existing machine-bound pairing grants this access too. Only the local owner can initiate an update through the link. Agents and other linked machines cannot relay the command. To withdraw access, revoke the pairing in **Overview → Machines** on the workstation.
 
 ### Database upgrades and recovery
 
@@ -158,46 +155,31 @@ Backups live in `state-backups/state-v<schema>-<uuid>.sqlite3` beside the databa
 
 Releases are driven by [`.github/workflows/release.yml`](../.github/workflows/release.yml) on pushes of tags matching `v*`.
 
-### 1. Public vs. private release feed visibility
+### 1. Release feed
 
-Tauri's desktop updater fetches `latest.json` and platform update bundles **unauthenticated** over HTTPS. **Never embed a GitHub token or signing secret in the application binary or config.**
-
-- **Public repository (`OilProducts/spark` is public):** Releases and `latest.json` live directly on `OilProducts/spark`, and the workflow works out of the box with the default `GITHUB_TOKEN` and `https://github.com/${{ github.repository }}/releases/latest/download/latest.json`.
-- **Private repository (`OilProducts/spark` stays private):** End-user installs receive HTTP 404 when fetching `latest.json` from a private repo. Create a dedicated **public** releases-only repository (for example, `OilProducts/spark-releases`), **initialize it with at least one commit on its default branch** (GitHub cannot create tags/releases on an empty repository), provision a CI-only fine-grained PAT (`RELEASES_REPO_TOKEN` with `Contents: Read and write` scoped only to that public releases repo), and make these exact edits in `.github/workflows/release.yml`:
-  1. Replace `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` with `GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}` in `prepare-release`, the Linux upload step of `desktop`, `headless`, and `publish`. On macOS and Windows, pass `GITHUB_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}` to `tauri-apps/tauri-action@v1`.
-  2. Set a target repo env var (e.g., `RELEASE_REPO=OilProducts/spark-releases`) and pass it to every GitHub release API/CLI call:
-     - In `prepare-release`, list, create and update drafts under `repos/${RELEASE_REPO}/releases`. Keep `generate-notes` pointed at `${GITHUB_REPOSITORY}` so commit and PR notes come from the source repo.
-     - `desktop` (`tauri-action@v1` on macOS/Windows and `gh release upload` on Linux): add `owner: OilProducts` and `repo: spark-releases` under `tauri-action`'s `with:`, change the Linux `gh release upload` `--repo` flag to `--repo "${RELEASE_REPO}"`, and point `plugins.updater.endpoints` in the generated overlay to `https://github.com/OilProducts/spark-releases/releases/latest/download/latest.json`.
-     - `headless`: add `--repo "${RELEASE_REPO}"` to `gh release upload`.
-     - `publish`: use `repos/${RELEASE_REPO}/releases/${RELEASE_ID}` and change `gh release upload` `--repo` to `--repo "${RELEASE_REPO}"` for `latest.json`.
+The desktop reads [latest.json](https://github.com/OilProducts/spark/releases/latest/download/latest.json) and downloads updates over HTTPS without credentials. Keep both the feed and packages publicly readable. Never embed GitHub tokens or signing secrets. For a separate feed, set `SPARK_UPDATE_URL` when building the desktop and publish packages at the URLs recorded in the manifest. The workflow currently publishes to this public repository.
 
 ### 2. Provisioning signing keys and GitHub secrets/variables
 
-Generate an offline Ed25519/minisign updater signing keypair once using Tauri CLI:
-
-```bash
-cargo tauri signer generate -w ~/.tauri/spark-updater.key
-```
-
-Store the generated keypair safely (never commit the private key):
+Keep the existing Minisign key pair so installed clients can verify updates. For a new feed, generate a key pair offline with `minisign -G -s spark.key -p spark.pub`. Store both files safely. Encode each complete file, including its header, as single-line base64. Never commit the private key.
 
 | Kind | Name | Required | Purpose |
 | --- | --- | --- | --- |
-| Secret | `TAURI_SIGNING_PRIVATE_KEY` | Yes | Contents of `~/.tauri/spark-updater.key` used by `tauri-action` to sign updater bundles |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY` | Yes | Base64 private key file used by `updater.py` |
 | Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | If key is encrypted | Passphrase for `TAURI_SIGNING_PRIVATE_KEY` |
-| Variable | `SPARK_UPDATER_PUBKEY` | Yes | Contents of `~/.tauri/spark-updater.key.pub` embedded into `plugins.updater.pubkey` in release builds |
-| Secret | `APPLE_CERTIFICATE` | Optional | Base64-encoded Developer ID Application `.p12` certificate (when unset, CI ad-hoc seals with `signingIdentity: "-"`) |
+| Variable | `SPARK_UPDATER_PUBKEY` | Yes | Base64 public key file embedded in release builds and used to verify signatures |
+| Secret | `APPLE_CERTIFICATE` | Optional | Base64-encoded Developer ID Application `.p12` certificate (when unset, CI uses ad hoc signing) |
 | Secret | `APPLE_CERTIFICATE_PASSWORD` | Optional | Password for `APPLE_CERTIFICATE` |
 | Secret | `APPLE_SIGNING_IDENTITY` | Optional | Developer ID Application identity string |
 | Secret | `APPLE_ID` | Optional | Apple ID for notarization |
 | Secret | `APPLE_PASSWORD` | Optional | App-specific password for notarization |
 | Secret | `APPLE_TEAM_ID` | Optional | Apple Developer Team ID |
-| Secret | `WINDOWS_CERTIFICATE` | Optional | Base64-encoded Authenticode `.pfx` certificate (imported into `Cert:\CurrentUser\My` in CI and passed via `bundle.windows.certificateThumbprint`) |
+| Secret | `WINDOWS_CERTIFICATE` | Optional | Base64-encoded Authenticode `.pfx` certificate (imported into `Cert:\CurrentUser\My` in CI and used by `signtool` to sign the NSIS installer) |
 | Secret | `WINDOWS_CERTIFICATE_PASSWORD` | Optional | Password for `WINDOWS_CERTIFICATE` (required whenever `WINDOWS_CERTIFICATE` is set) |
 
 ### 3. Cutting a release
 
-1. On a feature branch from `dev`, bump `[workspace.package].version` in the root `Cargo.toml` (for example, `0.2.0`). `apps/spark-desktop/tauri.conf.json` reads this single version automatically, and `spark --version` / `spark-server --version` inherit it. Merge the preparation PR into `dev` after automated checks and independent review under the [Git policy](../AGENTS.md#git-policy).
+1. On a feature branch from `dev`, bump `[workspace.package].version` in the root `Cargo.toml` (for example, `0.2.0`). Refresh `Cargo.lock` and add `docs/releases/vX.Y.Z.md`. The desktop, CLI and server inherit the workspace version. Merge the preparation PR into `dev` after automated checks and independent review under the [Git policy](../AGENTS.md#git-policy).
 2. Open a GitHub release PR from `dev` into `main`. Record the version, candidate commit and `just test` result on the PR. If the candidate tree changes, repeat the gate. Every merge into `main` is a release and requires explicit authorization from the user.
 3. Once the user authorizes the release and checks pass, merge the release PR on GitHub. Set `merge_sha` to the resulting commit on `main` and `candidate_sha` to the tested commit. Verify the workspace version and replace the example tag below. Push only the tag.
    ```bash
@@ -207,17 +189,15 @@ Store the generated keypair safely (never commit the private key):
    git tag v0.2.0 "$merge_sha" &&
    git push origin refs/tags/v0.2.0
    ```
-4. Wait for the **Release** workflow to finish:
-   - `prepare-release` verifies `Cargo.toml` matches the tag, checks signing inputs, and creates (or reuses) a single draft release with generated release notes.
-   - `desktop` builds all four targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`) with `SPARK_REQUIRE_BUILT_FRONTEND=1`, bundles `spark`, signs updater bundles (using `tauri-action` on macOS/Windows and `package-linux.sh` + `tauri signer sign --app-version` on Linux), and uploads assets to the draft release.
-   - `headless` builds and uploads the Linux x64 and macOS Apple Silicon `.tar.gz` + `.sha256` archives.
-   - `publish` merges the signed Linux `linux-x86_64-tar` entry into `latest.json`, validates that `latest.json` contains all four platform keys (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64-tar`, `windows-x86_64`) with non-empty `url`, matching `signature`, and `notes` while forbidding legacy `linux-x86_64` / `linux-x86_64-appimage` keys, verifies every expected installer/updater/headless asset is attached, and only then flips `draft=false`.
+4. Follow the **Release** workflow through publication.
+   - `prepare-release` checks the tag, version and signing inputs. It creates or reuses a draft with the release notes.
+   - `desktop` runs [the native packaging workflow](../.github/workflows/gpui-desktop.yml). [package-desktop.sh](../apps/spark-gpui/package-desktop.sh) pairs GPUI with the CLI for Linux x64, both Mac architectures and Windows x64. Windows uses [windows-installer.nsi](../apps/spark-gpui/windows-installer.nsi). The jobs upload build artifacts for signing.
+   - `web-ui` builds the GPUI Wasm distribution once on Linux. Both `headless` jobs download it and set `SPARK_REQUIRE_BUILT_FRONTEND=1` to embed it. They check binary versions and upload the Linux x64 and macOS Apple Silicon archives and checksums to the draft.
+   - `publish` checks the Linux checksum and both DMGs. [updater.py](../apps/spark-gpui/updater.py) signs and verifies the two Mac app archives, Linux archive and Windows installer using Minisign, checks each key ID and version and writes `latest.json`. The job uploads the desktop files, checks both headless archives and checksums are present, rejects AppImages and compares downloaded desktop assets and manifest byte for byte before publishing.
+5. Verify that the release is public at the expected tag. Check both headless archives and checksums, both DMGs, the Linux archive, Windows installer and the four signed packages listed in `latest.json`. Confirm the public feed reports the released version and links to that tag.
 
-### 4. Recovering from a failed `publish` gate
+### 4. Recovering from a failed release
 
-If the `publish` gate fails (for example, if two parallel `desktop` matrix legs raced while updating `latest.json` and dropped one platform key), the release remains safely in **draft** state:
+Check the job log and the release state before retrying. If the release is already public, verify its files and feed before taking further action. Never move a published tag.
 
-1. Check the `publish` job log to see which platform key or asset is missing.
-2. Re-run the `desktop` matrix leg for the missing platform (or re-run failed jobs); `tauri-action` re-uploads its assets and re-merges its platform entry into `latest.json` on the existing draft release.
-3. Re-run the `publish` job.
-4. If the draft state is corrupted, delete the draft release in GitHub Releases and re-run the entire workflow for the same tag (`prepare-release` creates a clean draft automatically).
+For a draft, correct missing credentials or runner problems and rerun the failed jobs for the same tag. If artifacts have expired, rerun the entire workflow. The workflow reuses the draft and replaces matching files. For unexpected files, inspect the draft and remove only confirmed stale assets before retrying. A source change needs a new reviewed release candidate. Repeat the publication checks after recovery.

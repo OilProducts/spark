@@ -11,10 +11,11 @@ const BUNDLED_SKILLS: &[&str] = &[
     "coordinator/SKILL.md",
     "council/SKILL.md",
     "delegate/SKILL.md",
+    "focused-pr/SKILL.md",
     "pr-evidence/SKILL.md",
+    "pr-pipeline/SKILL.md",
     "research-and-evaluation/SKILL.md",
-    "software-change/SKILL.md",
-    "software-delivery/SKILL.md",
+    "simplicity-audit/SKILL.md",
     "takeover/SKILL.md",
     "triage/SKILL.md",
     "verify/SKILL.md",
@@ -30,7 +31,7 @@ fn frontend_resource_order_prefers_explicit_ui_then_source_then_packaged() {
     fs::write(explicit_assets.join("app.js"), "explicit();").expect("explicit js");
 
     let project_root = temp.path().join("source-root");
-    let source_dist = project_root.join("frontend/dist");
+    let source_dist = project_root.join("apps/spark-gpui/dist");
     let source_assets = source_dist.join("assets");
     fs::create_dir_all(&source_assets).expect("source assets");
     fs::write(source_dist.join("index.html"), "<main>source</main>").expect("source index");
@@ -78,7 +79,7 @@ fn frontend_resource_order_prefers_explicit_ui_then_source_then_packaged() {
     assert!(packaged_index
         .text()
         .expect("utf-8")
-        .contains("<div id=\"root\"></div>"));
+        .contains("<title>Spark</title>"));
     assert_eq!(
         frontend::load_asset(&settings, "assets/spark-app-icon.png")
             .expect("asset lookup")

@@ -1684,13 +1684,13 @@ async fn chat_model_route_exposes_efforts_with_or_without_a_project() {
     }
     let temp = tempfile::tempdir().unwrap();
     let mut settings = settings(temp.path());
-    let binaries = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+    // Cargo puts test executables under <profile>/build/.../out or <profile>/deps.
+    let test = std::env::current_exe().unwrap();
+    let binaries = test
+        .ancestors()
+        .find(|dir| dir.ends_with("build") || dir.ends_with("deps"))
+        .and_then(Path::parent)
+        .expect("Cargo profile directory");
     std::env::set_var(
         "SPARK_CODEX_APP_SERVER_BIN",
         binaries.join("spark-agent-fake-codex-app-server"),

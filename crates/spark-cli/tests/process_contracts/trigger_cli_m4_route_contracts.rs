@@ -1327,12 +1327,7 @@ async fn project_inbox_and_trigger_issue_cli_use_the_real_routes() {
 async fn connection_and_usage_cli_read_claude_and_codex_through_the_real_routes() {
     let temp = tempfile::tempdir().unwrap();
     let mut settings = settings(temp.path());
-    let binaries = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .to_owned();
+    let binaries = Path::new(spark_bin()).parent().unwrap();
     let binary = |name: &str| {
         let path = binaries.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         assert!(

@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "apps/spark-desktop",
+    "apps/spark-gpui",
     "crates/spark-common",
     "crates/spark-storage",
     "crates/spark-assets",
@@ -14,7 +14,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.2.10"
+version = "0.3.0"
 edition = "2021"
 
 [profile.dev]

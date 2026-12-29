@@ -1,0 +1,57 @@
+name: GPUI checks
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - apps/spark-gpui/**
+      - crates/**
+      - Cargo.*
+      - justfile
+      - .github/workflows/gpui-ci.yml
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo fmt --all -- --check
+      - run: node --test apps/spark-gpui/browser.test.mjs
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxcb1-dev libxkbcommon-x11-dev libfontconfig-dev minisign fonts-dejavu-core
+          bash apps/spark-gpui/prepare-sherpa.sh x86_64-unknown-linux-gnu
+      - name: Test native, desktop and Preview
+        run: |
+          cargo test --locked -p spark-gpui
+          cargo test --locked -p spark-gpui --features desktop
+          cargo test --locked -p spark-gpui --features desktop native_release_round_trip -- --ignored
+          cargo test --locked -p spark-gpui --all-features
+      - name: Lint GPUI
+        run: |
+          cargo clippy --locked -p spark-gpui --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p spark-gpui --all-targets --no-deps --features desktop -- -D warnings
+          cargo clippy --locked -p spark-gpui --all-targets --no-deps --all-features -- -D warnings
+          cargo clippy --locked -p spark-gpui --all-targets --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo install --locked wasm-bindgen-cli --version 0.2.131
+      - name: Build GPUI Wasm and test the embedded web UI
+        run: |
+          bash apps/spark-gpui/package-web.sh
+          SPARK_REQUIRE_BUILT_FRONTEND=1 cargo test --locked -p spark-http --test contracts product_shell_contracts

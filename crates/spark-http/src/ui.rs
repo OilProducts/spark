@@ -50,12 +50,14 @@ pub(crate) async fn serve_asset(
     match loaded {
         Ok(Some(resource)) => {
             let content_type = content_type_for_asset(resource.logical_path());
-            // Vite puts a content hash in every bundle name, so a name never changes content.
-            // The icon is copied from frontend/public under a fixed name and must be rechecked.
-            let cache = if resource.logical_path() == "assets/spark-app-icon.png" {
-                "no-cache"
-            } else {
+            let cache = if resource
+                .logical_path()
+                .strip_prefix("assets/")
+                .is_some_and(hashed_gpui_asset)
+            {
                 "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
             };
             let mut response = serve_resource(resource, content_type);
             response
@@ -65,6 +67,20 @@ pub(crate) async fn serve_asset(
         }
         Ok(None) | Err(_) => json_detail(StatusCode::NOT_FOUND, "Asset not found"),
     }
+}
+
+fn hashed_gpui_asset(name: &str) -> bool {
+    let Some((stem, "js" | "wasm" | "ttf")) = name.rsplit_once('.') else {
+        return false;
+    };
+    let stem = name.strip_suffix("_bg.wasm").unwrap_or(stem);
+    let Some((prefix, hash)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    !prefix.is_empty()
+        && !name.contains('/')
+        && hash.len() == 12
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn serve_resource(resource: spark_assets::ResourceFile, content_type: &'static str) -> Response {
@@ -87,6 +103,7 @@ fn content_type_for_asset(path: &str) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("ico") => "image/x-icon",
         Some("json") | Some("map") => "application/json",
+        Some("ttf") => "font/ttf",
         Some("wasm") => "application/wasm",
         _ => "application/octet-stream",
     }

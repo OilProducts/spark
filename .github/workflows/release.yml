@@ -70,21 +70,11 @@ jobs:
           fi
 
           python3 - <<'PY'
-          import base64
           import os
           import sys
-
-          raw_pub = os.environ["SPARK_UPDATER_PUBKEY"].strip()
-          try:
-              lines = base64.b64decode(raw_pub, validate=True).decode("utf-8").splitlines()
-              if len(lines) < 2 or not lines[0].startswith("untrusted comment:"):
-                  raise ValueError("missing minisign untrusted comment header")
-              decoded = base64.b64decode(lines[1].strip(), validate=True)
-              if len(decoded) != 42 or decoded[:2] != b"Ed":
-                  raise ValueError(f"unexpected minisign public key payload (len={len(decoded)})")
-          except Exception as exc:
-              print(f"::error::SPARK_UPDATER_PUBKEY is not a valid Tauri minisign public key: {exc}", file=sys.stderr)
-              raise SystemExit(1)
+          sys.path.insert(0, "apps/spark-gpui")
+          from updater import decode, parse_pubkey_key_id
+          parse_pubkey_key_id(decode(os.environ["SPARK_UPDATER_PUBKEY"]))
           PY
 
           echo "version=${workspace_version}" >> "${GITHUB_OUTPUT}"
@@ -146,282 +136,44 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
   desktop:
-    name: Desktop (${{ matrix.target }})
     needs: prepare-release
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-            bin_ext: ''
-            is_macos: true
-            is_linux: false
-            is_windows: false
-            native_verify: true
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-            bin_ext: ''
-            is_macos: true
-            is_linux: false
-            is_windows: false
-            native_verify: false
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: ''
-            bin_ext: ''
-            is_macos: false
-            is_linux: true
-            is_windows: false
-            native_verify: true
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-            bin_ext: '.exe'
-            is_macos: false
-            is_linux: false
-            is_windows: true
-            native_verify: true
+    uses: ./.github/workflows/gpui-desktop.yml
+    with:
+      channel: release
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+
+  web-ui:
+    name: Build GPUI web UI
+    needs: prepare-release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux Tauri dependencies
-        if: matrix.is_linux
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libasound2-dev \
-            libwebkit2gtk-4.1-dev \
-            librsvg2-dev
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+      - run: cargo install --locked wasm-bindgen-cli --version 0.2.131
+      - run: bash apps/spark-gpui/package-web.sh
+      - uses: actions/upload-artifact@v4
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Verify native dictation libraries
-        shell: bash
-        run: bash apps/spark-desktop/prepare-sherpa.sh "${{ matrix.target }}"
-
-      - name: Install frontend dependencies
-        shell: bash
-        run: npm --prefix frontend ci
-
-      - name: Build and stage bundled spark CLI
-        shell: bash
-        env:
-          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
-          TARGET: ${{ matrix.target }}
-          BIN_EXT: ${{ matrix.bin_ext }}
-          NATIVE_VERIFY: ${{ matrix.native_verify }}
-        run: |
-          set -euo pipefail
-          cargo build --release --target "${TARGET}" -p spark-cli --bin spark
-          src="target/${TARGET}/release/spark${BIN_EXT}"
-          if [[ "${NATIVE_VERIFY}" == "true" ]]; then
-            # Check the installed CLI name before adding Tauri's staging suffix.
-            actual="$("${src}" --version)"
-            actual="${actual%$'\r'}"
-            expected="spark ${EXPECTED_VERSION}"
-            if [[ "${actual}" != "${expected}" ]]; then
-              echo "::error::Bundled spark --version mismatch: expected '${expected}', got '${actual}'"
-              exit 1
-            fi
-          fi
-          mkdir -p apps/spark-desktop/binaries
-          cp "${src}" "apps/spark-desktop/binaries/spark-${TARGET}${BIN_EXT}"
-
-      - name: Import Windows Authenticode certificate (optional)
-        id: win_cert
-        if: matrix.is_windows
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE)) {
-            "thumbprint=" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-            exit 0
-          }
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)) {
-            throw "WINDOWS_CERTIFICATE is set without WINDOWS_CERTIFICATE_PASSWORD."
-          }
-          $pfxPath = Join-Path $env:RUNNER_TEMP "spark-signing.pfx"
-          try {
-            $bytes = [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE.Trim())
-            [System.IO.File]::WriteAllBytes($pfxPath, $bytes)
-            $securePassword = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
-            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePassword
-            "thumbprint=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          } finally {
-            if (Test-Path $pfxPath) {
-              Remove-Item -Force $pfxPath
-            }
-          }
-
-      - name: Generate Tauri updater and signing overlay
-        id: overlay
-        shell: bash
-        env:
-          SPARK_UPDATER_PUBKEY: ${{ vars.SPARK_UPDATER_PUBKEY }}
-          IS_MACOS: ${{ matrix.is_macos }}
-          IS_WINDOWS: ${{ matrix.is_windows }}
-          HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
-          WINDOWS_CERT_THUMBPRINT: ${{ steps.win_cert.outputs.thumbprint }}
-        run: |
-          set -euo pipefail
-          overlay_path="$(node - <<'JS'
-          const fs = require('node:fs')
-          const path = require('node:path')
-
-          const overlayPath = path.join(process.env.RUNNER_TEMP, 'tauri.ci.overlay.json')
-          const repo = process.env.GITHUB_REPOSITORY
-          const pubkey = (process.env.SPARK_UPDATER_PUBKEY || '').trim()
-
-          const config = {
-              plugins: {
-                  updater: {
-                      pubkey,
-                      endpoints: [
-                          `https://github.com/${repo}/releases/latest/download/latest.json`,
-                      ],
-                  },
-              },
-          }
-
-          if (process.env.IS_MACOS === 'true' && process.env.HAS_APPLE_CERT !== 'true') {
-              config.bundle = config.bundle || {}
-              config.bundle.macOS = { signingIdentity: '-' }
-          }
-
-          const thumbprint = (process.env.WINDOWS_CERT_THUMBPRINT || '').trim()
-          if (process.env.IS_WINDOWS === 'true' && thumbprint) {
-              config.bundle = config.bundle || {}
-              config.bundle.windows = {
-                  certificateThumbprint: thumbprint,
-                  digestAlgorithm: 'sha256',
-                  timestampUrl: 'http://timestamp.digicert.com',
-              }
-          }
-
-          fs.writeFileSync(overlayPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
-          process.stdout.write(overlayPath.replace(/\\/g, '/'))
-          JS
-          )"
-          echo "path=${overlay_path}" >> "${GITHUB_OUTPUT}"
-
-      - name: Export optional Apple signing environment
-        if: matrix.is_macos
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          # Only export non-empty Apple secrets; setting APPLE_*="" overrides
-          # bundle.macOS.signingIdentity="-" and makes tauri-bundler attempt to
-          # import an empty .p12 certificate.
-          for name in \
-            APPLE_CERTIFICATE \
-            APPLE_CERTIFICATE_PASSWORD \
-            APPLE_SIGNING_IDENTITY \
-            APPLE_ID \
-            APPLE_PASSWORD \
-            APPLE_TEAM_ID
-          do
-            value="${!name:-}"
-            if [[ -n "${value}" ]]; then
-              delimiter="SPARK_APPLE_ENV_${name}_${RANDOM}_${RANDOM}"
-              {
-                echo "${name}<<${delimiter}"
-                printf '%s\n' "${value}"
-                echo "${delimiter}"
-              } >> "${GITHUB_ENV}"
-            fi
-          done
-
-      - name: Build and upload desktop bundle via tauri-action
-        if: ${{ !matrix.is_linux }}
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SPARK_REQUIRE_BUILT_FRONTEND: '1'
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: apps/spark-desktop
-          tagName: ${{ github.ref_name }}
-          releaseId: ${{ needs.prepare-release.outputs.release_id }}
-          releaseName: Spark ${{ github.ref_name }}
-          releaseBody: ${{ needs.prepare-release.outputs.release_body }}
-          releaseDraft: true
-          uploadUpdaterJson: true
-          retryAttempts: 3
-          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config tauri.release.conf.json --config ${{ steps.overlay.outputs.path }}
-
-      - name: Build, package, sign, and upload Linux desktop tarball
-        if: matrix.is_linux
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SPARK_REQUIRE_BUILT_FRONTEND: '1'
-          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
-          TARGET: ${{ matrix.target }}
-          OVERLAY_PATH: ${{ steps.overlay.outputs.path }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          (
-            cd apps/spark-desktop
-            npx --yes @tauri-apps/cli@2.13.1 build --ci --no-bundle \
-              --target "${TARGET}" \
-              --config tauri.release.conf.json \
-              --config "${OVERLAY_PATH}" -- --locked
-          )
-
-          out_dir="${RUNNER_TEMP}/linux-desktop"
-          rm -rf "${out_dir}"
-          bash apps/spark-desktop/package-linux.sh \
-            --version "${EXPECTED_VERSION}" \
-            --desktop-bin "target/${TARGET}/release/spark-desktop" \
-            --cli-bin "target/${TARGET}/release/spark" \
-            --output-dir "${out_dir}"
-
-          archive="${out_dir}/Spark_${EXPECTED_VERSION}_linux_x86_64.tar.gz"
-          npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "${EXPECTED_VERSION}" "${archive}"
-          test -s "${archive}.sig"
-
-          gh release upload "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            "${archive}" \
-            "${archive}.sig" \
-            "${archive}.sha256" \
-            --clobber
+          name: web-ui
+          path: apps/spark-gpui/dist
+          if-no-files-found: error
 
   headless:
     name: Headless (${{ matrix.target }})
-    needs: prepare-release
+    needs: [prepare-release, web-ui]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -435,12 +187,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          name: web-ui
+          path: apps/spark-gpui/dist
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -449,12 +199,6 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Build production frontend
-        shell: bash
-        run: |
-          npm --prefix frontend ci
-          npm --prefix frontend run build
 
       - name: Build, package, and upload headless archive
         shell: bash
@@ -465,7 +209,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          cargo build --release --target "${TARGET}" -p spark-server --bin spark-server -p spark-cli --bin spark
+          cargo build --locked --release --target "${TARGET}" -p spark-server --bin spark-server -p spark-cli --bin spark
 
           bin_dir="target/${TARGET}/release"
           actual_cli="$("${bin_dir}/spark" --version)"
@@ -502,249 +246,50 @@ jobs:
             --clobber
 
   publish:
-    name: Validate assets and publish release
+    name: Sign desktop packages, validate assets and publish
     needs: [prepare-release, desktop, headless]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
     steps:
-      - name: Merge Linux updater target, verify assets, and publish
-        shell: bash
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Spark-release-*
+          merge-multiple: true
+          path: packages
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Sign and verify all four updater packages
+        working-directory: packages
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SPARK_UPDATER_PUBKEY: ${{ vars.SPARK_UPDATER_PUBKEY }}
+          RELEASE_NOTES: ${{ needs.prepare-release.outputs.release_body }}
+        run: |
+          sha256sum -c "Spark_${VERSION}_linux_x86_64.tar.gz.sha256"
+          test -s "Spark_${VERSION}_aarch64.dmg"
+          test -s "Spark_${VERSION}_x64.dmg"
+          python3 ../apps/spark-gpui/updater.py "$VERSION"
+      - name: Upload, compare the draft with the verified files, and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
-          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
-          TAG_NAME: ${{ github.ref_name }}
-          SPARK_UPDATER_PUBKEY: ${{ vars.SPARK_UPDATER_PUBKEY }}
+        shell: bash
         run: |
-          set -euo pipefail
-          release_json="${RUNNER_TEMP}/release.json"
-          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > "${release_json}"
-
-          latest_asset_url="$(jq -r '.assets[] | select(.name == "latest.json") | .url' "${release_json}")"
-          if [[ -z "${latest_asset_url}" ]]; then
-            echo "::error::Draft release ${RELEASE_ID} is missing latest.json."
-            exit 1
-          fi
-
-          linux_tar_name="Spark_${EXPECTED_VERSION}_linux_x86_64.tar.gz"
-          linux_tar_download_url="$(jq -r --arg name "${linux_tar_name}" '.assets[] | select(.name == $name) | .browser_download_url' "${release_json}")"
-          linux_sig_asset_url="$(jq -r --arg name "${linux_tar_name}.sig" '.assets[] | select(.name == $name) | .url' "${release_json}")"
-          if [[ -z "${linux_tar_download_url}" || -z "${linux_sig_asset_url}" ]]; then
-            echo "::error::Draft release ${RELEASE_ID} is missing ${linux_tar_name} or ${linux_tar_name}.sig."
-            exit 1
-          fi
-
-          latest_json="${RUNNER_TEMP}/latest.json"
-          linux_sig_file="${RUNNER_TEMP}/${linux_tar_name}.sig"
-          gh api -H "Accept: application/octet-stream" "${latest_asset_url}" > "${latest_json}"
-          gh api -H "Accept: application/octet-stream" "${linux_sig_asset_url}" > "${linux_sig_file}"
-
-          python3 - "${latest_json}" "${linux_tar_download_url}" "${linux_sig_file}" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          latest_path = Path(sys.argv[1])
-          linux_url = sys.argv[2].strip()
-          linux_sig = Path(sys.argv[3]).read_text(encoding="utf-8").strip()
-
-          latest = json.loads(latest_path.read_text(encoding="utf-8"))
-          platforms = latest.setdefault("platforms", {})
-          if not isinstance(platforms, dict):
-              raise SystemExit("latest.json platforms field must be an object")
-
-          for legacy_key in ("linux-x86_64", "linux-x86_64-appimage"):
-              if legacy_key in platforms:
-                  raise SystemExit(
-                      f"Refusing to publish: legacy Linux updater key {legacy_key!r} is present in latest.json"
-                  )
-
-          platforms["linux-x86_64-tar"] = {
-              "url": linux_url,
-              "signature": linux_sig,
-          }
-          latest_path.write_text(f"{json.dumps(latest, indent=2)}\n", encoding="utf-8")
-          PY
-
-          gh release upload "${TAG_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            "${latest_json}" \
-            --clobber
-
-          # Re-read the uploaded draft state so the publish gate validates exactly
-          # what GitHub Releases will serve once draft=false.
-          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > "${release_json}"
-          latest_asset_url="$(jq -r '.assets[] | select(.name == "latest.json") | .url' "${release_json}")"
-          gh api -H "Accept: application/octet-stream" "${latest_asset_url}" > "${latest_json}"
-
-          python3 - "${release_json}" "${latest_json}" "${EXPECTED_VERSION}" "${TAG_NAME}" <<'PY'
-          import base64
-          import json
-          import os
-          import sys
-          from pathlib import Path
-
-          release = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          latest = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
-          expected_version = sys.argv[3]
-          tag_name = sys.argv[4]
-
-          errors = []
-
-          def parse_pubkey_key_id(b64_pub: str) -> bytes:
-              lines = base64.b64decode(b64_pub.strip(), validate=True).decode("utf-8").splitlines()
-              if len(lines) < 2 or not lines[0].startswith("untrusted comment:"):
-                  raise ValueError("missing minisign header")
-              raw = base64.b64decode(lines[1].strip(), validate=True)
-              if len(raw) != 42 or raw[:2] != b"Ed":
-                  raise ValueError(f"unexpected pubkey payload len={len(raw)}")
-              return raw[2:10]
-
-          def parse_sig(b64_sig: str):
-              lines = base64.b64decode(b64_sig.strip(), validate=True).decode("utf-8").splitlines()
-              if len(lines) < 4 or not lines[0].startswith("untrusted comment:") or not lines[2].startswith("trusted comment:"):
-                  raise ValueError("missing minisign signature headers")
-              raw = base64.b64decode(lines[1].strip(), validate=True)
-              if len(raw) != 74 or raw[:2] not in (b"Ed", b"ED"):
-                  raise ValueError(f"unexpected signature payload len={len(raw)}")
-              trusted_comment = lines[2].removeprefix("trusted comment:").strip()
-              signed_version = None
-              for field in trusted_comment.split("\t"):
-                  if field.startswith("version:"):
-                      signed_version = field.removeprefix("version:")
-                      break
-              return raw[2:10], signed_version
-
-          try:
-              expected_key_id = parse_pubkey_key_id(os.environ["SPARK_UPDATER_PUBKEY"])
-          except Exception as exc:
-              errors.append(f"Invalid SPARK_UPDATER_PUBKEY: {exc}")
-              expected_key_id = None
-
-          if latest.get("version") != expected_version:
-              errors.append(
-                  f"latest.json version mismatch: expected {expected_version!r}, got {latest.get('version')!r}"
-              )
-          if not isinstance(latest.get("notes"), str) or not latest["notes"].strip():
-              errors.append("latest.json notes must be a non-empty string")
-
-          platforms = latest.get("platforms")
-          if not isinstance(platforms, dict):
-              errors.append("latest.json missing platforms object")
-              platforms = {}
-
-          forbidden_legacy_platforms = [
-              "linux-x86_64",
-              "linux-x86_64-appimage",
-          ]
-          for legacy_key in forbidden_legacy_platforms:
-              if legacy_key in platforms:
-                  errors.append(
-                      f"latest.json must not contain legacy Linux AppImage platform key: {legacy_key}"
-                  )
-
-          required_platforms = [
-              "darwin-aarch64",
-              "darwin-x86_64",
-              "linux-x86_64-tar",
-              "windows-x86_64",
-          ]
-          expected_linux_tar = f"Spark_{expected_version}_linux_x86_64.tar.gz"
-          for key in required_platforms:
-              entry = platforms.get(key)
-              if not isinstance(entry, dict):
-                  errors.append(f"latest.json missing required platform key: {key}")
-                  continue
-              url = entry.get("url")
-              if not isinstance(url, str) or not url.strip():
-                  errors.append(f"latest.json platform {key} missing non-empty url")
-              elif key == "linux-x86_64-tar" and not url.rstrip("/").endswith(f"/{expected_linux_tar}"):
-                  errors.append(
-                      f"latest.json platform {key} url ({url!r}) must end with '/{expected_linux_tar}'"
-                  )
-              sig = entry.get("signature")
-              if not isinstance(sig, str) or not sig.strip():
-                  errors.append(f"latest.json platform {key} missing non-empty signature")
-              elif expected_key_id is not None:
-                  try:
-                      sig_key_id, signed_version = parse_sig(sig)
-                      if sig_key_id != expected_key_id:
-                          errors.append(
-                              f"latest.json platform {key} signature key id ({sig_key_id.hex()}) does not match SPARK_UPDATER_PUBKEY ({expected_key_id.hex()})"
-                          )
-                      if signed_version is not None and signed_version.lstrip("v") != expected_version:
-                          errors.append(
-                              f"latest.json platform {key} signature version ({signed_version!r}) does not match expected {expected_version!r}"
-                          )
-                      if key == "linux-x86_64-tar" and signed_version is None:
-                          errors.append(
-                              f"latest.json platform {key} signature is missing --app-version binding in trusted comment"
-                          )
-                  except Exception as exc:
-                      errors.append(f"latest.json platform {key} has invalid minisign signature: {exc}")
-
-          asset_names = [a["name"] for a in release.get("assets", [])]
-
-          def has_any(predicate, description):
-              if not any(predicate(name) for name in asset_names):
-                  errors.append(f"Missing release asset: {description}")
-
-          # macOS arm64 & x64 DMGs
-          has_any(
-              lambda n: n.endswith(".dmg") and ("aarch64" in n or "arm64" in n),
-              "macOS Apple Silicon .dmg",
-          )
-          has_any(
-              lambda n: n.endswith(".dmg") and ("x64" in n or "x86_64" in n),
-              "macOS Intel .dmg",
-          )
-          # macOS updater bundles & signatures (both architectures)
-          mac_updater_archives = [n for n in asset_names if n.endswith(".app.tar.gz")]
-          mac_updater_sigs = [n for n in asset_names if n.endswith(".app.tar.gz.sig")]
-          if len(mac_updater_archives) < 2:
-              errors.append(f"Expected at least 2 macOS .app.tar.gz updater bundles, found {mac_updater_archives}")
-          if len(mac_updater_sigs) < 2:
-              errors.append(f"Expected at least 2 macOS .app.tar.gz.sig files, found {mac_updater_sigs}")
-
-          # Linux x64 desktop tarball, signature & checksum (and no legacy AppImage)
-          for required_linux in (
-              expected_linux_tar,
-              f"{expected_linux_tar}.sig",
-              f"{expected_linux_tar}.sha256",
-          ):
-              if required_linux not in asset_names:
-                  errors.append(f"Missing Linux desktop asset: {required_linux}")
-          stale_appimages = [n for n in asset_names if n.endswith(".AppImage") or n.endswith(".AppImage.sig")]
-          if stale_appimages:
-              errors.append(f"Unexpected legacy AppImage assets attached: {stale_appimages}")
-
-          # Windows x64 NSIS installer & signature
-          has_any(lambda n: n.endswith(".exe"), "Windows NSIS .exe installer")
-          has_any(lambda n: n.endswith(".exe.sig"), "Windows NSIS .exe.sig")
-
-          # Standalone headless archives & sha256 checksums
-          for triple in ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin"):
-              tar_name = f"spark-headless-{tag_name}-{triple}.tar.gz"
-              sha_name = f"{tar_name}.sha256"
-              if tar_name not in asset_names:
-                  errors.append(f"Missing headless archive: {tar_name}")
-              if sha_name not in asset_names:
-                  errors.append(f"Missing headless checksum: {sha_name}")
-
-          if errors:
-              print("Release publish gate failed:", file=sys.stderr)
-              for err in errors:
-                  print(f"  - {err}", file=sys.stderr)
-              print("Attached assets:", ", ".join(sorted(asset_names)), file=sys.stderr)
-              raise SystemExit(1)
-
-          print("Verified latest.json (all 4 platform keys, no legacy AppImage keys) and all expected release assets.")
-          PY
-
-          published_draft="$(gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
-            -F draft=false \
-            --jq '.draft')"
-          if [[ "${published_draft}" != "false" ]]; then
-            echo "::error::Expected published release ${RELEASE_ID} to have draft=false, got '${published_draft}'."
-            exit 1
-          fi
-          echo "Published Spark release ${TAG_NAME} (id=${RELEASE_ID})."
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          gh release upload "$GITHUB_REF_NAME" packages/* --clobber
+          gh api "$endpoint" > draft.json
+          jq -e --arg tag "$GITHUB_REF_NAME" '
+            .draft and .tag_name == $tag and
+            (all(.assets[]; .name | test("\\.AppImage(\\.sig)?$") | not))
+          ' draft.json
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin; do
+            archive="spark-headless-$GITHUB_REF_NAME-$target.tar.gz"
+            for name in "$archive" "$archive.sha256"; do
+              jq -e --arg name "$name" 'any(.assets[]; .name == $name and .size > 0)' draft.json
+            done
+          done
+          gh release download "$GITHUB_REF_NAME" -p 'Spark_*' -p latest.json -D uploaded
+          diff -r packages uploaded
+          gh api -X PATCH "$endpoint" -F draft=false | jq -e '.draft == false'

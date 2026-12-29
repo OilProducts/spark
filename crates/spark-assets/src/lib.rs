@@ -212,7 +212,7 @@ pub mod frontend {
             }
         }
 
-        let source_dist = settings.project_root.join("frontend/dist");
+        let source_dist = settings.project_root.join("apps/spark-gpui/dist");
         if has_index(&source_dist) {
             return Some((source_dist, ResourceSource::SourceTree));
         }

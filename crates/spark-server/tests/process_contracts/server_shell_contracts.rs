@@ -189,10 +189,11 @@ fn init_creates_runtime_layout_and_bundled_library() {
         "coordinator",
         "council",
         "delegate",
+        "focused-pr",
         "pr-evidence",
+        "pr-pipeline",
         "research-and-evaluation",
-        "software-change",
-        "software-delivery",
+        "simplicity-audit",
         "takeover",
         "triage",
         "verify",
@@ -431,6 +432,7 @@ fn installed_server_settings_serve_embedded_ui_beside_package_root() {
     assert_eq!(spark_assets::frontend::resolve_index_path(&settings), None);
     let index = spark_assets::frontend::load_index(&settings).expect("packaged index");
     assert_eq!(index.source(), ResourceSource::Packaged);
+    assert!(index.text().unwrap().contains("<title>Spark</title>"));
     assert_eq!(index.filesystem_path(), None);
 }
 
