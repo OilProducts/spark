@@ -258,7 +258,7 @@ impl Spark {
                 },
                 destination.to_owned(),
             ));
-        if let Some(legacy) = ed.original.as_ref().and_then(|d| d.legacy.as_ref()) {
+        if let Some(legacy) = ed.retired_action() {
             target_card = target_card.child(note(
                 colors.warning,
                 format!(

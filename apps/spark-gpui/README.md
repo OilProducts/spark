@@ -275,7 +275,7 @@ For a retired role, mission or static action, choose **Rebind or delete…** and
 
 ### Board reply triggers
 
-Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Check the host and topic number before choosing **Create trigger**. This works on a local Board or one hosted on a linked machine.
+Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Check the host and topic number before choosing **Create Board reply trigger**. This works on a local Board or one hosted on a linked machine.
 
 Use **Edit** to change the topic, chat, optional private reminder or activation setting. Check a changed topic before saving. Once enabled, a new reply from someone else can wake the chat with the topic ID, reply ID, author and optional reminder. Spark omits reply text, skips earlier replies and never posts to the Board through this editor. Disable and save to stop following. **Delete…** asks for confirmation using the saved topic and removes the trigger file and local settings. Chats and Board posts stay.
 

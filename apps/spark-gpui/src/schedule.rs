@@ -3,8 +3,7 @@ use super::*;
 use reqwest::Method;
 
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-const CHANGED: &str =
-    "Trigger changed. Your draft is kept. Discard it to load the current trigger.";
+const CHANGED: &str = "Trigger changed. Discard any edits and reopen it.";
 pub(super) const CHECK_FAILED: &str =
     "Nothing sent. Refresh and review the trigger and destination.";
 const UNCERTAIN: &str = "Creation not confirmed. Check the list before discarding this draft. Creating again could duplicate it.";
@@ -301,6 +300,14 @@ impl Editor {
         ed
     }
 
+    pub fn retired_action(&self) -> Option<&str> {
+        self.original
+            .as_ref()?
+            .legacy
+            .as_deref()
+            .filter(|_| self.chat.is_none())
+    }
+
     pub fn needs_topic(&self, cx: &App) -> bool {
         self.source_type == Source::BoardReply
             && (self.enabled
@@ -332,7 +339,7 @@ impl Editor {
         let note = self.reminder.read(cx).value().trim().to_owned();
         Ok(Definition {
             source_type: self.source_type,
-            legacy: None,
+            legacy: self.retired_action().map(str::to_owned),
             name,
             source,
             reminder: (!note.is_empty()).then_some(note),
@@ -559,7 +566,8 @@ impl Spark {
         }
         match &self.schedule.checked {
             Some(Err(msg)) => msg.to_string(),
-            _ => "Check the topic before saving.".into(),
+            _ if ed.needs_topic(cx) => "Check the topic before saving.".into(),
+            _ => "Topic not checked.".into(),
         }
     }
 
@@ -733,17 +741,15 @@ impl Spark {
                 }
             }
             CheckTopic if page == Page::Form => self.check_topic(cx),
-            Back if page == Page::Confirm
+            Back if matches!(page, Page::Chats | Page::Confirm)
                 && self
                     .schedule
                     .editor
                     .as_ref()
-                    .is_some_and(|ed| ed.source_type == Source::FlowEvent) =>
+                    .is_some_and(|ed| ed.source_type != Source::FlowEvent) =>
             {
-                self.schedule.editor = None;
-                self.schedule.leave(cx);
+                self.schedule.page = Page::Form;
             }
-            Back if matches!(page, Page::Confirm | Page::Chats) => self.schedule.page = Page::Form,
             Back => self.schedule.leave(cx),
             Discard if page == Page::Form => {
                 self.schedule.editor = None;
@@ -928,7 +934,13 @@ impl Spark {
                 let s = &mut v.schedule;
                 let Some(ed) = s.submitted(&key) else { return };
                 ed.saving = false;
-                let current = s.editor.as_ref().is_some_and(|ed| ed.key() == key);
+                // Back may have returned to the same trigger while the write was in flight.
+                let current = s.editor.as_ref().is_some_and(|ed| ed.key() == key)
+                    || (v.page == BasePage::Triggers
+                        && s.page == Page::Inspector
+                        && v.triggers.selected.as_ref().is_some_and(|(path, id)| {
+                            path == &key.0 && Some(id) == key.2.as_ref()
+                        }));
                 match result {
                     Ok((id, msg, secret)) => {
                         s.drafts.remove(&key);
@@ -946,7 +958,7 @@ impl Spark {
                     }
                     Err(failure) => {
                         let reason = if matches!(failure, WriteFailure::Rejected) {
-                            "Request rejected. Check the trigger settings and target chat."
+                            "Request rejected. Refresh and check the trigger settings."
                         } else if regenerate && !delete {
                             if let Some(id) = &key.2 { s.secrets.remove(&(key.0.clone(), id.clone())); }
                             "Secret change unconfirmed. Regenerate it again before updating the service."
@@ -1320,6 +1332,48 @@ mod tests {
         assert!(acknowledged(&key, None, deletion.clone()).is_none());
         deletion["project_path"] = json!("/East");
         assert!(acknowledged(&key, None, deletion).is_some());
+    }
+
+    #[gpui::test]
+    fn back_keeps_only_edits_and_pending_writes_for_retired_triggers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            spark.update(cx, |v, cx| {
+                v.live = None;
+                v.overview.summaries = true;
+                v.projects.push(Project {
+                    project_path: "/East".into(),
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                let mut retired = row();
+                retired["action"] = json!({"mode":"role","role":"curator"});
+                v.triggers.apply(Ok(json!([retired])));
+                v.open_triggers(Some(("/East".into(), "survey".into())), w, cx);
+                v.schedule_action(v.schedule.epoch, Action::Edit, w, cx);
+                v.schedule_action(v.schedule.epoch, Action::Back, w, cx);
+                assert!(v.schedule.drafts.is_empty());
+
+                retired["source_type"] = json!("flow_event");
+                retired["source"] = json!({});
+                v.triggers.apply(Ok(json!([retired])));
+                let mut act =
+                    |v: &mut Spark, action| v.schedule_action(v.schedule.epoch, action, w, cx);
+                act(v, Action::Edit);
+                assert_eq!(v.schedule.page, Page::Confirm);
+                act(v, Action::Back);
+                assert!(v.schedule.drafts.is_empty());
+                act(v, Action::Edit);
+                act(v, Action::Confirm);
+                assert!(v.schedule.busy());
+                act(v, Action::Back);
+                assert_eq!(v.schedule.page, Page::Inspector);
+                assert!(v.schedule.saving_in("/East"));
+            });
+        });
     }
 
     #[gpui::test]
