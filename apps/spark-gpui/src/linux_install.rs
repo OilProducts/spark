@@ -7,10 +7,10 @@
 //! - `<data>/icons/hicolor/256x256/apps/spark-desktop.png`
 //! - `$HOME/.local/bin/spark -> <data>/spark/current/spark` (only if free or Spark-managed)
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -75,118 +75,6 @@ pub(crate) struct Installation {
     pub legacy_appimage: PathBuf,
 }
 
-/// Handles `--version` and `--install` before GTK/Tauri initialization so they
-/// work headlessly without a display or opening `$SPARK_HOME`.
-pub(crate) fn maybe_handle_cli_args(preview: bool) -> Option<i32> {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match args.first()?.to_str()? {
-        "--version" if args.len() == 1 => {
-            let name = if preview { PREVIEW_BIN } else { DESKTOP_BIN };
-            println!("{name} {}", env!("CARGO_PKG_VERSION"));
-            Some(0)
-        }
-        "--install" => {
-            if args.len() > 1 {
-                eprintln!("Error: --install does not accept additional arguments.");
-                return Some(2);
-            }
-            if preview {
-                eprintln!(
-                    "Spark Preview runs directly from its unpacked folder and does not install a system launcher."
-                );
-                return Some(1);
-            }
-            match run_cli_install() {
-                Ok(s) => {
-                    println!(
-                        "Installed Spark {}:\n  Desktop:  {}\n  Launcher: {}",
-                        env!("CARGO_PKG_VERSION"),
-                        s.current_desktop.display(),
-                        s.launcher.display()
-                    );
-                    let cli_msg = match s.cli_status {
-                        CliLinkStatus::Created | CliLinkStatus::UpdatedLegacyLink => {
-                            format!("~/.local/bin/spark -> {}", s.current_cli.display())
-                        }
-                        CliLinkStatus::AlreadyManaged => {
-                            format!(
-                                "~/.local/bin/spark (already -> {})",
-                                s.current_cli.display()
-                            )
-                        }
-                        CliLinkStatus::PreservedExisting => format!(
-                            "left existing ~/.local/bin/spark untouched (bundled CLI at {})",
-                            s.current_cli.display()
-                        ),
-                    };
-                    println!("  CLI:      {cli_msg}");
-                    if s.legacy_appimage_present {
-                        println!(
-                            "Note: Existing ~/Applications/Spark.AppImage was left untouched. Remove it after confirming the new install works."
-                        );
-                    }
-                    Some(0)
-                }
-                Err(error) => {
-                    eprintln!("Spark installation failed:\n{error}");
-                    Some(1)
-                }
-            }
-        }
-        _ => None,
-    }
-}
-
-fn run_cli_install() -> io::Result<InstallSummary> {
-    let exe = std::env::current_exe()?;
-    let source = exe
-        .parent()
-        .ok_or_else(|| io::Error::other("Cannot resolve source directory for spark-desktop."))?;
-    Installation::from_env()?.install_from_directory(
-        source,
-        env!("CARGO_PKG_VERSION"),
-        validate_staged_pair,
-    )
-}
-
-/// Returns true when running from `<data>/spark/versions/<ver>/spark-desktop`.
-pub(crate) fn is_managed_install() -> bool {
-    Installation::for_running_exe().is_ok()
-}
-
-/// Best-effort icon repair on startup when running from a managed installation.
-pub(crate) fn ensure_installed_icon() {
-    if let Ok(install) = Installation::for_running_exe() {
-        let _ = install.ensure_icon();
-    }
-}
-
-/// Stages, validates, and atomically activates a verified `.tar.gz` update
-/// archive for a managed per-user Linux installation.
-pub(crate) fn install_verified_update(
-    bytes: &[u8],
-    expected_version: &str,
-) -> Result<PathBuf, String> {
-    let install = Installation::for_running_exe()?;
-    install
-        .apply_update_archive(bytes, expected_version, validate_staged_pair)
-        .map_err(|error| format!("Unable to install update: {error}"))?;
-    Ok(install.current_desktop())
-}
-
-/// Stages, validates (ELF + shared libraries + `--version` parity), and
-/// activates a verified `.tar.gz` update archive under `home` / `data_dir`.
-pub fn apply_verified_update_in(
-    home: &Path,
-    data_dir: &Path,
-    bytes: &[u8],
-    expected_version: &str,
-) -> Result<PathBuf, String> {
-    Installation::new(home, data_dir)
-        .apply_update_archive(bytes, expected_version, validate_staged_pair)
-        .map_err(|error| format!("Unable to install update: {error}"))
-}
-
 /// Replaces this process with the newly activated desktop binary via `execve`,
 /// releasing the home lock, server sockets, and agent lifeline pipe first.
 pub(crate) fn relaunch(target: &Path) -> io::Error {
@@ -231,14 +119,6 @@ impl Installation {
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| home.join(".local/share"));
         Ok(Self::new(&home, &data))
-    }
-
-    pub(crate) fn for_running_exe() -> Result<Self, String> {
-        let install = Self::from_env().map_err(|e| e.to_string())?;
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("Cannot resolve running executable path: {e}"))?;
-        install.verify_managed_exe(&exe)?;
-        Ok(install)
     }
 
     pub(crate) fn verify_managed_exe(&self, exe: &Path) -> Result<(), String> {
@@ -370,10 +250,10 @@ impl Installation {
 
         let version_dir = self.activate_staged_dir(staging, expected_version)?;
         let _ = self.ensure_icon();
-        if let Ok(entry) = self.desktop_entry() {
-            if self.read_managed_or_absent_launcher(&entry).is_ok() {
-                let _ = spark_storage::write_atomic(&self.launcher, entry);
-            }
+        if let Ok(entry) = self.desktop_entry()
+            && self.read_managed_or_absent_launcher(&entry).is_ok()
+        {
+            let _ = spark_storage::write_atomic(&self.launcher, entry);
         }
         let _ = self.ensure_cli_link();
         Ok(version_dir)
@@ -516,13 +396,13 @@ impl Installation {
             }
         }
         // Only remove the newly staged version once `current` no longer points at it.
-        if current_restored.is_ok() {
-            if let Err(error) = fs::remove_dir_all(new_version_dir) {
-                errors.push(format!(
-                    "could not remove {}: {error}",
-                    new_version_dir.display()
-                ));
-            }
+        if current_restored.is_ok()
+            && let Err(error) = fs::remove_dir_all(new_version_dir)
+        {
+            errors.push(format!(
+                "could not remove {}: {error}",
+                new_version_dir.display()
+            ));
         }
         if errors.is_empty() {
             Ok(())
@@ -610,10 +490,10 @@ impl Installation {
             Ok(_) => {}
         }
         // Desktops watch the theme root, not nested icon subdirectories.
-        if let Ok(icon_meta) = fs::metadata(&icon) {
-            if self.icon_theme.metadata()?.modified()? < icon_meta.modified()? {
-                File::open(&self.icon_theme)?.set_modified(std::time::SystemTime::now())?;
-            }
+        if let Ok(icon_meta) = fs::metadata(&icon)
+            && self.icon_theme.metadata()?.modified()? < icon_meta.modified()?
+        {
+            File::open(&self.icon_theme)?.set_modified(std::time::SystemTime::now())?;
         }
         Ok(())
     }
@@ -890,7 +770,7 @@ fn parse_dynamic_linker_output(
             details.push("Dynamic linker check failed.".into());
         }
         return Err(io::Error::other(format!(
-            "{} cannot run on this system.\n{}\n\nInstall the required desktop runtime libraries and retry:\n  Ubuntu 24.04+ / Debian 13+: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libasound2t64\n  Ubuntu 22.04 / Debian 12:   sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libasound2\n  Fedora:                     sudo dnf install webkit2gtk4.1 alsa-lib\n  Arch:                       sudo pacman -S webkit2gtk-4.1 alsa-lib",
+            "{} cannot run on this system.\n{}\n\nInstall the required desktop runtime libraries and retry:\n  Ubuntu 24.04+ / Debian 13+: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 libfontconfig1 libasound2t64\n  Ubuntu 22.04 / Debian 12:   sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 libfontconfig1 libasound2\n  Fedora:                     sudo dnf install libxkbcommon-x11 fontconfig alsa-lib\n  Arch:                       sudo pacman -S libxkbcommon-x11 fontconfig alsa-lib",
             binary.display(),
             details.join("\n")
         )));
@@ -925,16 +805,15 @@ fn apply_clean_host_probe_env(command: &mut Command) {
     if let Some(appdir) = std::env::var_os("APPDIR")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
+        && let Some(ld) = std::env::var_os("LD_LIBRARY_PATH")
     {
-        if let Some(ld) = std::env::var_os("LD_LIBRARY_PATH") {
-            let host: Vec<PathBuf> = std::env::split_paths(&ld)
-                .filter(|p| !p.as_os_str().is_empty() && !p.starts_with(&appdir))
-                .collect();
-            if host.is_empty() {
-                command.env_remove("LD_LIBRARY_PATH");
-            } else if let Ok(joined) = std::env::join_paths(host) {
-                command.env("LD_LIBRARY_PATH", joined);
-            }
+        let host: Vec<PathBuf> = std::env::split_paths(&ld)
+            .filter(|p| !p.as_os_str().is_empty() && !p.starts_with(&appdir))
+            .collect();
+        if host.is_empty() {
+            command.env_remove("LD_LIBRARY_PATH");
+        } else if let Ok(joined) = std::env::join_paths(host) {
+            command.env("LD_LIBRARY_PATH", joined);
         }
     }
     for key in APPIMAGE_VARS {

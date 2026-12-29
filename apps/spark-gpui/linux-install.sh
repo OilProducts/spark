@@ -108,10 +108,10 @@ check_shared_libs() {
     cat >&2 <<'EOF'
 
 Install the required desktop runtime libraries and re-run ./install.sh:
-  Ubuntu 24.04+ / Debian 13+: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libasound2t64
-  Ubuntu 22.04 / Debian 12:   sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libasound2
-  Fedora:                     sudo dnf install webkit2gtk4.1 alsa-lib
-  Arch:                       sudo pacman -S webkit2gtk-4.1 alsa-lib
+  Ubuntu 24.04+ / Debian 13+: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 libfontconfig1 libasound2t64
+  Ubuntu 22.04 / Debian 12:   sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 libfontconfig1 libasound2
+  Fedora:                     sudo dnf install libxkbcommon-x11 fontconfig alsa-lib
+  Arch:                       sudo pacman -S libxkbcommon-x11 fontconfig alsa-lib
 EOF
     exit 1
   fi

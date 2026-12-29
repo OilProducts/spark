@@ -1,6 +1,7 @@
 use super::*;
-use flate2::write::GzEncoder;
 use flate2::Compression;
+use flate2::write::GzEncoder;
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use tar::{Builder, Header};
 
@@ -84,16 +85,22 @@ fn fresh_install_stages_version_pair_atomically_with_launcher_icon_and_cli() {
         "Exec=\"{}/spark/current/spark-desktop\"\n",
         data.display()
     )));
-    assert!(install
-        .icon_theme
-        .join("256x256/apps/spark-desktop.png")
-        .is_file());
-    assert!(install
-        .verify_managed_exe(&install.versions_dir.join("0.2.10/spark-desktop"))
-        .is_ok());
-    assert!(install
-        .verify_managed_exe(&root.path().join("other/spark-desktop"))
-        .is_err());
+    assert!(
+        install
+            .icon_theme
+            .join("256x256/apps/spark-desktop.png")
+            .is_file()
+    );
+    assert!(
+        install
+            .verify_managed_exe(&install.versions_dir.join("0.2.10/spark-desktop"))
+            .is_ok()
+    );
+    assert!(
+        install
+            .verify_managed_exe(&root.path().join("other/spark-desktop"))
+            .is_err()
+    );
 }
 
 #[test]
@@ -150,9 +157,11 @@ fn install_migrates_legacy_appimage_and_source_launchers_without_deleting_appima
     install
         .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
         .unwrap();
-    assert!(fs::read_to_string(&install.launcher)
-        .unwrap()
-        .contains("spark/current/spark-desktop"));
+    assert!(
+        fs::read_to_string(&install.launcher)
+            .unwrap()
+            .contains("spark/current/spark-desktop")
+    );
 }
 
 #[test]
@@ -177,12 +186,16 @@ fn install_and_update_refuse_unmanaged_paths_and_symlinked_install_directories()
     let install = Installation::new(&root.path().join("h1"), &root.path().join("d1"));
     fs::create_dir_all(&install.root).unwrap();
     symlink(&outside, &install.versions_dir).unwrap();
-    assert!(install
-        .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
-        .is_err());
-    assert!(install
-        .apply_update_archive(&update_archive, "0.2.11", |_, _| Ok(()))
-        .is_err());
+    assert!(
+        install
+            .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
+            .is_err()
+    );
+    assert!(
+        install
+            .apply_update_archive(&update_archive, "0.2.11", |_, _| Ok(()))
+            .is_err()
+    );
     assert_eq!(fs::read_link(&install.versions_dir).unwrap(), outside);
     assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"important");
     assert!(!outside.join("0.2.10").exists());
@@ -191,9 +204,11 @@ fn install_and_update_refuse_unmanaged_paths_and_symlinked_install_directories()
     let install = Installation::new(&root.path().join("h2"), &root.path().join("d2"));
     fs::create_dir_all(install.root.parent().unwrap()).unwrap();
     symlink(&outside, &install.root).unwrap();
-    assert!(install
-        .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
-        .is_err());
+    assert!(
+        install
+            .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
+            .is_err()
+    );
     assert_eq!(fs::read_link(&install.root).unwrap(), outside);
     assert!(!outside.join("versions").exists());
 
@@ -217,12 +232,16 @@ fn install_and_update_refuse_unmanaged_paths_and_symlinked_install_directories()
     ] {
         let _ = fs::remove_file(&install.current_link);
         symlink(bad_target, &install.current_link).unwrap();
-        assert!(install
-            .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
-            .is_err());
-        assert!(install
-            .apply_update_archive(&update_archive, "0.2.11", |_, _| Ok(()))
-            .is_err());
+        assert!(
+            install
+                .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
+                .is_err()
+        );
+        assert!(
+            install
+                .apply_update_archive(&update_archive, "0.2.11", |_, _| Ok(()))
+                .is_err()
+        );
         assert_eq!(fs::read_link(&install.current_link).unwrap(), bad_target);
     }
     assert_eq!(fs::read(unrelated_sub.join("notes")).unwrap(), b"sample");
@@ -231,17 +250,21 @@ fn install_and_update_refuse_unmanaged_paths_and_symlinked_install_directories()
     let install = Installation::new(&root.path().join("h4"), &root.path().join("d4"));
     fs::create_dir_all(install.launcher.parent().unwrap()).unwrap();
     fs::write(&install.launcher, "my custom launcher").unwrap();
-    assert!(install
-        .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
-        .is_err());
+    assert!(
+        install
+            .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
+            .is_err()
+    );
     assert_eq!(fs::read(&install.launcher).unwrap(), b"my custom launcher");
     assert!(!install.current_link.exists());
 
     fs::remove_file(&install.launcher).unwrap();
     symlink("/etc/custom.desktop", &install.launcher).unwrap();
-    assert!(install
-        .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
-        .is_err());
+    assert!(
+        install
+            .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
+            .is_err()
+    );
     assert_eq!(
         fs::read_link(&install.launcher).unwrap(),
         Path::new("/etc/custom.desktop")
@@ -269,12 +292,16 @@ fn install_and_update_refuse_unmanaged_paths_and_symlinked_install_directories()
 
     fs::remove_file(&install.current_link).unwrap();
     fs::create_dir_all(&install.current_link).unwrap();
-    assert!(install
-        .install_from_directory(&source, "0.2.12", |_, _| Ok(()))
-        .is_err());
-    assert!(fs::symlink_metadata(&install.current_link)
-        .unwrap()
-        .is_dir());
+    assert!(
+        install
+            .install_from_directory(&source, "0.2.12", |_, _| Ok(()))
+            .is_err()
+    );
+    assert!(
+        fs::symlink_metadata(&install.current_link)
+            .unwrap()
+            .is_dir()
+    );
 }
 
 #[test]
@@ -288,9 +315,11 @@ fn failed_post_switch_install_step_rolls_back_current_and_new_version_dir() {
     fs::create_dir_all(install.home.join(".local")).unwrap();
     fs::write(install.home.join(".local/bin"), b"not-a-dir").unwrap();
 
-    assert!(install
-        .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
-        .is_err());
+    assert!(
+        install
+            .install_from_directory(&source, "0.2.10", |_, _| Ok(()))
+            .is_err()
+    );
     // Neither `current`, `versions/0.2.10`, nor the launcher is left partially activated.
     assert!(fs::symlink_metadata(&install.current_link).is_err());
     assert!(!install.versions_dir.join("0.2.10").exists());
@@ -305,9 +334,11 @@ fn failed_post_switch_install_step_rolls_back_current_and_new_version_dir() {
     fs::remove_dir_all(install.home.join(".local/bin")).unwrap();
     fs::write(install.home.join(".local/bin"), b"not-a-dir").unwrap();
     write_fake_bundle(&source, b"desktop-v2", b"cli-v2");
-    assert!(install
-        .install_from_directory(&source, "0.2.11", |_, _| Ok(()))
-        .is_err());
+    assert!(
+        install
+            .install_from_directory(&source, "0.2.11", |_, _| Ok(()))
+            .is_err()
+    );
     assert_eq!(
         fs::read_link(&install.current_link).unwrap(),
         Path::new("versions/0.2.10")
@@ -588,18 +619,20 @@ fn failed_upgrades_and_untrusted_archives_preserve_existing_installation() {
         ),
         ("spark/spark", EntryType::Regular, b"cli-new", None),
     ]);
-    assert!(install
-        .apply_update_archive(&valid_archive, "../0.2.11", |_, _| Ok(()))
-        .is_err());
+    assert!(
+        install
+            .apply_update_archive(&valid_archive, "../0.2.11", |_, _| Ok(()))
+            .is_err()
+    );
 
     let err = install
         .apply_update_archive(&valid_archive, "0.2.11", |_, _| {
             Err(io::Error::other(
-                "Missing shared libraries: libwebkit2gtk-4.1.so.0",
+                "Missing shared libraries: libxkbcommon-x11.so.0",
             ))
         })
         .expect_err("validation failure must abort upgrade");
-    assert!(err.to_string().contains("libwebkit2gtk-4.1.so.0"));
+    assert!(err.to_string().contains("libxkbcommon-x11.so.0"));
 
     assert_eq!(
         fs::read_link(&install.current_link).unwrap(),
@@ -631,14 +664,14 @@ fn elf_and_dynamic_linker_checks_report_missing_libraries_and_accept_valid_host_
     let err = parse_dynamic_linker_output(
         Path::new("/tmp/spark-desktop"),
         true,
-        "\tlinux-vdso.so.1 (0x00007fff)\n\tlibwebkit2gtk-4.1.so.0 => not found\n\tlibasound.so.2 => not found\n",
+        "\tlinux-vdso.so.1 (0x00007fff)\n\tlibxkbcommon-x11.so.0 => not found\n\tlibasound.so.2 => not found\n",
         "",
     )
     .unwrap_err()
     .to_string();
-    assert!(err.contains("libwebkit2gtk-4.1.so.0"), "{err}");
+    assert!(err.contains("libxkbcommon-x11.so.0"), "{err}");
     assert!(err.contains("libasound.so.2"), "{err}");
-    assert!(err.contains("libwebkit2gtk-4.1-0"), "{err}");
+    assert!(err.contains("libxkbcommon-x11-0"), "{err}");
 
     let err = parse_dynamic_linker_output(
         Path::new("/tmp/spark-desktop"),

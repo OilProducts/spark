@@ -13,7 +13,7 @@ ui=$(mktemp -d "$target/ui.XXXXXXXX")
 cp -R frontend/dist/. "$ui/"
 out="$ui/assets/spark-gpui"
 wasm-bindgen --target web --no-typescript --out-dir "$out" --out-name spark \
-  "$target/wasm32-unknown-unknown/release/spark-gpui.wasm"
+  "$target/wasm32-unknown-unknown/release/spark-desktop.wasm"
 
 # Hash the final bytes, including the Wasm URL in the generated module.
 hash() { sha256sum < "$1" | cut -c1-12; }

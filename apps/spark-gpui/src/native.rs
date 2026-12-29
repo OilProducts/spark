@@ -1,14 +1,8 @@
 //! The native window either owns a loopback server or attaches to one explicitly.
-use crate::api::Api;
+use crate::{TITLE, api::Api};
 use anyhow::{Context, Result, ensure};
 use spark_common::paths::{Environment, ProcessEnvironment};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
-
-pub(super) const APP_NAME: &str = if cfg!(feature = "preview") {
-    crate::TITLE
-} else {
-    "Spark GPUI"
-};
 
 fn owner_shell(env: &impl Environment) -> Result<()> {
     // Mirror spark-cli's refusal to borrow owner authority in agent sessions.
@@ -22,7 +16,7 @@ fn owner_shell(env: &impl Environment) -> Result<()> {
     ] {
         ensure!(
             !env.is_set(key),
-            "Start {APP_NAME} from an owner shell without {key}"
+            "Start {TITLE} from an owner shell without {key}"
         );
     }
     Ok(())
@@ -82,15 +76,17 @@ pub fn run() -> Result<()> {
         _ => {}
     }
     #[cfg(feature = "preview")]
-    {
-        let home = crate::preview::home(&env).map_err(anyhow::Error::msg)?;
-        // SAFETY: native startup is still single-threaded, before GPUI or Tokio.
-        unsafe {
-            std::env::set_var("SPARK_HOME", home);
-            std::env::remove_var("SPARK_UI_DIR");
-            std::env::remove_var("TAURI_CONFIG");
-        }
-    }
+    let launch = crate::preview::home(&env)
+        .map_err(anyhow::Error::msg)
+        .and_then(|home| {
+            // SAFETY: native startup is still single-threaded, before GPUI or Tokio.
+            unsafe {
+                std::env::set_var("SPARK_HOME", home);
+                std::env::remove_var("SPARK_UI_DIR");
+            }
+            target(&env)
+        });
+    #[cfg(not(feature = "preview"))]
     let launch = target(&env);
     #[cfg(target_os = "linux")]
     if env.is_set("GPUI_HEADLESS")
@@ -98,7 +94,7 @@ pub fn run() -> Result<()> {
     {
         // A headless GPUI window would run indefinitely with no way to close it.
         launch?;
-        anyhow::bail!("{APP_NAME} needs an X11 or Wayland display");
+        anyhow::bail!("{TITLE} needs an X11 or Wayland display");
     }
     let (home, attach) = launch.inspect_err(startup_error)?;
     #[cfg(feature = "desktop")]
@@ -135,11 +131,10 @@ pub fn run() -> Result<()> {
     runtime.shutdown_timeout(Duration::from_secs(3));
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     if let Some(path) = crate::desktop::RESTART.get() {
-        use std::os::unix::process::CommandExt;
         if let Err(error) = result {
             eprintln!("Error stopping Spark before restart: {error:#}");
         }
-        return Err(std::process::Command::new(path).exec().into());
+        return Err(crate::desktop::relaunch(path).into());
     }
     #[cfg(all(windows, feature = "desktop"))]
     if let Some(bytes) = crate::desktop::RESTART.get() {
@@ -227,7 +222,7 @@ fn startup_error(error: &anyhow::Error) {
                 .child(gpui::text!(self.0.clone()))
         }
     }
-    let message = format!("{APP_NAME} could not start. {error:#}");
+    let message = format!("{TITLE} could not start. {error:#}");
     let app = gpui_platform::application();
     // On Linux the initial connection panics for an unreachable display.
     // Request it explicitly so the original startup error still reaches main.
@@ -248,7 +243,7 @@ fn startup_error(error: &anyhow::Error) {
                 let window = cx.open_window(
                     WindowOptions {
                         titlebar: Some(TitlebarOptions {
-                            title: Some(APP_NAME.into()),
+                            title: Some(TITLE.into()),
                             ..Default::default()
                         }),
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -324,3 +319,7 @@ mod tests {
         assert_eq!(target(&env).unwrap().1.unwrap().port(), 8000);
     }
 }
+
+#[cfg(all(test, feature = "desktop"))]
+#[path = "../tests/contracts/native_server.rs"]
+mod server_tests;

@@ -35,12 +35,13 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libxcb1-dev libxkbcommon-x11-dev libfontconfig-dev
+          sudo apt-get install -y libasound2-dev libxcb1-dev libxkbcommon-x11-dev libfontconfig-dev minisign
           bash apps/spark-gpui/prepare-sherpa.sh x86_64-unknown-linux-gnu
       - name: Test native, desktop and Preview
         run: |
           cargo test --locked -p spark-gpui
           cargo test --locked -p spark-gpui --features desktop
+          cargo test --locked -p spark-gpui --features desktop native_release_round_trip -- --ignored
           cargo test --locked -p spark-gpui --all-features
       - name: Lint GPUI
         run: |

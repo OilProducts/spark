@@ -1,16 +1,14 @@
-//! Optional desktop package. Keep its binaries, launcher, CLI and signing key
-//! independent of the shipping installation.
-// This shared 2021-edition file also includes the shipping app’s command handlers.
+//! Native desktop installation and signed updates.
 #[cfg(target_os = "linux")]
-#[allow(dead_code, clippy::collapsible_if)]
-#[rustfmt::skip]
 #[path = "linux_install.rs"]
 mod linux_install;
 
 #[cfg(target_os = "linux")]
-use crate::{APP_ID, native::APP_NAME};
+use crate::{APP_ID, TITLE};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(target_os = "linux")]
+pub(super) use linux_install::relaunch;
 #[cfg(target_os = "linux")]
 use linux_install::{Installation, validate_staged_pair};
 use minisign_verify::{PublicKey, Signature};
@@ -60,11 +58,14 @@ fn installation() -> Result<Installation> {
 
 #[cfg(target_os = "linux")]
 fn profile_installation(system: Installation) -> Installation {
+    if !cfg!(feature = "preview") {
+        return system;
+    }
     let root = system.root.with_file_name(APP_ID);
     Installation {
         launcher: system.launcher.with_file_name(format!("{APP_ID}.desktop")),
         icon_theme: system.icon_theme,
-        app_name: APP_NAME,
+        app_name: TITLE,
         app_id: APP_ID,
         ..Installation::new(&root, &root)
     }
@@ -79,7 +80,7 @@ pub(super) fn install() -> Result<()> {
         validate_staged_pair,
     )?;
     println!(
-        "Installed {APP_NAME} {SPARK_VERSION}. Open {APP_NAME} from Applications or run {}",
+        "Installed {TITLE} {SPARK_VERSION}. Open {TITLE} from Applications or run {}",
         summary.current_desktop.display()
     );
     Ok(())
@@ -155,14 +156,17 @@ struct Upgrade {
     package: Package,
 }
 
-const FEED: Option<&str> = option_env!("SPARK_GPUI_UPDATE_URL");
+const KEY: Option<&str> = option_env!("SPARK_UPDATER_PUBKEY");
+
+fn feed() -> &'static str {
+    option_env!("SPARK_UPDATE_URL")
+        .or(option_env!("SPARK_GPUI_UPDATE_URL"))
+        .unwrap_or("https://github.com/OilProducts/spark/releases/latest/download/latest.json")
+}
 
 async fn release() -> Result<Option<(Upgrade, PublicKey)>> {
-    let key = PublicKey::decode(&decode(
-        option_env!("SPARK_GPUI_UPDATE_PUBKEY").context("Missing key")?,
-    )?)?;
-    let url = FEED.context("Missing update feed")?;
-    let bytes = download(url, 1024 * 1024).await?;
+    let key = PublicKey::decode(&decode(KEY.context("Missing key")?)?)?;
+    let bytes = download(feed(), 1024 * 1024).await?;
     Ok(upgrade(&bytes, SPARK_VERSION)?.map(|release| (release, key)))
 }
 
@@ -204,7 +208,7 @@ fn verify_archive(key: &PublicKey, signature: &str, version: &str, archive: &[u8
 }
 
 pub(super) fn notes_url(version: &str) -> Option<String> {
-    helpers::release_url_from_endpoints(&[FEED?.to_owned()], version)
+    helpers::release_url_from_endpoints(&[feed().to_owned()], version)
 }
 
 async fn check() -> Result<Value> {
@@ -216,9 +220,7 @@ async fn check() -> Result<Value> {
 }
 
 pub(super) fn updater(home: &Path) -> Option<DesktopUpdater> {
-    if !FEED.is_some_and(|s| !s.trim().is_empty())
-        || !option_env!("SPARK_GPUI_UPDATE_PUBKEY").is_some_and(|s| !s.trim().is_empty())
-        || !supports_updates()
+    if feed().trim().is_empty() || !KEY.is_some_and(|s| !s.trim().is_empty()) || !supports_updates()
     {
         return None;
     }
@@ -364,10 +366,7 @@ fn app_bundle() -> Result<PathBuf> {
     use rustix::fs::{Access, access};
     let exe = std::env::current_exe()?;
     let bundle = exe.ancestors().nth(3).context("Missing app bundle")?;
-    ensure!(
-        bundle.extension().is_some_and(|ext| ext == "app")
-            && exe == bundle.join("Contents/MacOS/spark-gpui")
-    );
+    ensure!(bundle.ends_with("Spark.app") && exe == bundle.join("Contents/MacOS/spark-desktop"));
     access(
         bundle.parent().context("Missing install directory")?,
         Access::WRITE_OK | Access::EXEC_OK,
@@ -382,13 +381,13 @@ fn apply(archive: &[u8], version: &str) -> Result<PathBuf> {
     let app = app_bundle()?;
     let staging = tempfile::tempdir_in(app.parent().context("Missing install directory")?)?;
     tar::Archive::new(flate2::read::GzDecoder::new(archive)).unpack(staging.path())?;
-    let next = staging.path().join("Spark GPUI.app");
+    let next = staging.path().join("Spark.app");
     let bin = next.join("Contents/MacOS");
-    for (name, label) in [("spark-gpui", "spark-desktop"), ("spark", "spark")] {
+    for name in ["spark-desktop", "spark"] {
         let check = Command::new(bin.join(name)).arg("--version").output()?;
         ensure!(
             check.status.success()
-                && std::str::from_utf8(&check.stdout)?.trim() == format!("{label} {version}")
+                && std::str::from_utf8(&check.stdout)?.trim() == format!("{name} {version}")
         );
     }
     // One filesystem exchange keeps the previous app in place if activation fails.
@@ -423,8 +422,8 @@ mod tests {
             )
         } else {
             (
-                "spark-gpui",
-                "Spark GPUI",
+                "spark-desktop",
+                "Spark",
                 include_bytes!("../icons/128x128@2x.png"),
             )
         };
@@ -433,7 +432,12 @@ mod tests {
         let installed = pair.install_from_directory(dir.path(), SPARK_VERSION, |_, _| Ok(()))?;
         assert_eq!(
             installed.current_desktop,
-            data.join(id).join("spark/current/spark-desktop")
+            data.join(if cfg!(feature = "preview") {
+                "spark-preview/spark"
+            } else {
+                "spark"
+            })
+            .join("current/spark-desktop")
         );
         assert_eq!(
             installed.launcher,
@@ -446,7 +450,10 @@ mod tests {
             fs::read(data.join(format!("icons/hicolor/256x256/apps/{id}.png")))?,
             icon
         );
-        assert!(!dir.path().join(".local/bin/spark").exists());
+        assert_eq!(
+            dir.path().join(".local/bin/spark").is_symlink(),
+            !cfg!(feature = "preview")
+        );
         Ok(())
     }
 
@@ -585,3 +592,7 @@ m9W3rJaiDxux+BIR7lFy/bNcHd+XHyqXTfa3EcVJ8r4VyRAIEz12SBiRl0yanAJwy9Zk2cM0EcarxrK6
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/contracts/updater.rs"]
+mod release_tests;

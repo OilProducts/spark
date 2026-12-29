@@ -102,7 +102,7 @@ use transcript::Transcript;
 const APP_ID: &str = if cfg!(feature = "preview") {
     "spark-preview"
 } else {
-    "spark-gpui"
+    "spark-desktop"
 };
 const TITLE: &str = if cfg!(feature = "preview") {
     "Spark Preview"

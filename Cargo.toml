@@ -1,6 +1,5 @@
 [workspace]
 members = [
-    "apps/spark-desktop",
     "apps/spark-gpui",
     "crates/spark-common",
     "crates/spark-storage",

@@ -814,3 +814,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/contracts/dictation.rs"]
+mod contracts;

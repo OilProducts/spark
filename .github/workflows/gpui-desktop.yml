@@ -4,20 +4,26 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      - apps/spark-gpui/package-*.sh
-      - apps/spark-gpui/bundle.json
-      - Cargo.lock
-      - Cargo.toml
-      - apps/spark-gpui/Cargo.toml
-      - apps/spark-gpui/tauri.conf.json
-      - apps/spark-gpui/*.plist
-      - apps/spark-gpui/icons/**
-      - apps/spark-gpui/prepare-sherpa.sh
-      - apps/spark-gpui/src/linux_install.rs
-      - apps/spark-gpui/src/desktop.rs
-      - apps/spark-gpui/src/update_helpers.rs
+      - apps/spark-gpui/**
+      - Cargo.*
       - .github/workflows/gpui-desktop.yml
+      - .github/workflows/preview.yml
+      - .github/workflows/release.yml
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      channel:
+        type: string
+        required: true
+    secrets:
+      APPLE_CERTIFICATE: {required: false}
+      APPLE_CERTIFICATE_PASSWORD: {required: false}
+      APPLE_SIGNING_IDENTITY: {required: false}
+      APPLE_ID: {required: false}
+      APPLE_PASSWORD: {required: false}
+      APPLE_TEAM_ID: {required: false}
+      WINDOWS_CERTIFICATE: {required: false}
+      WINDOWS_CERTIFICATE_PASSWORD: {required: false}
 
 permissions:
   contents: read
@@ -26,6 +32,9 @@ jobs:
   package:
     name: GPUI (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      BUNDLE: target/gpui-native/${{ matrix.target }}/release/bundle
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +45,7 @@ jobs:
             target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
@@ -47,10 +56,6 @@ jobs:
         with:
           key: ${{ matrix.target }}
           workspaces: ". -> target/gpui-native"
-      - uses: actions/setup-node@v4
-        if: runner.os != 'Linux'
-        with:
-          node-version: 22
       - name: Install native dependencies
         if: runner.os == 'Linux'
         run: |
@@ -61,36 +66,116 @@ jobs:
         run: bash apps/spark-gpui/prepare-sherpa.sh "${{ matrix.target }}"
       - name: Bundle GPUI and matching CLI
         shell: bash
-        run: bash apps/spark-gpui/package-desktop.sh "${{ matrix.target }}"
-      - name: Check the Linux launcher in a temporary home
+        env:
+          SPARK_UPDATER_PUBKEY: ${{ vars.SPARK_UPDATER_PUBKEY }}
+          APPLE_CERTIFICATE: ${{ inputs.channel == 'release' && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ inputs.channel == 'release' && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ inputs.channel == 'release' && runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ inputs.channel == 'release' && runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ inputs.channel == 'release' && runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ inputs.channel == 'release' && runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: bash apps/spark-gpui/package-desktop.sh ${{ inputs.channel == 'preview' && '--preview' || '' }} "${{ matrix.target }}"
+      - name: Sign Windows installer (optional)
+        if: inputs.channel == 'release' && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE)) {
+            exit 0
+          }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+            throw "WINDOWS_CERTIFICATE is set without WINDOWS_CERTIFICATE_PASSWORD."
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "spark-signing.pfx"
+          try {
+            $bytes = [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE.Trim())
+            [System.IO.File]::WriteAllBytes($pfxPath, $bytes)
+            $securePassword = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePassword
+            $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+            $installer = Get-Item "$env:BUNDLE/*.exe"
+            & $tool.FullName sign /sha1 $cert.Thumbprint /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $installer.FullName
+            if ($LASTEXITCODE) { throw "Authenticode signing failed" }
+          } finally {
+            if (Test-Path $pfxPath) {
+              Remove-Item -Force $pfxPath
+            }
+          }
+
+      - name: Check Linux installation and launch failures in a temporary home
         if: runner.os == 'Linux'
+        shell: bash
         run: |
-          export HOME="$(mktemp -d)"
-          export XDG_DATA_HOME="$HOME/.local/share"
-          tar -C "$HOME" -xzf target/gpui-native/spark-gpui-desktop-*.tar.gz
-          "$HOME/spark/spark-desktop" --install
-          grep -Fx 'Name=Spark GPUI' "$XDG_DATA_HOME/applications/spark-gpui.desktop"
-          test -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/spark-gpui.png"
-          for display in "" ":9876"; do
-            status=0
-            DISPLAY="$display" WAYLAND_DISPLAY="" SPARK_API_BASE_URL=invalid \
-              timeout 10s "$HOME/spark/spark-desktop" 2>error.log || status=$?
-            test "$status" = 1
-            grep -F "Use a loopback address" error.log
-          done
-          test ! -e "$HOME/.spark"
-      - name: Check the Mac app and microphone permission
+          if [[ "$CHANNEL" != preview ]]; then
+            (
+              export HOME="$(mktemp -d)"
+              export XDG_DATA_HOME="$HOME/.local/share"
+              (cd "$BUNDLE" && sha256sum -c Spark_*.sha256)
+              tar -C "$HOME" -xzf "$BUNDLE"/Spark_*.tar.gz
+              "$HOME/spark/install.sh"
+              grep -Fx 'Name=Spark' "$XDG_DATA_HOME/applications/spark-desktop.desktop"
+              test -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/spark-desktop.png"
+              test "$HOME/.local/bin/spark" -ef "$XDG_DATA_HOME/spark/current/spark"
+              for display in "" ":9876"; do
+                status=0
+                DISPLAY="$display" WAYLAND_DISPLAY="" SPARK_API_BASE_URL=invalid \
+                  timeout 10s "$HOME/spark/spark-desktop" 2>error.log || status=$?
+                test "$status" = 1
+                grep -F "Use a loopback address" error.log
+              done
+              test ! -e "$HOME/.spark"
+            )
+          fi
+          if [[ "$CHANNEL" != release ]]; then
+            if [[ "$CHANNEL" != preview ]]; then
+              bash apps/spark-gpui/package-desktop.sh --preview
+            fi
+            export HOME="$(mktemp -d)"
+            export XDG_DATA_HOME="$HOME/.local/share"
+            tar -C "$HOME" -xzf "$BUNDLE"/Spark-Preview_*.tar.gz
+            "$HOME/spark/spark-desktop" --install
+            grep -Fx 'Name=Spark Preview' "$XDG_DATA_HOME/applications/spark-preview.desktop"
+            test ! -L "$HOME/.local/bin/spark"
+            ln -s "$HOME/.spark" "$HOME/.spark-preview"
+            for display in "" ":9876"; do
+              status=0
+              DISPLAY="$display" WAYLAND_DISPLAY="" timeout 10s "$HOME/spark/spark-desktop" 2>error.log || status=$?
+              test "$status" = 1
+              grep -F "won't open a symlink" error.log
+              if [[ -n $display ]]; then grep -F "Could not connect to display" error.log; fi
+            done
+          fi
+      - name: Check Mac bundle, signature and microphone permission
         if: runner.os == 'macOS'
+        shell: bash
         run: |
-          bundle="target/gpui-native/${{ matrix.target }}/release/bundle/macos"
-          tar -xzf "$bundle/Spark GPUI.app.tar.gz" -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/Spark GPUI.app/Contents"
-          test -x MacOS/spark-gpui
+          name="${{ inputs.channel == 'preview' && 'Spark Preview' || 'Spark' }}"
+          tar -xzf "$BUNDLE/$name.app.tar.gz" -C "$RUNNER_TEMP"
+          codesign --verify --deep --strict "$RUNNER_TEMP/$name.app"
+          cd "$RUNNER_TEMP/$name.app/Contents"
+          test -x MacOS/spark-desktop
           test -x MacOS/spark
           plutil -extract NSMicrophoneUsageDescription raw Info.plist
-      - name: Check the Windows installer
+          test "$(plutil -extract CFBundleExecutable raw Info.plist)" = spark-desktop
+          test "$(plutil -extract CFBundleIdentifier raw Info.plist)" = "dev.spark.${{ inputs.channel == 'preview' && 'preview' || 'desktop' }}"
+          if [[ "$CHANNEL" == release ]]; then
+            cd "$GITHUB_WORKSPACE"
+            dmg=("$BUNDLE"/*.dmg)
+            mv "$BUNDLE/Spark.app.tar.gz" "${dmg[0]%.dmg}.app.tar.gz"
+          fi
+      - name: Check Windows installer
         if: runner.os == 'Windows'
         run: |
-          $installer = Get-Item 'target/gpui-native/*/release/bundle/nsis/*.exe'
+          $installer = Get-Item "$env:BUNDLE/*.exe"
           $files = 7z l $installer.FullName
-          if (!($files -match 'spark-gpui\.exe$') -or !($files -match 'spark\.exe$')) { throw 'Missing desktop or CLI' }
+          if (!($files -match 'spark-desktop\.exe$') -or !($files -match 'spark\.exe$')) { throw 'Missing desktop or CLI' }
+      - uses: actions/upload-artifact@v4
+        if: inputs.channel == 'preview' || inputs.channel == 'release'
+        with:
+          name: Spark-${{ inputs.channel }}-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ env.BUNDLE }}/${{ inputs.channel == 'preview' && 'Spark-Preview_*' || 'Spark_*' }}
+          if-no-files-found: error
+          retention-days: 14
