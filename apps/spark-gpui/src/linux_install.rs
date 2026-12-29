@@ -599,8 +599,12 @@ impl Installation {
             .join(format!("256x256/apps/{}.png", self.app_id));
         match fs::symlink_metadata(&icon) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                spark_storage::write_atomic(&icon, include_bytes!("../icons/128x128@2x.png"))
-                    .map_err(io::Error::other)?;
+                let bytes: &[u8] = if self.app_id == PREVIEW_BIN {
+                    include_bytes!("../icons/preview/128x128@2x.png")
+                } else {
+                    include_bytes!("../icons/128x128@2x.png")
+                };
+                spark_storage::write_atomic(&icon, bytes).map_err(io::Error::other)?;
             }
             Err(error) => return Err(error),
             Ok(_) => {}

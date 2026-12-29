@@ -188,7 +188,7 @@ pub fn configured_updater_endpoints(config: &tauri::Config) -> Option<Vec<String
     }
 }
 
-#[path = "update_helpers.rs"]
+#[path = "../../spark-gpui/src/update_helpers.rs"]
 mod helpers;
 #[cfg(windows)]
 pub(crate) use helpers::launch_windows_installer;

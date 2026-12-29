@@ -19,7 +19,7 @@ if [[ ${1-} == --desktop ]]; then
   features=(--features desktop)
 fi
 "${build[@]}" -p spark-cli --bin spark
-"${build[@]}" --manifest-path apps/spark-gpui/Cargo.toml --bin spark-gpui "${features[@]}"
+"${build[@]}" -p spark-gpui --bin spark-gpui "${features[@]}"
 
 bin="$target/$host/$profile"
 archive="$target/spark-gpui-$host.tar.gz"

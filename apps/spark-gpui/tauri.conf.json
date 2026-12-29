@@ -1,0 +1,5 @@
+{
+  "identifier": "dev.spark.gpui",
+  "productName": "Spark GPUI",
+  "mainBinaryName": "spark-gpui"
+}

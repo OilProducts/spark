@@ -6,7 +6,7 @@ target=${CARGO_TARGET_DIR:-target/gpui-web}
 fonts=${DEJAVU_DIR:-/usr/share/fonts/truetype/dejavu}
 test -f frontend/dist/index.html || { echo "Run npm --prefix frontend run build first." >&2; exit 1; }
 cargo build --locked --release --target wasm32-unknown-unknown --target-dir "$target" \
-  --manifest-path apps/spark-gpui/Cargo.toml
+  -p spark-gpui
 
 # Stage a separate --ui-dir, keeping the embedded client and / unchanged.
 ui=$(mktemp -d "$target/ui.XXXXXXXX")

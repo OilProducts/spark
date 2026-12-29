@@ -1,3 +1,5 @@
+// GPUI’s test harness requires native threads and sockets. Browser tests run in Node.
+#![cfg(not(all(test, target_family = "wasm")))]
 #![cfg_attr(
     all(windows, feature = "desktop", not(debug_assertions)),
     windows_subsystem = "windows"
@@ -51,6 +53,8 @@ mod native_settings_view;
 mod overview;
 mod overview_view;
 mod preferences;
+#[cfg(all(not(target_family = "wasm"), feature = "preview"))]
+mod preview;
 mod questions;
 mod read_state;
 mod schedule;
@@ -94,6 +98,17 @@ use serde_json::{Value, json};
 use spark_common::settings::ModelSettings;
 use std::{collections::HashMap, time::Duration};
 use transcript::Transcript;
+
+const APP_ID: &str = if cfg!(feature = "preview") {
+    "spark-preview"
+} else {
+    "spark-gpui"
+};
+const TITLE: &str = if cfg!(feature = "preview") {
+    "Spark Preview"
+} else {
+    "Spark"
+};
 
 #[cfg(not(target_family = "wasm"))]
 fn main() -> Result<()> {
@@ -177,7 +192,7 @@ fn mac_menus(cx: &mut App) {
 
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     cx.set_menus([
-        Menu::new("Spark").items([MenuItem::action("Quit Spark", Quit)]),
+        Menu::new(TITLE).items([MenuItem::action(format!("Quit {TITLE}"), Quit)]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
@@ -224,12 +239,12 @@ fn run(
         let window = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Spark".into()),
+                    title: Some(TITLE.into()),
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(650.), px(420.))),
-                app_id: Some("spark-gpui".into()),
+                app_id: Some(APP_ID.into()),
                 ..Default::default()
             },
             move |window, cx| {
@@ -670,7 +685,10 @@ impl Spark {
             awaiting_live_sync: false,
             icon: gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
-                include_bytes!("../../spark-desktop/icons/32x32.png").to_vec(),
+                #[cfg(feature = "preview")]
+                include_bytes!("../icons/preview/128x128@2x.png").to_vec(),
+                #[cfg(not(feature = "preview"))]
+                include_bytes!("../icons/32x32.png").to_vec(),
             )
             .into(),
             api,
@@ -2738,7 +2756,7 @@ mod nav_tests {
             cx.set_quit_mode(gpui::QuitMode::Explicit);
             mac_menus(cx);
             let menus = cx.get_menus().unwrap();
-            assert_eq!(menus[0].name, "Spark");
+            assert_eq!(menus[0].name, TITLE);
             assert_eq!(menus[1].name, "Edit");
         });
         cx.add_empty_window().simulate_keystrokes("cmd-q");

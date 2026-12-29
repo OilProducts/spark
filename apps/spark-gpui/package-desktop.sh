@@ -15,7 +15,7 @@ esac
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target/gpui-native}
 build=(cargo build --locked --release --target "$target")
 "${build[@]}" -p spark-cli --bin spark
-"${build[@]}" --manifest-path apps/spark-gpui/Cargo.toml --features desktop
+"${build[@]}" -p spark-gpui --features desktop
 CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd)
 bin="$CARGO_TARGET_DIR/$target/release"
 # A Mac cross-build can't assume the host can run the other architecture.
@@ -27,12 +27,12 @@ if [[ $target == "$host" ]]; then
   }
 fi
 
-cd apps/spark-desktop
+cd apps/spark-gpui
 stage=$(mktemp -d .gpui.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
 cp "$bin/spark$ext" "$stage/spark-$target$ext"
 npx --yes @tauri-apps/cli@2.13.1 bundle --ci --no-binary-patching \
-  --target "$target" --bundles "$bundles" --config ../spark-gpui/bundle.json \
+  --target "$target" --bundles "$bundles" --config bundle.json \
   --config "{\"bundle\":{\"externalBin\":[\"$stage/spark\"]}}"
 
 if [[ $target == *-apple-darwin ]]; then

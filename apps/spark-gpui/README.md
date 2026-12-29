@@ -1,6 +1,6 @@
 # Spark GPUI preview
 
-This opt-in client runs the same conversation, project sidebar and composer in a dedicated native window and in a WebAssembly preview. It has a standalone Cargo workspace. Shipping desktop, browser, headless and release builds are unchanged.
+This opt-in client runs the same conversation, project sidebar and composer in a dedicated native window and in a WebAssembly preview. Shipping desktop, browser, headless and release builds are unchanged.
 
 ## Asynchronous operations
 
@@ -15,7 +15,7 @@ To test this rule, hold the first check for **Send** in chat A. Switch to B, sen
 Use Rust 1.101 or newer and the GPUI platform build dependencies. On Ubuntu the X11 build needs the development packages for XCB, xkbcommon, xkbcommon-x11, FreeType and fontconfig. From the repository root in an ordinary owner shell, with `SPARK_API_BASE_URL` unset, run
 
 ```sh
-SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --manifest-path apps/spark-gpui/Cargo.toml
+SPARK_HOME="$PWD/target/gpui-home" cargo run --locked -p spark-gpui
 ```
 
 The window starts Spark’s server on a private loopback port and stops it on close. On macOS, **Spark → Quit Spark** (⌘Q) closes the window and stops the server. The **Edit** menu uses the focused control’s shortcuts. No browser build is needed. For this development build use an explicit, separate home. Startup refuses the default `~/.spark` location, a busy home and managed agent sessions. Keep this disposable example outside any data you want to retain through a `cargo clean`.
@@ -24,7 +24,7 @@ On Linux, if local agents need the matching `spark` CLI, use this launch instead
 
 ```sh
 cargo build --locked -p spark-cli --bin spark --target-dir target/gpui-native &&
-  SPARK_HOME="$PWD/target/gpui-home" cargo run --locked --manifest-path apps/spark-gpui/Cargo.toml --target-dir target/gpui-native
+  SPARK_HOME="$PWD/target/gpui-home" cargo run --locked -p spark-gpui --target-dir target/gpui-native
 ```
 
 The embedded server puts the window’s binary directory first on the agent’s `PATH`. Without `spark` beside the window, agents may find a different CLI or none. When you [attach to a development server](#attach-to-a-development-server), that server sets the agent’s `PATH`.
@@ -57,6 +57,17 @@ Run `bash apps/spark-gpui/package-desktop.sh` from the repository root on the ta
 - **macOS (Apple silicon or Intel)** — Open the DMG and drag Spark GPUI into Applications. Pass the target triple as an argument to build for the other Mac architecture with the matching toolchain and libraries.
 - **Windows x64** — Build in Git Bash with the MSVC toolchain and run the generated NSIS installer.
 
+### Run Spark Preview alongside Spark
+
+With the [dictation dependencies](#offline-dictation) installed, run these commands from an owner shell with `SPARK_API_BASE_URL` unset.
+
+```sh
+cargo build --locked --profile preview -p spark-cli --bin spark
+cargo run --locked --profile preview -p spark-gpui --features preview
+```
+
+The `preview` feature includes `desktop`. Spark Preview uses `~/.spark-preview` even if `SPARK_HOME` is set. It refuses a symlink there, skips the stable desktop client ID and disables local updates. On Linux, to install the pair, copy the two binaries into an empty folder as `spark-desktop` and `spark`, then run `./spark-desktop --install` there. This creates the **Spark Preview** launcher and uses `${XDG_DATA_HOME:-$HOME/.local/share}/spark-preview/spark/current/`. The root `just preview` and `just run-release` commands still launch Tauri.
+
 ### Desktop updates
 
 A configured desktop checks for updates on launch. Choose **Review update**, **Release notes** (for GitHub release feeds) or **Later**. For a manual check, open **Overview → Machines → Check this desktop for updates**.
@@ -69,7 +80,7 @@ Check the machine and versions before choosing **Install and restart**. Save dra
 
 ### Offline dictation
 
-Desktop packages include dictation. For a development build add `--features dictation` to the native command above. Linux builds with this feature need ALSA development headers and sherpa-onnx 2.0.4. Its build script can download native libraries even with Cargo offline. To use local libraries, set `SHERPA_ONNX_LIB_DIR` to the verified static bundle’s `lib` directory before building. See the [desktop checksums](../spark-desktop/prepare-sherpa.sh).
+Desktop packages include dictation. For a development build add `--features dictation` to the native command above. Linux builds with this feature need ALSA development headers and sherpa-onnx 2.0.4. Its build script can download native libraries even with Cargo offline. To use local libraries, set `SHERPA_ONNX_LIB_DIR` to the verified static bundle’s `lib` directory before building. See the [desktop checksums](prepare-sherpa.sh).
 
 Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M** (**⌘+Shift+M** on Mac) in the composer starts or stops dictation. If the model is missing, choose **Download 466 MiB** to install [NVIDIA Parakeet v3](../../docs/installation-and-releases.md#local-voice-dictation) under this launch’s `SPARK_HOME/models`. Allow about 1.1 GiB free during setup. The download continues across chats. Its result stays visible when you return to the composer. Choose **Start dictation** again after setup to use the default microphone.
 
@@ -425,7 +436,7 @@ To use an already running server you trust, point at its explicit home and numer
 
 ```sh
 SPARK_HOME="$PWD/target/gpui-home" SPARK_API_BASE_URL=http://127.0.0.1:8048 \
-  cargo run --locked --manifest-path apps/spark-gpui/Cargo.toml
+  cargo run --locked -p spark-gpui
 ```
 
 Native workspace requests use the owner token from that home with proxies and redirects disabled. Restart after rotating credentials. Closing an attached window leaves the server running.
@@ -490,11 +501,14 @@ For `classDiagram`, `stateDiagram` or `stateDiagram-v2`, put the header on its o
 
 Large drawings scale to fit. Custom styles, extended links, parser warnings, unsupported characters, `%%` or `&` can make the preview unavailable. Copy still works. Layout can differ from the shipping client, links are inert and labels can show Markdown and entity codes literally.
 
+### Checks from the repository root
+
 ```sh
-cd apps/spark-gpui
-cargo fmt --check
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
-node --test browser.test.mjs
+cargo fmt --all -- --check
+cargo test --locked -p spark-gpui
+cargo test --locked -p spark-gpui --features desktop
+cargo test --locked -p spark-gpui --all-features
+cargo clippy --locked -p spark-gpui --all-targets --no-deps -- -D warnings
+cargo clippy --locked -p spark-gpui --all-targets --target wasm32-unknown-unknown -- -D warnings
+node --test apps/spark-gpui/browser.test.mjs
 ```

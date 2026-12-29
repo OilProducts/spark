@@ -1,5 +1,7 @@
 //! Desktop-only dictation. Neither PCM nor model selection goes through spark-http.
+#[path = "../../spark-gpui/src/dictation/capture.rs"]
 mod capture;
+#[path = "../../spark-gpui/src/dictation/model.rs"]
 mod model;
 
 use std::path::{Path, PathBuf};

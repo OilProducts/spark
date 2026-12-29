@@ -12,18 +12,27 @@ fn identity(api: &Api) -> Option<String> {
     let config = dirs::config_dir();
     #[cfg(any(not(feature = "desktop"), test))]
     let config: Option<std::path::PathBuf> = None;
-    desktop_identity(api.home.as_ref()?, config.as_deref())
+    desktop_identity(
+        api.home.as_ref()?,
+        config.as_deref(),
+        cfg!(feature = "preview"),
+    )
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn desktop_identity(home: &std::path::Path, config: Option<&std::path::Path>) -> Option<String> {
+fn desktop_identity(
+    home: &std::path::Path,
+    config: Option<&std::path::Path>,
+    preview: bool,
+) -> Option<String> {
     use std::fs;
     let file = home.join("gpui-client-id");
     match file.symlink_metadata() {
         Ok(meta) if !meta.is_file() => return None,
         Ok(_) => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(config) = config.filter(|dir| dir.is_absolute())
+            if !preview
+                && let Some(config) = config.filter(|dir| dir.is_absolute())
                 && let dir = config.join("dev.spark.desktop")
                 && dir.symlink_metadata().is_ok_and(|m| m.is_dir())
                 && let legacy = dir.join("client-id")
@@ -389,8 +398,16 @@ mod tests {
         let source = config.join("client-id");
         let old = "desktop-abcdef0123456789abcdef0123456789";
         fs::write(&source, old).unwrap();
-        let open = || desktop_identity(&home, Some(&home));
-        let fresh = desktop_identity(&home, None).unwrap();
+        let open = || desktop_identity(&home, Some(&home), false);
+        let preview = home.join(".spark-preview");
+        fs::create_dir(&preview).unwrap();
+        let preview_id = desktop_identity(&preview, Some(&home), true).unwrap();
+        assert!(preview_id.starts_with("gpui-desktop-"));
+        assert_eq!(
+            desktop_identity(&preview, Some(&home), true).unwrap(),
+            preview_id
+        );
+        let fresh = desktop_identity(&home, None, false).unwrap();
         assert!(fresh.starts_with("gpui-desktop-"));
         assert_eq!(open().unwrap(), fresh);
         fs::remove_file(&file).unwrap();
