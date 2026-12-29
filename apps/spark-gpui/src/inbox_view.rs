@@ -1,4 +1,4 @@
-//! Local Inbox panel shared by native and Wasm: lists pending `chat_question`
+//! The native and Wasm Inbox lists pending `chat_question`
 //! and `user_request` items, supports local snooze/restore,
 //! and provides per-request multiline human replies where Enter inserts a newline.
 
