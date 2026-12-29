@@ -1258,17 +1258,23 @@ impl Render for Transcript {
             );
         }
         root = root.child(scroller);
-        #[cfg(target_family = "wasm")]
-        crate::browser::announce(self.reply.as_deref());
-        if window.is_a11y_active() {
-            // Keep the same AT-SPI object alive between replies. Orca ignores
-            // announcements from a removed and recreated status node.
-            root = root.child(
-                LiveRegion::new("reply", self.reply.clone().unwrap_or_default())
+        if cfg!(target_family = "wasm") || window.is_a11y_active() {
+            // Start quiet on each visit. Keep one status object until we leave,
+            // then give it a fresh ID because Orca remembers removed objects.
+            let mount = window.use_state(cx, |_, _| self.reply = None);
+            #[cfg(target_family = "wasm")]
+            crate::browser::announce(self.reply.as_deref());
+            if window.is_a11y_active() {
+                root = root.child(
+                    LiveRegion::new(
+                        ("reply", mount.entity_id()),
+                        self.reply.clone().unwrap_or_default(),
+                    )
                     .absolute()
                     .size_0()
                     .overflow_hidden(),
-            );
+                );
+            }
         }
         if let Some((elapsed, tokens)) = self.live_thinking {
             root = root.child(
@@ -2920,7 +2926,15 @@ mod tests {
         set_owned(&t, &turns[..2], &[], false, &mut cx);
         assert_eq!(status(&mut cx), (id.clone(), Value::Null));
         set_owned(&t, &turns, &[], false, &mut cx);
-        assert_eq!(status(&mut cx), (id, json!("Spark · Second")));
+        assert_eq!(status(&mut cx), (id.clone(), json!("Spark · Second")));
+
+        // Leave this transcript, then reopen the same one without reloading history.
+        cx.update(|w, cx| w.replace_root(cx, |w, cx| Root::new(cx.new(Transcript::new), w, cx)));
+        cx.run_until_parked();
+        cx.update(|w, cx| w.replace_root(cx, |w, cx| Root::new(t.clone(), w, cx)));
+        let (reopened, name) = status(&mut cx);
+        assert_eq!(name, Value::Null);
+        assert_ne!(id, reopened);
     }
 
     #[gpui::test]
