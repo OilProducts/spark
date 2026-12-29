@@ -1,5 +1,5 @@
-//! Local read receipts for the preview. Never send them to the owner API.
-use super::{Api, Chat, Spark};
+//! Local read receipts and Inbox snoozes. Never send them to the owner API.
+use super::{Api, Chat, Spark, attention::AttentionItem};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -16,8 +16,41 @@ pub(super) enum Status {
 pub(super) struct ReadState {
     generation: String,
     revisions: HashMap<String, u64>,
+    #[serde(default)]
+    snoozed: Vec<Snooze>,
     #[serde(skip)]
     pub session_only: bool,
+}
+
+// Provider request IDs can repeat across chats and even across prompts within a second.
+// Never persist question text, answers or drafts.
+#[derive(Deserialize, Serialize)]
+struct Snooze {
+    kind: String,
+    conversation_id: Option<String>,
+    id: String,
+    updated_at: String,
+    prompt_sha256: Option<String>,
+}
+
+impl Snooze {
+    fn matches(&self, item: &AttentionItem) -> bool {
+        self.kind == item.kind
+            && self.conversation_id == item.conversation_id
+            && self.id == item.id
+            && self.updated_at == item.updated_at
+            && self.prompt_sha256 == item.prompt_stamp()
+    }
+}
+
+impl AttentionItem {
+    fn prompt_stamp(&self) -> Option<String> {
+        // User requests are immutable. Only provider prompts need disambiguation.
+        self.question
+            .as_ref()
+            .filter(|_| self.kind == "chat_question")
+            .map(|q| spark_common::project::sha256_hex(q.as_bytes()))
+    }
 }
 
 impl Spark {
@@ -59,8 +92,10 @@ impl Spark {
             && self.history.live_revision == chat.revision
             && self.reads.unread(id, chat.revision)
         {
-            self.reads.revisions.insert(id.clone(), chat.revision);
-            self.reads.save(&self.api);
+            self.reads.edit(&self.api, |state| {
+                let seen = state.revisions.entry(id.clone()).or_default();
+                *seen = (*seen).max(chat.revision);
+            });
         }
     }
 }
@@ -74,9 +109,9 @@ impl ReadState {
         if self.generation == generation {
             return;
         }
-        let loaded = api.remote.is_none().then(|| load(api));
-        self.session_only = !matches!(loaded, Some(Ok(_)));
-        if let Some(Ok(Some(state))) = loaded
+        let loaded = load(api);
+        self.session_only = loaded.is_err();
+        if let Ok(Some(state)) = loaded
             && state.generation == generation
         {
             *self = state;
@@ -84,6 +119,7 @@ impl ReadState {
         }
         // Baseline the first full list, including an empty list. Subsequent new IDs start unread.
         self.generation = generation;
+        self.snoozed.clear();
         self.revisions = chats
             .iter()
             .filter(|(_, c)| c.local())
@@ -92,47 +128,78 @@ impl ReadState {
         self.session_only = self.session_only || store(api, self).is_err();
     }
 
-    fn save(&mut self, api: &Api) {
-        if self.session_only {
-            return;
-        }
-        // ponytail: merge earlier saves from other windows. Simultaneous writers can still race.
-        match load(api) {
-            Ok(Some(latest)) if latest.generation == self.generation => {
-                for (id, revision) in latest.revisions {
-                    let seen = self.revisions.entry(id).or_default();
-                    *seen = (*seen).max(revision);
-                }
-                self.session_only = store(api, self).is_err();
+    pub fn is_snoozed(&self, item: &AttentionItem) -> bool {
+        self.snoozed.iter().any(|s| s.matches(item))
+    }
+
+    pub fn snooze(&mut self, api: &Api, item: &AttentionItem, hide: bool) {
+        self.edit(api, |state| {
+            state.snoozed.retain(|s| !s.matches(item));
+            if hide {
+                state.snoozed.push(Snooze {
+                    kind: item.kind.clone(),
+                    conversation_id: item.conversation_id.clone(),
+                    id: item.id.clone(),
+                    updated_at: item.updated_at.clone(),
+                    prompt_sha256: item.prompt_stamp(),
+                });
             }
-            _ => self.session_only = true,
+        });
+    }
+
+    pub fn clear_question(&mut self, api: &Api, chat: &str, id: Option<&str>) {
+        let closed = |s: &Snooze| {
+            s.kind == "chat_question"
+                && s.conversation_id.as_deref() == Some(chat)
+                && id.is_none_or(|id| s.id == id)
+        };
+        if self.snoozed.iter().any(closed) {
+            self.edit(api, |state| state.snoozed.retain(|s| !closed(s)));
         }
+    }
+
+    fn edit(&mut self, api: &Api, change: impl FnOnce(&mut Self)) {
+        // ponytail: apply just this edit to the latest markers. Simultaneous writers can still race.
+        if !self.session_only {
+            match load(api) {
+                Ok(Some(latest)) if latest.generation == self.generation => {
+                    self.snoozed = latest.snoozed;
+                    for (id, revision) in latest.revisions {
+                        let seen = self.revisions.entry(id).or_default();
+                        *seen = (*seen).max(revision);
+                    }
+                }
+                _ => self.session_only = true,
+            }
+        }
+        change(self);
+        self.session_only = self.session_only || store(api, self).is_err();
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn load(api: &Api) -> Result<Option<ReadState>> {
     Ok(spark_storage::read_json_optional(
-        api.home
-            .as_ref()
-            .context("No profile")?
-            .join("gpui-read.json"),
+        api.read_file.as_ref().context("No read file")?,
     )?)
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn store(api: &Api, state: &ReadState) -> Result<()> {
     Ok(spark_storage::write_atomic(
-        api.home
-            .as_ref()
-            .context("No profile")?
-            .join("gpui-read.json"),
+        api.read_file.as_ref().context("No read file")?,
         serde_json::to_vec(state)?,
     )?)
 }
 
 #[cfg(target_family = "wasm")]
-const KEY: &str = "spark.gpui.read.v1";
+fn key(api: &Api) -> String {
+    const KEY: &str = "spark.gpui.read.v1";
+    match &api.remote {
+        Some(peer) => format!("{KEY}:{}", peer.machine),
+        None => KEY.into(),
+    }
+}
 
 #[cfg(target_family = "wasm")]
 fn storage() -> Result<web_sys::Storage> {
@@ -142,18 +209,18 @@ fn storage() -> Result<web_sys::Storage> {
 }
 
 #[cfg(target_family = "wasm")]
-fn load(_: &Api) -> Result<Option<ReadState>> {
+fn load(api: &Api) -> Result<Option<ReadState>> {
     let raw = storage()?
-        .get_item(KEY)
+        .get_item(&key(api))
         .ok()
         .context("Could not load read state")?;
     Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
 }
 
 #[cfg(target_family = "wasm")]
-fn store(_: &Api, state: &ReadState) -> Result<()> {
+fn store(api: &Api, state: &ReadState) -> Result<()> {
     storage()?
-        .set_item(KEY, &serde_json::to_string(state)?)
+        .set_item(&key(api), &serde_json::to_string(state)?)
         .ok()
         .context("Could not save read state")
 }
@@ -163,6 +230,92 @@ mod tests {
     use super::*;
     use gpui::AppContext as _;
     use serde_json::json;
+
+    #[test]
+    fn snooze_tracks_the_item_and_only_question_closures_clear_questions() {
+        let api = Api::offline();
+        let mut reads = ReadState::default();
+        let mut item: AttentionItem = serde_json::from_value(json!({
+            "kind":"user_request", "id":"same", "conversation_id":"a", "question":"Choose a print?",
+            "updated_at":"2026-05-20T10:00:00Z", "project_path":"/atlas"
+        }))
+        .unwrap();
+        let request = item.clone();
+        reads.snooze(&api, &request, true);
+        assert!(reads.session_only && reads.is_snoozed(&request));
+        item.kind = "chat_question".into();
+        assert!(!reads.is_snoozed(&item));
+        reads.snooze(&api, &item, true);
+        let question = item.clone();
+        item.updated_at = "2026-05-20T10:00:01Z".into();
+        assert!(!reads.is_snoozed(&item));
+        item.updated_at = question.updated_at.clone();
+        item.question = Some("Choose a frame?".into());
+        assert!(!reads.is_snoozed(&item));
+        reads.clear_question(&api, "a", Some("other"));
+        assert!(reads.is_snoozed(&question));
+        reads.clear_question(&api, "a", None);
+        assert!(!reads.is_snoozed(&question));
+        assert!(reads.is_snoozed(&request));
+    }
+
+    #[test]
+    fn linked_receipts_survive_reopening_without_crossing_machines_or_databases() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let mut home = Api::offline();
+        home.home = Some(dir.clone());
+        home.read_file = Some(dir.join("gpui-read.json"));
+        let peer = |name: &str, pairing: &str| {
+            let link = serde_json::from_value(json!({
+                "environment_id":name,"label":"Studio","origin":"https://example.test",
+                "created_at":"today","link_revision":pairing
+            }))
+            .unwrap();
+            home.workspace(&link, "db".into()).unwrap()
+        };
+        let west = peer("west/lab", "first");
+        assert_eq!(
+            west.read_file.as_ref().unwrap().parent(),
+            Some(dir.as_path())
+        );
+        assert!(west.home.is_none());
+        let open = |api: &Api, generation: &str| {
+            let mut reads = ReadState::default();
+            reads.start(generation.into(), &HashMap::new(), api);
+            reads
+        };
+        let item = serde_json::from_value(json!({"kind":"user_request","id":"r",
+            "project_path":"/atlas","updated_at":"today","question":"Save the print?"}))
+        .unwrap();
+        let mut a = open(&west, "db");
+        let mut b = open(&west, "db");
+        a.snooze(&west, &item, true);
+        b.edit(&west, |s| {
+            s.revisions.insert("chat".into(), 2);
+        });
+        let reopened = open(&peer("west/lab", "replaced"), "db");
+        assert!(reopened.is_snoozed(&item));
+        assert!(!reopened.unread("chat", 2) && reopened.unread("chat", 3));
+        assert!(!open(&home, "db").is_snoozed(&item));
+        assert!(open(&peer("east", "first"), "db").unread("chat", 2));
+        a.snooze(&west, &item, false);
+        b.edit(&west, |s| {
+            s.revisions.insert("other".into(), 3);
+        });
+        assert!(!open(&west, "db").is_snoozed(&item));
+        assert!(!open(&west, "db").unread("chat", 2));
+        a.snooze(&west, &item, true);
+        let path = west.read_file.as_ref().unwrap();
+        assert!(!fs::read_to_string(path).unwrap().contains("Save the print"));
+        let fresh = open(&west, "replacement");
+        assert!(!fresh.is_snoozed(&item) && fresh.unread("chat", 2));
+        fs::write(path, b"broken").unwrap();
+        assert!(open(&west, "db").session_only);
+        assert_eq!(fs::read(path).unwrap(), b"broken");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[gpui::test]
     fn only_matching_visible_history_advances_the_summary_revision(cx: &mut gpui::TestAppContext) {

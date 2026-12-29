@@ -41,6 +41,8 @@ pub struct Api {
     base: Url,
     #[cfg(not(target_family = "wasm"))]
     pub(super) home: Option<std::path::PathBuf>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) read_file: Option<std::path::PathBuf>,
     #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
     pub(super) updater: Option<spark_http::DesktopUpdater>,
     #[cfg(not(target_family = "wasm"))]
@@ -61,6 +63,7 @@ impl Api {
         Ok(Self {
             remote: None,
             home: Some(home.to_owned()),
+            read_file: Some(home.join("gpui-read.json")),
             sharing: None,
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             updater: None,
@@ -108,6 +111,7 @@ impl Api {
         Self {
             remote: None,
             home: None,
+            read_file: None,
             sharing: None,
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             updater: None,
@@ -140,6 +144,12 @@ impl Api {
             })),
             #[cfg(not(target_family = "wasm"))]
             home: None,
+            // A peer gets only its own local read markers, never the home profile.
+            #[cfg(not(target_family = "wasm"))]
+            read_file: self.home.as_ref().map(|home| {
+                let id = spark_common::project::sha256_hex(link.environment_id.as_bytes());
+                home.join(format!("gpui-read-{id}.json"))
+            }),
             #[cfg(not(target_family = "wasm"))]
             sharing: None,
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]

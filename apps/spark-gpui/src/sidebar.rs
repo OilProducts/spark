@@ -221,7 +221,7 @@ impl Spark {
         let active_project = active_id
             .and_then(|id| self.chats.get(id))
             .map(|c| c.project_path.as_str());
-        let inbox = self.inbox.label(self.disconnected);
+        let inbox = self.inbox.label(self.disconnected, &self.reads);
         // Drafts are local to this window, separate from saved chat counts and actions.
         let mut drafts: Vec<_> = self
             .drafts
@@ -359,14 +359,7 @@ impl Spark {
                     .vertical_scrollbar(&self.sidebar.scroll),
             )
             .when(self.reads.session_only, |col| {
-                col.child(
-                    if self.api.remote.is_some() {
-                        tag("Read status stays in this window", colors.muted)
-                    } else {
-                        tag("Read status lasts this session", colors.warning)
-                    }
-                    .px_3(),
-                )
+                col.child(tag("Read status and snoozes last this session", colors.warning).px_3())
             })
             .when_some(self.preferences.notice, |col, notice| {
                 col.child(

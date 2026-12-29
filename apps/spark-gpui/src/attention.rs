@@ -75,7 +75,6 @@ pub(super) struct Inbox {
     pub items: Option<Vec<AttentionItem>>,
     pub failure: Option<String>,
     pub notice: Option<String>,
-    pub snoozed: Vec<AttentionItem>,
     pub sending: std::collections::HashSet<String>,
     pub replying: Option<String>,
     pub drafts: HashMap<String, Entity<TextareaState>>,
@@ -84,11 +83,11 @@ pub(super) struct Inbox {
 }
 
 impl Inbox {
-    pub(super) fn active_items(&self) -> impl Iterator<Item = &AttentionItem> {
-        self.items
-            .iter()
-            .flatten()
-            .filter(|i| !self.snoozed.contains(i))
+    pub(super) fn active_items<'a>(
+        &'a self,
+        reads: &'a read_state::ReadState,
+    ) -> impl Iterator<Item = &'a AttentionItem> {
+        self.items.iter().flatten().filter(|i| !reads.is_snoozed(i))
     }
 
     pub fn contains(&self, item: &AttentionItem) -> bool {
@@ -97,14 +96,14 @@ impl Inbox {
             .is_some_and(|items| items.contains(item))
     }
 
-    pub fn label(&self, disconnected: bool) -> String {
+    pub fn label(&self, disconnected: bool, reads: &read_state::ReadState) -> String {
         if disconnected || self.failure.is_some() {
             return "Inbox · Check failed".into();
         }
         let Some(items) = &self.items else {
             return "Inbox · Checking…".into();
         };
-        let active = self.active_items().count();
+        let active = self.active_items(reads).count();
         if active == 0 && !items.is_empty() {
             format!("Inbox · {} snoozed", items.len())
         } else {
@@ -119,7 +118,6 @@ impl Inbox {
             return;
         };
         self.failure = None;
-        self.snoozed.retain(|s| items.contains(s));
         // Owner requests are immutable. Drop drafts for withdrawn, replaced
         // or externally resolved requests, even if another row shares the ID.
         self.drafts.retain(|id, _| {
@@ -353,7 +351,10 @@ mod tests {
         assert!(!inbox.can_answer(&inbox.items.as_ref().unwrap()[1]));
         inbox.apply(items(json!({"items":[request,request]})));
         assert!(!inbox.can_answer(&target));
-        assert_eq!(inbox.label(false), "Inbox · Check failed");
+        assert_eq!(
+            inbox.label(false, &Default::default()),
+            "Inbox · Check failed"
+        );
         inbox.apply(items(payload));
         assert_eq!(inbox.drafts[&target.id], draft);
         assert!(inbox.can_answer(&target));
@@ -369,7 +370,7 @@ mod tests {
         inbox.apply(items(json!({"items":[question]})));
         assert!(inbox.drafts.is_empty() && inbox.replying.is_none());
         assert!(!inbox.can_answer(&target));
-        assert_eq!(inbox.label(false), "Inbox · 1");
+        assert_eq!(inbox.label(false, &Default::default()), "Inbox · 1");
     }
 
     #[test]

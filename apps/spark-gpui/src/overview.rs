@@ -14,22 +14,26 @@ pub(super) struct Overview {
 }
 
 impl Overview {
-    // An ID and timestamp alone can repeat in different chats in the same second.
+    // Remember snoozed items too so Restore alone never signals new activity.
     pub(super) fn mark_seen(&mut self, inbox: &attention::Inbox) {
-        if inbox.items.is_some() && !self.seen.iter().eq(inbox.active_items()) {
-            self.seen = inbox.active_items().cloned().collect();
+        if let Some(items) = &inbox.items
+            && self.seen != *items
+        {
+            self.seen.clone_from(items);
         }
     }
 
-    fn unread(&self, inbox: &attention::Inbox) -> bool {
-        inbox.active_items().any(|item| !self.seen.contains(item))
+    fn unread(&self, inbox: &attention::Inbox, reads: &read_state::ReadState) -> bool {
+        inbox
+            .active_items(reads)
+            .any(|item| !self.seen.contains(item))
     }
 }
 
 impl Spark {
     pub(super) fn overview_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let visible = self.overview_visible();
-        let unread = self.overview.unread(&self.inbox);
+        let unread = self.overview.unread(&self.inbox, &self.reads);
         let button = Button::new("overview")
             .w_full()
             .small()
@@ -117,10 +121,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.overview_visible()
-            || !self.inbox.contains(item)
-            || self.inbox.snoozed.contains(item)
-        {
+        if !self.overview_visible() || !self.inbox.contains(item) || self.reads.is_snoozed(item) {
             return;
         }
         if item.kind == "user_request" {
@@ -174,6 +175,7 @@ mod tests {
     #[test]
     fn new_attention_distinguishes_chats_and_ignores_snoozed_prompts() {
         let mut overview = Overview::default();
+        let mut reads = read_state::ReadState::default();
         let mut item: AttentionItem = serde_json::from_value(json!({"id":"repeat",
             "kind":"chat_question","conversation_id":"west","project_path":"/Atlas",
             "updated_at":"2026-01-01T12:00:00Z"}))
@@ -183,14 +185,21 @@ mod tests {
             ..Default::default()
         };
         overview.mark_seen(&inbox);
-        assert!(!overview.unread(&inbox));
+        assert!(!overview.unread(&inbox, &reads));
         item.conversation_id = Some("east".into());
         inbox.items.as_mut().unwrap().push(item.clone());
-        inbox.snoozed.push(item);
-        assert!(!overview.unread(&inbox));
-        inbox.snoozed.clear();
-        assert!(overview.unread(&inbox));
+        reads.snooze(&Api::offline(), &item, true);
+        assert!(!overview.unread(&inbox, &reads));
+        reads.snooze(&Api::offline(), &item, false);
+        assert!(overview.unread(&inbox, &reads));
         overview.mark_seen(&inbox);
-        assert!(!overview.unread(&inbox));
+        assert!(!overview.unread(&inbox, &reads));
+
+        reads.snooze(&Api::offline(), &item, true);
+        overview.mark_seen(&inbox);
+        reads.snooze(&Api::offline(), &item, false);
+        assert!(!overview.unread(&inbox, &reads));
+        inbox.items.as_mut().unwrap()[1].question = Some("Another question?".into());
+        assert!(overview.unread(&inbox, &reads));
     }
 }

@@ -1,5 +1,5 @@
-//! Local Inbox panel shared by native and Wasm: lists pending `chat_question`
-//! and `user_request` items, supports session snooze/restore for chat questions,
+//! The native and Wasm Inbox lists pending `chat_question`
+//! and `user_request` items, supports local snooze/restore,
 //! and provides per-request multiline human replies where Enter inserts a newline.
 
 use crate::attention::AttentionItem;
@@ -20,7 +20,7 @@ impl Spark {
             .as_deref()
             .unwrap_or(&[])
             .iter()
-            .partition(|item| !self.inbox.snoozed.contains(*item));
+            .partition(|item| !self.reads.is_snoozed(item));
 
         // An Overview shortcut can target a request far down the list.
         if let Some(id) = &self.inbox.focus_request {
@@ -188,33 +188,30 @@ impl Spark {
                     ),
             );
         }
-        if !is_request {
-            let snooze_item = item.clone();
-            actions = actions.child(
-                Button::new(SharedString::from(format!(
-                    "inbox-{}:{key}",
-                    if is_snoozed { "restore" } else { "snooze" }
-                )))
+        let snooze_item = item.clone();
+        let label = if is_snoozed { "Restore" } else { "Snooze" };
+        actions = actions.child(
+            Button::new(SharedString::from(format!("inbox-{label}:{key}")))
                 .ghost()
                 .small()
-                .accessibility_label(format!(
-                    "{} {a11y}",
-                    if is_snoozed { "Restore" } else { "Snooze" }
-                ))
-                .label(if is_snoozed { "Restore" } else { "Snooze" })
-                .on_click(cx.listener(move |view, _, _, cx| {
+                .disabled(!self.overview.summaries || this_sending)
+                .accessibility_label(format!("{label} {a11y}"))
+                .label(label)
+                .on_click(cx.listener(move |view, _, w, cx| {
                     if !view.inbox.contains(&snooze_item) {
                         return;
                     }
-                    if is_snoozed {
-                        view.inbox.snoozed.retain(|s| s != &snooze_item);
-                    } else if !view.inbox.snoozed.contains(&snooze_item) {
-                        view.inbox.snoozed.push(snooze_item.clone());
+                    if !is_snoozed
+                        && is_request
+                        && view.inbox.replying.as_ref() == Some(&snooze_item.id)
+                    {
+                        view.inbox.replying = None;
+                        view.picker_focus.focus(w, cx);
                     }
+                    view.reads.snooze(&view.api, &snooze_item, !is_snoozed);
                     cx.notify();
                 })),
-            );
-        }
+        );
 
         let mut card = v_flex()
             .id(SharedString::from(format!("inbox-row:{key}")))
