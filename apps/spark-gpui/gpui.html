@@ -53,6 +53,7 @@
     dialog.returnValue = ''
     dialog.onclose = () => {
       form.reset()
+      if (!first && document.activeElement === document.body) document.querySelector('textarea').focus({ preventScroll: true })
       resolve(dialog.returnValue === 'signed-in')
     }
     if (first) dialog.show()

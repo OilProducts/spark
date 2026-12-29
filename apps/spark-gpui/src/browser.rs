@@ -173,9 +173,11 @@ impl Spark {
 // Keep the browser nodes exactly as long as the corresponding GPUI elements.
 #[wasm_bindgen(module = "/src/browser.mjs")]
 extern "C" {
-    fn mount(button: bool, focus: JsValue) -> JsValue;
+    fn mount(button: bool, activate: JsValue) -> JsValue;
     fn unmount(node: &JsValue);
     fn describe(node: &JsValue, label: &str, disabled: bool, focused: bool, row: Option<usize>);
+    #[wasm_bindgen(js_name = syncInput)]
+    pub(super) fn sync_input();
     pub(super) fn editor(label: Option<&str>, empty: bool, dialog: bool);
     pub(super) fn announce(text: Option<&str>);
 }
@@ -191,12 +193,18 @@ impl Drop for Node {
     }
 }
 
+pub(super) enum Kind {
+    Button,
+    Message,
+    ToolOutput,
+}
+
 #[derive(IntoElement)]
 pub(super) struct Control<B: InteractiveElement + IntoElement + 'static> {
     pub item: B,
     pub label: gpui::SharedString,
     pub disabled: bool,
-    pub button: bool,
+    pub kind: Kind,
     pub row: Option<usize>,
     pub reading: Option<gpui::FocusHandle>,
     pub track: fn(B, &gpui::FocusHandle) -> B,
@@ -210,29 +218,36 @@ impl<B: InteractiveElement + IntoElement + 'static> RenderOnce for Control<B> {
             .element_id
             .clone()
             .expect("named control");
+        let output = matches!(self.kind, Kind::ToolOutput);
         let state = w.use_keyed_state(id, cx, |w, cx: &mut Context<Node>| {
             let mut app = w.to_async(cx);
             let weak = cx.weak_entity();
-            let focus = Closure::<dyn FnMut() -> bool>::new(move || {
-                app.update(|w, cx| {
+            let activate = Closure::<dyn FnMut()>::new(move || {
+                let _ = app.update(|w, cx| {
                     if w.has_active_dialog(cx) {
-                        return false;
+                        return;
                     }
                     let Some(node) = weak.upgrade() else {
-                        return false;
+                        return;
                     };
                     let handle = node.read(cx).focus.clone();
                     if !handle.is_rendered(w) {
-                        return false;
+                        return;
                     }
                     handle.focus(w, cx);
-                    true
-                })
-                .unwrap_or(false)
+                    // Go through GPUI directly. A touch keyboard can consume
+                    // synthetic Enter events sent through the browser input.
+                    let key = gpui::Keystroke::parse("enter").unwrap();
+                    w.dispatch_keystroke(key.clone(), cx);
+                    w.dispatch_event(
+                        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key }),
+                        cx,
+                    );
+                });
             });
             Node {
-                element: mount(self.button, focus.into_js_value()),
-                focus: cx.focus_handle().tab_stop(true),
+                element: mount(matches!(self.kind, Kind::Button), activate.into_js_value()),
+                focus: cx.focus_handle().tab_stop(!output),
             }
         });
         if let Some(focus) = self.reading
@@ -245,7 +260,12 @@ impl<B: InteractiveElement + IntoElement + 'static> RenderOnce for Control<B> {
             &node.element,
             &self.label,
             self.disabled,
-            node.focus.is_focused(w),
+            if output {
+                // Only overflowing panels inside the output are tab stops.
+                node.focus.contains_focused(w, cx)
+            } else {
+                node.focus.is_focused(w)
+            },
             self.row,
         );
         (self.track)(self.item, &node.focus)

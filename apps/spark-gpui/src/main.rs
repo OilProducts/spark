@@ -783,6 +783,9 @@ impl Spark {
                 }
             }
         });
+        // History can switch between nonempty drafts with the same chat title.
+        #[cfg(target_family = "wasm")]
+        browser::sync_input();
         // set_value is silent. File operations may have finished while away.
         self.track_draft_mode(cx);
         self.switch_chat(cx);
@@ -2121,15 +2124,30 @@ impl Render for Spark {
         #[cfg(target_family = "wasm")]
         if self.mounted_workspace().is_none() {
             use gpui::Focusable;
-            let edit = self.chat_visible() && self.composer.focus_handle(cx).is_focused(window);
-            browser::editor(
-                edit.then(|| self.message_label()).as_deref(),
-                edit && self.composer.read(cx).value().is_empty(),
-                window.has_active_dialog(cx),
-            );
-            if !self.chat_visible() || self.sidebar.open {
+            let mut label = None;
+            let mut empty = false;
+            if self.chat_visible() && !self.sidebar.open {
+                if !self.history.loaded() {
+                    browser::announce(None);
+                }
+                // While the first messages load, focus goes through the picker.
+                // Orca reads the input's name at focus time, before the rename.
+                let opening = self.active.is_some()
+                    && !self.history.loaded()
+                    && self.picker_focus.is_focused(window);
+                if opening || self.composer.focus_handle(cx).is_focused(window) {
+                    label = Some(self.message_label());
+                    empty = self.composer.read(cx).value().is_empty();
+                }
+            } else if let Some((name, input)) = self.reader_editor() {
+                if let Some(input) = input.filter(|i| i.focus_handle(cx).is_focused(window)) {
+                    label = Some(name);
+                    empty = input.read(cx).value().is_empty();
+                }
+            } else {
                 browser::announce(None);
             }
+            browser::editor(label.as_deref(), empty, window.has_active_dialog(cx));
         }
         let frame = div()
             .size_full()

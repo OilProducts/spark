@@ -102,6 +102,7 @@ pub struct Transcript {
     pub(super) epoch: u64,
     pub(super) sent: Option<Sent>,
     all_rows: Vec<Row>,
+    reply: Option<SharedString>,
     has_thinking: bool,
     rows: Vec<Row>,
     show_thinking: bool,
@@ -135,6 +136,7 @@ impl Transcript {
             epoch: 0,
             sent: None,
             all_rows: Vec::new(),
+            reply: None,
             has_thinking: false,
             rows: Vec::new(),
             show_thinking: false,
@@ -160,6 +162,19 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) {
         let (all_rows, has_thinking) = build_all_rows(turns, segments, workflows);
+        // Opening history, paging back or expanding an older tool isn't a new reply.
+        if reset {
+            self.reply = None;
+        } else if self.all_rows.last() != all_rows.last() {
+            self.reply = all_rows.last().and_then(|row| match &row.kind {
+                RowKind::Assistant { status, .. }
+                    if row.parent.is_none() && matches!(status.as_str(), "complete" | "failed") =>
+                {
+                    Some(row.reading_text(false).into())
+                }
+                _ => None,
+            });
+        }
         self.all_rows = all_rows;
         self.has_thinking = has_thinking;
         if reset {
@@ -523,16 +538,6 @@ impl Transcript {
         cx.notify();
     }
 
-    fn reply(&self) -> Option<String> {
-        let row = self.rows.last()?;
-        match &row.kind {
-            RowKind::Assistant { status, .. } if status == "complete" || status == "failed" => {
-                Some(row.reading_text(false))
-            }
-            _ => None,
-        }
-    }
-
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
@@ -859,7 +864,7 @@ impl Transcript {
                     item: header,
                     label: label.into(),
                     disabled: false,
-                    button: true,
+                    kind: crate::browser::Kind::Button,
                     row: Some(ix),
                     reading: focus.cloned(),
                     track: gpui_base::Button::track_focus,
@@ -871,9 +876,10 @@ impl Transcript {
                     .gap_1()
                     .child(header);
                 if let Some(tool) = tool {
+                    let mut body = v_flex().id("output").w_full().min_w_0().gap_1();
                     // Screen readers can skip a button's children. Put omitted text in the body.
                     if shortened && title != detail {
-                        col = col.child(div().text_xs().child(gpui::text!(title.clone())));
+                        body = body.child(div().text_xs().child(gpui::text!(title.clone())));
                     }
                     let block = || {
                         div()
@@ -889,7 +895,7 @@ impl Transcript {
                             .text_xs()
                     };
                     if !detail.is_empty() {
-                        col = col.child(
+                        body = body.child(
                             block()
                                 .id("detail")
                                 .overflow_x_scroll()
@@ -915,7 +921,7 @@ impl Transcript {
                                 value: file.diff.clone(),
                             });
                         }
-                        col = col.child(item);
+                        body = body.child(item);
                     }
                     let preview = || output.clone().map(SharedString::from);
                     let (text, notice) = match tool.as_ref().map(|read| &read.output) {
@@ -927,20 +933,44 @@ impl Transcript {
                         Some(ToolOutput::Failed(message)) => (preview(), Some(*message)),
                     };
                     // ponytail: lay out the full text on demand. Page it if large outputs stall the view.
-                    if let Some(out) = text.filter(|o| !o.is_empty()) {
-                        col = col.child(ToolScroll {
+                    if let Some(out) = text.as_ref().filter(|o| !o.is_empty()) {
+                        body = body.child(ToolScroll {
                             height: px(200.),
                             block: block().text_color(colors.muted).child(out.clone()),
-                            value: out,
+                            value: out.clone(),
                         });
                     }
                     if let Some(notice) = notice {
-                        col = col.child(
+                        body = body.child(
                             LiveRegion::new("output-status", notice)
                                 .text_xs()
                                 .text_color(colors.muted),
                         );
                     }
+                    #[cfg(target_family = "wasm")]
+                    let body = {
+                        let mut lines = Vec::new();
+                        if shortened && title != detail {
+                            lines.push(title.as_str());
+                        }
+                        lines.push(detail.as_str());
+                        for file in files {
+                            lines.extend([file.label.as_ref(), file.diff.as_ref()]);
+                        }
+                        lines.extend(text.as_deref());
+                        lines.extend(notice);
+                        lines.retain(|line| !line.is_empty());
+                        crate::browser::Control {
+                            item: body,
+                            label: lines.join("\n").into(),
+                            disabled: false,
+                            kind: crate::browser::Kind::ToolOutput,
+                            row: Some(ix),
+                            reading: None,
+                            track: gpui::InteractiveElement::track_focus,
+                        }
+                    };
+                    col = col.child(body);
                 }
                 col.into_any_element()
             }
@@ -1134,7 +1164,7 @@ impl Transcript {
                 item: wrapper.child(content_el),
                 label: text.into(),
                 disabled: false,
-                button: false,
+                kind: crate::browser::Kind::Message,
                 row: Some(ix),
                 reading: focus.cloned(),
                 track: gpui::InteractiveElement::track_focus,
@@ -1222,12 +1252,12 @@ impl Render for Transcript {
         }
         root = root.child(scroller);
         #[cfg(target_family = "wasm")]
-        crate::browser::announce(self.reply().as_deref());
-        if window.is_a11y_active()
-            && let Some(text) = self.reply()
-        {
+        crate::browser::announce(self.reply.as_deref());
+        if window.is_a11y_active() {
+            // Keep the same AT-SPI object alive between replies. Orca ignores
+            // announcements from a removed and recreated status node.
             root = root.child(
-                LiveRegion::new("reply", text)
+                LiveRegion::new("reply", self.reply.clone().unwrap_or_default())
                     .absolute()
                     .size_0()
                     .overflow_hidden(),
@@ -1541,9 +1571,13 @@ impl Row {
                 error,
                 ..
             } => {
-                let mut text = format!("Spark · {content}");
+                let author = self.parent.as_ref().map_or("Spark", |p| p.label.as_ref());
+                let mut text = format!("{author} · {content}");
                 if status == "failed" && content.trim().is_empty() {
-                    return format!("Spark · {}", error.as_deref().unwrap_or("Response failed."));
+                    return format!(
+                        "{author} · {}",
+                        error.as_deref().unwrap_or("Response failed.")
+                    );
                 }
                 if status == "failed"
                     && let Some(e) = error.as_deref().filter(|e| *e != content)
@@ -2366,8 +2400,7 @@ impl gpui::RenderOnce for ToolScroll {
         let primary = cx.theme().primary;
         // List rows render during prepaint, inside the transcript’s clip above the composer.
         let available = window.content_mask().bounds.size.height;
-        let panel = self
-            .block
+        self.block
             .max_h(self.height.min(available))
             .on_children_prepainted(move |_, w, _| {
                 // Layout knows which boxes actually need a tab stop, even
@@ -2380,7 +2413,7 @@ impl gpui::RenderOnce for ToolScroll {
             .overflow_scroll()
             .track_scroll(&scroll)
             .role(gpui::Role::Label)
-            .aria_value(self.value.clone())
+            .aria_value(self.value)
             .tab_index(0)
             .tab_stop(tab_stop)
             .focus_visible(move |s| s.border_color(primary))
@@ -2411,18 +2444,7 @@ impl gpui::RenderOnce for ToolScroll {
                 cx.stop_propagation();
             })
             // Registers the box with gpui-base so Tab scrolls it into view.
-            .a11y_disabled(false);
-        #[cfg(target_family = "wasm")]
-        let panel = crate::browser::Control {
-            item: panel,
-            label: self.value,
-            disabled: false,
-            button: false,
-            row: None,
-            reading: None,
-            track: gpui::InteractiveElement::track_focus,
-        };
-        panel
+            .a11y_disabled(false)
     }
 }
 
@@ -2713,7 +2735,7 @@ mod tests {
             json!({"id":"reply","kind":"assistant_message","turn_id":"a","content":"Main"}),
             json!({"id":"two","kind":"tool_call","turn_id":"b",
                 "tool_call":{"kind":"subagent","id":"same","title":"Survey"}}),
-            json!({"id":"other","kind":"assistant_message","turn_id":"b","parent_call_id":"same","content":"Other"}),
+            json!({"id":"other","kind":"assistant_message","turn_id":"b","parent_call_id":"same","content":"Other","status":"complete"}),
         ];
         let keys = |cx: &VisualTestContext| {
             t.read_with(cx, |t, _| {
@@ -2726,6 +2748,7 @@ mod tests {
 
         segments.insert(1, first);
         set_owned(&t, &turns, &segments, false, &mut cx);
+        t.read_with(&cx, |t, _| assert!(t.reply.is_none()));
         t.update(&mut cx, |t, cx| {
             segments[0]["content"] = json!("Updated");
             assert!(t.update_stream(&segments[0], cx));
@@ -2785,7 +2808,7 @@ mod tests {
             assert!(tree.contains("Main failure"));
             assert_eq!(tree.contains("Activity of Subagent 1 · Survey"), open);
             assert!(!tree.contains("PRIVATE"));
-            assert_eq!(tree.contains("Survey failure"), open);
+            assert_eq!(tree.contains("Subagent 1 · Survey · Survey failure"), open);
             assert_eq!(tree.contains("Answer submitted"), open);
             assert_eq!(tree.contains("Look north"), thinking);
         };
@@ -2860,6 +2883,37 @@ mod tests {
         check(&mut cx, true, true);
         press(&mut cx, "enter");
         check(&mut cx, true, false);
+    }
+
+    #[gpui::test]
+    fn reply_status_stays_mounted_between_answers(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let status = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let tree: Value =
+                serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
+            let n = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|n| n["aria"]["role"] == "Status")
+                .unwrap();
+            (n["accesskit_id"].clone(), n["aria"]["label"].clone())
+        };
+        let turns = [
+            json!({"id":"a","role":"assistant","status":"complete","content":"First"}),
+            json!({"id":"b","role":"user","kind":"message","content":"Next?"}),
+            json!({"id":"c","role":"assistant","status":"complete","content":"Second"}),
+        ];
+        set_owned(&t, &turns[..1], &[], true, &mut cx);
+        let (id, name) = status(&mut cx);
+        assert_eq!(name, Value::Null);
+        assert!(!id.is_null());
+        set_owned(&t, &turns[..2], &[], false, &mut cx);
+        assert_eq!(status(&mut cx), (id.clone(), Value::Null));
+        set_owned(&t, &turns, &[], false, &mut cx);
+        assert_eq!(status(&mut cx), (id, json!("Spark · Second")));
     }
 
     #[gpui::test]

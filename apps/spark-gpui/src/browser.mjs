@@ -83,20 +83,20 @@ export function sync(view, env, project, id, applied) {
 const input = () => document.querySelector('textarea')
 const focusInput = () => input().focus({ preventScroll: true })
 
-export function mount(button, focus) {
+export function mount(button, activate) {
     const node = document.createElement(button ? 'button' : 'div')
     node.tabIndex = -1
     if (!button) node.setAttribute('role', 'group')
     for (const type of ['keydown', 'keyup']) {
         node.addEventListener(type, event => {
-            if (!input().dispatchEvent(new KeyboardEvent(type, event))) event.preventDefault()
+            const propagate = input().dispatchEvent(new KeyboardEvent(type, event))
+            // GPUI activates on release. A second, browser-generated click
+            // would activate on every Enter repeat and release GPUI's key.
+            if (!propagate || event.key === 'Enter' || event.key === ' ') event.preventDefault()
         })
     }
     if (button) node.onclick = () => {
-        if (!node.isConnected || node.disabled || !focus()) return
-        for (const type of ['keydown','keyup']) {
-            input().dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', cancelable: true }))
-        }
+        if (node.isConnected && !node.disabled) activate()
     }
     document.getElementById('controls').append(node)
     return node
@@ -127,6 +127,7 @@ export function describe(node, label, disabled, focused, row) {
 
 export function editor(label, empty, dialog) {
     const access = document.getElementById('access')
+    if (dialog && access.contains(document.activeElement)) focusInput()
     if (access.inert !== dialog) access.inert = dialog
     const field = input()
     if (document.activeElement?.tagName === 'CANVAS') focusInput()
@@ -135,9 +136,11 @@ export function editor(label, empty, dialog) {
         field.setAttribute('aria-label', label || 'Spark')
     }
     // Programmatic draft replacement doesn't trigger GPUI's mirror update.
-    if (label && (changed || empty !== !field.value)) {
-        queueMicrotask(() => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Unidentified' })))
-    }
+    if (label && (changed || empty !== !field.value)) syncInput()
+}
+
+export function syncInput() {
+    queueMicrotask(() => input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Unidentified' })))
 }
 
 export function announce(text) {
