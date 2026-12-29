@@ -931,6 +931,7 @@ impl Spark {
                 _ => Err(WriteFailure::Unknown),
             };
             let _ = this.update(cx, |v, cx| {
+                let visible = v.panel_is(Panel::Triggers);
                 let s = &mut v.schedule;
                 let Some(ed) = s.submitted(&key) else { return };
                 ed.saving = false;
@@ -975,7 +976,7 @@ impl Spark {
                         } else {
                             "Change not confirmed. Review before retrying."
                         };
-                        if current {
+                        if current && visible {
                             s.notice = Some(reason);
                             s.epoch += 1;
                         } else {
