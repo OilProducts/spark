@@ -341,11 +341,12 @@ impl RuntimeSettings {
 }
 
 /// Refusal message when work requires a model and none is selected at any scope.
-pub const NO_MODEL_SELECTED_ERROR: &str = "No model is selected. Choose a model in Settings.";
+pub const NO_MODEL_SELECTED_ERROR: &str =
+    "No model is selected. Choose a model in Overview > Workspace default. Set up providers in Overview > Models & accounts.";
 
 /// Refusal message when model fields are set without a provider at any scope.
 pub const NO_HARNESS_SELECTED_ERROR: &str =
-    "No harness is selected. Choose a provider in Settings.";
+    "No harness is selected. Choose a model from your provider in Overview > Workspace default. Set up providers in Overview > Models & accounts.";
 
 /// A scope overrides the whole selection, including provider-default omissions.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
