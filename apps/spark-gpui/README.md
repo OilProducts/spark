@@ -97,7 +97,7 @@ Choose **Return** to go back to local Machines. Escape closes the active panel o
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
-Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or schedules, joining or leaving a shared Board, pausing inbox delivery and replying to Inbox requests addressed to the user. You cannot switch to a third machine through a linked workspace.
+Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or triggers, joining or leaving a shared Board, pausing inbox delivery and replying to Inbox requests addressed to the user. You cannot switch to a third machine through a linked workspace.
 
 With older servers **Open workspace** can show a chat list instead. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
 
@@ -256,7 +256,7 @@ If a save is unconfirmed, use **Refresh** to check the selection. A failed read 
 
 **Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
-Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. Raw errors, history messages, action payloads, poll URLs, headers and webhook credentials are omitted. Use the shipping app for other sources and retired actions.
+Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. **Show private diagnostics** reveals file errors on the list and activation errors, delivery errors and recent messages on a trigger. They can include URLs or lines from a project file. Hide them before sharing your screen.
 
 ### Local Usage
 
@@ -264,9 +264,18 @@ Open **Usage** in the sidebar, even before starting a chat. Spark checks Codex, 
 
 When the latest assistant turn reports context, the sidebar shows its window and any reported occupancy. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. Spark does not estimate costs.
 
-### Local Board reply triggers
+### Web polls and webhooks
 
-Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Spark verifies the local Board and topic, then shows the number on **Create trigger**. New triggers start disabled.
+Create and edit triggers on the machine that runs them. Choose the project and a receiving chat. New triggers start disabled.
+
+- **New web poll** takes a web address, interval in seconds, path to a JSON list (such as `data.items`) and path to each item’s ID (such as `id`). Each check can deliver the same items again. The address and paths go in the project file. Put credentials in **Private headers**, a JSON object of strings kept in local settings. **Show headers** reveals them for editing.
+- **New webhook** accepts JSON at `POST /workspace/api/webhooks`. Set `Content-Type` to `application/json`. Use **Copy key** for `X-Spark-Webhook-Key` and **Copy secret** for `X-Spark-Webhook-Secret`. A service needs access to the server to call it. GPUI keeps a newly issued secret in this window. Save it securely before closing the window and clear your clipboard. To replace it, choose **Edit**, **Regenerate secret on save**, then **Save changes**. This invalidates the old secret. If the result is uncertain, regenerate again before updating the caller.
+
+For a retired role, mission or static action, choose **Rebind or delete…** and pick a chat or confirm deletion. A retired flow event source can only be deleted. Protected retired triggers are read-only.
+
+### Board reply triggers
+
+Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Check the host and topic number before choosing **Create trigger**. This works on a local Board or one hosted on a linked machine.
 
 Use **Edit** to change the topic, chat, optional private reminder or activation setting. Check a changed topic before saving. Once enabled, a new reply from someone else can wake the chat with the topic ID, reply ID, author and optional reminder. Spark omits reply text, skips earlier replies and never posts to the Board through this editor. Disable and save to stop following. **Delete…** asks for confirmation using the saved topic and removes the trigger file and local settings. Chats and Board posts stay.
 
@@ -282,7 +291,7 @@ Use **Edit** on a schedule to stage changes. Enabling can start chat work immedi
 
 The editor checks the registration, binding and current definition before writing and verifies a local chat before enabling. Edits send only changed fields plus activation when required. Edits and deletes include the expected definition revision. The server cannot atomically check the registration, chat, private reminder or enabled state, so a change after the final check can still race. If a write is unconfirmed, inspect the list and current settings before trying again. There are no automatic write retries. Creation has no idempotency key, so an unconfirmed new draft stays blocked until discarded. This protection ends on closing the window.
 
-Board reply saves also recheck the topic and host. A known linked Board blocks changes. A local trigger can still be deleted if its topic is unavailable. The thread read and trigger write APIs accept no Board key precondition. A host change between the binding check and either request could therefore reach a different Board. Recheck the host and trigger after any membership change.
+Spark rechecks the topic and host for a new or changed topic and when saving an enabled follow. You can disable or delete a follow while the host is offline. The thread read and trigger write APIs accept no Board key precondition. A host change between the binding check and either request could therefore reach a different Board. Recheck the host and trigger after any membership change.
 
 ### Local Agent graph
 

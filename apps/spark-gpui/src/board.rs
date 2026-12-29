@@ -1426,7 +1426,7 @@ mod tests {
             v.triggers.apply(Ok(json!([])));
             v.open_triggers(None, w, cx);
             for action in [
-                schedule::Action::NewBoard,
+                schedule::Action::New(schedule::Source::BoardReply),
                 schedule::Action::Project(post.path),
             ] {
                 v.schedule_action(v.schedule.epoch, action, w, cx);

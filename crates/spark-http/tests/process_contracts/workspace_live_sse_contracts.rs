@@ -1970,6 +1970,9 @@ async fn live_route_streams_webhook_trigger_upserts() {
 
     let create_upsert = sse_data_json(&next_sse_chunk(&mut trigger_stream).await);
     assert_eq!(create_upsert["type"], "trigger.upsert");
+    assert!(create_upsert["payload"]["trigger"]
+        .get("webhook_secret")
+        .is_none());
 
     let accepted = request_with_headers(
         app,
