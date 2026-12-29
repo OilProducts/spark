@@ -2395,13 +2395,17 @@ impl Render for Spark {
             .as_ref()
             .filter(|_| self.chat_visible())
             .and_then(|id| self.drafts.get(id))
-            .and_then(|draft| draft.error.as_ref().or(draft.turn_error.as_ref()));
-        if let Some(error) = chat_error.or(self.error.as_ref()).or(self
-            .project_error
-            .as_ref()
-            .filter(|_| visible != Panel::Overview))
-        {
-            let error = gpui::SharedString::from(error.clone());
+            .and_then(|draft| match (&draft.turn_error, &draft.error) {
+                (Some(turn), Some(send)) => Some(format!("{turn}\n{send}")),
+                (turn, send) => turn.as_ref().or(send.as_ref()).cloned(),
+            });
+        if let Some(error) = chat_error.or_else(|| self.error.clone()).or_else(|| {
+            self.project_error
+                .as_ref()
+                .filter(|_| visible != Panel::Overview)
+                .cloned()
+        }) {
+            let error = gpui::SharedString::from(error);
             panel = panel.child(
                 div()
                     .flex()

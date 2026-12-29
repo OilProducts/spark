@@ -493,8 +493,8 @@ impl Spark {
         };
         let draft = self.drafts.get_mut(&id).unwrap();
         let retrying = retry.is_some();
+        draft.turn_error = None;
         let pending = if retrying {
-            draft.turn_error = None;
             &mut draft.turn_action
         } else {
             draft.error = None;
@@ -762,7 +762,7 @@ fn model_failure(error: &anyhow::Error) -> &'static str {
 }
 
 pub(super) const UNCONFIRMED: &str =
-    "Send unconfirmed. Retry the unchanged draft to reuse its turn ID.";
+    "Send unconfirmed. Send the unchanged draft again to reuse its turn ID.";
 const UNKNOWN_MODE: &str = "Mode change unconfirmed. Check the saved mode before retrying.";
 
 fn failure(error: &anyhow::Error, turn: bool) -> &'static str {
@@ -940,10 +940,14 @@ mod tests {
                         v.chats.get_mut(id).unwrap().metadata.chat_mode = Some(Mode::Plan);
                         assert!(!v.can_retry_turn());
                         v.chats.get_mut(id).unwrap().metadata.chat_mode = Some(Mode::Chat);
+                        v.drafts.get_mut(id).unwrap().error = Some(UNCONFIRMED.into());
                         v.retry_turn("failed", w, cx);
+                        assert_eq!(v.drafts[id].error.as_deref(), Some(UNCONFIRMED));
                         assert!(v.chat_write_pending(id) && !v.can_retry_turn() && !v.can_send(cx));
                         assert!(!v.draft_locked(&v.drafts[id]));
-                        v.drafts.get_mut(id).unwrap().turn_action = None;
+                        let draft = v.drafts.get_mut(id).unwrap();
+                        draft.turn_action = None;
+                        draft.turn_error = Some("Retry rejected.".into());
                     }
                     if id == "a" {
                         assert!(!v.models_locked(PickerScope::Chat));
@@ -955,6 +959,7 @@ mod tests {
                     v.load_models(false, cx);
                     assert!(v.can_send(cx));
                     v.send(w, cx);
+                    assert!(v.drafts[id].turn_error.is_none() && v.drafts[id].error.is_none());
                     assert!(v.send_pending(id) && !v.can_send(cx));
                     assert!(!v.can_retry_turn());
                     if id == "a" {
