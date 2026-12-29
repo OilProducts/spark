@@ -25,6 +25,8 @@ fn main() {
     let frontend_embed_dir = if has_index {
         frontend_dist
     } else {
+        // Cargo reruns on every build while a watched path is missing.
+        let _ = fs::create_dir_all(&frontend_dist);
         write_fallback_frontend_dist(&manifest_dir)
     };
 
@@ -35,7 +37,6 @@ fn main() {
 
     for path in [
         "../../apps/spark-gpui/dist",
-        "../../apps/spark-gpui/dist/index.html",
         "../../apps/spark-gpui/icons/128x128@2x.png",
         "assets/guides",
         "assets/skills",

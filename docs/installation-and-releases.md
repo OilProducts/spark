@@ -66,7 +66,7 @@ On Linux, `./spark/install.sh` adds `~/.local/bin/spark` pointing to `${XDG_DATA
 
 ### Runtime prerequisites
 
-Spark Desktop runs GPUI natively. The headless server includes the GPUI WebAssembly app for browsers with WebGL. Both packages include skills and guides and run without a build toolchain or source checkout. Install at least one agent CLI on `PATH` or configure it in **Settings → Models & accounts → Agent harnesses**. Spark supports Codex, Claude Code 2.1.281+ and ACP-compatible agents.
+Spark Desktop runs GPUI natively. The headless server includes the GPUI WebAssembly app for browsers with WebGL. Both packages include skills and guides and run without a build toolchain or source checkout. Install at least one agent CLI on `PATH` or configure it in **Overview → Models & accounts**. Spark supports Codex, Claude Code 2.1.281+ and ACP-compatible agents.
 
 On macOS and Linux, Spark Desktop hydrates its process `PATH` at startup from your interactive login shell (`-ilc`, bounded by a 2-second deadline) merged with standard user/Homebrew directories (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`), so tools configured in `~/.zprofile`, `~/.zshrc`, or `~/.bashrc` work when launched from Finder, Spotlight, Dock, or a desktop launcher.
 

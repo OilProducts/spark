@@ -1,4 +1,4 @@
-FROM rust:1.90-bookworm AS worker-builder
+FROM rust:1-bookworm AS worker-builder
 COPY . /src
 RUN cargo build --release -p spark-server --manifest-path /src/Cargo.toml
 

@@ -85,11 +85,10 @@ preserve other document sections, reject stale revisions, and notify settings
 subscribers. Client IDs name preference documents; they are not authentication
 credentials and do not change the server's existing access policy.
 
-Desktop stores its generated identity in its app-owned configuration directory's
-`client-id` file, and returns it through the native bootstrap boundary. It is
-independent of the embedded HTTP port. Browsers persist a separate generated
-identity in `spark.client_id` in localStorage. Corrupt identities produce an error
-instead of silently switching preference ownership.
+Desktop stores its identity in `$SPARK_HOME/gpui-client-id`. Browsers use
+`spark.gpui.client_id` in localStorage. On first use, installed desktop builds
+and browsers reuse a valid identity from the previous client. An invalid GPUI
+identity is not replaced.
 
 Preferences saves retain drafts on conflict. `appearance` can be `system` (the default), `light` or `dark`. `triggers_scope` accepts `active` or `all` (the default). Old editor and run preferences remain readable for compatibility.
 
@@ -166,8 +165,9 @@ codex_jsonrpc_trace = false
 agent_trace = false
 ```
 
-Codex authentication is managed through **Settings → Codex connection**. Sign in
-once for each Spark runtime; Codex stores and refreshes its own credentials.
+To sign in to Codex, choose **Provider sign-in** from Overview or a chat
+header. Sign in once for each Spark runtime. Codex stores and refreshes its own
+credentials.
 Use a device code when Spark runs in Docker or on another computer. Existing
 installations with copied or expired credentials should reconnect here; signing
 in preserves conversations and replaces credentials through Codex's login API.
@@ -189,8 +189,8 @@ memory do not apply to Spark's agents. Set `claude_config_dir` to use another
 location. Claude Code keeps a separate sign-in for every explicitly set
 directory, even `~/.claude`, so sign in once after changing it.
 
-Claude Code authentication is managed through **Settings → Claude Code
-connection**, which runs `claude auth login` with the same binary and
+To sign in to Claude Code, choose **Provider sign-in** from Overview or a chat
+header. Spark runs `claude auth login` with the same binary and
 `claude_config_dir` as turns. The browser opens and sign-in completes on its
 own; when no browser can open, such as in Docker, open the sign-in link and
 paste the code it shows. Claude Code stores and refreshes the credentials. A
@@ -230,7 +230,7 @@ not persisted in snapshots.
 
 ### ACP harnesses
 
-Any agent that speaks the Agent Client Protocol (ACP) v1 over stdio can be registered under `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml` and selected in chats or defaults as `acp:<id>`. Manage them in **Settings → Models & accounts → Agent harnesses** (which includes starter templates for OpenCode, Antigravity, Gemini CLI, and Goose), save one at a time via `spark settings set` (`section: "acp_harness"`), or edit `spark.toml` directly.
+Any agent that speaks the Agent Client Protocol (ACP) v1 over stdio can be registered under `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml` and selected in chats or defaults as `acp:<id>`. Manage them in **Overview → Models & accounts** (which includes starter templates for OpenCode, Antigravity, Gemini CLI, and Goose), save one at a time via `spark settings set` (`section: "acp_harness"`), or edit `spark.toml` directly.
 
 ```toml
 [agents.acp_harnesses.opencode]
@@ -249,11 +249,11 @@ OPENCODE_CONFIG_CONTENT = { json = { instructions = ["{{instructions_file}}"] } 
 Registration fields:
 
 - **ID (`<id>`):** `1–64` lowercase ASCII letters, digits, `-`, or `_`, starting with a letter or digit. The ID owns the harness's sessions (`acp:<id>`) and cannot be renamed in place.
-- **`name`:** Display label shown in Settings and model pickers.
+- **`name`:** Display label shown in **Models & accounts** and model pickers.
 - **`executable` and `args`:** Launched directly without a shell (`executable` may be an absolute path or a name on `PATH`). Put secrets in `env`, not `args`: execution snapshots redact `env` values, while `args` are kept as written.
 - **`env`:** Applied over the inherited environment (controlled by `agents.environment_inheritance`). Spark's reserved bindings (`SPARK_HOME`, `SPARK_API_BASE_URL`, `SPARK_PROJECT_WORK_DIR`) cannot be overridden.
 - **`permission_policy`:** `"allow"` (default; chooses an offered allow-once option, else allow-always) or `"deny"`.
-- **`system_instructions` (optional, TOML/API only):** Launch-time channel for Spark's pinned instructions when an agent does not support ACP `systemPrompt`. Accepts `args` (string array), `env` (entries of `{ text = "..." }` or `{ json = ... }`), and `config` (required ACP session config `id = "value"` pairs). At least one `args` or `env` entry must reference `{{instructions}}` (the raw text) or `{{instructions_file}}` (path to a private temporary file holding the text). Most setups can omit this: Spark uses ACP `systemPrompt` if advertised, otherwise prepends `<instructions>...</instructions>` to the first prompt of each fresh session. Existing TOML `system_instructions` entries are preserved when editing a harness in Settings.
+- **`system_instructions` (optional, TOML/API only):** Launch-time channel for Spark's pinned instructions when an agent does not support ACP `systemPrompt`. Accepts `args` (string array), `env` (entries of `{ text = "..." }` or `{ json = ... }`), and `config` (required ACP session config `id = "value"` pairs). At least one `args` or `env` entry must reference `{{instructions}}` (the raw text) or `{{instructions_file}}` (path to a private temporary file holding the text). Most setups can omit this: Spark uses ACP `systemPrompt` if advertised, otherwise prepends `<instructions>...</instructions>` to the first prompt of each fresh session. Existing TOML `system_instructions` entries are preserved when editing a harness in **Models & accounts**.
 
 Updating a single harness through the API or CLI uses section `acp_harness` (`registration: null` removes it):
 
@@ -273,4 +273,4 @@ Updating a single harness through the API or CLI uses section `acp_harness` (`re
 }
 ```
 
-Each registration is validated independently: a misconfigured entry is reported in Settings without affecting native harnesses or other ACP registrations. Background checks probe capabilities, offered `configOptions` (models, `thought_level`, and extra session controls), and sign-in methods without sending a prompt. ACP harnesses currently do not support Plan mode, mid-turn steering, subagent intervention, or utility calls.
+Each registration is validated independently: a misconfigured entry is reported in **Models & accounts** without affecting native harnesses or other ACP registrations. Background checks probe capabilities, offered `configOptions` (models, `thought_level`, and extra session controls), and sign-in methods without sending a prompt. ACP harnesses currently do not support Plan mode, mid-turn steering, subagent intervention, or utility calls.
