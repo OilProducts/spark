@@ -11,11 +11,6 @@
   node tool/agent commands in their own transient systemd scope with
   MemoryHigh/MemoryMax so a child's death is a node failure, not a
   product crash.
-- [ ] **Playwright smoke specs** predate the runs-tab overhaul; re-record the runs
-  smoke flows against the Activity stream / inspector layout. Confirmed stale
-  2026-07-21: `runs-observability.spec.ts` asserts `run-advanced-panel` and
-  `run-advanced-toggle-button`, which no longer exist anywhere in
-  `frontend/src`.
 - [ ] **Manual desktop verification of blocking human gates**
   (`just run-release`). Live chat streaming and live run streaming have been
   verified extensively in production desktop use (multi-hour milestone runs);

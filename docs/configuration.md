@@ -95,7 +95,7 @@ Preferences saves retain drafts on conflict. `appearance` can be `system` (the d
 
 ### Home sidebar split
 
-Client preferences also store `home_sidebar_primary_split_ratio` (a finite number from 0 to 1, or omitted for automatic sizing). The home sidebar saves a drag on pointer release and keyboard adjustments on completion. The Preferences editor supports explicit Save/Discard and validates the ratio. Minimum pane heights still apply. Conversation scrolling, selected records and drafts remain session state.
+On desktop, GPUI stores the horizontal sidebar width as a fraction of the window width in `home_sidebar_primary_split_ratio` (a finite number from 0 to 1). Drag the divider to resize it. Spark limits the width to 240–480 px and reserves space for the main pane. **Reset layout** clears the ratio and restores the default width of 264 px. Conversation scrolling, selected records and drafts remain session state.
 
 ## Server and client connections
 

@@ -12,8 +12,6 @@
 
 <p align="center">
   <img alt="Rust stable" src="https://img.shields.io/badge/Rust-stable-FF7A00?style=flat-square&logo=rust&logoColor=white&labelColor=1f2328">
-  <img alt="React 19" src="https://img.shields.io/badge/React-19-FF7A00?style=flat-square&logo=react&logoColor=white&labelColor=1f2328">
-  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-FF7A00?style=flat-square&logo=tauri&logoColor=white&labelColor=1f2328">
   <img alt="Skills written in Markdown" src="https://img.shields.io/badge/Skills-Markdown-FF7A00?style=flat-square&logo=markdown&logoColor=white&labelColor=1f2328">
 </p>
 
@@ -47,7 +45,7 @@ For example, ask a conversation to compare venues for an event. It can ask one p
 ```mermaid
 flowchart LR
     desktop["Desktop app<br/>(embeds the server)"]
-    browser["Browser<br/>React UI"]
+    browser["Browser<br/>GPUI Wasm"]
     cli["spark CLI"]
     server["spark-server"]
     agents["Agents<br/>Codex · Claude Code · ACP"]
@@ -73,18 +71,17 @@ See [Installation and Releases](docs/installation-and-releases.md) for platform 
 | Tool | Why |
 | --- | --- |
 | Rust stable toolchain with Cargo | Builds the workspace |
-| Node.js 20+ and npm | Builds the frontend |
+| Wasm target, wasm-bindgen CLI and DejaVu fonts | [Package the browser UI](apps/spark-gpui/README.md#try-the-same-views-in-a-browser) |
 | `just` | The documented convenience commands |
 
 ### Install from source
 
-Build the UI before installing the native commands from a checkout.
+On Linux, build the web UI before installing the server so the binary includes it.
 
 ```bash
-npm --prefix frontend ci
-npm --prefix frontend run build
-cargo install --path crates/spark-cli --bin spark
-cargo install --path crates/spark-server --bin spark-server
+bash apps/spark-gpui/package-web.sh
+cargo install --locked --path crates/spark-cli --bin spark
+SPARK_REQUIRE_BUILT_FRONTEND=1 cargo install --locked --path crates/spark-server --bin spark-server
 ```
 
 Initialize Spark and start the server:
@@ -107,7 +104,7 @@ For ACP harnesses, store harness-specific secrets in `[agents.acp_harnesses.<id>
 
 Run `just preview` to try the current checkout alongside your regular Spark Desktop. **Spark Preview** keeps its own conversations and settings in `~/.spark-preview`. You can also [download a Preview build from GitHub Actions](docs/installation-and-releases.md#spark-preview) after a push to `dev`.
 
-Build and launch the desktop app with the production frontend and release optimizations:
+For the native GPUI desktop with release optimizations, install the [native build dependencies](apps/spark-gpui/README.md#start-a-native-window) and run
 
 ```bash
 just run-release
@@ -115,15 +112,12 @@ just run-release
 
 ### Validation
 
-`just test` runs the Rust checks and frontend unit tests in parallel, then builds the frontend once both pass. Use `just --jobs 1 test` to run the checks in sequence.
-
-You can also run each step individually.
+Run `just test` for the full gate. The browser tests use Node.js (CI uses Node 22). The gate works without a packaged web UI. You can also run each step individually.
 
 ```bash
 cargo fmt --all -- --check
 cargo test --workspace --all-features
-npm --prefix frontend run test:unit
-npm --prefix frontend run build
+node --test apps/spark-gpui/browser.test.mjs
 ```
 
 Rust integration tests use grouped `contracts` and `process_contracts` targets. Focus a case with a module filter, such as `cargo test --workspace --all-features --test process_contracts llm_backend_contracts::case_name` (scoping it like the full gate reuses its build; `-p` builds a different feature set and recompiles). Debug builds retain line tables for backtraces while reducing artifact size.
@@ -137,6 +131,6 @@ Runtime package data is Rust-owned:
 | Packaged skills | [crates/spark-assets/assets/skills](crates/spark-assets/assets/skills) |
 | Packaged guides | [crates/spark-assets/assets/guides](crates/spark-assets/assets/guides) |
 | Shared Rust test fixtures | [crates/test-fixtures](crates/test-fixtures) |
-| Frontend source | [frontend](frontend) |
+| Native and web UI | [apps/spark-gpui](apps/spark-gpui) |
 
-The asset crate embeds skills, guides, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.
+The asset crate embeds skills, guides, icons, and the GPUI web distribution when present. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.

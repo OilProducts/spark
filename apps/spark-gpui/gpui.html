@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Spark · GPUI</title>
+<title>Spark</title>
 <link rel="icon" type="image/png" href="/favicon.ico">
 <style>
   #startup { position: fixed; inset: 0; z-index: 1; display: grid; place-content: center; padding: 2rem;
@@ -100,8 +100,8 @@
       await window.sparkSignIn(true)
       startup.hidden = false
     } else if (!session.ok) throw new Error(`Could not open Spark (HTTP ${session.status})`)
-    const { default: init, launch } = await import('./spark.js')
-    const [, sans, bold, mono] = await Promise.all([init(), font('./DejaVuSans.ttf'), font('./DejaVuSans-Bold.ttf'), font('./DejaVuSansMono.ttf')])
+    const { default: init, launch } = await import('./assets/spark.js')
+    const [, sans, bold, mono] = await Promise.all([init(), font('./assets/DejaVuSans.ttf'), font('./assets/DejaVuSans-Bold.ttf'), font('./assets/DejaVuSansMono.ttf')])
     // GPUI initializes WebGL asynchronously after launch returns. It adds
     // the IME textarea on success or a paragraph with the graphics error.
     await new Promise((resolve, reject) => {
@@ -119,7 +119,7 @@
     startup.remove()
   } catch (error) {
     startup.setAttribute('role', 'alert')
-    startup.textContent = `Spark could not start. ${error?.message || error} Reload to try again.`
+    startup.textContent = `Spark could not start. ${String(error?.message || error).replace(/[.!?]?$/, '.')} Reload to try again.`
     console.error(error)
   }
 </script>

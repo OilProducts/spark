@@ -12,7 +12,7 @@ artifacts/
 build/
 dist/
 target/
-frontend/.tmp-*/
+/apps/spark-gpui/dist/
 .idea/
 .codex
 compose.override.yaml

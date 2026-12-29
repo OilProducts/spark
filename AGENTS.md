@@ -116,7 +116,7 @@ Every merge into `main` is a release. Only `dev` may target `main`. Open a relea
 
 ### Validation
 
-- `just test` is the full gate: fmt check, all Rust tests, frontend unit tests, frontend build. It takes several minutes after a rebuild of core crates.
+- `just test` is the full gate. It runs `cargo fmt --all -- --check`, `cargo test --workspace --all-features` and `node --test apps/spark-gpui/browser.test.mjs`. It takes several minutes after a rebuild of core crates.
 - While iterating, run only the affected tests. Scope Rust test commands like the full gate so they reuse its build: `cargo test --workspace --all-features --test <name> [filter]`. `cargo test -p <crate>` builds a different feature set and recompiles.
 - When reviewing, rerun `just test` only if the tree changed after the last green run you can verify. Otherwise run targeted checks for the areas you are judging.
 
@@ -134,9 +134,9 @@ Preserve user data across supported releases. Every database schema change needs
 
 ### Browser smoke tests
 
-`npm --prefix frontend run ui:smoke` serves the built `frontend/dist`. Run `npm --prefix frontend run build` first, or the smoke tests exercise stale code.
+Run `bash apps/spark-gpui/package-web.sh` to build the [GPUI browser UI](apps/spark-gpui/README.md#try-the-same-views-in-a-browser) in `apps/spark-gpui/dist`. Rebuild after browser changes. `just test` can run with a placeholder index and icon.
 
-For a focused recording, run `SPARK_PR_EVIDENCE=1 npm --prefix frontend run ui:smoke -- linked-environment.spec.ts` after building. Substitute the relevant spec or add `-g` to select one case. Playwright prints the private output directory and keeps the WebM and final screenshot there. Use a named `page.screenshot` with `testInfo.outputPath` for intermediate states. The directory can also contain sensitive test state. Never upload it wholesale.
+For an embedded smoke test, build with `SPARK_REQUIRE_BUILT_FRONTEND=1 cargo build --locked -p spark-server`. Copy the binary outside the checkout, serve on loopback with a fresh private `SPARK_HOME` and open `/` in a WebGL browser. Check sign-in and Overview. Keep tokens, browser profiles and unreviewed captures private.
 
 ### Flows
 
