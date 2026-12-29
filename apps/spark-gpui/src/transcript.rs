@@ -538,7 +538,7 @@ impl Transcript {
         cx.notify();
     }
 
-    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&mut self, ix: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
         };
@@ -551,6 +551,13 @@ impl Transcript {
         {
             self.texts
                 .insert(row.key.clone(), Self::new_text(&row.key, &markdown, cx));
+        }
+        let mut id = gpui::ElementId::from(format!("row-{}", row.key));
+        if w.is_a11y_active() {
+            // Orca remembers a removed object as defunct. Give a row a fresh
+            // AT-SPI identity when it scrolls back into the virtual list.
+            let mount = w.use_keyed_state(id, cx, |_, _| ());
+            id = gpui::ElementId::View(mount.entity_id());
         }
         let theme = cx.theme();
         let colors = transcript_colors(theme);
@@ -1148,7 +1155,7 @@ impl Transcript {
             body
         };
         let mut wrapper = wrapper
-            .id(format!("row-{}", row.key))
+            .id(id)
             .on_key_down(cx.listener(move |this, e, w, cx| this.read_row(ix, e, w, cx)));
         if !matches!(row.kind, RowKind::Tool { .. }) {
             let text = row.reading_text(collapsed);
@@ -1181,7 +1188,7 @@ impl Render for Transcript {
         let scroller = MessageScroller::new(
             "spark-transcript-scroller",
             self.scroller.clone(),
-            move |ix, _, cx| entity.update(cx, |this, cx| this.render_row(ix, cx)),
+            move |ix, w, cx| entity.update(cx, |this, cx| this.render_row(ix, w, cx)),
         )
         .flex_1()
         .min_h_0()
@@ -2942,6 +2949,16 @@ mod tests {
         cx.update(|w, cx| w.focus_next(cx));
         cx.simulate_keystrokes("home");
         assert_eq!(focused(&mut cx), "Expand Check route");
+        let focused_id = |cx: &mut VisualTestContext| {
+            let tree = tree(cx);
+            tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["accesskit_id"].clone()
+        };
+        let first = focused_id(&mut cx);
+        cx.simulate_keystrokes("end");
+        assert!(!tree(&mut cx).to_string().contains("Check route"));
+        cx.simulate_keystrokes("home");
+        assert_eq!(focused(&mut cx), "Expand Check route");
+        assert_ne!(first, focused_id(&mut cx));
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -3882,7 +3899,7 @@ mod tests {
         assert_eq!(summary_parts("Map"), ("Thinking", "Map"));
 
         let (transcript, mut cx) = mount(cx);
-        transcript.update(&mut cx, |t, cx| {
+        transcript.update_in(&mut cx, |t, w, cx| {
             assert!(!t.show_thinking && t.thinking_busy);
             let turn = json!({"id":"a","role":"assistant","status":"streaming"});
             let mut seg = json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":""});
@@ -3894,7 +3911,7 @@ mod tests {
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(t.has_thinking && t.rows.is_empty());
             t.set_show_thinking(true, false, cx);
-            let _ = t.render_row(0, cx);
+            let _ = t.render_row(0, w, cx);
             let text = t.texts["think:r"].state.entity_id();
             t.set_live_thinking(Some((4,Some(500))),cx);
             assert_eq!(text, t.texts["think:r"].state.entity_id());

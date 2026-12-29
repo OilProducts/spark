@@ -136,7 +136,7 @@ export function editor(label, empty, dialog) {
         field.setAttribute('aria-label', label || 'Spark')
     }
     // Programmatic draft replacement doesn't trigger GPUI's mirror update.
-    if (label && (changed || empty !== !field.value)) syncInput()
+    if (changed || (label && empty !== !field.value)) syncInput()
 }
 
 export function syncInput() {
