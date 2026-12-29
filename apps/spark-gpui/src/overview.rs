@@ -27,10 +27,10 @@ impl Overview {
 }
 
 impl Spark {
-    pub(super) fn overview_button(&self, cx: &mut Context<Self>) -> Button {
+    pub(super) fn overview_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let visible = self.overview_visible();
         let unread = self.overview.unread(&self.inbox);
-        Button::new("overview")
+        let button = Button::new("overview")
             .w_full()
             .small()
             .label(if unread {
@@ -38,13 +38,17 @@ impl Spark {
             } else {
                 "Overview"
             })
-            .accessibility_label(if unread {
+            .aria_selected(visible)
+            .on_click(cx.listener(|v, _, w, cx| v.open_overview(w, cx)));
+        ui::chat_button(
+            button,
+            if unread {
                 "Overview, new attention"
             } else {
                 "Overview"
-            })
-            .aria_selected(visible)
-            .on_click(cx.listener(|v, _, w, cx| v.open_overview(w, cx)))
+            },
+            false,
+        )
     }
 
     pub(super) fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -10,6 +10,28 @@ use gpui_component::v_flex;
 
 use super::*;
 
+pub(super) fn chat_button(
+    button: Button,
+    name: impl Into<SharedString>,
+    disabled: bool,
+) -> AnyElement {
+    let name = name.into();
+    let button = button.accessibility_label(name.clone()).disabled(disabled);
+    #[cfg(target_family = "wasm")]
+    return browser::Control {
+        item: button,
+        label: name,
+        disabled,
+        kind: browser::Kind::Button,
+        row: None,
+        reading: None,
+        track: Button::track_focus,
+    }
+    .into_any_element();
+    #[cfg(not(target_family = "wasm"))]
+    button.into_any_element()
+}
+
 pub(super) const TEXT: u32 = 0xeaeaf0;
 pub(super) const MUTED: u32 = 0xa0a4b2;
 pub(super) const ACCENT: u32 = 0xa6c4ff;
@@ -167,6 +189,31 @@ impl Colors {
             .children(lines.into_iter().map(|line| colored_note(self.muted, line)))
             // Use the same control root as GPUI buttons to reveal Tab focus in the scroll area.
             .a11y_disabled(false)
+    }
+
+    pub(super) fn workspace_button(
+        &self,
+        id: String,
+        label: &'static str,
+        name: impl Into<SharedString>,
+        disabled: bool,
+        run: impl Fn(&(), &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let name = name.into();
+        let button = self.action_button(id, label, name.clone(), false, disabled, run);
+        #[cfg(target_family = "wasm")]
+        return browser::Control {
+            item: button,
+            label: name,
+            disabled,
+            kind: browser::Kind::Button,
+            row: None,
+            reading: None,
+            track: gpui_base::Button::track_focus,
+        }
+        .into_any_element();
+        #[cfg(not(target_family = "wasm"))]
+        button.into_any_element()
     }
 
     pub(super) fn action_button(

@@ -210,6 +210,24 @@ impl Spark {
         cx.notify();
     }
 
+    // A read-only transcript also owns the live region, even without an input.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn reader_editor(&self) -> Option<(String, Option<&Entity<TextareaState>>)> {
+        let reader = self.machines.as_ref()?.reader.as_ref()?;
+        let Page::Transcript(chat) = &reader.page else {
+            return None;
+        };
+        let input = chat
+            .destination
+            .as_ref()
+            .and_then(|key| self.linked_drafts.0.get(key))
+            .map(|draft| &draft.input);
+        Some((
+            format!("Message {} on {}", chat.label, reader.identity),
+            input,
+        ))
+    }
+
     pub(super) fn linked_composer(
         &self,
         reader: &Reader,

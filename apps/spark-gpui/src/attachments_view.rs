@@ -31,19 +31,18 @@ impl Spark {
             && files.files.len() < MAX_FILES
     }
 
-    pub(crate) fn attach_button(&self, draft: &Draft, cx: &Context<Self>) -> Button {
+    pub(crate) fn attach_button(&self, draft: &Draft, cx: &Context<Self>) -> gpui::AnyElement {
         let epoch = self.slash.epoch;
-        Button::new("attach")
+        let button = Button::new("attach")
             .small()
             .ghost()
             .label("Attach")
-            .accessibility_label("Attach files")
-            .disabled(!self.can_attach(draft))
             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, _, cx| {
                 if e.click_count() == 1 && epoch == v.slash.epoch {
                     v.change_files(None, None, cx);
                 }
-            }))
+            }));
+        ui::chat_button(button, "Attach files", !self.can_attach(draft))
     }
 
     pub(crate) fn file_rows(

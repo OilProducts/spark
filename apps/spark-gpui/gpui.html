@@ -16,8 +16,14 @@
   input { border: 1px solid #686c7b; background: #14151a; color: inherit; margin: .75rem 0; }
   button { background: #b4d4ff; color: #151a25; border: none; font-weight: 600; cursor: pointer; }
   [role=alert] { color: #ffb3ae; }
+  #access { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); pointer-events: none; }
 </style>
 <body>
+<div id="access">
+  <div id="controls"></div>
+  <div id="messages" role="region" aria-label="Transcript"></div>
+  <div id="reply" aria-live="polite" aria-atomic="true"></div>
+</div>
 <dialog aria-labelledby="title">
   <h1 id="title">Sign in to Spark</h1>
   <p>Open the one-time local UI link printed by Spark on the computer running the server.</p>
@@ -47,6 +53,7 @@
     dialog.returnValue = ''
     dialog.onclose = () => {
       form.reset()
+      if (!first && document.activeElement === document.body) document.querySelector('textarea').focus({ preventScroll: true })
       resolve(dialog.returnValue === 'signed-in')
     }
     if (first) dialog.show()

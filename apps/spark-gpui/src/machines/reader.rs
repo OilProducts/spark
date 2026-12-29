@@ -663,11 +663,10 @@ impl Spark {
                     .track_focus(&self.picker_focus)
                     .gap_3()
                     .p_3()
-                    .child(colors.action_button(
+                    .child(colors.workspace_button(
                         "return-local".into(),
                         "Return",
                         "Return to local Machines",
-                        false,
                         false,
                         cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
                     ))
@@ -707,11 +706,10 @@ impl Spark {
             .w_full()
             .flex_shrink_0()
             .gap_3()
-            .child(colors.action_button(
+            .child(colors.workspace_button(
                 "return-local".into(),
                 "Return",
                 "Return to local Machines",
-                false,
                 false,
                 cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
             ))

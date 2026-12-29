@@ -250,15 +250,14 @@ impl Spark {
                 .map(project_label)
                 .unwrap_or("Unavailable");
             let label = self.sidebar_label(&chat.project_path, label);
-            Button::new(SharedString::from(format!("draft-{id}")))
+            let disabled = self.deleting_chat(&id);
+            let button = Button::new(SharedString::from(format!("draft-{id}")))
                 .small()
                 .ghost()
                 .w_full()
                 .aria_selected(selected)
-                .disabled(self.deleting_chat(&id))
                 .when(selected, |b| b.bg(colors.active))
                 .justify_start()
-                .accessibility_label(format!("Open {} in {}", chat.title, chat.project_path))
                 .child(div().truncate().child(format!("{} · {label}", chat.title)))
                 .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                     if e.click_count() == 1 && v.drafts.get(&id).is_some_and(|d| d.blank.is_some())
@@ -271,7 +270,12 @@ impl Spark {
                         }
                         v.select(id.clone(), w, cx);
                     }
-                }))
+                }));
+            crate::ui::chat_button(
+                button,
+                format!("Open {} in {}", chat.title, chat.project_path),
+                disabled,
+            )
         });
         let mut chats = chats_by_project(&self.chats, |id, chat| self.chat_status(id, chat));
         let blocks: Vec<AnyElement> = ordered
@@ -576,7 +580,6 @@ impl Spark {
             })
             .h_7()
             .px_1()
-            .accessibility_label(toggle_a11y)
             .aria_expanded(expanded)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sidebar.toggle_project(&path, expanded);
@@ -623,7 +626,7 @@ impl Spark {
                     this.reorder_projects(drag.epoch, drag.index, index, None, cx);
                 }))
             })
-            .child(toggle)
+            .child(crate::ui::chat_button(toggle, toggle_a11y, false))
             .when(project.is_favorite, |row| {
                 row.child(tag("★", colors.warning))
             })
@@ -635,19 +638,19 @@ impl Spark {
             })
             .when_some(count_tag, |row, (text, color)| row.child(tag(text, color)))
             .when(!missing, |row| {
-                row.child(
+                row.child(crate::ui::chat_button(
                     Button::new(SharedString::from(format!("proj-new:{new_path}")))
                         .ghost()
                         .xsmall()
-                        .disabled(!self.can_create())
-                        .accessibility_label(format!("New chat in {accessible}"))
                         .label("+ New")
                         .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                             if e.click_count() == 1 {
                                 this.new_chat(new_path.clone(), &registered, w, cx);
                             }
                         })),
-                )
+                    format!("New chat in {accessible}"),
+                    !self.can_create(),
+                ))
             })
             .when(!project.is_default, |row| {
                 row.child(
@@ -939,10 +942,8 @@ fn render_chat_row(
     let (meta, meta_color) = chat_meta_line(chat, status, selected, has_disclosure, &colors);
 
     let btn = Button::new(SharedString::from(format!("chat:{id}")))
-        .accessibility_label(accessible)
         .aria_selected(selected)
         .ghost()
-        .disabled(disabled)
         .w_full()
         .h(px(46.))
         .px_2p5()
@@ -1007,7 +1008,11 @@ fn render_chat_row(
         }))
         .into_any_element();
 
-    let row = wrap_row_overlays(btn.into_any_element(), actions, disclosure);
+    let row = wrap_row_overlays(
+        crate::ui::chat_button(btn, accessible, disabled),
+        actions,
+        disclosure,
+    );
     if is_agent {
         div()
             .ml_4()

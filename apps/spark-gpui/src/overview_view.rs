@@ -128,14 +128,15 @@ impl Spark {
                     .flex_wrap()
                     .gap_1()
                     .when(self.api.remote.is_none(), |row| {
-                        row.child(
+                        row.child(ui::chat_button(
                             Button::new("overview-machines")
                                 .xsmall()
                                 .label("Machines")
-                                .disabled(self.disconnected)
                                 .when(self.disconnected, |b| b.text_color(colors.muted))
                                 .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
-                        )
+                            "Machines",
+                            self.disconnected,
+                        ))
                     })
                     .child(
                         Button::new("overview-harnesses")
