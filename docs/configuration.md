@@ -60,7 +60,7 @@ In the first two locations Spark also accepts the older `roles/assistant.md` for
 
 Local owners can pin up to 32 KiB of guidance with `spark conversation instructions <handle> --message <text>` or clear it with `--clear`. Agents can keep durable working notes under `$SPARK_PROJECT_WORK_DIR`.
 
-The settings sections provide explicit Save/Discard. Remote-access changes retain Desktop's native confirmation.
+The settings sections provide explicit Save/Discard.
 
 Parseable invalid sections retain their stored values and scoped errors. Valid
 sections remain editable. Invalid domain values can be repaired in their existing

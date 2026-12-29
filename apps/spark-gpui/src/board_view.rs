@@ -740,8 +740,7 @@ impl Spark {
             );
         }
 
-        // Browser controls mount in document order. Reuse slots when earlier replies are prepended.
-        for (index, reply) in thread.replies.iter().enumerate() {
+        for reply in &thread.replies {
             let meta = format!(
                 "{} · {}",
                 display_author(&reply.author),
@@ -749,7 +748,7 @@ impl Spark {
             );
             col = col.child(
                 v_flex()
-                    .id(("board-reply", index))
+                    .id(SharedString::from(format!("board-reply-{}", reply.id)))
                     .role(Role::Group)
                     .aria_label(format!("{meta}. {}", reply.message))
                     .tab_index(0)

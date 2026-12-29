@@ -85,6 +85,15 @@ const focusInput = () => input().focus({ preventScroll: true })
 
 let syncing = false
 
+// ponytail: insert new controls in render order. Existing controls keep their
+// DOM positions so focus and IME composition survive updates.
+let cursor
+export function begin() { cursor = null }
+
+function visited(node) {
+    if (node.parentNode === document.getElementById('controls')) cursor = node
+}
+
 export function mount(role, dialog, activate) {
     const button = role === 'button'
     const node = document.createElement(button ? 'button' : 'div')
@@ -110,11 +119,14 @@ export function mount(role, dialog, activate) {
             activate(true)
         }
     }
-    parent.append(node)
+    if (dialog) parent.append(node)
+    else if (cursor) cursor.after(node)
+    else parent.prepend(node)
     return node
 }
 
 export function unmount(node) {
+    if (cursor === node) cursor = null
     if (document.activeElement === node) focusInput()
     node.remove()
 }
@@ -146,6 +158,8 @@ export function describe(node, label, disabled, focused, row, pressed, expanded)
         try { node.focus({ preventScroll: true }) } finally { syncing = false }
     }
     if (!focused && document.activeElement === node) focusInput()
+    // Wait until transcript rows have moved to #messages before advancing.
+    visited(node)
 }
 
 // Keep inactive editors discoverable without copying their contents. Only the
@@ -162,6 +176,7 @@ export function field(node, label, focused, empty, masked, readonly, multiline) 
         if (!node.hidden || changed || empty !== !target.value) syncInput()
     }
     if (node.hidden !== focused) node.hidden = focused
+    visited(node)
 }
 
 export function editor(opening, editing, dialog) {
