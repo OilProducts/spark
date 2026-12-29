@@ -307,6 +307,13 @@ impl Machines {
     }
 }
 
+fn copy_button(label: &'static str, value: &str, cx: &App) -> AnyElement {
+    let value = value.to_owned();
+    ui::colors(cx).workspace_button(label.into(), label, label, false, move |_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()));
+    })
+}
+
 impl Listing {
     fn server_lines(&self) -> Option<Vec<String>> {
         let snapshot = self.result.as_ref()?.as_ref().ok()?;
@@ -749,6 +756,9 @@ impl Spark {
                     false,
                     cx.listener(|v, _, w, cx| v.back_from_machines(w, cx)),
                 ))
+            })
+            .when_some(panel.invite_server(), |r, server| {
+                r.child(copy_button("Copy ID", server, cx))
             })
             .when_some(panel.invite_server().filter(|_| local), |r, server| {
                 let server = server.to_owned();

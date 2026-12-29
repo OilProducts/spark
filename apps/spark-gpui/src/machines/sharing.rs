@@ -243,10 +243,11 @@ impl Sharing {
                 "Single-use {noun} · Expires {}. Keep it private. Paste it into Machines on the other machine.",
                 issued.expires
             );
-            if issued.code && !status.cert_sha256.is_empty() {
+            let show_pin = issued.code && status.active && !status.cert_sha256.is_empty();
+            if show_pin {
                 card = card.child(ui::colored_note(
                     colors.muted,
-                    format!("Certificate SHA-256 · {}", status.cert_sha256),
+                    format!("HTTPS certificate SHA-256 · {}", status.cert_sha256),
                 ));
             }
             card = card
@@ -256,7 +257,9 @@ impl Sharing {
                         .gap_2()
                         .flex_wrap()
                         .child(button("copy-invite", if issued.code { "Copy code" } else { "Copy invite" }, true))
-                        .child(button("show-invite", title, false)),
+                        .child(button("show-invite", title, false))
+                        .when(issued.code, |r| r.child(copy_button("Copy ID", &self.server, cx)))
+                        .when(show_pin, |r| r.child(copy_button("Copy fingerprint", &status.cert_sha256, cx))),
                 )
                 .when(issued.copied, |d| {
                     let message = if issued.revealed.is_some() {

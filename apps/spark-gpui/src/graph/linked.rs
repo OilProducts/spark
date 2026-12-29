@@ -250,7 +250,7 @@ mod tests {
         data["environment_id"] = json!("east");
         assert!(read(data).is_err());
         cx.update(gpui_component::init);
-        cx.add_empty_window().update(|w, cx| {
+        let app = cx.add_empty_window().update(|w, cx| {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             app.update(cx, |v, cx| {
                 v.live = None;
@@ -286,6 +286,14 @@ mod tests {
                 v.controls.open = true;
                 assert_eq!(v.graph_detail().members, ["a"]);
             });
+            app
+        });
+        app.read_with(cx, |v, _| assert!(v.graph.poll.is_some()));
+        app.update(cx, Spark::suspend);
+        app.read_with(cx, |v, _| {
+            assert!(v.graph.poll.is_none());
+            assert!(v.graph.other.is_empty());
+            assert!(!v.graph.linked_ready);
         });
     }
 }

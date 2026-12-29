@@ -462,7 +462,7 @@ impl Spark {
         }
     }
 
-    pub(super) fn suspend(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn suspend(&mut self, cx: &mut Context<Self>) {
         self.peer_on_resume = None;
         #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         self.dictation.leave_draft();
@@ -476,8 +476,10 @@ impl Spark {
         if self.api.remote.is_some() {
             self.keys = Default::default();
             self.auth = None;
+            self.machines = None;
             self.clear_sent(cx);
         }
+        cx.notify();
     }
 
     pub(super) fn resume_workspace(&mut self, cx: &mut Context<Self>) {
@@ -1034,6 +1036,11 @@ mod tests {
                 assert!(v.machines.is_some());
                 v.back_from_machines(w, cx);
                 assert!(v.machines.is_none());
+                v.open_machines(w, cx);
+                assert!(v.machines.is_some());
+                v.suspend(cx);
+                assert!(v.machines.is_none());
+                v.resume_workspace(cx);
                 v.select("a".into(), w, cx);
                 v.composer
                     .update(cx, |input, cx| input.set_value("For the studio", w, cx));
