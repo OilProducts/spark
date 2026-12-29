@@ -93,7 +93,7 @@ pub(super) struct PeerChat {
     pub machine: Option<String>,
     pub id: String,
     pub path: String,
-    pub handle: String,
+    pub handle: Option<String>,
 }
 
 /// Virtualized, streaming-safe GPUI transcript entity.
@@ -1016,14 +1016,14 @@ impl Transcript {
 
             RowKind::Peer {
                 target,
-                outgoing,
+                direction,
                 sender,
                 content,
             } => {
-                let heading = if *outgoing {
-                    format!("→ Sent to {sender}")
-                } else {
-                    format!("← {sender}")
+                let heading = match direction {
+                    Direction::To => format!("→ Sent to {sender}"),
+                    Direction::From => format!("← {sender}"),
+                    Direction::Launch => sender.clone(),
                 };
                 let label = div()
                     .min_w_0()
@@ -1067,17 +1067,17 @@ impl Transcript {
                 let mut card = v_flex()
                     .id(SharedString::from(row.key.clone()))
                     .role(gpui::Role::Group)
-                    .aria_label(if *outgoing {
-                        format!("Message sent to {sender}")
-                    } else {
-                        format!("Message from {sender}")
+                    .aria_label(match direction {
+                        Direction::To => format!("Message sent to {sender}"),
+                        Direction::From => format!("Message from {sender}"),
+                        Direction::Launch => sender.clone(),
                     })
                     .w_full()
                     .min_w_0()
                     .gap_1p5()
                     .rounded_xl()
                     .border_1()
-                    .border_color(if *outgoing {
+                    .border_color(if *direction == Direction::To {
                         theme.primary
                     } else {
                         theme.border
@@ -1549,6 +1549,13 @@ struct Row {
 }
 
 #[derive(Clone, PartialEq, Eq)]
+enum Direction {
+    From,
+    To,
+    Launch,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 enum RowKind {
     User {
         id: String,
@@ -1582,7 +1589,7 @@ enum RowKind {
     },
     Peer {
         target: Option<PeerChat>,
-        outgoing: bool,
+        direction: Direction,
         sender: String,
         content: String,
     },
@@ -1639,10 +1646,14 @@ impl Row {
             RowKind::Peer {
                 sender,
                 content,
-                outgoing,
+                direction,
                 ..
             } => {
-                let direction = if *outgoing { "To" } else { "From" };
+                let direction = match direction {
+                    Direction::To => "To",
+                    Direction::From => "From",
+                    Direction::Launch => "Remote work",
+                };
                 format!("{direction} {sender} · {content}")
             }
             RowKind::Tool { title, .. } => title.clone(),
@@ -1742,13 +1753,17 @@ fn peer_message(peer: &Value, source: Option<&str>, content: String) -> RowKind 
             machine,
             id: id.into(),
             path: path.into(),
-            handle: bare.into(),
+            handle: Some(bare.into()),
         })
     })();
     RowKind::Peer {
         target,
         sender,
-        outgoing: source.is_none(),
+        direction: if source.is_none() {
+            Direction::To
+        } else {
+            Direction::From
+        },
         content,
     }
 }
@@ -1924,6 +1939,40 @@ fn build_all_rows(
                 RowKind::Notice {
                     text: text.into(),
                     warning: false,
+                },
+            ));
+            continue;
+        }
+        if kind == "remote_launch" && turn["remote_work"].is_object() {
+            let work = &turn["remote_work"];
+            let machine = s(work, "environment_id");
+            let path = s(work, "project_path");
+            let target = s(work, "target_id");
+            let summary = match s(work, "summary") {
+                "" => target,
+                name => name,
+            };
+            let label = match s(work, "environment_label") {
+                "" => machine,
+                name => name,
+            };
+            let link = matches!(s(work, "kind"), "chat" | "mission")
+                && crate::api::valid_segment(machine)
+                && crate::api::valid_segment(target)
+                && !path.trim().is_empty();
+            rows.push(row(
+                format!("notice:{id}"),
+                false,
+                RowKind::Peer {
+                    direction: Direction::Launch,
+                    sender: format!("{summary} · {label}"),
+                    content,
+                    target: link.then(|| PeerChat {
+                        machine: Some(machine.into()),
+                        id: target.into(),
+                        path: path.into(),
+                        handle: None,
+                    }),
                 },
             ));
             continue;
@@ -4196,7 +4245,7 @@ mod tests {
             panic!()
         };
         assert_eq!(address.machine.as_deref(), Some("west"));
-        assert_eq!(address.handle, "blue-sky");
+        assert_eq!(address.handle.as_deref(), Some("blue-sky"));
         let turn = json!({"id":"t", "role":"user","inbox_events":[
             {"id":"one","kind":"thread.message","source":"b",
              "payload":{"sender":peer, "message":"![Map](https://example.invalid/map.png)"}},
@@ -4234,6 +4283,30 @@ mod tests {
     }
 
     #[test]
+    fn historical_remote_launch_opens_only_a_chat_with_an_exact_destination() {
+        for (kind, path, link) in [
+            ("chat", "/East", true),
+            ("mission", "/East", true),
+            ("run", "/East", false),
+            ("chat", "", false),
+        ] {
+            let turn = json!({"id":"t","kind":"remote_launch","remote_work":{
+                "kind":kind,"project_path":path,"environment_id":"west","target_id":"work","summary":"Prints"
+            }});
+            let (rows, _) = build_all_rows(&[&turn], &[], &Workflows::default());
+            let RowKind::Peer { sender, target, .. } = &rows[0].kind else {
+                panic!()
+            };
+            assert_eq!(sender, "Prints · west");
+            assert_eq!(target.is_some(), link);
+            if let Some(peer) = target {
+                assert_eq!(peer.id, "work");
+                assert!(peer.handle.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn incoming_peers_use_the_structured_event_without_leaking_other_payloads() {
         let turn = json!({"id":"t", "role":"user", "content":"PRIVATE delivery instructions",
         "inbox_events":[
@@ -4247,7 +4320,7 @@ mod tests {
         let (rows, _) = build_all_rows(&[&turn], &[], &Workflows::default());
         assert_eq!(rows.len(), 4);
         assert!(
-            matches!(&rows[0].kind, RowKind::Peer { sender, outgoing: false, .. } if sender == "Map reader")
+            matches!(&rows[0].kind, RowKind::Peer { sender, direction: Direction::From, .. } if sender == "Map reader")
         );
         assert_eq!(
             rows[0].markdown_source().as_deref(),

@@ -100,9 +100,14 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overview_visible() && self.chats.get(&id).is_some_and(|c| c.project_path == path) {
+        if !self.overview_visible() {
+            return;
+        }
+        if self.chats.get(&id).is_some_and(|c| c.project_path == path) {
             self.sidebar.reveal(&path);
             self.select(id, window, cx);
+        } else {
+            self.open_linked_agent(&id, &path, window, cx);
         }
     }
 

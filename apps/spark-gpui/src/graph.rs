@@ -1,4 +1,5 @@
-//! Local peer feeds augment the existing live chat summaries and Inbox.
+//! Join linked snapshots to the active workspace's live conversations.
+mod linked;
 use super::*;
 use sidebar::local_creator_id;
 use std::cmp::Reverse;
@@ -11,6 +12,8 @@ pub(super) struct Message {
     pub count: u64,
     pub last_at: String,
     source_environment_id: Option<String>,
+    source_environment_label: Option<String>,
+    source_handle: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -26,24 +29,47 @@ pub(super) struct Request {
 }
 
 fn messages(data: Value) -> Result<Vec<Message>> {
-    // The separate remote_links collection has a different ID namespace.
+    read_messages(data, None)
+}
+
+fn read_messages(data: Value, remote: Option<(&str, &str)>) -> Result<Vec<Message>> {
     #[derive(Deserialize)]
     struct Response {
         links: Vec<Message>,
+        #[serde(default)]
+        remote_links: Vec<Message>,
     }
-    let Response { mut links } = serde_json::from_value(data)?;
+    let Response {
+        mut links,
+        remote_links,
+    } = serde_json::from_value(data)?;
     links.retain(|m| m.source_environment_id.is_none());
-    for m in &links {
+    links.extend(
+        remote_links
+            .into_iter()
+            .filter(|m| m.source_environment_id.is_some()),
+    );
+    for m in &mut links {
         ensure!(
-            !m.source.is_empty() && !m.target.is_empty() && m.count > 0 && !m.last_at.is_empty(),
+            api::valid_segment(&m.source)
+                && api::valid_segment(&m.target)
+                && m.source_environment_id
+                    .as_deref()
+                    .is_none_or(api::valid_segment)
+                && m.count > 0
+                && !m.last_at.is_empty(),
             "Invalid peer message"
         );
+        if let Some((env, active)) = remote {
+            let source = m.source_environment_id.as_deref().unwrap_or(env);
+            if source != active {
+                m.source = linked::key(source, &m.source);
+            }
+            m.target = linked::key(env, &m.target);
+        } else if let Some(env) = &m.source_environment_id {
+            m.source = linked::key(env, &m.source);
+        }
     }
-    links.sort_by(|a, b| {
-        b.last_at
-            .trim_end_matches('Z')
-            .cmp(a.last_at.trim_end_matches('Z'))
-    });
     Ok(links)
 }
 
@@ -65,8 +91,8 @@ fn requests(mut data: Value) -> Result<Vec<Request>> {
                 "open" | "requested" | "accepted" | "progress" | "question" | "answer"
             ) && r.version > 0
                 && !r.id.is_empty()
-                && !r.requester.is_empty()
-                && !r.assignee.is_empty(),
+                && api::valid_segment(&r.requester)
+                && api::valid_segment(&r.assignee),
             "Invalid open request"
         );
         time::OffsetDateTime::parse(
@@ -75,16 +101,16 @@ fn requests(mut data: Value) -> Result<Vec<Request>> {
         )?;
         rows.push(r);
     }
-    rows.sort_by(|a, b| {
-        b.updated_at
-            .trim_end_matches('Z')
-            .cmp(a.updated_at.trim_end_matches('Z'))
-    });
     Ok(rows)
 }
 
 #[derive(Default)]
 pub(super) struct Graph {
+    pub(super) home: Option<Api>,
+    poll: Option<Task<()>>,
+    other: BTreeMap<String, Result<linked::Snapshot, String>>,
+    senders: HashMap<String, Chat>,
+    link_error: bool,
     pub choosing: bool,
     pub requests_only: bool,
     pub list: bool,
@@ -128,12 +154,36 @@ pub(super) struct Network<'a> {
 }
 
 fn network<'a>(
-    chats: &'a HashMap<String, Chat>,
+    local: &'a HashMap<String, Chat>,
     inbox: &'a attention::Inbox,
-    links: &'a [Message],
-    requests: &'a [Request],
+    graph: &'a Graph,
 ) -> Network<'a> {
-    let mut choices: Vec<_> = chats.keys().map(String::as_str).collect();
+    let chats: HashMap<&str, &Chat> = local
+        .iter()
+        .filter(|(id, _)| api::valid_segment(id))
+        .chain(graph.senders.iter())
+        .chain(
+            graph
+                .snapshots()
+                .flat_map(|s| s.agents.iter().map(|(id, a)| (id, &a.chat))),
+        )
+        .map(|(id, c)| (id.as_str(), c))
+        .collect();
+    let links = || {
+        graph
+            .messages
+            .iter()
+            .flatten()
+            .chain(graph.snapshots().flat_map(|s| &s.messages))
+    };
+    let requests = || {
+        graph
+            .requests
+            .iter()
+            .flatten()
+            .chain(graph.snapshots().flat_map(|s| &s.requests))
+    };
+    let mut choices: Vec<_> = chats.keys().copied().collect();
     choices.sort_unstable();
     let mut neighbors: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut pairs = BTreeMap::new();
@@ -154,17 +204,41 @@ fn network<'a>(
             });
     };
     // Creator arrows take precedence over traffic in either direction.
+    let parent = |chat: &'a Chat| {
+        let meta = &chat.metadata;
+        if let (Some(env), Some(id)) = (
+            &meta.created_by_environment_id,
+            &meta.created_by_conversation_id,
+        ) && !env.is_empty()
+        {
+            return chats
+                .get_key_value(linked::key(env, id).as_str())
+                .map(|(&key, _)| key);
+        }
+        local_creator_id(chat)
+    };
     for &id in &choices {
-        if let Some(p) = local_creator_id(&chats[id]) {
+        if let Some(p) = parent(chats[id]) {
             connect(p, id, true);
         }
     }
-    for m in links {
+    for m in links() {
         connect(&m.source, &m.target, false);
     }
-    for r in requests {
+    for r in requests() {
         connect(&r.requester, &r.assignee, false);
     }
+    // Only components reachable from an active conversation belong here.
+    let mut visible = HashSet::new();
+    let mut pending: Vec<_> = local.keys().map(String::as_str).collect();
+    while let Some(id) = pending.pop() {
+        if visible.insert(id)
+            && let Some(edges) = neighbors.get(id)
+        {
+            pending.extend(edges);
+        }
+    }
+    choices.retain(|id| visible.contains(id));
     let mut waiting = HashMap::new();
     for i in inbox
         .items
@@ -192,11 +266,10 @@ fn network<'a>(
 
     let mut groups: Vec<Group> = Vec::new();
     let mut index = HashMap::new();
-    let parents: HashSet<_> = chats.values().filter_map(local_creator_id).collect();
+    let parents: HashSet<_> = chats.values().copied().filter_map(parent).collect();
     let lead_key = |id: &'a str| {
         (
-            !parents.contains(id)
-                || local_creator_id(&chats[id]).is_some_and(|p| chats.contains_key(p)),
+            !parents.contains(id) || parent(chats[id]).is_some_and(|p| chats.contains_key(p)),
             id,
         )
     };
@@ -234,9 +307,11 @@ fn network<'a>(
             .max(waiting.get(id).copied().unwrap_or("").trim_end_matches('Z'));
     }
     for edge in pairs.into_values() {
-        groups[index[edge.source]].detail.connections.push(edge);
+        if let Some(&i) = index.get(edge.source) {
+            groups[i].detail.connections.push(edge);
+        }
     }
-    for m in links {
+    for m in links() {
         if let Some(&i) = index.get(m.source.as_str())
             && m.source != m.target
             && index.get(m.target.as_str()) == Some(&i)
@@ -245,7 +320,7 @@ fn network<'a>(
             groups[i].detail.messages.push(m);
         }
     }
-    for r in requests {
+    for r in requests() {
         if let Some(&i) = index.get(r.requester.as_str())
             && r.requester != r.assignee
             && index.get(r.assignee.as_str()) == Some(&i)
@@ -253,6 +328,14 @@ fn network<'a>(
             groups[i].updated = groups[i].updated.max(r.updated_at.trim_end_matches('Z'));
             groups[i].detail.requests.push(r);
         }
+    }
+    for g in &mut groups {
+        g.detail
+            .messages
+            .sort_by_key(|m| Reverse(m.last_at.trim_end_matches('Z')));
+        g.detail
+            .requests
+            .sort_by_key(|r| Reverse(r.updated_at.trim_end_matches('Z')));
     }
     groups.sort_by_key(|g| {
         Reverse((
@@ -311,6 +394,9 @@ impl<'a> Network<'a> {
 
 impl Graph {
     pub(super) fn reset_feeds(&mut self) {
+        self.poll = None;
+        self.other.clear();
+        self.senders.clear();
         self.links_task = None;
         self.requests_task = None;
         self.messages = None;
@@ -328,8 +414,7 @@ impl Spark {
             let _ = this.update(cx, |v, cx| {
                 v.graph.messages = result.ok();
                 v.graph.links_task = None;
-                v.check_controls();
-                cx.notify();
+                v.graph_changed(cx);
             });
         }));
         let open = self.api.peer_requests();
@@ -350,6 +435,7 @@ impl Spark {
         if self.disconnected || !self.overview.summaries {
             self.connect(cx);
         } else {
+            self.graph.poll = None;
             self.load_peers(cx);
             self.refresh_inbox(cx);
             self.load_projects(cx);
@@ -401,12 +487,18 @@ impl Spark {
     }
 
     pub(super) fn network(&self) -> Network<'_> {
-        network(
-            &self.chats,
-            &self.inbox,
-            self.graph.messages.as_deref().unwrap_or_default(),
-            self.graph.requests.as_deref().unwrap_or_default(),
-        )
+        network(&self.chats, &self.inbox, &self.graph)
+    }
+
+    fn find_agent(&self, id: &str) -> Option<&Chat> {
+        self.chats
+            .get(id)
+            .or_else(|| self.graph.linked_agent(id).map(|a| &a.chat))
+            .or_else(|| self.graph.senders.get(id))
+    }
+
+    pub(super) fn agent(&self, id: &str) -> &Chat {
+        self.find_agent(id).expect("member of this graph")
     }
 
     pub(super) fn graph_detail(&self) -> Detail<'_> {
@@ -416,11 +508,25 @@ impl Spark {
             .as_ref()
             .filter(|(id, path)| self.graph_target(id, path))
             .map(|(id, _)| id.as_str());
-        self.network().detail(focus, self.graph.requests_only)
+        let network = self.network();
+        let focus = focus.filter(|id| network.choices.contains(id));
+        let mut detail = network.detail(focus, self.graph.requests_only);
+        if self.controls.open {
+            detail
+                .members
+                .retain(|id| api::valid_segment(id) && self.chats.contains_key(*id));
+            detail
+                .hidden
+                .retain(|id| api::valid_segment(id) && self.chats.contains_key(*id));
+        }
+        detail
     }
 
     pub(super) fn agent_state(&self, id: &str) -> &'static str {
-        let chat = &self.chats[id];
+        if self.graph.senders.contains_key(id) {
+            return "Unavailable";
+        }
+        let chat = self.agent(id);
         if chat.needs_attention {
             "Needs you"
         } else if chat.running {
@@ -481,7 +587,7 @@ impl Spark {
             && self.inbox.read.is_none()
             && let Some(&id) = self.network().choices.first()
         {
-            self.graph.focus = Some((id.to_owned(), self.chats[id].project_path.clone()));
+            self.graph.focus = Some((id.to_owned(), self.agent(id).project_path.clone()));
         }
     }
 
@@ -494,7 +600,7 @@ impl Spark {
     }
 
     fn graph_target(&self, id: &str, path: &str) -> bool {
-        self.chats.get(id).is_some_and(|c| c.project_path == path)
+        self.find_agent(id).is_some_and(|c| c.project_path == path)
     }
 
     pub(super) fn focus_agent(
@@ -512,6 +618,25 @@ impl Spark {
         }
     }
 
+    pub(super) fn open_linked_agent(
+        &mut self,
+        id: &str,
+        path: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.disconnected
+            && self.overview.summaries
+            && let Some(agent) = self.graph.linked_agent(id)
+            && agent.target.path == path
+            && self.network().choices.contains(&id)
+        {
+            let peer = agent.target.clone();
+            self.leave_overlays(cx);
+            self.jump_to_peer(&peer, w, cx);
+        }
+    }
+
     pub(super) fn open_agent(
         &mut self,
         id: String,
@@ -524,8 +649,12 @@ impl Spark {
             && self.overview.summaries
             && self.graph_target(&id, &path)
         {
-            self.sidebar.reveal(&path);
-            self.select(id, window, cx);
+            if api::valid_segment(&id) && self.chats.contains_key(&id) {
+                self.sidebar.reveal(&path);
+                self.select(id, window, cx);
+            } else {
+                self.open_linked_agent(&id, &path, window, cx);
+            }
         }
     }
 }
@@ -573,7 +702,11 @@ mod tests {
             {"assignee":null,"assignee_handle":"user","requester":"east"}
         ]}))
         .unwrap();
-        let net = network(&chats, &inbox, &[], &rows);
+        let graph = Graph {
+            requests: Some(rows),
+            ..Default::default()
+        };
+        let net = network(&chats, &inbox, &graph);
         assert_eq!(net.groups.len(), 2);
         let lead = net.groups.iter().find(|g| g.lead == "lead").unwrap();
         assert_eq!(lead.detail.members.len(), 3);
@@ -590,7 +723,7 @@ mod tests {
             [("east", "west", true), ("west", "east", true)]
         );
         chats.remove("west");
-        let d = network(&chats, &inbox, &[], &rows).detail(Some("lead"), true);
+        let d = network(&chats, &inbox, &graph).detail(Some("lead"), true);
         assert!(d.members.is_empty() && d.connections.is_empty() && d.requests.is_empty());
     }
 
@@ -616,7 +749,11 @@ mod tests {
             "project_path":"/parent", "updated_at":"2026-12-26T08:00:01Z"
         });
         inbox.items = Some(serde_json::from_value(json!([ask, ask])).unwrap());
-        let net = network(&chats, &inbox, &links, &[]);
+        let graph = Graph {
+            messages: Some(links),
+            ..Default::default()
+        };
+        let net = network(&chats, &inbox, &graph);
         assert_eq!(net.groups.len(), 1);
         let g = &net.groups[0];
         assert_eq!((g.lead, g.working, g.attention), ("parent", 1, 2));
@@ -629,6 +766,36 @@ mod tests {
                 .any(|e| e.directed && e.source == "parent" && e.target == "child")
         );
         assert_eq!(net.detail(Some("remote"), false).members, ["remote"]);
+    }
+
+    #[test]
+    fn one_way_messages_show_an_unavailable_sender_until_its_machine_answers() {
+        let local = chats(&["same"]);
+        let mut graph = Graph {
+            messages: Some(
+                messages(json!({"links":[],"remote_links":[{
+                    "source":"same","source_environment_id":"west","source_handle":"studio",
+                    "target":"same","count":2,"last_at":"2026-12-26T08:00:01Z"
+                }]}))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let inbox = attention::Inbox::default();
+        graph.update_senders();
+        assert_eq!(
+            network(&local, &inbox, &graph).groups[0]
+                .detail
+                .members
+                .len(),
+            2
+        );
+        assert!(graph.linked_agent(&linked::key("west", "same")).is_none());
+        graph
+            .other
+            .insert("west".into(), Ok(linked::Snapshot::default()));
+        graph.update_senders();
+        assert!(network(&local, &inbox, &graph).groups.is_empty());
     }
 
     #[test]

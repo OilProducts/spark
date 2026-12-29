@@ -10,6 +10,7 @@ use serde_json::Value;
 #[derive(Clone, Copy)]
 pub enum LinkedRead<'a> {
     Environment,
+    Graph,
     Chats,
     Live {
         id: &'a str,
@@ -71,6 +72,11 @@ impl Api {
             base: Url::parse(&format!("http://{addr}/workspace/api/"))?,
         })
     }
+}
+
+// Keep in sync with spark-storage/src/environment.rs (native only).
+pub(super) fn compatible(data: &Value) -> bool {
+    data["protocol_version"] == 3 && data["ui_api_version"] == 5
 }
 
 pub(super) fn valid_segment(id: &str) -> bool {
@@ -271,14 +277,24 @@ impl Api {
         self.request(Method::GET, self.base.join("environments/links").unwrap())
     }
 
-    pub fn connect_machine(&self, invite: &str) -> RequestBuilder {
+    pub fn connect_machine(&self, body: &Value) -> RequestBuilder {
         self.request(Method::POST, self.base.join("environments/links").unwrap())
-            .json(&serde_json::json!({"invite": invite}))
+            .json(body)
     }
 
     pub fn sharing_status(&self) -> RequestBuilder {
         self.request(Method::GET, self.base.join("/environment/sharing").unwrap())
             .header("Cache-Control", "no-cache")
+    }
+
+    pub fn pairing_code(&self, label: &str) -> RequestBuilder {
+        self.request(
+            Method::POST,
+            self.base
+                .join("/workspace/api/environment/pairing-codes")
+                .unwrap(),
+        )
+        .json(&serde_json::json!({"label":label}))
     }
 
     pub fn create_invite(&self, label: &str) -> RequestBuilder {
@@ -386,6 +402,7 @@ impl Api {
         let url = self.linked_base(&link.environment_id)?;
         let request = match read {
             LinkedRead::Environment => self.request(Method::GET, url.join("environment")?),
+            LinkedRead::Graph => self.request(Method::GET, url.join("conversation-peer-links")?),
             LinkedRead::Chats => self.request(Method::GET, url.join("projects/conversations")?),
             LinkedRead::Live {
                 id,
@@ -427,10 +444,6 @@ impl Api {
     }
 
     pub fn link_projects(&self, id: &str) -> Result<RequestBuilder> {
-        ensure!(
-            self.remote.is_none(),
-            "Open linked projects from the local workspace."
-        );
         ensure!(!matches!(id, "" | "." | ".."), "Invalid machine ID.");
         let mut url = self.base.join("environments/links").unwrap();
         url.path_segments_mut().unwrap().extend([id, "projects"]);
