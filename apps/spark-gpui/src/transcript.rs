@@ -778,38 +778,42 @@ impl Transcript {
                         })
                     };
                     let accessible_toggle = toggle(id.clone());
+                    let label = if title == "Thinking" {
+                        format!("{action} thinking summary")
+                    } else {
+                        format!("{action} {title}")
+                    };
                     col = col.child(
                         h_flex().w_full().min_w_0().child(
-                            gpui_base::Button::new(format!("think-{id}"))
-                                .text_xs()
-                                .px_1()
-                                .h_5()
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(gpui::transparent_black())
-                                .focus_visible(|s| s.border_color(theme.primary))
-                                .hover(|s| s.bg(theme.muted))
-                                .min_w_0()
-                                .max_w_full()
-                                .child(
-                                    div().min_w_0().truncate().child(format!(
+                            crate::ui::base_button(
+                                gpui_base::Button::new(format!("think-{id}"))
+                                    .text_xs()
+                                    .px_1()
+                                    .h_5()
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
+                                    .focus_visible(|s| s.border_color(theme.primary))
+                                    .hover(|s| s.bg(theme.muted))
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .child(div().min_w_0().truncate().child(format!(
                                         "{} {title}",
                                         if expanded { "▾" } else { "▸" }
-                                    )),
-                                )
-                                .accessibility_label(if title == "Thinking" {
-                                    format!("{action} thinking summary")
-                                } else {
-                                    format!("{action} {title}")
-                                })
-                                .aria_expanded(expanded)
-                                .on_click(toggle(id.clone()))
-                                .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
-                                    accessible_toggle(&gpui::ClickEvent::default(), w, cx)
-                                }),
+                                    )))
+                                    .on_click(toggle(id.clone()))
+                                    .on_a11y_action(
+                                        gpui::AccessibleAction::Click,
+                                        move |_, w, cx| {
+                                            accessible_toggle(&gpui::ClickEvent::default(), w, cx)
+                                        },
+                                    ),
+                                label,
+                            )
+                            .aria_expanded(expanded),
                         ),
                     );
                 }
@@ -1065,7 +1069,7 @@ impl Transcript {
                         })
                     };
                     let accessible = open(peer.clone());
-                    gpui_base::Button::new(format!("open-{}", row.key))
+                    let button = gpui_base::Button::new(format!("open-{}", row.key))
                         .min_w_0()
                         .px_1()
                         .py_0p5()
@@ -1076,13 +1080,13 @@ impl Transcript {
                         .border_color(gpui::transparent_black())
                         .hover(|s| s.underline())
                         .focus_visible(|s| s.border_color(theme.primary))
-                        .accessibility_label(format!("Open {sender}"))
                         .child(label.line_height(gpui::relative(1.5)))
                         .on_click(open(peer.clone()))
                         .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
                             accessible(&gpui::ClickEvent::default(), w, cx)
-                        })
-                        .into_any_element()
+                        });
+                    let label = format!("Open {sender}");
+                    crate::ui::base_button(button, label).into_any_element()
                 } else {
                     label.into_any_element()
                 };

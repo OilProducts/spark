@@ -953,6 +953,13 @@ fn render_more_footer(
     } else {
         format!("{} more", view.remaining)
     };
+    let badge = if view.hidden_needs_attention {
+        Some(("· Needs you".to_string(), colors.warning))
+    } else if view.hidden_working > 0 {
+        Some((format!("· {} working", view.hidden_working), colors.accent))
+    } else {
+        None
+    };
 
     h_flex()
         .gap_1()
@@ -963,6 +970,10 @@ fn render_more_footer(
                 Button::new(SharedString::from(format!("proj-more:{path}")))
                     .ghost()
                     .xsmall()
+                    .accessibility_label(match &badge {
+                        Some((text, _)) => format!("{label} {text}"),
+                        None => label.clone(),
+                    })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let entry =
                             this.sidebar
@@ -992,18 +1003,7 @@ fn render_more_footer(
                             .text_xs()
                             .text_color(colors.muted)
                             .child(label)
-                            .when(view.hidden_needs_attention, |r| {
-                                r.child(tag("· Needs you", colors.warning))
-                            })
-                            .when(
-                                !view.hidden_needs_attention && view.hidden_working > 0,
-                                |r| {
-                                    r.child(tag(
-                                        format!("· {} working", view.hidden_working),
-                                        colors.accent,
-                                    ))
-                                },
-                            ),
+                            .when_some(badge, |r, (text, color)| r.child(tag(text, color))),
                     ),
             )
         })

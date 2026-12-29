@@ -647,12 +647,9 @@ fn edit_form(
 fn unsupported(focus: &gpui::FocusHandle) -> AnyElement {
     let msg = "Open this request in the regular Spark client.";
     div()
-        .id("unsupported-question")
-        .child(div().track_focus(focus))
-        .role(gpui::Role::Status)
-        .aria_label(msg)
+        .track_focus(focus)
         .p_4()
-        .child(msg)
+        .child(ui::status("unsupported-question", msg))
         .into_any_element()
 }
 

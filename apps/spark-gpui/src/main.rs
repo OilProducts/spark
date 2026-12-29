@@ -784,13 +784,8 @@ impl Spark {
             Notification::new()
                 .id::<transcript::PeerChat>()
                 .content(|_, _, _| {
-                    let message = "Peer chat unavailable.";
-                    div()
-                        .id("peer-unavailable")
-                        .role(gpui::Role::Status)
-                        .aria_label(message)
+                    ui::status("peer-unavailable", "Peer chat unavailable.")
                         .text_sm()
-                        .child(message)
                         .into_any_element()
                 }),
             cx,
@@ -2480,15 +2475,11 @@ impl Render for Spark {
                     .py_2()
                     .text_sm()
                     .child(
-                        div()
+                        ui::status("error-message", error)
                             .flex_1()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_color(colors.error)
-                            .id("error-message")
-                            .role(gpui::Role::Status)
-                            .aria_label(error.clone())
-                            .child(error),
+                            .text_color(colors.error),
                     )
                     .child(Self::reload_button(window, cx)),
             );
@@ -2716,7 +2707,6 @@ impl Render for Spark {
                         self.active.is_some().then_some("Loading conversation…")
                     };
                     let empty = div()
-                        .id("connection-status")
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -2725,7 +2715,7 @@ impl Render for Spark {
                         .gap_4()
                         .text_color(colors.muted)
                         .when_some(status, |el, text| {
-                            el.role(gpui::Role::Status).aria_label(text).child(text)
+                            el.child(ui::status("connection-status", text))
                         });
                     panel = panel.child(empty);
                 }
@@ -2847,6 +2837,18 @@ mod nav_tests {
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.simulate_accessibility_activation();
 
+        let status_count = |tree: &str, message: &str| {
+            let tree: serde_json::Value = serde_json::from_str(tree).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Status" && aria["label"] == message && aria["value"] == message
+                })
+                .count()
+        };
         for (id, turns, fail) in [("a", 1, false), ("b", 2, true), ("b", 2, false)] {
             cx.update(|w, cx| {
                 app.update(cx, |v, cx| {
@@ -2860,7 +2862,7 @@ mod nav_tests {
             });
             cx.run_until_parked();
             let loading = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-            assert_eq!(loading.matches("\"Loading conversation…\"").count(), 1);
+            assert_eq!(status_count(&loading, "Loading conversation…"), 1);
             assert!(!loading.contains("Disconnected"));
             assert!(!loading.contains("Missing turn position"));
             cx.update(|w, cx| {
@@ -2899,7 +2901,7 @@ mod nav_tests {
             assert_eq!(tree.contains("\"Reload\""), fail);
             assert!(!tree.contains("Loading conversation…"));
             for message in ["Missing turn position", "Disconnected"] {
-                assert_eq!(tree.matches(message).count(), fail as usize, "{message}");
+                assert_eq!(status_count(&tree, message), fail as usize, "{message}");
             }
             assert_eq!(
                 tree.matches("\"Copy\"").count(),

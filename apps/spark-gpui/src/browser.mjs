@@ -105,7 +105,10 @@ export function mount(role, dialog, activate) {
         if (!syncing && enabled()) activate(false)
     }
     node.onclick = () => {
-        if (enabled()) activate(true)
+        if (enabled()) {
+            node.focus({ preventScroll: true })
+            activate(true)
+        }
     }
     parent.append(node)
     return node
@@ -164,12 +167,11 @@ export function field(node, label, focused, empty, masked, readonly, multiline) 
 export function editor(opening, editing, dialog) {
     const access = document.getElementById('access')
     const modal = document.getElementById('dialog-controls')
-    if (dialog && access.contains(document.activeElement)) focusInput()
+    const active = document.activeElement
+    if (active?.tagName === 'CANVAS' || (dialog ? access : modal).contains(active)) focusInput()
     if (access.inert !== dialog) access.inert = dialog
     if (modal.hidden === dialog) modal.hidden = !dialog
     const field = input()
-    if (field.inert !== dialog) field.inert = dialog
-    if (document.activeElement?.tagName === 'CANVAS') focusInput()
     if (!editing && field.getAttribute('aria-label') !== (opening || 'Spark')) {
         field.setAttribute('aria-label', opening || 'Spark')
         field.removeAttribute('aria-readonly')

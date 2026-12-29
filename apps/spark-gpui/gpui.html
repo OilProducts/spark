@@ -119,7 +119,7 @@
     startup.remove()
   } catch (error) {
     startup.setAttribute('role', 'alert')
-    startup.textContent = 'Spark could not start. Check your connection and WebGL support, then reload.'
+    startup.textContent = `Spark could not start. ${error?.message || error} Reload to try again.`
     console.error(error)
   }
 </script>
