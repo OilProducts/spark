@@ -1942,7 +1942,7 @@ fn launch_error(executable: &Path, error: std::io::Error) -> ClaudeCodeError {
     if error.kind() == std::io::ErrorKind::NotFound {
         ClaudeCodeError::configuration(format!(
             "claude code executable not found: {} (install Claude Code, or set its program \
-             in Settings > Models & accounts > Agent harnesses or {CLAUDE_CODE_BIN_ENV})",
+             in Overview > Models & accounts or {CLAUDE_CODE_BIN_ENV})",
             executable.display()
         ))
     } else {

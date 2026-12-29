@@ -39,7 +39,7 @@ pub(crate) fn capture_execution_settings(
     {
         if let Some(misconfigured) = configuration.misconfigured_acp_harnesses.get(&id) {
             return Err(WorkspaceError::Validation(format!(
-                "ACP harness {} (acp:{id}) is misconfigured: {} Fix or remove it in Settings > Models & accounts > Agent harnesses.",
+                "ACP harness {} (acp:{id}) is misconfigured: {} Fix or remove it in Overview > Models & accounts.",
                 misconfigured.name, misconfigured.error
             )));
         }
