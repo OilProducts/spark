@@ -223,9 +223,6 @@ impl Spark {
                 }
             }
             Intent::Setting(..) => {
-                if chat.running {
-                    return Err("Wait for the turn to finish before changing models.");
-                }
                 if draft.attachments.pending() {
                     return Err("Wait for file operations to finish.");
                 }
@@ -234,7 +231,7 @@ impl Spark {
                 }
             }
             Intent::Local("/model") if self.models_locked(PickerScope::Chat) => {
-                return Err("Model picker unavailable. Wait for an idle chat and settings.");
+                return Err("Model picker unavailable. Check the chat settings.");
             }
             Intent::Local("/instructions") if self.disconnected || !self.overview.summaries => {
                 return Err("Reconnect to edit instructions.");
@@ -317,7 +314,7 @@ impl Spark {
             Ok(Intent::Send(mode, msg)) => (mode, msg),
             Ok(Intent::New | Intent::Local(_) | Intent::Fork | Intent::Rename(_)) => return true,
             Ok(Intent::Setting(name, arg)) => return self.model_change(name, arg).is_ok(),
-            Err(_) => return false,
+            Err(_) | Ok(Intent::Retry(_)) => return false,
         };
         if !self.mode_ready(revision)
             || !d.attachments.can_send(text.trim_matches(space))
@@ -329,7 +326,32 @@ impl Spark {
         if mode == Some(Mode::Chat) && msg.is_empty() && !d.attachments.has_files() {
             return true;
         }
-        self.model_ready() && (mode.unwrap_or(current) == Mode::Chat || self.plan_supported())
+        self.model_supports(mode.unwrap_or(current))
+    }
+
+    fn model_supports(&self, mode: Mode) -> bool {
+        self.model_ready() && (mode == Mode::Chat || self.plan_supported())
+    }
+
+    pub(super) fn can_retry_turn(&self) -> bool {
+        self.selected().is_some_and(|(id, c)| {
+            !c.running
+                && c.registration.is_none()
+                && !self.dictating()
+                && c.mode()
+                    .is_some_and(|(mode, rev)| self.mode_ready(rev) && self.model_supports(mode))
+                && !self.model_busy(PickerScope::Chat)
+                && self
+                    .drafts
+                    .get(id)
+                    .is_some_and(|d| !d.questions.is_pending())
+        })
+    }
+
+    pub(super) fn retry_turn(&mut self, turn: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.can_retry_turn() && api::valid_segment(turn) {
+            self.dispatch(Intent::Retry(turn), false, w, cx);
+        }
     }
 
     pub(super) fn choose_mode(
@@ -393,7 +415,8 @@ impl Spark {
         cx: &mut Context<Self>,
     ) {
         let (id, c) = self.selected().unwrap();
-        let (mode, turn, model) = match intent {
+        let (mode, turn, model, retry) = match intent {
+            Intent::Retry(id) => (None, None, None, Some(id)),
             Intent::New => {
                 let path = c.project_path.clone();
                 let Some(p) = self.projects.iter().find(|p| p.project_path == path) else {
@@ -413,13 +436,13 @@ impl Spark {
                 let Ok(group) = self.model_change(name, arg) else {
                     return;
                 };
-                (None, None, Some(group))
+                (None, None, Some(group), None)
             }
             Intent::Send(mode, msg) => {
                 let d = &self.drafts[id];
                 let turn = (consume && (!msg.is_empty() || d.attachments.has_files()))
                     .then(|| d.turn(&c.project_path, msg, mode));
-                (mode, turn, None)
+                (mode, turn, None, None)
             }
         };
         let text = self.composer.read(cx).value();
@@ -436,10 +459,17 @@ impl Spark {
         // One scoped read checks identity, activity, mode and the effective
         // model (including a changed inherited default).
         let api = self.api.clone();
-        let needs_idle = model.is_some()
+        let needs_idle = retry.is_some()
             || mode.is_some()
             || turn.as_ref().is_some_and(|t| t.0["message"] == "/compact");
-        let request = if let Some((body, client, _)) = &turn {
+        let request = if let Some(failed) = retry {
+            // The server owns the original message and files.
+            api.post(
+                &id,
+                &["turns", failed, "retry"],
+                json!({"project_path":path}),
+            )
+        } else if let Some((body, client, _)) = &turn {
             let mut payload = body.clone();
             payload["client_turn_id"] = json!(client);
             if let Some(remote) = &api.remote
@@ -462,7 +492,14 @@ impl Spark {
             return;
         };
         let draft = self.drafts.get_mut(&id).unwrap();
-        draft.error = None;
+        let retrying = retry.is_some();
+        draft.turn_error = None;
+        let pending = if retrying {
+            &mut draft.turn_action
+        } else {
+            draft.error = None;
+            &mut draft.send
+        };
         cx.notify();
         let task = cx.spawn_in(w, async move |this, cx| {
             let identity = |c: &Chat| {
@@ -525,7 +562,7 @@ impl Spark {
                     if let Some(group) = &model {
                         return matches!(parse(&text), Ok(Intent::Setting(name, arg)) if disc.command(&expected, name, arg).as_ref() == Ok(group));
                     }
-                    if turn.is_some() || mode == Some(Mode::Plan) {
+                    if turn.is_some() || retrying || mode == Some(Mode::Plan) {
                         return expected.effective.as_ref().is_some_and(|choice| {
                             (disc.supports(choice) || disc.supports_custom(choice))
                             && (mode.unwrap_or(original.0) != Mode::Plan ||
@@ -567,7 +604,15 @@ impl Spark {
                 let client = turn.as_ref().map(|t| t.1.as_str());
                 let result = api::json(request)
                     .await
-                    .map_err(|e| failure(&e, client.is_some()));
+                    .map_err(|e| if retrying {
+                        if api::http_error(&e).is_some_and(|e| e.status.is_client_error()) {
+                            "Retry rejected. Check the chat and provider."
+                        } else {
+                            RETRY_UNCONFIRMED
+                        }
+                    } else {
+                        failure(&e, client.is_some())
+                    });
                 result.and_then(|mut ack| {
                     let row = serde_json::from_value(ack["changes"].take())
                         .ok()
@@ -591,6 +636,16 @@ impl Spark {
                             .ok_or(UNKNOWN_MODE);
                     }
                     let row = row.filter(identity);
+                    if retrying {
+                        let mut chat = row.filter(|r| r.running).ok_or(RETRY_UNCONFIRMED)?;
+                        if ack["generation"] != generation || ack["status"] != "accepted"
+                            || !ack["assistant_turn_id"].as_str().is_some_and(api::valid_segment)
+                        {
+                            return Err(RETRY_UNCONFIRMED);
+                        }
+                        chat.revision = ack["revision"].as_str().and_then(|r| r.parse().ok()).ok_or(RETRY_UNCONFIRMED)?;
+                        return Ok(Some(chat));
+                    }
                     if let Some(client) = client {
                         // A replay can return the original acceptance without a current row.
                         if ack["client_turn_id"].as_str() != Some(client)
@@ -615,13 +670,32 @@ impl Spark {
                 cx.notify();
                 let same_source = same(v);
                 let Some(draft) = v.drafts.get_mut(&id) else { return };
-                draft.send = None;
                 let sent = turn.is_some();
                 if proceed && let Some(turn) = turn {
                     draft.finish_turn(turn, same_source && result.is_ok());
                 }
+                let error = if retrying {
+                    draft.turn_action = None;
+                    &mut draft.turn_error
+                } else {
+                    draft.send = None;
+                    &mut draft.error
+                };
                 if !same_source {
-                    draft.error = Some("Chat changed. Check the result before retrying.".into());
+                    *error = Some("Chat changed. Check the result before retrying.".into());
+                    return;
+                }
+                if retrying {
+                    if let Err(msg) = result {
+                        *error = Some(msg.into());
+                    } else if let Ok(Some(row)) = result
+                        && let Some(chat) = v.chats.get_mut(&id)
+                        && row.revision > chat.revision
+                    {
+                        // Block another Retry even if the live summary is late.
+                        chat.running = row.running;
+                        chat.revision = row.revision;
+                    }
                     return;
                 }
                 let active = v.active.as_ref() == Some(&id);
@@ -672,10 +746,11 @@ impl Spark {
                 }
             });
         });
-        draft.send = Some(task);
+        *pending = Some(task);
     }
 }
 
+const RETRY_UNCONFIRMED: &str = "Retry unconfirmed. Check the chat before trying again.";
 const MODEL_UNCONFIRMED: &str = "Model change not confirmed. Check this chat before retrying.";
 
 fn model_failure(error: &anyhow::Error) -> &'static str {
@@ -687,7 +762,7 @@ fn model_failure(error: &anyhow::Error) -> &'static str {
 }
 
 pub(super) const UNCONFIRMED: &str =
-    "Send unconfirmed. Retry the unchanged draft to reuse its turn ID.";
+    "Send unconfirmed. Send the unchanged draft again to reuse its turn ID.";
 const UNKNOWN_MODE: &str = "Mode change unconfirmed. Check the saved mode before retrying.";
 
 fn failure(error: &anyhow::Error, turn: bool) -> &'static str {
@@ -842,18 +917,51 @@ mod tests {
                     });
                     if id == "a" {
                         v.discovery = Some(ModelDiscovery {
-                            providers: [("codex".into(), json!({"status":"available"}))].into(),
+                            providers: [("codex".into(), json!({"status":"available", "capabilities":{"plan_mode":{"state":"unsupported"}}}))].into(),
                             models: vec![],
                         });
                     }
                     v.composer
                         .update(cx, |s, cx| s.set_value(id.to_string(), w, cx));
                     v.track_draft_mode(cx);
+                    assert_eq!(v.can_retry_turn(), id == "b");
+                    if id == "b" {
+                        #[cfg(feature = "dictation")]
+                        {
+                            v.dictation = dictation::State::Active {
+                                identity: v.history_identity(id),
+                                phase: dictation::Phase::Transcribing,
+                                _task: Task::ready(()),
+                            };
+                            assert!(!v.can_retry_turn());
+                            assert!(v.models_locked(PickerScope::Chat));
+                            v.dictation.leave_draft();
+                        }
+                        v.chats.get_mut(id).unwrap().metadata.chat_mode = Some(Mode::Plan);
+                        assert!(!v.can_retry_turn());
+                        v.chats.get_mut(id).unwrap().metadata.chat_mode = Some(Mode::Chat);
+                        v.drafts.get_mut(id).unwrap().error = Some(UNCONFIRMED.into());
+                        v.retry_turn("failed", w, cx);
+                        assert_eq!(v.drafts[id].error.as_deref(), Some(UNCONFIRMED));
+                        assert!(v.chat_write_pending(id) && !v.can_retry_turn() && !v.can_send(cx));
+                        assert!(!v.draft_locked(&v.drafts[id]));
+                        let draft = v.drafts.get_mut(id).unwrap();
+                        draft.turn_action = None;
+                        draft.turn_error = Some("Retry rejected.".into());
+                    }
+                    if id == "a" {
+                        assert!(!v.models_locked(PickerScope::Chat));
+                        let intent = |text| v.intent(text, &v.drafts[id], &v.chats[id]);
+                        assert!(intent("/effort high").is_ok());
+                        assert!(intent("/compact").is_err());
+                    }
                     v.load_settings(cx);
                     v.load_models(false, cx);
                     assert!(v.can_send(cx));
                     v.send(w, cx);
+                    assert!(v.drafts[id].turn_error.is_none() && v.drafts[id].error.is_none());
                     assert!(v.send_pending(id) && !v.can_send(cx));
+                    assert!(!v.can_retry_turn());
                     if id == "a" {
                         assert!(v.can_interrupt());
                         v.interrupt(cx);

@@ -266,10 +266,11 @@ struct Draft {
     blank: Option<Box<Chat>>,
     // A write belongs to its draft, even while another chat owns the composer.
     send: Option<Task<()>>,
-    stop: Option<Task<()>>,
+    // Stop and Retry act on a turn without locking or consuming the draft.
+    turn_action: Option<Task<()>>,
     saving_model: Option<Task<()>>,
     error: Option<String>,
-    stop_error: Option<String>,
+    turn_error: Option<String>,
     fork_notice: Option<&'static str>,
     composed_in: Option<mode::Mode>,
     instructions: Option<instructions::Editor>,
@@ -505,6 +506,18 @@ impl Spark {
         })
         .detach();
         let transcript = cx.new(Transcript::new);
+        // Invalidate the cached transcript before drawing, even when the
+        // request finishes after the last live event.
+        cx.observe_self(|view, cx| {
+            let enabled = view.can_retry_turn();
+            if view.transcript.read(cx).retry_enabled != enabled {
+                view.transcript.update(cx, |t, cx| {
+                    t.retry_enabled = enabled;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.subscribe(&transcript, |view, _, event, cx| {
             view.file_action(event, cx)
         })
@@ -512,6 +525,12 @@ impl Spark {
         cx.subscribe(
             &transcript,
             |view, _, event: &transcript::ToggleThinking, cx| view.toggle_thinking(event.0, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &transcript,
+            window,
+            |view, _, retry: &transcript::RetryTurn, w, cx| view.retry_turn(&retry.0, w, cx),
         )
         .detach();
         cx.subscribe(&transcript, |view, _, _: &transcript::ToolOpened, cx| {
@@ -950,7 +969,7 @@ impl Spark {
                     && let Some(d) = view.active.as_ref().and_then(|id| view.drafts.get_mut(id))
                 {
                     d.error = None;
-                    d.stop_error = None;
+                    d.turn_error = None;
                 }
                 view.connect(cx);
                 // The retry can finish before the button unmounts. Preserve other controls.
@@ -1149,7 +1168,7 @@ impl Spark {
         let id = self.active.as_deref()?;
         let identity = self.history_identity(id)?;
         let revision = self.history.cursor_revision?;
-        (!self.disconnected && self.history.generation.as_ref() == Some(&identity.generation))
+        (self.history.generation.as_ref() == Some(&identity.generation))
             .then_some((id, identity, revision))
     }
 
@@ -1193,6 +1212,14 @@ impl Spark {
         self.older = None;
     }
 
+    fn resume_live(&mut self, cx: &mut Context<Self>) {
+        let cursor = self
+            .resumable_history()
+            .map(|(_, identity, revision)| (identity.generation, revision));
+        self.history_syncing = cursor.is_some();
+        self.open_live(cursor, cx);
+    }
+
     fn open_live(&mut self, conversation_cursor: Option<(String, u64)>, cx: &mut Context<Self>) {
         if self.suspended {
             return;
@@ -1215,6 +1242,7 @@ impl Spark {
             conversation_cursor.as_ref().map(|(g, r)| (g.as_str(), *r)),
             self.summary_generation
                 .as_deref()
+                .filter(|_| self.overview.summaries)
                 .map(|g| (g, self.summary_revision)),
         );
         // Replacing the task closes the old SSE subscription and its in-flight page.
@@ -1224,10 +1252,37 @@ impl Spark {
                     if view.live_epoch != epoch || view.active != scope {
                         return Ok(());
                     }
+                    if view.disconnected {
+                        view.disconnected = false;
+                        view.error = None;
+                        cx.notify();
+                    }
                     view.receive(frame, window, cx)
                 })?
             })
             .await;
+            if api::reconnect(&result) {
+                let _ = this.update(cx, |view, cx| {
+                    if view.live_epoch == epoch && view.active == scope {
+                        view.disconnected = true;
+                        view.error = Some("Connection lost. Reconnecting…".into());
+                        view.history.clear_transient();
+                        view.sync_progress(cx);
+                        cx.notify();
+                    }
+                });
+                // This delay belongs to the subscription. Switching chats,
+                // Reload and leaving a workspace cancel it with the old stream.
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.live_epoch == epoch && view.active == scope {
+                        view.resume_live(cx);
+                    }
+                });
+                return;
+            }
             if let Err(error) = result {
                 // An expired owner session needs a new cookie. Reconnect in this
                 // window so drafts survive. A peer's 401 belongs to its link.
@@ -1617,7 +1672,16 @@ impl Spark {
                 anyhow::bail!("Conversation data was reset")
             }
             Some("conversations.reset") => {
-                anyhow::bail!("Conversation data was reset")
+                ensure!(
+                    self.overview.summaries
+                        && payload["reason"] == "catchup_limit"
+                        && payload["generation"].as_str() == self.summary_generation.as_deref(),
+                    "Conversation data was reset"
+                );
+                // Only the summary cursor expired. Keep the open chat and its loaded pages.
+                self.overview.summaries = false;
+                self.resume_live(cx);
+                cx.notify();
             }
             Some("conversation.window" | "conversation.changes" | "conversation.stream_delta") => {
                 let Some(id) = self.active.as_deref() else {
@@ -1952,9 +2016,9 @@ impl Spark {
     }
 
     fn chat_write_pending(&self, id: &str) -> bool {
-        self.drafts
-            .get(id)
-            .is_some_and(|d| d.send.is_some() || d.stop.is_some() || d.saving_model.is_some())
+        self.drafts.get(id).is_some_and(|d| {
+            d.send.is_some() || d.turn_action.is_some() || d.saving_model.is_some()
+        })
     }
 
     fn can_create(&self) -> bool {
@@ -2060,7 +2124,7 @@ impl Spark {
             return false;
         };
         chat.running
-            && self.drafts.get(id).is_none_or(|d| d.stop.is_none())
+            && self.drafts.get(id).is_none_or(|d| d.turn_action.is_none())
             && !self.disconnected
             && self.overview.summaries
             && !self.awaiting_live_sync
@@ -2077,13 +2141,13 @@ impl Spark {
         let request = self.api.interrupt(id, &chat.project_path);
         let id = id.to_owned();
         let draft = self.drafts.entry(id.clone()).or_default();
-        draft.stop_error = None;
-        draft.stop = Some(cx.spawn(async move |this, cx| {
+        draft.turn_error = None;
+        draft.turn_action = Some(cx.spawn(async move |this, cx| {
             let result = api::json(request).await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(draft) = v.drafts.get_mut(&id) {
-                    draft.stop = None;
-                    draft.stop_error = match result {
+                    draft.turn_action = None;
+                    draft.turn_error = match result {
                         Ok(ack) if ack["interrupted"] == true => None,
                         Ok(ack) if ack["interrupted"] == false => {
                             Some("No running turn was interrupted.".into())
@@ -2331,13 +2395,17 @@ impl Render for Spark {
             .as_ref()
             .filter(|_| self.chat_visible())
             .and_then(|id| self.drafts.get(id))
-            .and_then(|draft| draft.error.as_ref().or(draft.stop_error.as_ref()));
-        if let Some(error) = chat_error.or(self.error.as_ref()).or(self
-            .project_error
-            .as_ref()
-            .filter(|_| visible != Panel::Overview))
-        {
-            let error = gpui::SharedString::from(error.clone());
+            .and_then(|draft| match (&draft.turn_error, &draft.error) {
+                (Some(turn), Some(send)) => Some(format!("{turn}\n{send}")),
+                (turn, send) => turn.as_ref().or(send.as_ref()).cloned(),
+            });
+        if let Some(error) = chat_error.or_else(|| self.error.clone()).or_else(|| {
+            self.project_error
+                .as_ref()
+                .filter(|_| visible != Panel::Overview)
+                .cloned()
+        }) {
+            let error = gpui::SharedString::from(error);
             panel = panel.child(
                 div()
                     .flex()
@@ -2413,6 +2481,23 @@ impl Render for Spark {
             }
             Panel::Overview => panel = panel.child(self.overview_panel(cx)),
             Panel::Chat => {
+                panel =
+                    panel.capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
+                        let mods = e.keystroke.modifiers;
+                        if e.keystroke.key == "/"
+                            && (mods.control || mods.platform)
+                            && !mods.shift
+                            && !mods.alt
+                            && !e.is_held
+                            && !w.has_active_dialog(cx)
+                            && !keys::composing(w, cx)
+                            && !view.models_locked(PickerScope::Chat)
+                        {
+                            view.open_models(PickerScope::Chat, w, cx);
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }));
                 let transcript = gpui_base::cached_unless_a11y(
                     self.transcript.clone().into(),
                     gpui::StyleRefinement::default()
@@ -3651,7 +3736,7 @@ mod nav_tests {
                 assert!(!v.can_send(cx));
                 assert!(!v.can_interrupt());
                 v.interrupt(cx);
-                assert!(v.drafts["a"].stop.is_none());
+                assert!(v.drafts["a"].turn_action.is_none());
 
                 // Rapid switch A -> B -> A while streams are held preserves both cached chats.
                 v.select("b".into(), w, cx);
@@ -3843,6 +3928,16 @@ mod nav_tests {
                 )
                 .unwrap();
                 assert_eq!(v.history_cache.len(), 0);
+
+                let reset = |generation| json!({
+                    "type":"conversations.reset",
+                    "payload":{"reason":"catchup_limit", "generation":generation}
+                });
+                assert!(v.receive(reset("different"), w, cx).is_err());
+                v.receive(reset("db"), w, cx).unwrap();
+                assert!(!v.overview.summaries && v.awaiting_live_sync);
+                assert!(v.receive(reset("db"), w, cx).is_err());
+
                 v.connect(cx);
                 v.live = None;
                 assert_eq!(v.history_cache.len(), 0);

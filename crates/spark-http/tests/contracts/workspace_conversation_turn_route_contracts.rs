@@ -1827,8 +1827,11 @@ async fn startup_settles_chat_turns_a_previous_process_left_in_flight() {
 
 #[tokio::test]
 async fn retry_route_resends_only_a_failed_turn() {
+    use super::workspace_conversation_attachment_route_contracts::{upload, PROJECT};
+    use spark_agent_adapter::AGENT_ATTACHMENTS_METADATA_KEY;
+
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = project_settings(temp.path(), "/projects/http-retry");
+    let settings = project_settings(temp.path(), PROJECT);
     let backend = ScriptedAgentTurnBackend::new(vec![
         AgentTurnOutput {
             events: vec![stream_error_event("sign in first")],
@@ -1841,7 +1844,7 @@ async fn retry_route_resends_only_a_failed_turn() {
     ]);
     let requests = backend.requests();
     let app = crate::store_app(settings.clone(), Arc::new(backend));
-    let (id, project) = ("conversation-http-retry", "/projects/http-retry");
+    let (id, project) = ("conversation-http-retry", PROJECT);
     let base = format!("/workspace/api/conversations/{id}");
     let body = json!({"project_path": project});
     let assistant_turn = |snapshot: &Value, status: &str| {
@@ -1853,11 +1856,13 @@ async fn retry_route_resends_only_a_failed_turn() {
             .map(|turn| turn["id"].as_str().expect("id").to_string())
     };
 
+    let (status, file) = upload(&app, id, "sizes.txt", b"12 x 16".to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "{file}");
     let sent = request_json(
         app.clone(),
         "POST",
         &format!("{base}/turns"),
-        Some(json!({"project_path": project, "message": "Try again later"})),
+        Some(json!({"project_path": project, "message": "Try again later", "attachment_ids": [file["id"]]})),
     )
     .await;
     assert_eq!(sent.0, StatusCode::OK);
@@ -1886,17 +1891,28 @@ async fn retry_route_resends_only_a_failed_turn() {
     )
     .await;
     assert_eq!(retried.0, StatusCode::OK, "{}", retried.1);
+    let accepted = retried.1["changes"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "conversation" && row["id"] == id)
+        .expect("retry returns the updated chat");
+    assert_eq!(accepted["revision"], retried.1["revision"]);
+    assert_eq!(accepted["payload"]["running"], true);
     let completed = wait_for_conversation_snapshot(&settings, id, project, |snapshot| {
         assistant_turn(snapshot, "complete").is_some()
     })
     .await;
-    let prompts = requests
-        .lock()
-        .expect("requests")
-        .iter()
-        .map(|request| request.prompt.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(prompts, ["Try again later", "Try again later"]);
+    {
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            assert_eq!(request.prompt, "Try again later");
+            let sent = &request.metadata[AGENT_ATTACHMENTS_METADATA_KEY];
+            assert_eq!(sent[0]["filename"], "sizes.txt");
+            assert_eq!(sent[0]["id"], file["id"]);
+        }
+    }
 
     let complete_id = assistant_turn(&completed, "complete").expect("complete turn");
     let rejected = request_json(

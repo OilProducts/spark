@@ -1,7 +1,7 @@
 //! Workspace API shared by the native window and browser.
 use crate::actions::{Action as Change, Target};
 use crate::auth::{Action, Provider};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Url};
@@ -767,18 +767,64 @@ pub(super) async fn json_with_timeout(request: RequestBuilder, seconds: u64) -> 
 }
 
 pub async fn listen(request: RequestBuilder, apply: impl FnMut(Value) -> Result<()>) -> Result<()> {
-    read_events(request.send().await?.error_for_status()?, apply).await
+    read_events(request.send().await?, apply).await
 }
 
 pub async fn read_events(
     response: reqwest::Response,
     mut apply: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
+    if let Err(error) = response.error_for_status_ref() {
+        // The proxy distinguishes a different machine from a temporary gateway outage.
+        if response.status() == reqwest::StatusCode::BAD_GATEWAY
+            && let Ok(body) = response.json::<Value>().await
+        {
+            ensure!(
+                !body["answered_as"].is_string(),
+                "A different machine answered. Return and check the saved link."
+            );
+        }
+        return Err(error.into());
+    }
     let mut events = response.bytes_stream().eventsource();
     while let Some(event) = events.next().await {
         apply(serde_json::from_str(&event?.data)?)?;
     }
-    bail!("Live connection closed")
+    Ok(())
+}
+
+// A closed stream, failed transport or unavailable server can recover.
+// Access refusals, malformed frames and identity changes need user action.
+pub fn reconnect(result: &Result<()>) -> bool {
+    let Err(error) = result else { return true };
+    if let Some(e) = error.downcast_ref::<reqwest::Error>() {
+        return e.is_request() || e.is_timeout() || e.status().is_some_and(|s| s.is_server_error());
+    }
+    matches!(
+        error.downcast_ref::<eventsource_stream::EventStreamError<reqwest::Error>>(),
+        Some(eventsource_stream::EventStreamError::Transport(_))
+    )
+}
+
+#[gpui::test]
+async fn only_temporary_stream_failures_reconnect() {
+    for (status, body, retry) in [
+        (200, "", true),
+        (200, "data: {broken}\n\n", false),
+        (401, "", false),
+        (403, "", false),
+        (409, "", false),
+        (502, r#"{"answered_as":"other"}"#, false),
+        (502, r#"{"answered_as":null}"#, true),
+        (503, "", true),
+    ] {
+        let response = gpui::http_client::Response::builder()
+            .status(status)
+            .body(body)
+            .unwrap();
+        let result = read_events(response.into(), |_| Ok(())).await;
+        assert_eq!(reconnect(&result), retry, "{status} {body}");
+    }
 }
 
 #[test]

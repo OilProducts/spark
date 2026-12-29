@@ -15,7 +15,7 @@ use super::workspace_conversation_turn_route_contracts::{
     project_settings, request_json, wait_for_conversation_snapshot, ScriptedAgentTurnBackend,
 };
 
-const PROJECT: &str = "/projects/attachments";
+pub(super) const PROJECT: &str = "/projects/attachments";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-png";
 
 fn answers(count: usize) -> ScriptedAgentTurnBackend {
@@ -73,7 +73,7 @@ async fn request_raw(
     (status, headers, bytes.to_vec())
 }
 
-async fn upload(
+pub(super) async fn upload(
     app: &axum::Router,
     conversation_id: &str,
     filename: &str,

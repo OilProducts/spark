@@ -184,7 +184,9 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
    Typed answers lose surrounding whitespace. **Submit answers** clears masked entries, selections and their undo history immediately, even if the reply is unconfirmed. Check the chat before re-entering an answer.
 
 5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. Keep credentials out of these forms.
-6. Switch chats or load older messages while replies stream. Unsent drafts stay in memory per chat and request. A changed or closed request discards its unsent draft. The transcript shows stored answers and form decisions, including after reopening. An expired request can retain an answer even though it can no longer resume work. GPUI hides masked answers in history and never uses the raw question summary for display or copying. **Reload** reconnects a lost stream. Retrying an unchanged send reuses its client turn ID.
+6. Switch chats or load older messages while replies stream. Unsent drafts stay in memory per chat and request. A changed or closed request discards its unsent draft. The transcript shows stored answers and form decisions, including after reopening. An expired request can retain an answer even though it can no longer resume work. GPUI hides masked answers in history and never uses the raw question summary for display or copying. GPUI reconnects after a dropped stream or unavailable server and requests missed changes. It never resends a message automatically. If a different machine answers, choose **Return** and check the saved link. If access is refused or the data was reset, check the connection and choose **Reload**.
+
+Choose **Retry** on a failed reply to start another turn with the original message and files. Your current draft stays separate. If confirmation is lost, check the transcript before trying again. For an unconfirmed initial send, sending the unchanged draft again reuses its client turn ID.
 
 To read a conversation, use Tab or Shift+Tab to focus a visible message or tool heading. Up and Down move between entries, including those outside the window. Home and End go to the first and last loaded entries. Choose **Load earlier** to reach older history. If your screen reader handles the arrow keys, switch to focus mode. If you scroll the focused row out of view with the pointer, Tab to a visible entry again.
 
@@ -206,7 +208,7 @@ Older chats can show workflow requests, launches and run recoveries. These are r
 
 After **Send**, the submitted draft stays read-only until the result arrives. You can switch chats immediately and send elsewhere. A background settings or model check can use the last verified selection. Spark rechecks the intended chat and model before sending. If they changed, review the draft and the new settings.
 
-Visited chats stay in memory for fast switching, capped at 12 chats and 4,000 loaded rows total and never written to disk. Oversized chats reload on return. Reopening a cached chat displays its last loaded transcript, older pages and draft immediately, while actions such as **Send**, **Stop**, pending question replies, **Load earlier** and read marking wait until the live stream catches up. **Reload**, reconnecting after a disconnect, deleted chats and database resets clear the cache. A chat that falls past the server’s catch-up limit reloads its latest window automatically.
+Visited chats stay in memory for fast switching, capped at 12 chats and 4,000 loaded rows total and never written to disk. Oversized chats reload on return. Reopening a cached chat displays its last loaded transcript, older pages and draft immediately, while actions such as **Send**, **Stop**, pending question replies, **Load earlier** and read marking wait until the live stream catches up. **Reload**, deleted chats and database resets clear the cache. A chat that falls past the server’s catch-up limit reloads its latest window automatically. If only the chat list has too many changes, Spark refreshes that list and resumes the open chat.
 
 A new draft starts in Chat mode with inherited settings and no pinned instructions. Switch back using its numbered **Draft** button. Empty drafts disappear when you switch chats. Drafts with text or files stay in this window until you close it. Opening a draft creates no saved chat. Sending the first message or saving chat settings gives it a sidebar entry and handle. Uploads can reserve an unlisted server record. After removing the last file, choosing the already active mode can leave that record unlisted.
 
@@ -372,7 +374,9 @@ Reset requires invalid stored fields and an explicit reset from the server. If S
 
 ### Model choices
 
-In an idle chat, type `/model <name>` to match an available model by ID, display name or `provider/name`. Matching ignores case and prefers an exact match, then a unique substring. Use `/effort <level>` with an offered value, its display name or `default`. Check the resolved choice above the message, then press Enter or **Save**. Both commands pin the choice to this chat, keep files and send no turn. Use bare `/model` to review changes that would drop other options.
+Press **Ctrl+/** (**Cmd+/** on Mac) in a chat to open the model picker. You can change the model or reasoning effort while Spark works. The new setting applies to the next turn.
+
+Type `/model <name>` to match an available model by ID, display name or `provider/name`. Matching ignores case and prefers an exact match, then a unique substring. Use `/effort <level>` with an offered value, its display name or `default`. Check the resolved choice above the message, then press Enter or **Save**. Both commands pin the choice to this chat, keep files and send no turn. Use bare `/model` to review changes that would drop other options.
 
 The command stays in the draft if verification fails. Check the current selection before retrying. If the exact override is already saved, a retry confirms it without writing again. The server checks the chat revision. A workspace edit or new turn can still race the final client check.
 
@@ -416,7 +420,7 @@ ui=$(apps/spark-gpui/package-web.sh) &&
 
 Open [Spark GPUI](http://127.0.0.1:8048/assets/spark-gpui/index.html). The regular client stays at `/`. Both use the same session. If prompted, sign in with the private token from `target/gpui-home/runtime/owner.token` or use the server's one-time local link and reload the GPUI page.
 
-If Spark restarts while the page is open, choose **Reload** inside GPUI and sign in again. This keeps your drafts. Reloading the browser page discards drafts.
+If Spark restarts while the page is open, sign in again when prompted. If you cancel, choose **Reload** inside GPUI to retry. In a paired workspace, choose **Return** first, sign in, then reopen the workspace. This keeps your drafts. Reloading the browser page discards drafts.
 
 Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close menu** or Escape. Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
 
