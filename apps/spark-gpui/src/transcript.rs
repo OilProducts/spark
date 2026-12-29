@@ -2557,7 +2557,9 @@ impl gpui::RenderOnce for ToolScroll {
         let view = window.current_view();
         let primary = cx.theme().primary;
         // List rows render during prepaint, inside the transcript’s clip above the composer.
-        let available = window.content_mask().bounds.size.height;
+        // Leave room for the last row’s padding and the list’s bottom inset
+        // when tabbing to the output resumes tail following.
+        let available = (window.content_mask().bounds.size.height - window.rem_size()).max(px(0.));
         self.block
             .max_h(self.height.min(available))
             .on_children_prepainted(move |_, w, _| {
