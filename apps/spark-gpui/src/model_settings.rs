@@ -747,6 +747,7 @@ impl Spark {
             let draft = self.drafts.entry(id).or_default();
             draft.saving_model = Some(task);
             draft.error = None;
+            draft.turn_error = None;
         } else {
             self.saving_workspace_model = Some(task);
         }
