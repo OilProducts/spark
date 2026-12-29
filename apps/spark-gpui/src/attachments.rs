@@ -58,22 +58,11 @@ impl Attachment {
             && !self.filename.contains(char::is_control)
     }
 
-    fn format(&self) -> Option<ImageFormat> {
-        match self.media_type.as_str() {
-            "image/png" => Some(ImageFormat::Png),
-            "image/jpeg" => Some(ImageFormat::Jpeg),
-            "image/gif" => Some(ImageFormat::Gif),
-            "image/webp" => Some(ImageFormat::WebP),
-            _ => None,
-        }
-    }
-
     pub fn previewable(&self) -> bool {
-        self.format().is_some()
+        image_format(&self.media_type).is_some()
     }
 
     async fn read(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
-        use futures_util::StreamExt;
         use reqwest::header::CONTENT_TYPE;
         ensure!(self.valid());
         let (client, request) = request
@@ -94,16 +83,57 @@ impl Attachment {
                 .get(CONTENT_TYPE)
                 .is_some_and(|v| v == mime)
         );
-        let mut data = Vec::with_capacity(self.size_bytes);
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            ensure!(chunk.len() <= self.size_bytes - data.len());
-            data.extend_from_slice(&chunk);
-        }
+        let data = read_bytes(response, self.size_bytes).await?;
         ensure!(data.len() == self.size_bytes);
         Ok(data)
     }
+}
+
+fn image_format(media_type: &str) -> Option<ImageFormat> {
+    match media_type {
+        "image/png" => Some(ImageFormat::Png),
+        "image/jpeg" => Some(ImageFormat::Jpeg),
+        "image/gif" => Some(ImageFormat::Gif),
+        "image/webp" => Some(ImageFormat::WebP),
+        _ => None,
+    }
+}
+
+async fn read_bytes(response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    use futures_util::StreamExt;
+    let mut data = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        ensure!(chunk.len() <= limit - data.len());
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+// Never use the workspace client here. It carries the owner's credentials.
+pub(super) async fn web_image(url: reqwest::Url) -> Result<gpui::RenderImage> {
+    let client = reqwest::Client::builder();
+    #[cfg(not(target_family = "wasm"))]
+    let client = client
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy();
+    let request = client.build()?.get(url.clone());
+    #[cfg(target_family = "wasm")]
+    let request = request.fetch_credentials_omit();
+    let response = request
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await?;
+    ensure!(response.status() == reqwest::StatusCode::OK && response.url() == &url);
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .context("missing type")?
+        .to_str()?;
+    let format =
+        image_format(mime.split(';').next().unwrap().trim()).context("unsupported image")?;
+    preview(read_bytes(response, MAX_FILE).await?, format).await
 }
 
 fn decode(bytes: &[u8], format: ImageFormat) -> Result<gpui::RenderImage> {
@@ -248,7 +278,8 @@ impl Spark {
                 let read = sent.file.read(request);
                 let read_error = "Could not read this attachment. Try again.";
                 if action == FileAction::Preview {
-                    let format = sent.file.format().ok_or("Preview unavailable.")?;
+                    let format =
+                        image_format(&sent.file.media_type).ok_or("Preview unavailable.")?;
                     let bytes = read.await.map_err(|_| read_error)?;
                     let image = preview(bytes, format).await.map_err(
                         |_| "Preview failed. Damaged or oversized image. You can still save it.",

@@ -56,6 +56,7 @@ fn validated_source(source: &str) -> Option<&str> {
     }
     let source = source.trim_start();
     let kind = source.split_whitespace().next()?;
+    let mut groups = 0;
     let expected_edges = match kind {
         "classDiagram" | "stateDiagram" | "stateDiagram-v2" => {
             Some(relationship_count(source, kind)?)
@@ -65,7 +66,9 @@ fn validated_source(source: &str) -> Option<&str> {
             // mmdflux 2.6.1 can backtrack recursively on subgraphs and silently
             // discard lines it doesn't recognize, even inside a multiline label.
             let lower = source.to_ascii_lowercase();
-            if lower.contains("subgraph")
+            // Bound even malformed or nested starts before invoking the parser.
+            groups = lower.matches("subgraph").count();
+            if groups > 4
                 || lower.lines().map(str::trim_start).any(|line| {
                     line.starts_with("acctitle")
                         || line.starts_with("accdescr")
@@ -104,7 +107,13 @@ fn validated_source(source: &str) -> Option<&str> {
             (1..=16).contains(&graph.nodes.len())
                 && graph.edges.len() <= 16
                 && expected_edges.is_none_or(|count| count == graph.edges.len())
-                && graph.subgraphs.is_empty()
+                && graph.subgraphs.len() == groups
+                && graph.subgraphs.values().all(|g| {
+                    g.parent.is_none()
+                        && !g.nodes.is_empty()
+                        && g.style.is_empty()
+                        && g.class_names.is_empty()
+                })
                 && graph
                     .nodes
                     .values()
@@ -175,7 +184,7 @@ fn preview(source: &str, dark: bool) -> Option<RenderImage> {
     Some(RenderImage::new([image::Frame::new(bitmap)]))
 }
 
-pub(super) fn open(source: gpui::SharedString, window: &mut Window, cx: &mut App) {
+pub(super) fn open(source: gpui::SharedString, streaming: bool, window: &mut Window, cx: &mut App) {
     let diagram = preview(&source, cx.theme().is_dark()).map(Arc::new);
     window.open_dialog(cx, move |dialog, window, _| {
         let dialog = dialog.centered().close_button(false).footer(
@@ -184,13 +193,13 @@ pub(super) fn open(source: gpui::SharedString, window: &mut Window, cx: &mut App
         let Some(image) = &diagram else {
             return dialog
                 .title("Preview unavailable")
-                .child("Try a small flowchart, sequence diagram, or one class relationship or state transition per line. Omit styles, comments and subgraphs. You can still copy the source.");
+                .child("Try a small flowchart, sequence diagram, or one class relationship or state transition per line. Omit styles and comments. Check the source for unfinished lines.");
         };
         let size = image.size(0);
         let width = px(size.width.0 as f32 / 2.);
         let height = px(size.height.0 as f32 / 2.);
         dialog
-            .title("Mermaid diagram")
+            .title(if streaming { "Mermaid diagram · Reply in progress" } else { "Mermaid diagram" })
             .width((width + px(60.)).max(px(360.)))
             .child(
                 gpui::div()
@@ -220,6 +229,8 @@ mod tests {
         for source in [
             "\n\ngraph TD; A[stop]-->B[Café]",
             "flowchart LR\nA[stop] --> B{Open?}\nB -->|Yes| C[North]\nB -->|No| D[East]",
+            "graph TD\nsubgraph Route\nA[stop]-->B\nend",
+            "flowchart LR\nsubgraph stop\nA-->B\nend\nsubgraph Exit\nC-->D\nend\nB-->C",
             "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Done : stop\n  Done --> [*]",
             "stateDiagram\nIdle --> Done:stop in subgraph",
             "classDiagram\nGraph *-- Subgraph\nSubgraph --> Node : stop",
@@ -255,7 +266,10 @@ mod tests {
             "graph TD; classDef emphasis fill:red; A:::emphasis --> B",
             "graph TD\nA[one\n- two\nthree]-->B",
             "sequenceDiagram\nA->>B: İstanbul",
-            "graph TD\nsubgraph Route\nA-->B\nend",
+            "graph TD\nsubgraph Route\nA-->B",
+            "graph TD\nsubgraph Route\nsubgraph Street\nA-->B\nend\nend",
+            "graph TD\nsubgraph Route\nA-->B\nend\nstyle Route fill:red",
+            &format!("graph TD\n{}A-->B", "subgraph Route\n".repeat(32)),
             "graph LR; A------>B",
             "graph LR; A-->B-->C-->D-->E-->F-->G-->H-->I-->J-->K-->L-->M-->N-->O-->P-->Q",
             &format!("graph TD; A{}", "-->A".repeat(17)),
