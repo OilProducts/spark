@@ -187,6 +187,7 @@ impl Spark {
     pub(super) fn slash_enabled(&self, cx: &App) -> bool {
         let input = self.composer.read(cx);
         self.chat_visible()
+            && !self.chat_picker_open()
             && !self.dictating()
             && self.history_ready()
             && self.selected().is_some_and(|(id, c)| {
@@ -322,7 +323,7 @@ impl Spark {
             }
             _ => return,
         }
-        if !self.chat_visible() {
+        if !self.chat_visible() || self.chat_picker_open() {
             self.composer.update(cx, |s, cx| s.set_value("", w, cx));
             self.track_draft_mode(cx);
         }

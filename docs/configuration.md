@@ -165,8 +165,8 @@ codex_jsonrpc_trace = false
 agent_trace = false
 ```
 
-To sign in to Codex, choose **Provider sign-in** from Overview or a chat
-header. Sign in once for each Spark runtime. Codex stores and refreshes its own
+To sign in to Codex, choose **Provider sign-in** from Overview.
+Sign in once for each Spark runtime. Codex stores and refreshes its own
 credentials.
 Use a device code when Spark runs in Docker or on another computer. Existing
 installations with copied or expired credentials should reconnect here; signing
@@ -189,8 +189,8 @@ memory do not apply to Spark's agents. Set `claude_config_dir` to use another
 location. Claude Code keeps a separate sign-in for every explicitly set
 directory, even `~/.claude`, so sign in once after changing it.
 
-To sign in to Claude Code, choose **Provider sign-in** from Overview or a chat
-header. Spark runs `claude auth login` with the same binary and
+To sign in to Claude Code, choose **Provider sign-in** from Overview.
+Spark runs `claude auth login` with the same binary and
 `claude_config_dir` as turns. The browser opens and sign-in completes on its
 own; when no browser can open, such as in Docker, open the sign-in link and
 paste the code it shows. Claude Code stores and refreshes the credentials. A

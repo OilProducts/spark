@@ -954,7 +954,11 @@ impl Spark {
             Panel::Manage
         } else if self.auth.is_some() {
             Panel::Auth
-        } else if self.picker.is_some() {
+        } else if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.scope != PickerScope::Chat)
+        {
             Panel::ModelPicker
         } else if self.overlay == Some(Overlay::Graph) {
             Panel::Graph
@@ -1105,6 +1109,10 @@ impl Spark {
                 }
                 true
             }
+            Panel::ModelPicker | Panel::Chat if self.picker.is_some() => {
+                self.cancel_models(window, cx);
+                true
+            }
             Panel::Chat if self.api.remote.is_some() && window.focused_input(cx).is_some() => {
                 self.picker_focus.focus(window, cx);
                 true
@@ -1139,10 +1147,6 @@ impl Spark {
             }
             Panel::Auth => {
                 self.close_auth(window, cx);
-                true
-            }
-            Panel::ModelPicker => {
-                self.cancel_models(window, cx);
                 true
             }
             Panel::Graph => {
@@ -1279,6 +1283,7 @@ impl Spark {
         #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         self.dictation.leave_draft();
         self.chat_epoch += 1;
+        self.close_chat_picker(cx);
         self.slash.reset(false);
         self.instructions_epoch += 1;
         self.clear_previews(cx);
@@ -2332,6 +2337,7 @@ impl Render for Spark {
         }
         let visible = self.visible_panel();
         if !visible.is_chat() {
+            self.close_chat_picker(cx);
             self.clear_previews(cx);
         }
         if self.slash.open && !self.slash_enabled(cx) {
@@ -2352,6 +2358,7 @@ impl Render for Spark {
                 .on_click(cx.listener(|view, _, w, cx| {
                     view.sidebar.open = !view.sidebar.open;
                     if view.sidebar.open {
+                        view.close_chat_picker(cx);
                         view.picker_focus.focus(w, cx);
                         cx.notify();
                     } else {
@@ -2456,8 +2463,6 @@ impl Render for Spark {
                         .when(chat.registration.is_none(), |row| {
                             row.child(self.graph_button(true, cx))
                         })
-                        .child(self.model_button(PickerScope::Workspace, cx))
-                        .child(self.auth_button(cx))
                     })
                     .when(self.history.before.is_some(), |row| {
                         row.child(ui::chat_button(
@@ -2522,28 +2527,8 @@ impl Render for Spark {
                     .text_color(colors.fg)
                     .child(self.connect_panel(window, cx));
             }
-            Panel::ModelPicker => {
-                if let Some(picker) = &self.picker {
-                    panel = panel.child(
-                        div()
-                            .bg(colors.workspace)
-                            .text_color(colors.fg)
-                            .flex_1()
-                            .min_h_0()
-                            .relative()
-                            .child(
-                                div()
-                                    .id("choose-settings")
-                                    .size_full()
-                                    .py_4()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&picker.scroll)
-                                    .child(self.model_panel(picker, cx)),
-                            )
-                            .vertical_scrollbar(&picker.scroll),
-                    );
-                }
-            }
+            // Both picker layouts are attached below, after the chat (if visible).
+            Panel::ModelPicker => {}
             Panel::Graph => {
                 self.initial_focus();
                 self.check_controls();
@@ -2585,9 +2570,11 @@ impl Render for Spark {
                     window,
                 );
                 let questions = self.question_panel(window, cx);
-                // The question panel tracks this handle itself. Otherwise use an
-                // empty sibling so clicking the transcript doesn't move focus.
-                if questions.is_none() {
+                if questions.is_some() || self.composer_draft().is_none() {
+                    self.close_chat_picker(cx);
+                }
+                // Only one element may track the fallback focus handle.
+                if questions.is_none() && self.picker.is_none() {
                     panel = panel.child(div().track_focus(&self.picker_focus));
                 }
                 if let Some(questions) = questions {
@@ -2742,6 +2729,9 @@ impl Render for Spark {
                     panel = panel.child(empty);
                 }
             }
+        }
+        if let Some(picker) = &self.picker {
+            panel = panel.child(self.model_panel(picker, window, cx));
         }
         shell.child(frame.child(panel))
     }
@@ -3191,6 +3181,135 @@ mod nav_tests {
     }
 
     #[gpui::test]
+    fn chat_model_popover_keeps_draft_and_returns_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut slot = None;
+        let window = cx.open_window(size(px(650.), px(420.)), |w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.receive(chat_frame("conversations.snapshot", 1), w, cx).unwrap();
+                v.select("a".into(), w, cx);
+                v.live = None;
+                v.awaiting_live_sync = false;
+                let mut frame = chat_frame("conversation.window", 1);
+                frame["payload"]["rows"].as_array_mut().unwrap().push(json!({
+                    "kind":"turn","id":"1","conversation_id":"a","revision":"1",
+                    "position":"1","deleted":false,"payload":{"id":"1","role":"user","content":"Hello"}
+                }));
+                v.receive(frame, w, cx).unwrap();
+                v.chat_settings_task = None;
+                v.settings_task = None;
+                v.chat_model = Some(serde_json::from_value(json!({
+                    "revision":"2","source":"conversation"
+                })).unwrap());
+                v.workspace_model = v.chat_model.clone();
+                v.return_from_panel(w, cx);
+            });
+            slot = Some(app.clone());
+            Root::new(app, w, cx)
+        });
+        let app = slot.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.simulate_input("Unsent");
+        let tree =
+            |cx: &mut gpui::VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let click = |cx: &mut gpui::VisualTestContext, id| {
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(center, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let chat = tree(&mut cx);
+        assert!(!chat.contains("Provider sign-in") && !chat.contains("Workspace default"));
+        for action in [
+            "escape",
+            "toggle",
+            "fast toggle",
+            "outside",
+            "cancel",
+            "ctrl-/",
+        ] {
+            click(&mut cx, "choose-model");
+            let open = tree(&mut cx);
+            assert!(
+                open.contains("Cancel model changes")
+                    && open.contains("Message Spark")
+                    && open.contains("\"Copy\""),
+                "{action}"
+            );
+            let bounds = app.read_with(&cx, |v, _| v.picker.as_ref().unwrap().scroll.bounds());
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() < px(420.) && bounds.right() <= px(650.)
+            );
+            match action {
+                "toggle" => click(&mut cx, "close-model"),
+                "fast toggle" => {
+                    // Both events reach the same rendered button before the next frame.
+                    let position = cx.debug_bounds("close-model").unwrap().center();
+                    cx.update(|w, cx| {
+                        use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+                        w.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                position,
+                                click_count: 1,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        w.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                position,
+                                click_count: 1,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    });
+                }
+                "outside" => {
+                    cx.simulate_click(gpui::point(px(350.), px(30.)), gpui::Modifiers::none())
+                }
+                "cancel" => {
+                    // Refresh, Search, Cancel. Button activation completes on key-up.
+                    cx.simulate_keystrokes("tab tab tab enter");
+                    cx.simulate_event(gpui::KeyUpEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                    });
+                }
+                key => cx.simulate_keystrokes(key),
+            }
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                let v = app.read(cx);
+                assert!(
+                    v.picker.is_none() && v.composer.focus_handle(cx).is_focused(w),
+                    "{action}"
+                );
+                assert_eq!(v.composer.read(cx).value(), "Unsent");
+            });
+        }
+        cx.simulate_keystrokes("ctrl-/");
+        cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                assert!(v.chat_picker_open());
+                v.cancel_models(w, cx);
+                v.composer.update(cx, |s, cx| s.set_value("/model", w, cx));
+                v.run_shortcut("/model", w, cx);
+                assert!(v.chat_picker_open() && v.composer.read(cx).value().is_empty());
+                v.chats.entry("b".into()).or_default().project_path = "/east".into();
+                v.select("b".into(), w, cx);
+                v.live = None;
+                assert!(v.picker.is_none());
+                v.open_overview(w, cx);
+            })
+        });
+        cx.run_until_parked();
+        let overview = tree(&mut cx);
+        assert!(overview.contains("Provider sign-in") && overview.contains("Workspace default"));
+    }
+
+    #[gpui::test]
     fn board_overview_board_schedule_interruption_and_picker_unread_lifecycle(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3326,8 +3445,7 @@ mod nav_tests {
                 assert_eq!(v.triggers.selected.as_ref(), Some(&key));
                 assert!(v.picker_focus.is_focused(w));
 
-                // 3. Incoming reply behind ModelPicker keeps chat header visible, stays unread
-                // until dismissed, preserves draft, and restores composer focus.
+                // 3. Replies remain visible while choosing a model for the chat.
                 v.select("a".into(), w, cx);
                 assert_eq!(v.visible_panel(), Panel::Chat);
                 assert!(v.composer.focus_handle(cx).is_focused(w));
@@ -3340,15 +3458,14 @@ mod nav_tests {
                 };
                 v.chat_model = Some(settings);
                 v.open_models(PickerScope::Chat, w, cx);
-                assert_eq!(v.visible_panel(), Panel::ModelPicker);
-                assert!(v.show_chat_header());
-                assert!(!v.chat_visible());
+                assert_eq!(v.visible_panel(), Panel::Chat);
+                assert!(v.chat_picker_open() && v.show_chat_header() && v.chat_visible());
                 v.receive(chat_frame("conversations.changes", 11), w, cx)
                     .unwrap();
                 v.receive(chat_frame("conversation.changes", 11), w, cx)
                     .unwrap();
                 v.mark_visible();
-                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Unread);
+                assert_eq!(v.chat_status("a", &v.chats["a"]), Status::Read);
                 v.cancel_models(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Chat);
                 assert!(v.composer.focus_handle(cx).is_focused(w));
