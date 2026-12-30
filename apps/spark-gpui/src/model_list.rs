@@ -51,7 +51,8 @@ impl Spark {
         loading: bool,
         busy: bool,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, Vec<(String, String)>) {
+        let mut choices = Vec::new();
         let c = ui::colors(cx);
         let discovery = self.discovery.as_ref();
         let scope = picker.scope;
@@ -75,13 +76,18 @@ impl Spark {
                 .map(|m| (&m.provider, &m.display))
                 .filter(|k| !displays.insert(*k))
                 .collect();
-            let group = |heading: String, rows: Vec<&Model>, quick: bool| {
+            let mut group = |heading: String, rows: Vec<&Model>, quick: bool| {
                 let mut group = h_flex().flex_wrap().gap_1p5();
                 for model in rows {
                     let provider = provider_name(disc, &model.provider);
                     let selected = matches_settings(picker.effective(), &model.provider, &model.id);
                     let inherited = selected && picker.is_inheriting();
                     let key = (model.provider.clone(), model.id.clone());
+                    let highlighted =
+                        scope == PickerScope::Chat && picker.highlight == choices.len();
+                    if scope == PickerScope::Chat {
+                        choices.push(key.clone());
+                    }
                     let pinned = self.favorites.pinned.contains(&key);
                     let full = qualified(&model.display, &model.id);
                     let mut caption = if duplicates.contains(&(&model.provider, &model.display)) {
@@ -108,6 +114,7 @@ impl Spark {
                     group = group.child(
                         h_flex()
                             .max_w_full()
+                            .when(highlighted, |el| el.rounded_md().bg(c.selected))
                             // GPUI follows Tab but the same focused button can
                             // move between sections without a focus change.
                             .when(reveal.as_ref() == Some(&key), |row| {
@@ -134,11 +141,14 @@ impl Spark {
                             .child(div().min_w_0().child(c.choice_button(
                                 format!("model-opt:{key:?}"),
                                 caption,
-                                format!("{target}{state}"),
+                                format!(
+                                    "{target}{state}{}",
+                                    if highlighted { " (highlighted)" } else { "" }
+                                ),
                                 selected && !inherited,
                                 busy,
-                                cx.listener(move |v, _, _, cx| {
-                                    v.choose_listed(scope, &select.0, &select.1, None, cx)
+                                cx.listener(move |v, _, w, cx| {
+                                    v.choose_listed(scope, &select.0, &select.1, None, w, cx)
                                 }),
                             )))
                             .child(div().flex_shrink_0().child(c.choice_button(
@@ -147,8 +157,8 @@ impl Spark {
                                 format!("{pin} {target}"),
                                 pinned,
                                 busy,
-                                cx.listener(move |v, _, _, cx| {
-                                    v.choose_listed(scope, &key.0, &key.1, Some(!pinned), cx)
+                                cx.listener(move |v, _, w, cx| {
+                                    v.choose_listed(scope, &key.0, &key.1, Some(!pinned), w, cx)
                                 }),
                             ))),
                     );
@@ -230,9 +240,10 @@ impl Spark {
                     a11y,
                     selected,
                     busy,
-                    cx.listener(move |view, _, _, cx| {
+                    cx.listener(move |view, _, w, cx| {
                         if let Some(p) = &mut view.picker {
                             p.select_custom_model(provider, &mid, view.discovery.as_ref());
+                            view.apply_chat_choice(w, cx);
                         }
                         cx.notify();
                     }),
@@ -246,7 +257,7 @@ impl Spark {
             );
         }
 
-        list.into_any_element()
+        (list.into_any_element(), choices)
     }
 }
 

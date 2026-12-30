@@ -1,4 +1,4 @@
-//! Staged model choices for the workspace, current chat, or utility model.
+//! Immediate chat choices and staged workspace or utility model settings.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -35,6 +35,8 @@ pub(super) struct ModelPicker {
     pub(super) search: Option<Entity<InputState>>,
     pub(super) scroll: gpui::ScrollHandle,
     pub(super) reveal: std::cell::Cell<Option<(String, String)>>,
+    pub(super) highlight: usize,
+    pub(super) effort_only: bool,
     custom: bool,
     more: Option<bool>,
 }
@@ -405,6 +407,8 @@ impl ModelPicker {
             search: None,
             scroll: Default::default(),
             reveal: Default::default(),
+            highlight: 0,
+            effort_only: false,
             custom: false,
             more: None,
         }
@@ -618,12 +622,13 @@ fn model_status(id: &'static str, color: Hsla, text: impl Into<SharedString>) ->
 
 impl Spark {
     // Only explicit actions on current catalog rows update local model history.
-    fn choose_listed(
+    pub(super) fn choose_listed(
         &mut self,
         scope: PickerScope,
         provider: &str,
         id: &str,
         pin: Option<bool>,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.model_saving() || self.disconnected || self.catalog_failed {
@@ -642,15 +647,69 @@ impl Spark {
             picker.select_model(provider, id, Some(disc));
         }
         self.remember_model((provider.into(), id.into()), pin, cx);
+        if pin.is_none() {
+            self.apply_chat_choice(w, cx);
+        }
         cx.notify();
     }
 
-    fn choose_option(&mut self, key: &OptionKey, value: Option<&str>, cx: &mut Context<Self>) {
+    fn navigate_models(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        choices: &[(String, String)],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = &mut self.picker else { return };
+        let len = choices.len();
+        match event.keystroke.key.as_str() {
+            "up" => p.highlight = (p.highlight + len - 1) % len,
+            "down" => p.highlight = (p.highlight + 1) % len,
+            _ => {
+                if !event.is_held
+                    && let Some((provider, id)) = choices.get(p.highlight)
+                {
+                    self.choose_listed(PickerScope::Chat, provider, id, None, w, cx);
+                }
+                return;
+            }
+        }
+        p.reveal.set(Some(choices[p.highlight].clone()));
+        cx.notify();
+    }
+
+    fn apply_chat_choice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|p| p.scope == PickerScope::Chat)
+        else {
+            return;
+        };
+        if picker.draft == picker.original.stored {
+            self.cancel_models(w, cx);
+        } else if self.model_draft_ready(picker) {
+            self.save_model(picker.draft.clone(), w, cx);
+        } else {
+            self.error =
+                Some("This choice is unavailable. Refresh the model list and try again.".into());
+            self.cancel_models(w, cx);
+        }
+    }
+
+    fn choose_option(
+        &mut self,
+        key: &OptionKey,
+        value: Option<&str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.model_saving()
             && !self.catalog_failed
             && let Some(picker) = &mut self.picker
         {
             picker.set_option(key, value, self.discovery.as_ref());
+            self.apply_chat_choice(w, cx);
             cx.notify();
         }
     }
@@ -658,6 +717,64 @@ impl Spark {
     pub(super) fn cancel_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_models(cx);
         self.return_from_panel(window, cx);
+    }
+
+    pub(super) fn effort_button(&self, cx: &Context<Self>) -> Option<Button> {
+        let choice = self.chat_model.as_ref()?.effective.as_ref()?;
+        let catalog = self.discovery.as_ref()?;
+        let model = catalog.find(choice)?;
+        if model.supported_reasoning_efforts.is_empty() {
+            return None;
+        }
+        let names = effort_display_names(catalog.providers.get(&model.provider));
+        let label = choice
+            .reasoning_effort
+            .as_ref()
+            .or(model.default_reasoning_effort.as_ref())
+            .map(|e| format_effort(e, &names))
+            .unwrap_or_else(|| "Default".into());
+        let open = self.picker.as_ref().is_some_and(|p| p.effort_only);
+        Some(
+            Button::new(if open {
+                "close-effort"
+            } else {
+                "choose-effort"
+            })
+            .small()
+            .ghost()
+            .aria_expanded(open)
+            .accessibility_label(format!("Reasoning effort: {label}"))
+            .child(
+                div()
+                    .max_w(px(128.))
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("{label} ⌄")),
+            )
+            .disabled(
+                self.models_locked(PickerScope::Chat)
+                    || self.catalog_failed
+                    || self.model_list.is_some(),
+            )
+            .on_click(cx.listener(move |v, _, w, cx| {
+                if open {
+                    v.cancel_models(w, cx);
+                    return;
+                }
+                if v.chat_picker_open() {
+                    v.close_models(cx);
+                }
+                if !v.models_locked(PickerScope::Chat)
+                    && let Some(settings) = &v.chat_model
+                {
+                    let mut picker = ModelPicker::new(PickerScope::Chat, settings);
+                    picker.effort_only = true;
+                    v.picker = Some(picker);
+                    v.picker_focus.focus(w, cx);
+                    cx.notify();
+                }
+            })),
+        )
     }
 
     fn model_choices(
@@ -669,7 +786,10 @@ impl Spark {
         let c = ui::colors(cx);
         let discovery = self.discovery.as_ref();
         let loading = self.model_list.is_some();
-        let busy = self.model_saving() || self.disconnected;
+        let chat = picker.scope == PickerScope::Chat;
+        let busy = self.model_saving()
+            || self.disconnected
+            || (chat && (loading || self.model_busy(picker.scope)));
         let utility = picker.scope == PickerScope::Utility;
         let scope_title = match picker.scope {
             PickerScope::Chat => "This chat’s model",
@@ -763,16 +883,24 @@ impl Spark {
             body = body.child(model_status("model-warning", c.warning, warn));
         }
         // Search, provider/model list, and deliberate custom native entry (hidden while Utility is Off).
-        if !utility || picker.draft.is_some() {
+        if !picker.effort_only && (!utility || picker.draft.is_some()) {
             let raw_query = picker
                 .search
                 .as_ref()
                 .map(|s| s.read(cx).value().to_string())
                 .unwrap_or_default();
             let trimmed_query = raw_query.trim();
+            let (list, choices) = self.listed_models(
+                picker,
+                trimmed_query,
+                loading,
+                busy || self.catalog_failed,
+                cx,
+            );
 
             if let Some(search) = &picker.search {
                 let esc_input = search.clone();
+                let query = raw_query.clone();
                 let clear_input = search.clone();
                 body = body.child(
                     h_flex()
@@ -782,6 +910,8 @@ impl Spark {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .debug_selector(|| "model-search".into())
+                                .block_mouse_except_scroll()
                                 .capture_key_down(cx.listener(
                                     move |view, event: &gpui::KeyDownEvent, w, cx| {
                                         if esc_input.read(cx).is_composing() {
@@ -791,8 +921,23 @@ impl Spark {
                                             w.prevent_default();
                                             cx.stop_propagation();
                                             view.cancel_models(w, cx);
+                                        } else if matches!(
+                                            event.keystroke.key.as_str(),
+                                            "enter" | "up" | "down"
+                                        ) && chat
+                                            && !event.keystroke.modifiers.modified()
+                                        {
+                                            w.prevent_default();
+                                            cx.stop_propagation();
+                                            // Only listed rows participate. Never accept a custom ID on Enter.
+                                            if busy
+                                                || choices.is_empty()
+                                                || esc_input.read(cx).value().as_ref() != query
+                                            {
+                                                return;
+                                            }
+                                            view.navigate_models(event, &choices, w, cx);
                                         } else if event.keystroke.key == "enter" {
-                                            // A typo + Enter must never stage a custom model, save, or send.
                                             w.prevent_default();
                                             cx.stop_propagation();
                                         }
@@ -835,13 +980,7 @@ impl Spark {
                 };
                 body = body.child(model_status("model-storage-notice", color, notice));
             }
-            body = body.child(self.listed_models(
-                picker,
-                trimmed_query,
-                loading,
-                busy || self.catalog_failed,
-                cx,
-            ));
+            body = body.child(list);
         }
 
         // Reasoning effort controls (only offered efforts, never invented; hidden for Utility Off or unsupported ACP).
@@ -858,7 +997,10 @@ impl Spark {
             draft.reasoning_effort.is_none()
                 && discovery.is_some_and(|d| picker.allows_unlisted_custom(draft, d))
         });
-        if discovery.is_some()
+        if (!chat
+            || picker.effort_only
+            || saved_effort.is_some_and(|saved| !supported_efforts.iter().any(|e| e == saved)))
+            && discovery.is_some()
             && eff_status.is_none_or(|s| s["status"] != "checking")
             && (!utility || (picker.draft.is_some() && utility_supported_provider))
             && (!supported_efforts.is_empty() || saved_effort.is_some() || cleared)
@@ -879,9 +1021,10 @@ impl Spark {
                     format!("Reasoning effort: {caption}"),
                     saved_effort == value.as_deref(),
                     !can_edit_effort,
-                    cx.listener(move |view, _, _, cx| {
+                    cx.listener(move |view, _, w, cx| {
                         if let Some(p) = &mut view.picker {
                             p.select_effort(value.clone(), view.discovery.as_ref());
+                            view.apply_chat_choice(w, cx);
                         }
                         cx.notify();
                     }),
@@ -919,9 +1062,19 @@ impl Spark {
                     "Reasoning support for this provider is unverified.",
                 ));
             }
+            if picker.effort_only {
+                return effort_block;
+            }
             body = body.child(effort_block);
         }
 
+        if picker.effort_only {
+            return v_flex().child(model_status(
+                "model-warning",
+                c.warning,
+                "Reasoning effort is no longer available for this model.",
+            ));
+        }
         let (controls, modes) = picker.controls(discovery);
         if !controls.is_empty() || !modes.is_empty() {
             body = body.child(self.more_options(
@@ -957,7 +1110,9 @@ impl Spark {
         let can_save = !busy && !stale && self.model_draft_ready(picker);
         let can_reset = !busy && picker.can_reset();
         let reset_label = match picker.scope {
-            PickerScope::Chat => Some("Use workspace default"),
+            PickerScope::Chat if !picker.effort_only && picker.can_reset() => {
+                Some("Use workspace default")
+            }
             PickerScope::Workspace if !picker.repairing() => Some("Clear default"),
             _ => None,
         };
@@ -990,79 +1145,85 @@ impl Spark {
             body = body.child(model_status("model-stale", c.error, UTILITY_STALE_NOTE));
         }
 
-        // Explicit actions: optional Reset (Chat/Workspace), Cancel, Save.
-        let draft_to_save = picker.draft.clone();
-        let save_label = if picker.repairing() {
-            if utility {
-                "Save utility model reset"
-            } else {
-                "Save workspace default reset"
-            }
-        } else if !utility {
-            "Save model"
-        } else if picker.draft.is_none() {
-            "Save utility model off"
-        } else {
-            "Save utility model"
-        };
-        let actions = h_flex()
-            .gap_2()
-            .child(c.action_button(
-                "model-cancel".into(),
-                if self.model_saving() {
-                    "Close"
-                } else {
-                    "Cancel"
-                },
-                if self.model_saving() {
-                    "Close model picker while saving"
-                } else if utility {
-                    "Cancel utility model changes"
-                } else {
-                    "Cancel model changes"
-                },
-                false,
-                false,
-                cx.listener(|view, _, w, cx| view.cancel_models(w, cx)),
-            ))
-            .child(c.action_button(
-                "model-save".into(),
-                if self.model_saving() {
-                    "Saving…"
-                } else if picker.repairing() {
-                    "Save reset"
-                } else {
-                    "Save"
-                },
-                save_label,
-                can_save,
-                !can_save,
-                cx.listener(move |view, _, window, cx| {
-                    view.save_model(draft_to_save.clone(), window, cx)
-                }),
-            ));
-        body = body.child(
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .pt_1()
-                .justify_end()
-                .when_some(reset_label, |row, label| {
-                    row.justify_between().child(c.action_button(
-                        "model-reset".into(),
-                        label,
-                        label,
-                        false,
-                        !can_reset,
-                        cx.listener(|view, _, window, cx| view.save_model(None, window, cx)),
-                    ))
-                })
-                .child(actions),
-        );
-
         let chat = picker.scope == PickerScope::Chat;
+        let actions = (!chat).then(|| {
+            let draft_to_save = picker.draft.clone();
+            let save_label = if picker.repairing() {
+                if utility {
+                    "Save utility model reset"
+                } else {
+                    "Save workspace default reset"
+                }
+            } else if !utility {
+                "Save model"
+            } else if picker.draft.is_none() {
+                "Save utility model off"
+            } else {
+                "Save utility model"
+            };
+            h_flex()
+                .gap_2()
+                .child(c.action_button(
+                    "model-cancel".into(),
+                    if self.model_saving() {
+                        "Close"
+                    } else {
+                        "Cancel"
+                    },
+                    if self.model_saving() {
+                        "Close model picker while saving"
+                    } else if utility {
+                        "Cancel utility model changes"
+                    } else {
+                        "Cancel model changes"
+                    },
+                    false,
+                    false,
+                    cx.listener(|view, _, w, cx| view.cancel_models(w, cx)),
+                ))
+                .child(c.action_button(
+                    "model-save".into(),
+                    if self.model_saving() {
+                        "Saving…"
+                    } else if picker.repairing() {
+                        "Save reset"
+                    } else {
+                        "Save"
+                    },
+                    save_label,
+                    can_save,
+                    !can_save,
+                    cx.listener(move |view, _, window, cx| {
+                        view.save_model(draft_to_save.clone(), window, cx)
+                    }),
+                ))
+        });
+        if actions.is_some() || reset_label.is_some() {
+            body = body.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .pt_1()
+                    .justify_end()
+                    .when_some(reset_label, |row, label| {
+                        row.justify_between().child(c.action_button(
+                            "model-reset".into(),
+                            label,
+                            label,
+                            false,
+                            !can_reset,
+                            cx.listener(|view, _, window, cx| view.save_model(None, window, cx)),
+                        ))
+                    })
+                    .children(actions),
+            );
+        }
         let card = div()
             .id("model-panel")
+            .when(chat && !picker.effort_only, |panel| {
+                // Moving focus out of search on pointer down can lose the release on Web.
+                panel.capture_any_mouse_down(|_, w, _| w.prevent_default())
+            })
             .key_context("ModelPicker")
             .track_focus(&self.picker_focus)
             .flex_shrink_0()
@@ -1106,24 +1267,34 @@ impl Spark {
         // header row or error banner behind the card.
         div()
             .absolute()
-            .top(px(72.))
+            .top(px(12.))
             .bottom(px(if window.viewport_size().height < px(590.) {
                 78.
+            } else if window.viewport_size().width < px(600.) {
+                198.
             } else {
-                184.
+                166.
             }))
-            .when(!narrow_window(window), |el| el.ml_4())
-            .left_2()
-            .right_2()
-            .max_w(px(480.))
+            .left_0()
+            .right_0()
+            .mx_auto()
+            .max_w(px(840.))
+            .px_4()
             .flex()
             .flex_col()
             .justify_end()
             .child(
                 panel
                     .id("model-popover")
+                    .w_full()
+                    .max_w(px(if picker.effort_only { 360. } else { 480. }))
+                    .when(picker.effort_only, |panel| panel.mx_auto())
                     .role(gpui::Role::Dialog)
-                    .aria_label("This chat’s model")
+                    .aria_label(if picker.effort_only {
+                        "Reasoning effort"
+                    } else {
+                        "This chat’s model"
+                    })
                     .tab_group()
                     .occlude()
                     .flex()
@@ -1558,7 +1729,7 @@ mod tests {
                 v.discovery = Some(sample_discovery());
                 let settings = view_of(None, None, "workspace");
                 v.picker = Some(ModelPicker::new(scope, &settings));
-                v.choose_listed(scope, "acp:plain", "", Some(true), cx);
+                v.choose_listed(scope, "acp:plain", "", Some(true), w, cx);
                 assert!(v.favorites.session_only);
                 assert_eq!(v.favorites.pinned, [("acp:plain".into(), String::new())]);
                 assert!(v.favorites.recent.is_empty());
@@ -1566,15 +1737,24 @@ mod tests {
 
                 // A refresh cannot eat an explicit selection from the current list.
                 v.model_list = Some(Task::ready(()));
-                v.choose_listed(scope, "codex", "gpt-5", None, cx);
+                v.choose_listed(scope, "codex", "gpt-5", None, w, cx);
                 assert_eq!(
                     stored_model(v.picker.as_ref().unwrap().effective()),
                     Some("gpt-5")
                 );
+                assert!(v.saving_workspace_model.is_none());
                 v.close_models(cx);
                 let mut utility = ModelPicker::new(PickerScope::Utility, &settings);
                 utility.draft = Some(ModelSettings::default());
                 v.picker = Some(utility);
+                v.discovery = Some(sample_discovery());
+                v.choose_listed(PickerScope::Utility, "codex", "gpt-5", None, w, cx);
+                assert!(v.saving_workspace_model.is_none());
+                assert_eq!(
+                    stored_model(v.picker.as_ref().unwrap().effective()),
+                    Some("gpt-5")
+                );
+                v.picker.as_mut().unwrap().draft = Some(ModelSettings::default());
                 let mut disc = sample_discovery();
                 disc.providers.get_mut("codex").unwrap()["status"] = json!("checking");
                 v.discovery = Some(disc);
@@ -1584,8 +1764,8 @@ mod tests {
                     (PickerScope::Utility, "codex", "gpt-5-mini"),
                     (PickerScope::Utility, "claude-code", "custom"),
                 ] {
-                    v.choose_listed(s, p, id, None, cx);
-                    v.choose_listed(s, p, id, Some(false), cx);
+                    v.choose_listed(s, p, id, None, w, cx);
+                    v.choose_listed(s, p, id, Some(false), w, cx);
                 }
                 assert_eq!(v.favorites.recent, [("codex".into(), "gpt-5".into())]);
                 assert_eq!(v.favorites.pinned.len(), 1);

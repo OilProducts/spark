@@ -496,7 +496,24 @@ impl Spark {
 
     pub(super) fn model_button(&self, scope: PickerScope, cx: &mut Context<Self>) -> Button {
         let label = self.model_label(scope);
-        let open = scope == PickerScope::Chat && self.chat_picker_open();
+        let open =
+            scope == PickerScope::Chat && self.picker.as_ref().is_some_and(|p| !p.effort_only);
+        let caption = if scope == PickerScope::Chat
+            && self.model_ready()
+            && let Some(group) = &self.chat_model
+            && let Some(choice) = &group.effective
+        {
+            let provider = choice.provider.as_deref().unwrap_or_default();
+            let model = choice.model.as_deref().unwrap_or("Harness default");
+            let prefix = if group.stored.is_none() {
+                "Default · "
+            } else {
+                ""
+            };
+            format!("{prefix}{provider}/{model} ⌄")
+        } else {
+            label.clone()
+        };
         let id = match scope {
             PickerScope::Workspace => "workspace-model",
             PickerScope::Utility => "utility-model",
@@ -508,7 +525,7 @@ impl Spark {
         ui::colors(cx)
             .panel_button(id, self.models_locked(scope))
             .when(scope == PickerScope::Chat, |b| {
-                b.ghost().aria_expanded(open)
+                b.ghost().aria_expanded(open).max_w(px(220.))
             })
             .small()
             .flex_initial()
@@ -519,13 +536,16 @@ impl Spark {
                     .debug_selector(move || id.into())
                     .min_w_0()
                     .truncate()
-                    .child(label),
+                    .child(caption),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 // Mouse-up can arrive before the outside dismissal redraws the trigger.
                 if open {
                     view.cancel_models(window, cx);
                 } else {
+                    if scope == PickerScope::Chat {
+                        view.close_chat_picker(cx);
+                    }
                     view.open_models(scope, window, cx);
                 }
             }))
@@ -570,12 +590,18 @@ impl Spark {
                 let search = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("Search models or enter a custom ID")
                 });
-                cx.subscribe(&search, |_, _, event, cx| {
+                cx.subscribe(&search, |v, _, event, cx| {
                     if matches!(event, InputEvent::Change) {
+                        if let Some(p) = &mut v.picker {
+                            p.highlight = 0;
+                        }
                         cx.notify();
                     }
                 })
                 .detach();
+                if scope == PickerScope::Chat {
+                    search.update(cx, |s, cx| s.focus(window, cx));
+                }
                 picker.search = Some(search);
                 self.favorites.reload(&self.api);
             }
@@ -589,7 +615,9 @@ impl Spark {
             {
                 self.error = None;
             }
-            self.picker_focus.focus(window, cx);
+            if scope != PickerScope::Chat {
+                self.picker_focus.focus(window, cx);
+            }
             if repairing {
                 cx.notify();
                 return;
@@ -597,7 +625,10 @@ impl Spark {
             if scope != PickerScope::Chat {
                 self.discovery = None;
             }
-            self.load_models(false, cx);
+            if scope != PickerScope::Chat || self.discovery.is_none() || self.catalog_failed {
+                self.load_models(false, cx);
+            }
+            cx.notify();
         }
     }
 
@@ -638,7 +669,7 @@ impl Spark {
     pub(super) fn save_model(
         &mut self,
         group: Option<ModelSettings>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
@@ -702,6 +733,13 @@ impl Spark {
         self.error = None;
         cx.notify();
         let chat = target.as_ref().map(|t| t.0.clone());
+        // Keep the exact choice for the preflight check after dismissing the popover.
+        let selection = if chat.is_some() {
+            self.return_from_panel(window, cx);
+            self.picker.take()
+        } else {
+            None
+        };
         let task = cx.spawn(async move |this, cx| {
             let result = async {
                 if let Some((id, path, handle, created)) = &target {
@@ -752,11 +790,10 @@ impl Spark {
                                 return false;
                             }
                             !active
-                                || v.picker.as_ref().is_none_or(|p| {
-                                    p.scope != PickerScope::Chat
-                                        || group.is_none()
-                                        || p.can_save(v.discovery.as_ref())
-                                })
+                                || group.is_none()
+                                || selection
+                                    .as_ref()
+                                    .is_some_and(|p| p.can_save(v.discovery.as_ref()))
                         })?,
                         "Chat or model settings changed."
                     );
@@ -1065,14 +1102,7 @@ mod tests {
                     .unwrap(),
                 );
                 let scope = PickerScope::Chat;
-                for group in [
-                    Some(ModelSettings {
-                        provider: Some("codex".into()),
-                        model: Some("ridge".into()),
-                        ..Default::default()
-                    }),
-                    None,
-                ] {
+                for reset in [false, true] {
                     v.open_models(scope, w, cx);
                     v.model_list = None;
                     v.discovery = Some(ModelDiscovery {
@@ -1083,9 +1113,12 @@ mod tests {
                         }],
                         providers: [("codex".into(), json!({"status":"available"}))].into(),
                     });
-                    v.picker.as_mut().unwrap().draft = group.clone();
-                    v.save_model(group, w, cx);
-                    assert!(v.model_saving());
+                    if reset {
+                        v.save_model(None, w, cx);
+                    } else {
+                        v.choose_listed(scope, "codex", "ridge", None, w, cx);
+                    }
+                    assert!(v.picker.is_none() && v.drafts["a"].saving_model.is_some());
                     v.finish_model_save(scope, Some("a"), false, Ok(()), w, cx);
                     assert!(v.picker.is_none() && v.composer.focus_handle(cx).is_focused(w));
                     assert_eq!(v.composer.read(cx).value(), "Unsent");
