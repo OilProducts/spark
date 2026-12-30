@@ -478,12 +478,12 @@ impl Transcript {
             changed.push(ix);
             row.sync_text(&mut self.texts, cx);
         }
-        // A collapsed call gives its keyboard focus to the new group heading.
+        // Transfer focus only when a new group replaces a standalone call.
         if let Some((key, _)) = &mut self.reading
             && !live.contains(key)
         {
             let group = format!("group:{key}");
-            if live.contains(&group) {
+            if live.contains(&group) && !old.contains_key(&group) {
                 *key = group;
             }
         }
@@ -677,8 +677,9 @@ impl Transcript {
             .as_ref()
             .filter(|(key, _)| *key == row.key)
             .map(|(_, f)| f.clone());
-        // Tab can focus a tool without going through read_row.
-        if focus.is_none() && matches!(row.kind, RowKind::Tool { .. }) {
+        // Tab and Shift+Tab can focus either heading without going through read_row.
+        let is_tool = matches!(row.kind, RowKind::Tool { .. } | RowKind::ToolGroup(_));
+        if focus.is_none() && is_tool {
             let own = w
                 .use_keyed_state(format!("focus-{}", row.key), cx, |_, cx| {
                     cx.focus_handle().tab_stop(true)
@@ -1358,7 +1359,7 @@ impl Transcript {
         let mut wrapper = wrapper
             .id(id)
             .on_key_down(cx.listener(move |this, e, w, cx| this.read_row(ix, e, w, cx)));
-        if !matches!(row.kind, RowKind::Tool { .. } | RowKind::ToolGroup(_)) {
+        if !is_tool {
             let text = with_time(row.reading_text(collapsed));
             wrapper = wrapper
                 .tab_index(0)
@@ -3424,32 +3425,33 @@ mod tests {
         check(&mut cx);
     }
 
+    fn focused_label(cx: &mut VisualTestContext) -> Value {
+        cx.run_until_parked();
+        let tree: Value =
+            serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
+        tree["nodes"][tree["gpui_focus"].as_str().unwrap_or_default()]["aria"]["label"].clone()
+    }
+
     fn check_promotion_focus(cx: &mut TestAppContext, home: bool) {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
         let turns = [json!({"id":"a","role":"assistant"})];
         let calls = ["North", "East"]
             .map(|id| json!({"id":id,"turn_id":"a","kind":"tool_call","tool_call":{"title":id}}));
-        let focused = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            let tree: Value =
-                serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
-            tree["nodes"][tree["gpui_focus"].as_str().unwrap_or_default()]["aria"]["label"].clone()
-        };
         set_owned(&t, &turns, &calls[..1], true, &mut cx);
         cx.run_until_parked();
         cx.simulate_keystrokes("tab");
         if home {
             cx.simulate_keystrokes("home");
         }
-        assert_eq!(focused(&mut cx), "Expand North");
+        assert_eq!(focused_label(&mut cx), "Expand North");
         set_owned(&t, &turns, &calls, false, &mut cx);
-        assert_eq!(focused(&mut cx), "Expand 2 tool calls");
+        assert_eq!(focused_label(&mut cx), "Expand 2 tool calls");
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
-        assert_eq!(focused(&mut cx), "Collapse 2 tool calls");
+        assert_eq!(focused_label(&mut cx), "Collapse 2 tool calls");
         t.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 3));
     }
 
@@ -3461,6 +3463,32 @@ mod tests {
     #[gpui::test]
     fn tool_group_promotion_keeps_tab_focus(cx: &mut TestAppContext) {
         check_promotion_focus(cx, false);
+    }
+
+    #[gpui::test]
+    fn tool_group_keeps_focus_after_shift_tab_and_collapse(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let calls = ["North", "East"]
+            .map(|id| json!({"id":id,"turn_id":"a","kind":"tool_call","tool_call":{"title":id}}));
+        set_owned(&t, &turns, &calls, true, &mut cx);
+        cx.run_until_parked();
+        for (key, label) in [
+            ("tab", "Expand 2 tool calls"),
+            ("enter", "Collapse 2 tool calls"),
+            ("tab", "Expand North"),
+            ("shift-tab", "Collapse 2 tool calls"),
+            ("enter", "Expand 2 tool calls"),
+            ("enter", "Collapse 2 tool calls"),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            assert_eq!(focused_label(&mut cx), label, "after {key}");
+        }
+        t.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 3));
     }
 
     #[gpui::test]
