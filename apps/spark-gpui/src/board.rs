@@ -347,7 +347,7 @@ pub(super) struct Board {
     registered: String,
     pub choosing: bool,
     pub access: Option<Access>,
-    pub topics: Vec<Topic>,
+    pub topics: Option<Vec<Topic>>,
     pub more: bool,
     pub query: String,
     pub search: Entity<InputState>,
@@ -384,7 +384,7 @@ impl Board {
             registered: String::new(),
             choosing: false,
             access: None,
-            topics: vec![],
+            topics: None,
             more: false,
             query: String::new(),
             search,
@@ -426,7 +426,7 @@ impl Board {
     pub fn check_project(&mut self, projects: &[Project]) {
         if !self.registered_in(projects) {
             self.cancel_read();
-            self.topics.clear();
+            self.topics = None;
             self.more = false;
             self.thread = None;
             self.error = Some(REMOVED.into());
@@ -524,7 +524,7 @@ impl Board {
 
     fn cursor(&self, page: Page) -> Option<u64> {
         match page {
-            Page::List if self.more => Some(self.topics.last()?.last_id),
+            Page::List if self.more => Some(self.topics.as_ref()?.last()?.last_id),
             Page::Topic(id) if self.visible_thread(id)?.has_more => {
                 Some(self.visible_thread(id)?.replies.first()?.id)
             }
@@ -536,7 +536,7 @@ impl Board {
         if let Some(old) = &self.access
             && (old.board_key != access.board_key || old.binding != access.binding)
         {
-            self.topics.clear();
+            self.topics = None;
             self.more = false;
             self.thread = None;
             anyhow::bail!(CHANGED);
@@ -551,7 +551,7 @@ impl Board {
     fn apply_page(&mut self, page: Page, data: Value, before: Option<u64>) -> Result<()> {
         let access = Access::read(&data)?;
         if self.access.as_ref() != Some(&access) {
-            self.topics.clear();
+            self.topics = None;
             self.more = false;
             self.thread = None;
             anyhow::bail!(CHANGED);
@@ -575,9 +575,13 @@ impl Board {
                     "Invalid board topic page."
                 );
                 if before.is_none() {
-                    self.topics.clear();
+                    self.topics = Some(topics);
+                } else {
+                    self.topics
+                        .as_mut()
+                        .context("Missing first page of topics.")?
+                        .extend(topics);
                 }
-                self.topics.extend(topics);
                 self.more = has_more;
             }
             Page::Topic(id) => {
@@ -603,14 +607,18 @@ impl Board {
                 {
                     thread.replies.append(&mut current.thread.replies);
                 }
-                // Keep the sidebar current after posting without resetting its search or pagination.
-                if before.is_none() {
-                    if let Some(row) = self.topics.iter_mut().find(|row| row.id == id) {
-                        *row = thread.topic.clone();
-                        self.topics
-                            .sort_by_key(|row| std::cmp::Reverse(row.last_id));
-                    } else if self.query.is_empty() {
-                        self.topics.insert(0, thread.topic.clone());
+                // Older topics returns only rows below the last one, so add only what it would miss.
+                if before.is_none()
+                    && let Some(topics) = &mut self.topics
+                {
+                    let topic = &thread.topic;
+                    let listed = topics.iter().any(|t| t.id == id);
+                    let in_window =
+                        !self.more || topics.last().is_some_and(|t| topic.last_id > t.last_id);
+                    if listed || (self.query.is_empty() && in_window) {
+                        topics.retain(|t| t.id != id);
+                        topics.push(topic.clone());
+                        topics.sort_by_key(|t| std::cmp::Reverse(t.last_id));
                     }
                 }
                 self.thread = Some(CachedThread {
@@ -704,7 +712,7 @@ impl Spark {
         b.page = Page::List;
         b.access = None;
         b.links.clear();
-        b.topics.clear();
+        b.topics = None;
         b.more = false;
         b.thread = None;
         b.query.clear();
@@ -725,7 +733,7 @@ impl Spark {
         }
         let b = &self.board;
         match page {
-            Page::Topic(id) if !b.topics.iter().any(|t| t.id == id) => return,
+            Page::Topic(id) if !b.topics.iter().flatten().any(|t| t.id == id) => return,
             Page::New if !b.can_post() => return,
             Page::Sharing if !self.can_share_board() => return,
             _ => {}
@@ -782,7 +790,7 @@ impl Spark {
             return;
         }
         b.query = query;
-        b.topics.clear();
+        b.topics = None;
         b.more = false;
         self.read_board(Page::List, None, cx);
     }
@@ -799,7 +807,7 @@ impl Spark {
         }
     }
 
-    fn read_board(&mut self, page: Page, before: Option<u64>, cx: &mut Context<Self>) {
+    pub(super) fn read_board(&mut self, page: Page, before: Option<u64>, cx: &mut Context<Self>) {
         if !self.panel_is(Panel::Board) {
             return;
         }
@@ -822,10 +830,8 @@ impl Spark {
             b.page == Page::Sharing && b.access.as_ref().is_some_and(|a| a.binding.is_none());
         let api = self.api.clone();
         let path = b.project_path.clone();
-        let request = matches!(page, Page::List | Page::Topic(_)).then(|| {
-            self.api
-                .board_page(&b.project_path, page.topic(), &b.query, before)
-        });
+        let query = b.query.clone();
+        let missing_topics = b.topics.is_none();
         // Replacing this task cancels both binding and page reads on navigation.
         b.read = Some(cx.spawn(async move |this, cx| {
             let result: Result<()> = async {
@@ -846,8 +852,17 @@ impl Spark {
                 if !ok {
                     return Ok(());
                 }
-                if let Some(request) = request {
-                    let data = api::json(request).await?;
+                let mut pages = Vec::new();
+                if matches!(page, Page::List | Page::Topic(_)) {
+                    pages.push((page, before));
+                }
+                // Leaving a shared board must work even when the host cannot serve topics.
+                if missing_topics && !matches!(page, Page::List | Page::Sharing) {
+                    pages.push((Page::List, None));
+                }
+                for (page, before) in pages {
+                    let data =
+                        api::json(api.board_page(&path, page.topic(), &query, before)).await?;
                     this.update(cx, |v, _| {
                         if v.panel_is(Panel::Board) && v.board.epoch == read_epoch {
                             v.board.apply_page(page, data, before)?;
@@ -1509,6 +1524,15 @@ mod tests {
                                {"id":3,"author":"user","created_at":"v","message":"Thanks."}]
                 });
                 b.bind(Access::read(&data).unwrap()).unwrap();
+                b.apply_page(
+                    Page::List,
+                    json!({
+                        "board_key":"east", "binding":null, "can_post":true, "has_more":false,
+                        "topics":[data["topic"]]
+                    }),
+                    None,
+                )
+                .unwrap();
                 b.apply_page(b.page, data, None).unwrap();
             });
             Root::new(app, w, cx)
@@ -1563,7 +1587,9 @@ mod tests {
             assert!(!v.sidebar.open);
             v.board.cancel_read();
             let thread = json!({"board_key":"east","binding":null,"can_post":true,"topic":topic,"message":"hello","replies":[],"has_more":false});
-            v.board.apply_page(Page::Topic(1), thread, None).unwrap();
+            v.board
+                .apply_page(Page::Topic(1), thread.clone(), None)
+                .unwrap();
             let draft = v.board_editor(w, cx).unwrap().message;
             draft.update(cx, |s, cx| s.set_value("Keep", w, cx));
             v.board
@@ -1571,11 +1597,14 @@ mod tests {
                 .update(cx, |s, cx| s.set_value("Other", w, cx));
             v.search_board(cx);
             v.board.cancel_read();
+            // A thread refresh after an interrupted search cannot supply its results.
+            v.board.apply_page(Page::Topic(1), thread, None).unwrap();
+            assert!(v.board.topics.is_none());
             let mut filtered = list;
             filtered["topics"] = json!([]);
             v.board.apply_page(Page::List, filtered, None).unwrap();
             assert_eq!(v.board.query, "Other");
-            assert!(v.board.topics.is_empty());
+            assert!(v.board.topics.as_ref().unwrap().is_empty());
             assert_eq!(v.board.page, Page::Topic(1));
             assert_eq!(
                 v.board_editor(w, cx).unwrap().message.read(cx).value(),
@@ -1588,6 +1617,43 @@ mod tests {
             v.board_page(Page::New, v.board.epoch, w, cx);
             assert!(!v.sidebar.open);
             assert_eq!(v.board.page, Page::New);
+        });
+    }
+
+    #[gpui::test]
+    fn topic_refresh_respects_the_loaded_page_window(cx: &mut gpui::TestAppContext) {
+        setup(cx, |v, _, _| {
+            let b = &mut v.board;
+            let topic = |id: u64| json!({"id":id,"subject":"Trail","author":"user","created_at":"t","updated_at":"t","reply_count":0,"last_id":id});
+            let page = |topics: Value, more: bool| json!({"board_key":"east","binding":null,"can_post":true,"topics":topics,"has_more":more});
+            let thread = |id| json!({"board_key":"east","binding":null,"can_post":true,"topic":topic(id),"message":"hello","replies":[],"has_more":false});
+            let ids = |b: &Board| {
+                b.topics
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.id)
+                    .collect::<Vec<_>>()
+            };
+            b.apply_page(Page::Topic(10), thread(10), None).unwrap();
+            assert!(b.topics.is_none());
+            b.apply_page(Page::List, page(json!([topic(30), topic(20)]), true), None)
+                .unwrap();
+            b.apply_page(Page::Topic(10), thread(10), None).unwrap();
+            assert_eq!(ids(b), [30, 20]);
+            b.apply_page(Page::Topic(25), thread(25), None).unwrap();
+            assert_eq!(ids(b), [30, 25, 20]);
+            b.apply_page(
+                Page::List,
+                page(json!([topic(10)]), false),
+                b.cursor(Page::List),
+            )
+            .unwrap();
+            assert_eq!(ids(b), [30, 25, 20, 10]);
+            b.apply_page(Page::List, page(json!([]), false), None)
+                .unwrap();
+            b.apply_page(Page::Topic(10), thread(10), None).unwrap();
+            assert_eq!(ids(b), [10]);
         });
     }
 
@@ -1608,7 +1674,7 @@ mod tests {
                 let mut other = data.clone();
                 other[key] = value;
                 assert!(b.apply_page(b.page, other, None).is_err());
-                assert!(b.topics.is_empty());
+                assert!(b.topics.is_none());
             }
             b.apply_page(b.page, data.clone(), None).unwrap();
             assert_eq!(b.cursor(b.page), Some(9));
@@ -1742,7 +1808,7 @@ mod tests {
             v.close_board(w, cx);
             v.open_board(w, cx);
             assert!(v.board.loading && !v.board.can_post() && v.board.page == Page::List);
-            assert_eq!(v.board.topics.len(), 1);
+            assert_eq!(v.board.topics.as_ref().unwrap().len(), 1);
             assert!(v.board.visible_thread(1).is_some());
 
             // A post in flight for Topic(1) only blocks Topic(1), never navigation or Close.

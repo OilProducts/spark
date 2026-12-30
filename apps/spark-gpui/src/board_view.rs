@@ -41,12 +41,11 @@ impl Spark {
         let epoch = b.epoch;
         let project = project_display(&b.project_path, &self.projects);
         let host = b.access.as_ref().map(|access| {
-            let machine = access
-                .binding
-                .as_ref()
-                .map(|host| host.environment_id.as_str())
-                .or_else(|| self.api.remote.as_ref().map(|r| r.machine.as_str()));
-            let mut label = machine.map_or_else(|| "Local".into(), |id| format!("Shared · {id}"));
+            let mut label = match (&access.binding, &self.api.remote) {
+                (Some(host), _) => format!("Shared · {}", host.environment_id),
+                (None, Some(remote)) => format!("Hosted by {}", remote.machine),
+                (None, None) => "Local".into(),
+            };
             if !access.can_post {
                 label.push_str(" · Read-only");
             }
@@ -118,11 +117,19 @@ impl Spark {
                 .child(
                     h_flex().child(
                         Button::new("board-refresh")
+                            .debug_selector(|| "board-drawer-refresh".into())
                             .ghost()
                             .xsmall()
                             .label("Refresh")
-                            .disabled(b.loading || self.disconnected)
-                            .on_click(cx.listener(|v, _, _, cx| v.search_board(cx))),
+                            .disabled(
+                                b.loading
+                                    || b.choosing
+                                    || b.changing_in(&b.project_path)
+                                    || self.disconnected,
+                            )
+                            .on_click(
+                                cx.listener(|v, _, _, cx| v.read_board(Page::List, None, cx)),
+                            ),
                     ),
                 );
         }
@@ -619,23 +626,26 @@ impl Spark {
                 });
         }
 
-        if loading && self.board.topics.is_empty() {
-            col = col.child(note(colors.muted, "Loading topics…"));
-        } else if self.board.topics.is_empty() {
-            col = col.child(note(
-                colors.muted,
-                if self.disconnected {
-                    "Disconnected — unable to confirm board topics."
-                } else if self.board.error.is_some() {
-                    "Could not load topics. Use Refresh to try again."
-                } else if !self.board.query.is_empty() {
-                    "No matching topics."
+        let topics = self.board.topics.as_deref().unwrap_or_default();
+        if topics.is_empty() {
+            let message = if loading {
+                "Loading topics…"
+            } else if self.disconnected {
+                "Disconnected — unable to confirm board topics."
+            } else if self.board.topics.is_none() {
+                if self.board.page == Page::Sharing {
+                    "Topics not loaded. Go back to All topics to load them."
                 } else {
-                    "No topics yet."
-                },
-            ));
+                    "Topics not loaded. Use Refresh to try again."
+                }
+            } else if !self.board.query.is_empty() {
+                "No matching topics."
+            } else {
+                "No topics yet."
+            };
+            col = col.child(note(colors.muted, message));
         } else {
-            for topic in &self.board.topics {
+            for topic in topics {
                 col = col.child(render_topic_row(
                     topic,
                     epoch,
@@ -1085,6 +1095,8 @@ mod tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Change board project: /Atlas · Hosted by pine"));
+        assert!(!tree.contains("Shared · pine"));
         assert!(tree.contains("New board topic"));
         assert!(!tree.contains("Join shared board"));
         cx.simulate_resize(size(px(720.), px(700.)));
@@ -1122,6 +1134,45 @@ mod tests {
             });
             cx.run_until_parked();
         }
+    }
+
+    #[gpui::test]
+    fn drawer_refresh_keeps_the_submitted_query(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        cx.simulate_resize(size(px(720.), px(700.)));
+        let app = cx.update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.projects.push(Project {
+                    project_path: "/Atlas".into(),
+                    ..Default::default()
+                });
+                v.open_board(w, cx);
+                v.board.cancel_read();
+                v.board.access = Some(Access {
+                    board_key: "local:/Atlas".into(),
+                    binding: None,
+                    can_post: true,
+                });
+                v.board.query = "Trail".into();
+                v.board
+                    .search
+                    .update(cx, |s, cx| s.set_value("Unsubmitted", w, cx));
+            });
+            w.replace_root(cx, |w, cx| Root::new(app.clone(), w, cx));
+            app
+        });
+        cx.run_until_parked();
+        let epoch = app.read_with(cx, |v, _| v.board.epoch);
+        let pos = cx.debug_bounds("board-drawer-refresh").unwrap().center();
+        cx.simulate_click(pos, Default::default());
+        app.read_with(cx, |v, cx| {
+            assert!(v.board.epoch > epoch);
+            assert_eq!(v.board.query, "Trail");
+            assert_eq!(v.board.search.read(cx).value(), "Unsubmitted");
+        });
     }
 
     #[gpui::test]
