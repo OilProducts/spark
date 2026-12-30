@@ -7,7 +7,6 @@ mod links;
 use crate::attachments::{Attachment, FileAction, FileEvent, Sent};
 use crate::history::Workflows;
 use crate::questions::{form_fields, prop_choices, public_question};
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
     Hsla, ImageSource, InteractiveElement as _, IntoElement, ListAlignment, ObjectFit, Overflow,
@@ -672,30 +671,21 @@ impl Transcript {
             let mount = w.use_keyed_state(id, cx, |_, _| ());
             id = gpui::ElementId::View(mount.entity_id());
         }
-        let mut focus = self
-            .reading
-            .as_ref()
-            .filter(|(key, _)| *key == row.key)
-            .map(|(_, f)| f.clone());
         let is_tool = matches!(row.kind, RowKind::Tool { .. } | RowKind::ToolGroup(_));
-        if is_tool {
-            // Keep the handle from arrow navigation in the tab order after reading moves on.
-            let state = w.use_keyed_state(format!("focus-{}", row.key), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            });
-            if let Some(handle) = &focus {
-                if state.read(cx) != handle {
-                    state.update(cx, |saved, _| *saved = handle.clone());
-                }
-            } else {
-                let own = state.read(cx).clone();
-                if own.is_focused(w) {
-                    self.reading = Some((row.key.clone(), own.clone()));
-                }
-                focus = Some(own);
+        // Keep the handle from arrow navigation in the tab order after reading moves on.
+        let state = w.use_keyed_state(format!("focus-{}", row.key), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        });
+        if let Some((key, handle)) = &self.reading
+            && *key == row.key
+        {
+            if state.read(cx) != handle {
+                state.update(cx, |saved, _| *saved = handle.clone());
             }
+        } else if is_tool && state.read(cx).is_focused(w) {
+            self.reading = Some((row.key.clone(), state.read(cx).clone()));
         }
-        let focus = focus.as_ref();
+        let focus = state.read(cx).clone();
         let theme = cx.theme();
         let colors = transcript_colors(theme);
 
@@ -727,7 +717,7 @@ impl Transcript {
             };
             let accessible_toggle = toggle();
             let header = button
-                .when_some(focus, |button, f| button.track_focus(f))
+                .track_focus(&focus)
                 .debug_selector(|| "tool-toggle".into())
                 .on_any_mouse_down(|_, w, _| w.prevent_default())
                 .accessibility_label(label.clone())
@@ -744,7 +734,7 @@ impl Transcript {
                 disabled: false,
                 kind: crate::browser::Kind::Expanded(expanded),
                 row: Some(ix),
-                reading: focus.cloned(),
+                reading: Some(focus.clone()),
                 track: gpui_base::Button::track_focus,
             };
             header
@@ -1367,7 +1357,7 @@ impl Transcript {
             let text = with_time(row.reading_text(collapsed));
             wrapper = wrapper
                 .tab_index(0)
-                .when_some(focus, |row, f| row.track_focus(f))
+                .track_focus(&focus)
                 .role(gpui::Role::Group)
                 .aria_label(text.clone())
                 .on_any_mouse_down(|_, w, _| w.prevent_default())
@@ -1379,7 +1369,7 @@ impl Transcript {
                 disabled: false,
                 kind: crate::browser::Kind::Message,
                 row: Some(ix),
-                reading: focus.cloned(),
+                reading: Some(focus.clone()),
                 track: gpui::InteractiveElement::track_focus,
             }
             .into_any_element();
@@ -3469,6 +3459,80 @@ mod tests {
         check_promotion_focus(cx, false);
     }
 
+    fn check_row_focus(cx: &mut VisualTestContext, steps: &[(&str, &str)]) {
+        for &(key, label) in steps {
+            cx.simulate_keystrokes(key);
+            if key == "enter" {
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+            }
+            assert_eq!(focused_label(cx), label, "after {key}");
+        }
+    }
+
+    #[gpui::test]
+    fn adjacent_tool_returns_focus_to_answer_at_tail(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let segments = [
+            json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{"title":"North"}}),
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Ready"}),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        cx.run_until_parked();
+        t.read_with(&cx, |t, cx| {
+            assert!(t.scroller.read(cx).is_following_tail())
+        });
+        check_row_focus(
+            &mut cx,
+            &[
+                ("tab", "Expand North"),
+                ("end", "Spark · Ready"),
+                ("shift-tab", "Expand North"),
+                ("tab", "Spark · Ready"),
+            ],
+        );
+    }
+
+    // While following the tail GPUI lays out rows in reverse.
+    fn scroll_to_first_row(t: &Entity<Transcript>, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        t.update(cx, |t, cx| {
+            t.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx))
+        });
+        cx.run_until_parked();
+        t.read_with(cx, |t, cx| {
+            assert!(!t.scroller.read(cx).is_following_tail())
+        });
+    }
+
+    #[gpui::test]
+    fn adjacent_tool_returns_focus_to_thinking_when_scrolled_up(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let segments = [
+            json!({"id":"r","turn_id":"a","kind":"reasoning","content":"**Route**"}),
+            json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{"title":"North"}}),
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Line\n\n".repeat(100)}),
+        ];
+        t.update(&mut cx, |t, cx| t.set_show_thinking(true, false, cx));
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        scroll_to_first_row(&t, &mut cx);
+        check_row_focus(
+            &mut cx,
+            &[
+                ("tab", "Hide thinking"),
+                ("tab", "**Route**"),
+                ("home", "**Route**"),
+                ("tab", "Expand North"),
+                ("shift-tab", "**Route**"),
+            ],
+        );
+    }
+
     fn check_tool_focus(cx: &mut TestAppContext, steps: &[(&str, &str)]) {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
@@ -3479,24 +3543,8 @@ mod tests {
             json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Line\n\n".repeat(100)}),
         ];
         set_owned(&t, &turns, &segments, true, &mut cx);
-        cx.run_until_parked();
-        // Read from the top. While following the tail GPUI lays out rows in reverse.
-        t.update(&mut cx, |t, cx| {
-            t.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx))
-        });
-        cx.run_until_parked();
-        t.read_with(&cx, |t, cx| {
-            assert!(!t.scroller.read(cx).is_following_tail())
-        });
-        for &(key, label) in steps {
-            cx.simulate_keystrokes(key);
-            if key == "enter" {
-                cx.simulate_event(gpui::KeyUpEvent {
-                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
-                });
-            }
-            assert_eq!(focused_label(&mut cx), label, "after {key}");
-        }
+        scroll_to_first_row(&t, &mut cx);
+        check_row_focus(&mut cx, steps);
         t.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 4));
     }
 
@@ -4793,24 +4841,27 @@ mod tests {
         assert_eq!(summary_parts("Map"), ("Thinking", "Map"));
 
         let (transcript, mut cx) = mount(cx);
-        transcript.update_in(&mut cx, |t, w, cx| {
+        let turn = json!({"id":"a","role":"assistant","status":"streaming"});
+        let mut seg =
+            json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":""});
+        transcript.update(&mut cx, |t, cx| {
             assert!(!t.show_thinking && t.thinking_busy);
-            let turn = json!({"id":"a","role":"assistant","status":"streaming"});
-            let mut seg = json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":""});
             t.set(&[&turn], &[&seg], &Workflows::default(), true, cx);
             assert!(!t.has_thinking && matches!(t.rows[0].kind, RowKind::ThinkingIndicator));
-            t.set_live_thinking(Some((3,None)), cx);
+            t.set_live_thinking(Some((3, None)), cx);
             assert!(t.rows.is_empty());
-            seg["content"]=json!("Checking routes.");
+            seg["content"] = json!("Checking routes.");
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(t.has_thinking && t.rows.is_empty());
             t.set_show_thinking(true, false, cx);
-            let _ = t.render_row(0, w, cx);
+        });
+        cx.run_until_parked();
+        transcript.update(&mut cx, |t, cx| {
             let text = t.texts["think:r"].state.entity_id();
-            t.set_live_thinking(Some((4,Some(500))),cx);
+            t.set_live_thinking(Some((4, Some(500))), cx);
             assert_eq!(text, t.texts["think:r"].state.entity_id());
-            t.set_live_thinking(None,cx);
-            seg["content"]=json!(" ");
+            t.set_live_thinking(None, cx);
+            seg["content"] = json!(" ");
             seg["status"] = json!("complete");
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());
