@@ -3,8 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 mod links;
+mod navigation;
 
-use crate::attachments::{Attachment, FileAction, FileEvent, Sent};
+use crate::attachments::{Attachment, FileEvent, Inline, Sent, file_size};
 use crate::history::Workflows;
 use crate::questions::{form_fields, prop_choices, public_question};
 use gpui::{
@@ -121,8 +122,13 @@ pub struct Transcript {
     pub(super) retry_enabled: bool,
     pub(super) earlier: Option<Earlier>,
     scroller: Entity<MessageScrollerState>,
+    agents: Vec<usize>,
+    thread: Option<navigation::Thread>,
+    is_pane: bool,
+    find: Option<navigation::Find>,
     pub(super) epoch: u64,
     pub(super) sent: Option<Sent>,
+    pub(super) images: bool,
     web_image: Option<links::Preview>,
     all_rows: Vec<Row>,
     reply: Option<SharedString>,
@@ -163,8 +169,13 @@ impl Transcript {
             retry_enabled: false,
             earlier: None,
             scroller,
+            agents: Vec::new(),
+            thread: None,
+            is_pane: false,
+            find: None,
             epoch: 0,
             sent: None,
+            images: false,
             web_image: None,
             all_rows: Vec::new(),
             reply: None,
@@ -184,7 +195,7 @@ impl Transcript {
 
     pub(super) fn scroll_position(&self, cx: &App) -> Option<ScrollPosition> {
         let list = self.scroller.read(cx);
-        if list.is_following_tail() {
+        if list.is_following_tail() || self.find.as_ref().is_some_and(|find| find.following) {
             return None;
         }
         let offset = list.logical_scroll_top();
@@ -244,13 +255,18 @@ impl Transcript {
         {
             self.reply = None;
         }
+        self.agents = all_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| row.agent().map(|_| ix))
+            .collect();
         self.all_rows = all_rows;
         self.has_thinking = has_thinking;
         if reset {
             self.epoch = self.epoch.wrapping_add(1);
-            if let Some(old_img) = self.sent.take().and_then(|s| s.image) {
-                cx.drop_image(old_img, None);
-            }
+            self.sent = None;
+            self.thread = None;
+            self.find = None;
             self.close_image(cx);
             self.reading = None;
             self.texts.clear();
@@ -276,14 +292,6 @@ impl Transcript {
         let old = self.sent.take();
         let old_turn = old.as_ref().map(|s| s.turn.clone());
         let new_turn = sent.as_ref().map(|s| s.turn.clone());
-        if let Some(old_img) = old.and_then(|s| s.image)
-            && sent
-                .as_ref()
-                .and_then(|s| s.image.as_ref())
-                .is_none_or(|new_img| !Arc::ptr_eq(&old_img, new_img))
-        {
-            cx.drop_image(old_img, None);
-        }
         self.sent = sent;
         if let Some(turn) = old_turn.as_deref() {
             self.remeasure_key(&format!("user:{turn}"), cx);
@@ -296,7 +304,7 @@ impl Transcript {
         cx.notify();
     }
 
-    fn remeasure_key(&self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn remeasure_key(&self, key: &str, cx: &mut Context<Self>) {
         if let Some(ix) = self.rows.iter().position(|r| r.key == key) {
             self.scroller.update(cx, |s, cx| {
                 s.remeasure_items(ix..ix + 1, cx);
@@ -356,6 +364,7 @@ impl Transcript {
             self.sync_rows(false, cx);
         }
         self.remeasure_key(&format!("tool:{id}"), cx);
+        self.refresh_find(false, cx);
     }
 
     // An already-open tool can settle or be replaced by a new stored revision.
@@ -363,6 +372,20 @@ impl Transcript {
         &mut self,
         history: &crate::History,
         fetch: impl Fn(&str) -> F,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(thread) = &self.thread {
+            thread
+                .pane
+                .update(cx, |pane, cx| pane.load_outputs(history, &fetch, cx));
+        }
+        self.load_outputs(history, &fetch, cx);
+    }
+
+    fn load_outputs<F: Future<Output = anyhow::Result<String>> + 'static>(
+        &mut self,
+        history: &crate::History,
+        fetch: &impl Fn(&str) -> F,
         cx: &mut Context<Self>,
     ) {
         let mut changed = Vec::new();
@@ -389,6 +412,7 @@ impl Transcript {
                         if let Some(Some(read)) = view.expanded_tools.get_mut(&id) {
                             read.output = output;
                             view.remeasure_key(&format!("tool:{id}"), cx);
+                            view.refresh_find(false, cx);
                         }
                     });
                 });
@@ -423,6 +447,11 @@ impl Transcript {
     pub(super) fn update_stream(&mut self, segment: &Value, cx: &mut Context<Self>) -> bool {
         if !segment["request_user_input"].is_null() {
             return false;
+        }
+        if let Some(thread) = &self.thread {
+            thread
+                .pane
+                .update(cx, |pane, cx| pane.update_stream(segment, cx));
         }
         let id = s(segment, "id");
         let key = match s(segment, "kind") {
@@ -465,6 +494,7 @@ impl Transcript {
                 self.remeasure_row(ix, cx);
             }
         }
+        self.refresh_find(false, cx);
         true
     }
 
@@ -547,6 +577,8 @@ impl Transcript {
             }
         });
         self.rows = next;
+        self.sync_thread(cx);
+        self.refresh_find(false, cx);
         cx.notify();
     }
 
@@ -758,6 +790,14 @@ impl Transcript {
             self.reading = Some((row.key.clone(), state.read(cx).clone()));
         }
         let focus = state.read(cx).clone();
+        let cards = match &row.kind {
+            RowKind::User {
+                id, attachments, ..
+            } if !attachments.is_empty() => {
+                Some(self.render_user_attachments(id, attachments, w, cx))
+            }
+            _ => None,
+        };
         let theme = cx.theme();
         let colors = transcript_colors(theme);
 
@@ -823,7 +863,7 @@ impl Transcript {
                 content,
                 status,
                 error,
-                attachments,
+                ..
             } => {
                 let delivery = message_delivery(status, error.as_deref());
                 let mut bubble = v_flex()
@@ -842,9 +882,7 @@ impl Transcript {
                 if let Some(cached) = self.texts.get(&row.key) {
                     bubble = bubble.child(self.text_view(&cached.state, false, false, cx));
                 }
-                if !attachments.is_empty() {
-                    bubble = bubble.child(self.render_user_attachments(id, attachments, cx));
-                }
+                bubble = bubble.children(cards);
                 if let Some(note) = delivery {
                     let color = if status == "failed" {
                         colors.danger
@@ -977,6 +1015,7 @@ impl Transcript {
                         cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                             if e.click_count() == 1 {
                                 Self::toggle_set(&mut this.collapsed_thinking, &tid);
+                                this.refresh_find(false, cx);
                                 if expanded {
                                     this.texts.remove(&format!("think:{tid}"));
                                 }
@@ -1365,6 +1404,12 @@ impl Transcript {
             .px_4()
             .min_w_0()
             .gap_1();
+        if self.active_match() == Some(ix) {
+            wrapper = wrapper
+                .bg(colors.accent.opacity(0.16))
+                .border_l_2()
+                .border_color(colors.accent);
+        }
         if let Some(meta) = &row.turn_header {
             wrapper = wrapper.pt_2().child(
                 h_flex()
@@ -1486,6 +1531,8 @@ impl Render for Transcript {
         if !theme.is_dark() {
             root = root.bg(theme.background).text_color(theme.foreground);
         }
+        let wide = window.viewport_size().width >= px(1024.);
+        root = root.children(self.tabs(wide, cx));
         if self.has_thinking && !self.read_only {
             // Another window can hide the row containing keyboard focus.
             if !self.show_thinking
@@ -1526,10 +1573,15 @@ impl Render for Transcript {
                     ),
             );
         }
+        let mut main = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .children(self.find_bar(cx));
         if self.rows.is_empty() {
-            root = root.children(self.earlier_button(cx));
+            main = main.children(self.earlier_button(cx));
         }
-        root = root.child(scroller);
+        main = main.child(scroller);
         if !self.rows.is_empty() && !self.scroller.read(cx).is_following_tail() {
             let label = "Jump to bottom";
             let button = Button::new("jump-to-bottom")
@@ -1539,7 +1591,7 @@ impl Render for Transcript {
                     this.scroller
                         .update(cx, MessageScrollerState::scroll_to_end);
                 }));
-            root = root.child(
+            main = main.child(
                 h_flex()
                     .w_full()
                     .flex_shrink_0()
@@ -1549,7 +1601,23 @@ impl Render for Transcript {
                     .child(crate::ui::chat_button(button, label, false)),
             );
         }
-        if cfg!(target_family = "wasm") || window.is_a11y_active() {
+        let mut panes = h_flex().w_full().flex_1().min_h_0().min_w_0();
+        if let Some(thread) = &self.thread {
+            if wide && thread.split {
+                panes = panes.child(main.border_r_1().border_color(cx.theme().border));
+            }
+            panes = panes.child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(thread.pane.clone()),
+            );
+        } else {
+            panes = panes.child(main);
+        }
+        root = root.child(panes);
+        if !self.is_pane && (cfg!(target_family = "wasm") || window.is_a11y_active()) {
             // Start quiet on each visit. Keep one status object until we leave,
             // then give it a fresh ID because Orca remembers removed objects.
             let mount = window.use_state(cx, |_, _| self.reply = None);
@@ -1595,15 +1663,16 @@ impl Transcript {
         &self,
         turn_id: &str,
         attachments: &[UserAttachment],
-        cx: &Context<Self>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         let epoch = self.epoch;
         let any_busy = self.sent.as_ref().is_some_and(|s| s.busy);
         let multi = attachments.len() > 1;
         let mut list = v_flex().w_full().min_w_0().gap_1();
 
         for (att_ix, entry) in attachments.iter().enumerate() {
+            let theme = cx.theme();
             let label = attachment_label(entry, att_ix, multi);
             let UserAttachment::Valid(att) = entry else {
                 list = list.child(
@@ -1628,12 +1697,45 @@ impl Transcript {
                 .sent
                 .as_ref()
                 .filter(|s| s.turn == turn_id && s.file == *att);
-            let image = active.and_then(|s| s.image.as_ref());
-            let notice = active.and_then(|s| s.notice);
-            let meta = format!("{} B · {}", att.size_bytes, att.media_type);
+            let inline = (self.images && !self.read_only && att.previewable()).then(|| {
+                let mut created = false;
+                let state = w.use_keyed_state(
+                    format!("inline:{epoch}:{turn_id}:{att_ix}:{att:?}"),
+                    cx,
+                    |_, cx| {
+                        created = true;
+                        cx.on_release(|inline: &mut Inline, cx| {
+                            if let Some(image) = inline.image.take() {
+                                cx.drop_image(image, None);
+                            }
+                        })
+                        .detach();
+                        Inline::default()
+                    },
+                );
+                if created {
+                    cx.emit(FileEvent {
+                        epoch,
+                        turn: turn_id.to_owned(),
+                        file: att.clone(),
+                        preview: Some(state.downgrade()),
+                    });
+                }
+                state
+            });
+            let theme = cx.theme();
+            let image = inline
+                .as_ref()
+                .and_then(|state| state.read(cx).image.as_ref());
+            let notice = active
+                .and_then(|s| s.notice)
+                .or_else(|| inline.as_ref().and_then(|state| state.read(cx).error));
+            let meta = format!("{} · {}", file_size(att.size_bytes), att.media_type);
             let a11y_suffix = attachment_a11y_suffix(&label, att, notice);
 
-            let file_btn = |kind: &'static str, text: &'static str, action: FileAction| {
+            let file_btn = |kind: &'static str,
+                            text: &'static str,
+                            preview: Option<gpui::WeakEntity<Inline>>| {
                 let turn = turn_id.to_owned();
                 let file = att.clone();
                 Button::new(SharedString::from(format!(
@@ -1656,7 +1758,7 @@ impl Transcript {
                                 epoch,
                                 turn: turn.clone(),
                                 file: file.clone(),
-                                action,
+                                preview: preview.clone(),
                             });
                         }
                     },
@@ -1664,15 +1766,38 @@ impl Transcript {
             };
 
             let mut actions = h_flex().flex_wrap().gap_1();
-            if att.previewable() {
-                let (text, action) = if image.is_some() {
-                    ("Hide preview", FileAction::Hide)
-                } else {
-                    ("Preview", FileAction::Preview)
-                };
-                actions = actions.child(file_btn("preview", text, action));
+            if let Some(state) = &inline
+                && state.read(cx).error.is_some()
+            {
+                actions = actions.child(file_btn(
+                    "preview",
+                    "Retry preview",
+                    Some(state.downgrade()),
+                ));
             }
-            actions = actions.child(file_btn("save", SAVE_LABEL, FileAction::Save));
+            let expanded = inline.as_ref().is_some_and(|state| state.read(cx).expanded);
+            if let Some(state) = &inline
+                && image.is_some_and(|image| image.size(0).height.0 > 168)
+            {
+                let label = if expanded { "Shrink" } else { "Expand" };
+                let key = format!("user:{turn_id}");
+                let state = state.downgrade();
+                actions = actions.child(
+                    Button::new(format!("resize:{turn_id}:{att_ix}"))
+                        .ghost()
+                        .xsmall()
+                        .label(label)
+                        .accessibility_label(format!("{label} {a11y_suffix}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = state.update(cx, |inline, cx| {
+                                inline.expanded = !inline.expanded;
+                                cx.notify();
+                            });
+                            this.remeasure_key(&key, cx);
+                        })),
+                );
+            }
+            actions = actions.child(file_btn("save", SAVE_LABEL, None));
 
             let mut card = v_flex()
                 .w_full()
@@ -1712,7 +1837,7 @@ impl Transcript {
                             "att-img:{turn_id}:{}:{att_ix}",
                             att.id
                         )))
-                        .max_h(px(150.))
+                        .max_h(px(if expanded { 360. } else { 168. }))
                         .max_w_full()
                         .object_fit(ObjectFit::Contain)
                         .rounded_md()
@@ -3262,6 +3387,140 @@ mod tests {
     }
 
     #[gpui::test]
+    fn thread_tabs_split_at_1024_and_escape_restores_the_main_list(cx: &mut TestAppContext) {
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        let t = app.read_with(&cx, |app, _| app.transcript.clone());
+        let tree = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+        };
+        assert!(!tree(&mut cx).contains("All ("));
+        cx.simulate_resize(gpui::size(px(1024.), px(720.)));
+        let turns = [
+            json!({"id":"q","role":"user","content":"Main question"}),
+            json!({"id":"a","role":"assistant"}),
+        ];
+        let mut segments = [
+            json!({"id":"survey","turn_id":"a","kind":"tool_call","tool_call":{"id":"c","kind":"subagent","title":"Survey","status":"running"}}),
+            json!({"id":"east","turn_id":"a","kind":"assistant_message","parent_call_id":"c","content":"East path"}),
+            json!({"id":"other","turn_id":"a","kind":"tool_call","tool_call":{"id":"d","kind":"subagent","title":"Access"}}),
+            json!({"id":"west","turn_id":"a","kind":"assistant_message","parent_call_id":"d","content":"West path"}),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        let all = tree(&mut cx);
+        assert!(
+            all.contains("All (2)")
+                && all.contains("Survey · Running")
+                && !all.contains("East path")
+        );
+        let click = |id, cx: &mut VisualTestContext| {
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(center, Default::default());
+        };
+        click("agent-survey", &mut cx);
+        let focused = tree(&mut cx);
+        assert!(
+            focused.contains("East path")
+                && !focused.contains("West path")
+                && !focused.contains("Main question")
+        );
+        segments[1]["content"] = json!("Updated east");
+        t.update(&mut cx, |t, cx| assert!(t.update_stream(&segments[1], cx)));
+        cx.run_until_parked();
+        click("split-tab", &mut cx);
+        let split = tree(&mut cx);
+        assert!(split.contains("Main question") && split.contains("Updated east"));
+        cx.simulate_resize(gpui::size(px(1023.), px(720.)));
+        let narrow = tree(&mut cx);
+        assert!(!narrow.contains("Main question") && narrow.contains("Updated east"));
+        assert!(cx.debug_bounds("split-tab").is_none());
+        cx.simulate_keystrokes("escape");
+        let all = tree(&mut cx);
+        assert!(all.contains("Main question") && !all.contains("Updated east"));
+    }
+
+    #[gpui::test]
+    fn find_in_chat_cycles_rows_and_restores_follow_and_focus(cx: &mut TestAppContext) {
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        let t = app.read_with(&cx, |app, _| app.transcript.clone());
+        let turns: Vec<_> = (0..40)
+            .map(|i| {
+                let text = if i == 1 || i == 15 { "TRail" } else { "Other" };
+                json!({"id":i.to_string(), "role":"user", "content":text})
+            })
+            .collect();
+        set_owned(&t, &turns, &[], true, &mut cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("tRaIl");
+        let check = |cx: &mut VisualTestContext, ix| {
+            cx.run_until_parked();
+            t.read_with(cx, |t, cx| {
+                assert_eq!(t.active_match(), Some(ix));
+                assert_eq!(t.scroller.read(cx).logical_scroll_top().item_ix, ix);
+                assert!(t.scroll_position(cx).is_none());
+            });
+        };
+        check(&mut cx, 1);
+        for (key, ix) in [("enter", 15), ("enter", 1), ("shift-enter", 15)] {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            check(&mut cx, ix);
+        }
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("No matches")
+        );
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("draft");
+        app.read_with(&cx, |app, cx| {
+            assert_eq!(app.composer.read(cx).value(), "draft")
+        });
+        t.read_with(&cx, |t, cx| {
+            assert!(t.find.is_none() && t.scroller.read(cx).is_following_tail())
+        });
+        cx.simulate_keystrokes("cmd-f");
+        cx.run_until_parked();
+        t.read_with(&cx, |t, _| assert!(t.find.is_some()));
+        set_owned(&t, &[], &[], true, &mut cx);
+        t.read_with(&cx, |t, _| assert!(t.find.is_none()));
+    }
+
+    #[gpui::test]
+    fn visible_sent_images_each_request_a_preview_without_a_click(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(HashSet::new()));
+        t.update(&mut cx, |t, cx| {
+            t.images = true;
+            let seen = seen.clone();
+            cx.subscribe(&cx.entity(), move |_, _, event: &FileEvent, _| {
+                assert!(event.preview.is_some());
+                seen.borrow_mut().insert(event.file.id.clone());
+            })
+            .detach();
+        });
+        let files = ["east", "west"].map(
+            |id| json!({"id":id,"media_type":"image/png","size_bytes":10,"filename":"map.png"}),
+        );
+        set_owned(
+            &t,
+            &[json!({"id":"a","role":"user","attachments":files})],
+            &[],
+            true,
+            &mut cx,
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            HashSet::from(["east".to_string(), "west".to_string()])
+        );
+    }
+
+    #[gpui::test]
     fn subagent_activity_follows_its_open_call_in_turn_order(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
         let turns = ["a", "b"].map(|id| json!({"id":id,"role":"assistant"}));
@@ -4408,12 +4667,8 @@ mod tests {
             cx.run_until_parked();
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             assert!(tree.contains("\"Copy\""));
-            for label in [
-                "View diagram",
-                "Show thinking",
-                "Preview print.png",
-                SAVE_LABEL,
-            ] {
+            assert!(!tree.contains("Preview print.png"));
+            for label in ["View diagram", "Show thinking", SAVE_LABEL] {
                 assert_eq!(tree.contains(label), !read_only, "{label}");
             }
         }
@@ -4859,8 +5114,7 @@ mod tests {
                 Some(Sent {
                     turn: "u1".into(),
                     file: att.clone(),
-                    image: None,
-                    notice: Some("Loading preview…"),
+                    notice: Some("Saving…"),
                     busy: true,
                 }),
                 cx,

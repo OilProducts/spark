@@ -601,14 +601,19 @@ impl Spark {
         // request finishes after the last live event.
         cx.observe_self(|view, cx| {
             let enabled = view.can_retry_turn();
+            let images = view.chat_visible() && view.history_ready() && !view.disconnected;
             let earlier = view.history.before.as_ref().map(|_| transcript::Earlier {
                 loading: view.older.is_some(),
                 disabled: view.disconnected || view.history_syncing,
                 error: view.earlier_error.clone(),
             });
             let transcript = view.transcript.read(cx);
-            if transcript.retry_enabled != enabled || transcript.earlier != earlier {
+            if transcript.retry_enabled != enabled
+                || transcript.earlier != earlier
+                || transcript.images != images
+            {
                 view.transcript.update(cx, |t, cx| {
+                    t.images = images;
                     t.retry_enabled = enabled;
                     t.set_earlier(earlier, cx);
                     cx.notify();
@@ -2781,6 +2786,28 @@ impl Render for Spark {
                 panel =
                     panel.capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
                         let mods = e.keystroke.modifiers;
+                        let key = e.keystroke.key.as_str();
+                        if ((key == "f"
+                            && (mods.control || mods.platform)
+                            && !mods.shift
+                            && !mods.alt)
+                            || (key == "escape" && !mods.modified()))
+                            && !e.is_held
+                            && !view.suspended
+                            && view.active.is_some()
+                            && view.composer_draft().is_none_or(|(_, d)| d.blank.is_none())
+                            && !view.switcher.open
+                            && !view.slash.open
+                            && !view.choosing_project
+                            && view.picker.is_none()
+                            && !w.has_active_dialog(cx)
+                            && !keys::composing(w, cx)
+                            && view.transcript.update(cx, |t, cx| t.shortcut(key, w, cx))
+                        {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                            return;
+                        }
                         if e.keystroke.key == "/"
                             && (mods.control || mods.platform)
                             && !mods.shift
@@ -3680,7 +3707,9 @@ mod nav_tests {
         }
     }
 
-    fn composer_window(cx: &mut gpui::TestAppContext) -> (Entity<Spark>, gpui::VisualTestContext) {
+    pub(super) fn composer_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Spark>, gpui::VisualTestContext) {
         cx.update(gpui_component::init);
         let mut slot = None;
         let window = cx.open_window(size(px(650.), px(420.)), |w, cx| {
