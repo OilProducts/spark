@@ -138,6 +138,8 @@ impl Spark {
         self.chat_visible()
             && !self.sidebar.open
             && !self.chat_picker_open()
+            && !self.choosing_project
+            && !self.switcher.open
             && self.history_ready()
             && !self.disconnected
             && !self.awaiting_live_sync
@@ -317,14 +319,31 @@ impl Spark {
         cx.stop_propagation();
     }
 
-    pub(super) fn dictation_row(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn mic_button(&self, cx: &Context<Self>) -> Option<Button> {
+        let epoch = self.chat_epoch;
+        matches!(self.dictation, State::Idle | State::Ready).then(|| {
+            Button::new(("mic", epoch))
+                .small()
+                .ghost()
+                .label("Mic")
+                .accessibility_label("Start dictation")
+                .tooltip("Start dictation")
+                .disabled(!self.can_dictate() || self.composer.read(cx).is_composing())
+                .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
+                    if e.click_count() == 1 && epoch == v.chat_epoch {
+                        v.start_dictation(false, w, cx);
+                    }
+                }))
+        })
+    }
+
+    pub(super) fn dictation_row(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         use Phase::*;
         use State::*;
         let (label, status) = match &self.dictation {
-            Idle => (Some("Start dictation"), "Offline on this device"),
+            Idle | Ready => return None,
             Offer => (Some("Download 466 MiB"), "NVIDIA Parakeet v3"),
             Installing { .. } => (None, "Downloading NVIDIA Parakeet…"),
-            Ready => (Some("Start dictation"), "Model installed"),
             InstallFailed(message) => (None, *message),
             Failed(error) => (None, error.as_str()),
             Active {
@@ -364,40 +383,43 @@ impl Spark {
         } else {
             (primary, None)
         };
-        gpui_component::h_flex()
-            .key_context("Dictation")
-            .gap_2()
-            .pb_1()
-            .flex_wrap()
-            .text_xs()
-            .children(first)
-            .child(
-                div()
-                    .id("dictation-status")
-                    .min_w_0()
-                    .max_w_full()
-                    .whitespace_normal()
-                    .role(gpui::Role::Status)
-                    .aria_label(status.to_owned())
-                    .child(status.to_owned()),
-            )
-            .when(self.dictation.dismissible(), |row| {
-                row.child(
-                    Button::new(("dictation-cancel", epoch))
-                        .xsmall()
-                        .label(if self.dictating() {
-                            "Cancel (Esc)"
-                        } else {
-                            "Dismiss"
-                        })
-                        .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
-                            if e.click_count() == 1 && v.chat_epoch == epoch {
-                                v.dismiss_dictation(w, cx);
-                            }
-                        })),
+        Some(
+            gpui_component::h_flex()
+                .key_context("Dictation")
+                .gap_2()
+                .pb_1()
+                .flex_wrap()
+                .text_xs()
+                .children(first)
+                .child(
+                    div()
+                        .id("dictation-status")
+                        .min_w_0()
+                        .max_w_full()
+                        .whitespace_normal()
+                        .role(gpui::Role::Status)
+                        .aria_label(status.to_owned())
+                        .child(status.to_owned()),
                 )
-            })
-            .children(last)
+                .when(self.dictation.dismissible(), |row| {
+                    row.child(
+                        Button::new(("dictation-cancel", epoch))
+                            .xsmall()
+                            .label(if self.dictating() {
+                                "Cancel (Esc)"
+                            } else {
+                                "Dismiss"
+                            })
+                            .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
+                                if e.click_count() == 1 && v.chat_epoch == epoch {
+                                    v.dismiss_dictation(w, cx);
+                                }
+                            })),
+                    )
+                })
+                .children(last)
+                .into_any_element(),
+        )
     }
 }
 
@@ -769,13 +791,19 @@ mod tests {
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
                 assert!(v.can_dictate());
+                assert!(v.mic_button(cx).is_some() && v.dictation_row(cx).is_none());
                 v.chat_model = Some(
                     serde_json::from_value(json!({"revision":"0","source":"conversation"}))
                         .unwrap(),
                 );
                 v.open_models(PickerScope::Chat, w, cx);
                 assert!(v.chat_picker_open() && !v.can_dictate());
+                v.picker.as_mut().unwrap().effort_only = true;
+                assert!(!v.can_dictate());
                 v.cancel_models(w, cx);
+                v.choosing_project = true;
+                assert!(!v.can_dictate());
+                v.choosing_project = false;
                 assert!(v.can_dictate());
             })
         });

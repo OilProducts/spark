@@ -8,6 +8,15 @@ use super::*;
 
 const HINT: &str = "↑ ↓ to choose · Tab to insert · Esc to close";
 
+fn group(name: &str) -> &'static str {
+    match name {
+        "/new" | "/fork" | "/handoff" | "/recap" | "/compact" | "/rename" => "Conversation",
+        "/model" | "/effort" | "/instructions" | "/context" | "/usage" => "Settings",
+        "/help" | "/skills" | "/agents" | "/status" => "Explore",
+        _ => "Work",
+    }
+}
+
 fn active_index(index: usize, len: usize) -> usize {
     index.min(len.saturating_sub(1))
 }
@@ -53,11 +62,24 @@ impl Spark {
         let active = active_index(self.slash.index, matches.len());
         let epoch = self.slash.epoch;
 
+        let mut previous = "";
         v_flex()
             .id("slash-panel")
+            .absolute()
+            .bottom(gpui::relative(1.))
+            .left_4()
+            .right_4()
+            .occlude()
+            .shadow_lg()
+            .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" {
+                    v.slash.reset(false);
+                    v.return_from_panel(w, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .min_h_0()
             .h(px((48. + 64. * matches.len() as f32).min(300.)))
-            .mx_6()
             .mb_2()
             .px_2()
             .py_1()
@@ -95,47 +117,75 @@ impl Spark {
                     .track_scroll(&self.slash.scroll)
                     .children(matches.into_iter().enumerate().map(|(ix, cmd)| {
                         let selected = ix == active;
+                        let label = group(cmd.name);
+                        let heading = label != previous;
+                        previous = label;
                         div()
-                            .id(("slash-option", ix))
-                            .role(Role::ListBoxOption)
-                            .aria_label(option_a11y(cmd, selected))
-                            .aria_selected(selected)
+                            .flex()
+                            .flex_col()
                             .flex_shrink_0()
-                            .w_full()
-                            .min_w_0()
-                            .px_2()
-                            .py_1()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .when(selected, |s| {
-                                s.border_color(colors.accent).bg(colors.selected)
+                            .when(heading, |row| {
+                                row.child(
+                                    div()
+                                        .px_2()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(colors.muted)
+                                        .child(label),
+                                )
                             })
-                            .hover(|s| if selected { s } else { s.bg(colors.hover) })
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                            .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
-                                if event.click_count() == 1 {
-                                    v.insert_slash(epoch, cmd, w, cx);
-                                }
-                            }))
-                            .child(
-                                div()
+                            .child(ui::base_button(
+                                gpui_base::Button::new(("slash-option", ix))
+                                    .role(Role::ListBoxOption)
+                                    .tab_stop(false)
+                                    .flex_col()
+                                    .items_start()
+                                    .line_height(gpui::relative(1.45))
+                                    .aria_selected(selected)
+                                    .flex_shrink_0()
+                                    .w_full()
                                     .min_w_0()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .whitespace_normal()
-                                    .text_color(if selected { colors.accent } else { colors.fg })
-                                    .child(cmd.usage),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .whitespace_normal()
-                                    .text_color(colors.muted)
-                                    .child(cmd.description),
-                            )
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
+                                    .when(selected, |s| {
+                                        s.border_color(colors.accent).bg(colors.selected)
+                                    })
+                                    .hover(|s| if selected { s } else { s.bg(colors.hover) })
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                                    .on_click(cx.listener(
+                                        move |v, event: &gpui::ClickEvent, w, cx| {
+                                            if event.click_count() == 1 {
+                                                v.insert_slash(epoch, cmd, w, cx);
+                                            }
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .whitespace_normal()
+                                            .text_color(if selected {
+                                                colors.accent
+                                            } else {
+                                                colors.fg
+                                            })
+                                            .child(cmd.usage),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .whitespace_normal()
+                                            .text_color(colors.muted)
+                                            .child(cmd.description),
+                                    ),
+                                format!("{label} · {}", option_a11y(cmd, selected)),
+                            ))
                     })),
             )
             .into_any_element()

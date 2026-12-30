@@ -383,6 +383,14 @@ impl Spark {
         rows
     }
 
+    pub(super) fn context_meter(&self) -> Option<String> {
+        let turn = self.history.latest_assistant()?;
+        if self.disconnected || turn["checkpoint"] == true {
+            return None;
+        }
+        context(turn, false)
+    }
+
     pub(super) fn usage_button(&self, button: Button, narrow: bool, cx: &Context<Self>) -> Button {
         let turn = self
             .history

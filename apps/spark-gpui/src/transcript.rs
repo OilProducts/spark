@@ -106,11 +106,20 @@ pub(super) struct ScrollPosition {
     tools: Vec<String>,
 }
 
+pub(super) struct LoadEarlier;
+#[derive(PartialEq)]
+pub(super) struct Earlier {
+    pub loading: bool,
+    pub disabled: bool,
+    pub error: Option<String>,
+}
+
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
     pub(super) read_only: bool,
     pub(super) sidebar_width: gpui::Pixels,
     pub(super) retry_enabled: bool,
+    pub(super) earlier: Option<Earlier>,
     scroller: Entity<MessageScrollerState>,
     pub(super) epoch: u64,
     pub(super) sent: Option<Sent>,
@@ -130,6 +139,7 @@ pub struct Transcript {
     collapsed_thinking: HashSet<String>,
 }
 
+impl EventEmitter<LoadEarlier> for Transcript {}
 impl EventEmitter<RetryTurn> for Transcript {}
 impl EventEmitter<ToolOpened> for Transcript {}
 impl EventEmitter<FileEvent> for Transcript {}
@@ -151,6 +161,7 @@ impl Transcript {
             read_only: false,
             sidebar_width: px(0.),
             retry_enabled: false,
+            earlier: None,
             scroller,
             epoch: 0,
             sent: None,
@@ -516,6 +527,10 @@ impl Transcript {
                 let anchor = scroller.logical_scroll_top();
                 let following = scroller.is_following_tail();
                 scroller.splice(start..end, inserted, cx);
+                if start == 0 && end == 0 && suffix > 0 && self.earlier.is_some() {
+                    // The former first row no longer includes the pagination control.
+                    scroller.remeasure_items(inserted..inserted + 1, cx);
+                }
                 if !following
                     && (start..end).contains(&anchor.item_ix)
                     && let Some(item_ix) = next
@@ -635,6 +650,61 @@ impl Transcript {
         focus.focus(w, cx);
         self.reading = Some((self.rows[next].key.clone(), focus));
         cx.notify();
+    }
+
+    pub(super) fn set_earlier(&mut self, earlier: Option<Earlier>, cx: &mut Context<Self>) {
+        if self.earlier != earlier {
+            self.earlier = earlier;
+            if !self.rows.is_empty() {
+                self.scroller
+                    .update(cx, |s, cx| s.remeasure_items(0..1, cx));
+            }
+        }
+    }
+
+    fn earlier_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let state = self.earlier.as_ref()?;
+        let label = if state.loading {
+            "Loading earlier…"
+        } else if state.error.is_some() {
+            "Retry"
+        } else {
+            "Load earlier"
+        };
+        let epoch = self.epoch;
+        let button = Button::new("older")
+            .small()
+            .label(label)
+            .on_click(cx.listener(move |t, _, _, cx| {
+                if epoch == t.epoch {
+                    cx.emit(LoadEarlier);
+                }
+            }));
+        Some(
+            v_flex()
+                .w_full()
+                .items_center()
+                .py_2()
+                .gap_1()
+                .children(state.error.as_ref().map(|e| {
+                    crate::ui::status(
+                        "earlier-error",
+                        format!("Could not load earlier messages. {e}"),
+                    )
+                    .text_xs()
+                    .whitespace_normal()
+                }))
+                .child(crate::ui::chat_button(
+                    button,
+                    if state.error.is_some() {
+                        "Retry loading earlier messages"
+                    } else {
+                        label
+                    },
+                    state.loading || state.disabled,
+                ))
+                .into_any_element(),
+        )
     }
 
     fn retry_button(&self, turn: String, cx: &Context<Self>) -> AnyElement {
@@ -1384,7 +1454,17 @@ impl Render for Transcript {
         let scroller = MessageScroller::new(
             "spark-transcript-scroller",
             self.scroller.clone(),
-            move |ix, w, cx| entity.update(cx, |this, cx| this.render_row(ix, w, cx)),
+            move |ix, w, cx| {
+                entity.update(cx, |this, cx| {
+                    let row = this.render_row(ix, w, cx);
+                    if ix == 0
+                        && let Some(button) = this.earlier_button(cx)
+                    {
+                        return v_flex().child(button).child(row).into_any_element();
+                    }
+                    row
+                })
+            },
         )
         .flex_1()
         .min_h_0()
@@ -1443,6 +1523,9 @@ impl Render for Transcript {
                             })),
                     ),
             );
+        }
+        if self.rows.is_empty() {
+            root = root.children(self.earlier_button(cx));
         }
         root = root.child(scroller);
         if !self.rows.is_empty() && !self.scroller.read(cx).is_following_tail() {
@@ -4593,6 +4676,16 @@ mod tests {
             (turns, segs)
         };
 
+        transcript.update(&mut cx, |t, cx| {
+            t.set_earlier(
+                Some(Earlier {
+                    loading: false,
+                    disabled: false,
+                    error: None,
+                }),
+                cx,
+            )
+        });
         let (recent_t, recent_s) = make(20..40);
         set_owned(&transcript, &recent_t, &recent_s, true, &mut cx);
         cx.run_until_parked();
@@ -4609,6 +4702,7 @@ mod tests {
 
         let (all_t, mut all_s) = make(0..40);
         set_owned(&transcript, &all_t, &all_s, false, &mut cx);
+        transcript.update(&mut cx, |t, cx| t.set_earlier(None, cx));
         cx.run_until_parked();
         transcript.read_with(&cx, |t, cx| {
             assert!(t.rows.len() == 80 && t.scroller.read(cx).logical_scroll_top().item_ix == 50);

@@ -1,4 +1,4 @@
-//! Shared native and Wasm Chat / Plan mode row for the local composer.
+//! Shared native and Wasm Chat / Plan mode toggle for the local composer.
 
 use crate::mode::{Controls, Mode};
 use gpui::{AnyElement, Role};
@@ -39,71 +39,59 @@ fn row_a11y(controls: &Controls) -> String {
 }
 
 impl Spark {
-    pub(super) fn mode_row(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn mode_button(&self, cx: &Context<Self>) -> AnyElement {
         let Some(controls) = self.mode_controls(cx) else {
             return div().into_any_element();
         };
         let colors = ui::colors(cx);
-        let hint = hint_text(&controls);
-        let hint_color = if controls.hint.is_some() {
-            colors.warning
-        } else {
-            colors.muted
+        let (next, enabled, confirm) = match controls.current {
+            Mode::Chat => (Mode::Plan, controls.can_plan, controls.can_chat),
+            Mode::Plan => (Mode::Chat, controls.can_chat, controls.can_plan),
         };
-
         let mode_btn = |mode: Mode, enabled: bool| {
             let selected = controls.current == mode;
-            if selected && !enabled {
-                return div()
-                    .text_xs()
-                    .px_1()
-                    .rounded_md()
-                    .bg(colors.accent)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors.on_accent)
-                    .child(format!("✓ {}", mode.label()))
-                    .into_any_element();
-            }
             let id = controls.id.clone();
             let rev = controls.revision;
             let btn = Button::new(match mode {
                 Mode::Chat => "mode-chat",
                 Mode::Plan => "mode-plan",
             })
-            .xsmall()
-            .aria_selected(selected)
+            .small()
+            .ghost()
+            .when(!enabled, |button| button.text_color(colors.muted))
+            .tooltip(button_a11y(mode, &controls))
             .label(if selected {
-                format!("✓ {}", mode.label())
+                format!("Confirm {}", mode.label())
             } else {
-                mode.label().into()
+                format!("{} ⇄", controls.current.label())
             })
             .on_click(cx.listener(move |v, event: &gpui::ClickEvent, w, cx| {
                 if event.click_count() == 1 {
                     v.choose_mode(&id, rev, mode, w, cx);
                 }
             }));
-            let btn = if selected { btn.primary() } else { btn.ghost() };
-            ui::chat_button(btn, button_a11y(mode, &controls), !enabled)
+
+            ui::chat_button(
+                btn,
+                format!(
+                    "{} mode. {}",
+                    controls.current.label(),
+                    button_a11y(mode, &controls)
+                ),
+                !enabled,
+            )
         };
 
         let locked = !controls.can_chat && !controls.can_plan;
         let row = h_flex()
-            .id("mode-row")
+            .id("mode-toggle")
             .role(Role::Group)
             .aria_label(row_a11y(&controls))
             // Keep the same focused group when a live turn ends and buttons return.
             .track_focus(&self.mode_focus.clone().tab_stop(locked))
             .focus_visible(|s| s.border_color(colors.accent))
-            .flex_wrap()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap_x_2()
-            .gap_y_1()
-            .pb_2()
-            .mb_1()
-            .border_b_1()
-            .border_color(colors.border)
+            .gap_1()
+            .flex_shrink_0()
             .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, w, cx| {
                 if !event.is_held
                     && event.keystroke.key == "escape"
@@ -114,30 +102,8 @@ impl Spark {
                     v.composer.update(cx, |s, cx| s.focus(w, cx));
                 }
             }))
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors.muted)
-                            .child("Mode"),
-                    )
-                    .child(mode_btn(Mode::Chat, controls.can_chat))
-                    .child(mode_btn(Mode::Plan, controls.can_plan)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w_full()
-                    .text_xs()
-                    .whitespace_normal()
-                    .text_color(hint_color)
-                    .child(hint.to_owned()),
-            );
+            .child(mode_btn(next, enabled))
+            .when(confirm, |row| row.child(mode_btn(controls.current, true)));
         row.a11y_disabled(false).into_any_element()
     }
 }

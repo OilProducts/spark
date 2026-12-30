@@ -155,8 +155,8 @@ impl Spark {
                         choice_a11y(&control.label, display, selected),
                         selected,
                         disabled,
-                        cx.listener(move |view, _, _, cx| {
-                            view.choose_option(&key, value.as_deref(), cx)
+                        cx.listener(move |view, _, w, cx| {
+                            view.choose_option(&key, value.as_deref(), w, cx)
                         }),
                     ));
                 }
