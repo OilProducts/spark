@@ -3222,7 +3222,14 @@ mod nav_tests {
         };
         let chat = tree(&mut cx);
         assert!(!chat.contains("Provider sign-in") && !chat.contains("Workspace default"));
-        for action in ["escape", "toggle", "outside", "cancel", "ctrl-/"] {
+        for action in [
+            "escape",
+            "toggle",
+            "fast toggle",
+            "outside",
+            "cancel",
+            "ctrl-/",
+        ] {
             click(&mut cx, "choose-model");
             let open = tree(&mut cx);
             assert!(
@@ -3237,6 +3244,29 @@ mod nav_tests {
             );
             match action {
                 "toggle" => click(&mut cx, "close-model"),
+                "fast toggle" => {
+                    // Both events reach the same rendered button before the next frame.
+                    let position = cx.debug_bounds("close-model").unwrap().center();
+                    cx.update(|w, cx| {
+                        use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+                        w.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                position,
+                                click_count: 1,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        w.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                position,
+                                click_count: 1,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    });
+                }
                 "outside" => {
                     cx.simulate_click(gpui::point(px(350.), px(30.)), gpui::Modifiers::none())
                 }

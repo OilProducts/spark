@@ -496,19 +496,18 @@ impl Spark {
 
     pub(super) fn model_button(&self, scope: PickerScope, cx: &mut Context<Self>) -> Button {
         let label = self.model_label(scope);
+        let open = scope == PickerScope::Chat && self.chat_picker_open();
         let id = match scope {
             PickerScope::Workspace => "workspace-model",
             PickerScope::Utility => "utility-model",
             // Outside mouse-down dismisses the popover. Give the close button
             // its own identity so mouse-up cannot click the newly exposed opener.
-            PickerScope::Chat if self.chat_picker_open() => "close-model",
+            PickerScope::Chat if open => "close-model",
             PickerScope::Chat => "choose-model",
         };
         ui::colors(cx)
             .panel_button(id, self.models_locked(scope))
-            .when(scope == PickerScope::Chat, |b| {
-                b.aria_expanded(self.chat_picker_open())
-            })
+            .when(scope == PickerScope::Chat, |b| b.aria_expanded(open))
             .small()
             .ghost()
             .flex_initial()
@@ -521,7 +520,14 @@ impl Spark {
                     .truncate()
                     .child(label),
             )
-            .on_click(cx.listener(move |view, _, window, cx| view.open_models(scope, window, cx)))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                // Mouse-up can arrive before the outside dismissal redraws the trigger.
+                if open {
+                    view.cancel_models(window, cx);
+                } else {
+                    view.open_models(scope, window, cx);
+                }
+            }))
     }
 
     pub(super) fn models_locked(&self, scope: PickerScope) -> bool {
@@ -534,10 +540,13 @@ impl Spark {
             || self.picker.is_some()
             || self.model_view(scope).is_none()
             || (scope == PickerScope::Chat
-                && self.selected().is_some_and(|(id, c)| {
-                    !self.draft_available(c)
-                        || c.registration.is_some() && self.drafts[id].attachments.pending()
-                }))
+                && (self
+                    .composer_draft()
+                    .is_none_or(|(_, d)| d.questions.is_pending())
+                    || self.selected().is_some_and(|(id, c)| {
+                        !self.draft_available(c)
+                            || c.registration.is_some() && self.drafts[id].attachments.pending()
+                    })))
     }
 
     pub(super) fn open_models(

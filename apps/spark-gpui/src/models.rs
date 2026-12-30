@@ -1100,8 +1100,10 @@ impl Spark {
         if !chat {
             return panel.flex_1().bg(c.workspace).into_any_element();
         }
-        // Leave the header and model trigger exposed. On short windows the
-        // card may overlap the text area to keep room for scrolling.
+        // ponytail: Fixed offsets keep the trigger and scrollable controls reachable.
+        // The card can overlap the composer with desktop dictation, long drafts,
+        // attachments or short windows. Short windows can also hide a wrapped
+        // header row or error banner behind the card.
         div()
             .absolute()
             .top(px(72.))

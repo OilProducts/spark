@@ -136,6 +136,7 @@ impl Spark {
             return false;
         };
         self.chat_visible()
+            && !self.chat_picker_open()
             && self.history_ready()
             && !self.disconnected
             && !self.awaiting_live_sync
@@ -745,6 +746,24 @@ mod tests {
             assert!(v.dictating());
             assert!(!v.composer.read(cx).is_composing());
             assert_eq!(v.composer.read(cx).value(), "漢");
+        });
+    }
+
+    #[gpui::test]
+    fn chat_model_picker_blocks_dictation(cx: &mut TestAppContext) {
+        let (view, mut cx) = composer(cx);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.can_dictate());
+                v.chat_model = Some(
+                    serde_json::from_value(json!({"revision":"0","source":"conversation"}))
+                        .unwrap(),
+                );
+                v.open_models(PickerScope::Chat, w, cx);
+                assert!(v.chat_picker_open() && !v.can_dictate());
+                v.cancel_models(w, cx);
+                assert!(v.can_dictate());
+            })
         });
     }
 
