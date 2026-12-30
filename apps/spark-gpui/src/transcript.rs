@@ -7,7 +7,6 @@ mod links;
 use crate::attachments::{Attachment, FileAction, FileEvent, Sent};
 use crate::history::Workflows;
 use crate::questions::{form_fields, prop_choices, public_question};
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
     Hsla, ImageSource, InteractiveElement as _, IntoElement, ListAlignment, ObjectFit, Overflow,
@@ -99,6 +98,14 @@ pub(super) struct PeerChat {
     pub handle: Option<String>,
 }
 
+pub(super) struct ScrollPosition {
+    key: String,
+    offset: gpui::ListOffset,
+    // An anchor can be inside a disclosure. Cache only IDs, never output or tasks.
+    groups: HashSet<String>,
+    tools: Vec<String>,
+}
+
 /// Virtualized, streaming-safe GPUI transcript entity.
 pub struct Transcript {
     pub(super) read_only: bool,
@@ -118,6 +125,7 @@ pub struct Transcript {
     reading: Option<(String, gpui::FocusHandle)>,
     live_thinking: Option<(u64, Option<u64>)>,
     texts: HashMap<String, CachedText>,
+    expanded_groups: HashSet<String>,
     expanded_tools: HashMap<String, Option<ToolRead>>,
     collapsed_thinking: HashSet<String>,
 }
@@ -157,8 +165,37 @@ impl Transcript {
             reading: None,
             live_thinking: None,
             texts: HashMap::new(),
+            expanded_groups: HashSet::new(),
             expanded_tools: HashMap::new(),
             collapsed_thinking: HashSet::new(),
+        }
+    }
+
+    pub(super) fn scroll_position(&self, cx: &App) -> Option<ScrollPosition> {
+        let list = self.scroller.read(cx);
+        if list.is_following_tail() {
+            return None;
+        }
+        let offset = list.logical_scroll_top();
+        Some(ScrollPosition {
+            key: self.rows.get(offset.item_ix)?.key.clone(),
+            offset,
+            groups: self.expanded_groups.clone(),
+            tools: self.expanded_tools.keys().cloned().collect(),
+        })
+    }
+
+    pub(super) fn restore_scroll(&mut self, mut position: ScrollPosition, cx: &mut Context<Self>) {
+        if !position.groups.is_empty() || !position.tools.is_empty() {
+            self.expanded_groups = position.groups;
+            self.expanded_tools
+                .extend(position.tools.into_iter().map(|id| (id, None)));
+            self.sync_rows(false, cx);
+        }
+        if let Some(item_ix) = self.rows.iter().position(|row| row.key == position.key) {
+            position.offset.item_ix = item_ix;
+            self.scroller
+                .update(cx, |s, cx| s.scroll_to_offset(position.offset, cx));
         }
     }
 
@@ -185,7 +222,7 @@ impl Transcript {
         if reset {
             self.reply = None;
         } else if let Some(reply) = latest_reply(&all_rows)
-            && Some(reply) != latest_reply(&self.all_rows)
+            && latest_reply(&self.all_rows).is_none_or(|old| old.kind != reply.kind)
             // An earlier page can supply the first assistant row in memory.
             && (self.all_rows.is_empty() || !all_rows.ends_with(&self.all_rows))
         {
@@ -208,6 +245,13 @@ impl Transcript {
             self.texts.clear();
             self.close_tools();
             self.collapsed_thinking.clear();
+        } else {
+            // A second call arriving must not hide a result the reader already opened.
+            self.expanded_groups.extend(
+                self.expanded_tools
+                    .keys()
+                    .map(|id| format!("group:tool:{id}")),
+            );
         }
         self.sync_rows(reset, cx);
     }
@@ -284,6 +328,7 @@ impl Transcript {
     }
 
     pub(super) fn close_tools(&mut self) {
+        self.expanded_groups.clear();
         self.expanded_tools.clear();
     }
 
@@ -398,8 +443,8 @@ impl Transcript {
             _ => return false,
         }
         let Some(ix) = self.rows.iter().rposition(|r| r.key == key) else {
-            // A collapsed subagent only needs its stored text updated.
-            return row.parent.is_some();
+            // Hidden tools and subagent activity only need their stored text updated.
+            return row.parent.is_some() || matches!(row.kind, RowKind::Tool { .. });
         };
         self.rows[ix].kind.clone_from(&row.kind);
         if redraw {
@@ -416,6 +461,7 @@ impl Transcript {
         let next = filter_visible_rows(
             &self.all_rows,
             &self.expanded_tools,
+            &self.expanded_groups,
             self.show_thinking,
             self.live_thinking.is_some(),
         );
@@ -431,7 +477,17 @@ impl Transcript {
             changed.push(ix);
             row.sync_text(&mut self.texts, cx);
         }
+        // Transfer focus only when a new group replaces a standalone call.
+        if let Some((key, _)) = &mut self.reading
+            && !live.contains(key)
+        {
+            let group = format!("group:{key}");
+            if live.contains(&group) && !old.contains_key(&group) {
+                *key = group;
+            }
+        }
         self.texts.retain(|key, _| live.contains(key));
+        self.expanded_groups.retain(|key| live.contains(key));
         self.expanded_tools
             .retain(|id, _| live.contains(&format!("tool:{id}")));
 
@@ -456,7 +512,18 @@ impl Transcript {
             let end = previous.len() - suffix;
             let inserted = next.len() - suffix - start;
             if start != end || inserted != 0 {
+                // Splice resets anchors inside its range, even when an open result survives.
+                let anchor = scroller.logical_scroll_top();
+                let following = scroller.is_following_tail();
                 scroller.splice(start..end, inserted, cx);
+                if !following
+                    && (start..end).contains(&anchor.item_ix)
+                    && let Some(item_ix) = next
+                        .iter()
+                        .position(|r| r.key == previous[anchor.item_ix].key)
+                {
+                    scroller.scroll_to_offset(gpui::ListOffset { item_ix, ..anchor }, cx);
+                }
             }
             for ix in changed {
                 if ix < start || ix >= start + inserted {
@@ -604,14 +671,80 @@ impl Transcript {
             let mount = w.use_keyed_state(id, cx, |_, _| ());
             id = gpui::ElementId::View(mount.entity_id());
         }
+        let is_tool = matches!(row.kind, RowKind::Tool { .. } | RowKind::ToolGroup(_));
+        // Keep the handle from arrow navigation in the tab order after reading moves on.
+        let state = w.use_keyed_state(format!("focus-{}", row.key), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        });
+        if let Some((key, handle)) = &self.reading
+            && *key == row.key
+        {
+            if state.read(cx) != handle {
+                state.update(cx, |saved, _| *saved = handle.clone());
+            }
+        } else if is_tool && state.read(cx).is_focused(w) {
+            self.reading = Some((row.key.clone(), state.read(cx).clone()));
+        }
+        let focus = state.read(cx).clone();
         let theme = cx.theme();
         let colors = transcript_colors(theme);
 
-        let focus = self
-            .reading
-            .as_ref()
-            .filter(|(key, _)| *key == row.key)
-            .map(|(_, f)| f);
+        let with_time = |mut label: String| {
+            if let Some(meta) = &row.turn_header
+                && !meta.is_empty()
+            {
+                label.push(' ');
+                label.push_str(meta);
+            }
+            label
+        };
+        let tool_header = |button: gpui_base::Button, label: String, expanded: bool| {
+            let label = with_time(label);
+            let epoch = self.epoch;
+            let toggle = || {
+                let key = row.key.clone();
+                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    if this.epoch != epoch {
+                        return;
+                    }
+                    if let Some(id) = key.strip_prefix("tool:") {
+                        this.toggle_tool(id, cx);
+                    } else {
+                        Self::toggle_set(&mut this.expanded_groups, &key);
+                        this.sync_rows(false, cx);
+                    }
+                })
+            };
+            let accessible_toggle = toggle();
+            let header = button
+                .track_focus(&focus)
+                .debug_selector(|| "tool-toggle".into())
+                .on_any_mouse_down(|_, w, _| w.prevent_default())
+                .accessibility_label(label.clone())
+                .aria_expanded(expanded)
+                .focus_visible(|s| s.border_color(theme.primary))
+                .on_click(toggle())
+                .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                    accessible_toggle(&gpui::ClickEvent::default(), w, cx)
+                });
+            #[cfg(target_family = "wasm")]
+            let header = crate::browser::Control {
+                item: header,
+                label: label.into(),
+                disabled: false,
+                kind: crate::browser::Kind::Expanded(expanded),
+                row: Some(ix),
+                reading: Some(focus.clone()),
+                track: gpui_base::Button::track_focus,
+            };
+            header
+        };
+        let message_copy = |id: String, text: &str| {
+            copy_button(id, text.to_owned(), colors.muted)
+                .opacity(0.)
+                .group_hover("message", |s| s.opacity(1.))
+                .focus(|s| s.opacity(1.))
+        };
         let body: AnyElement = match &row.kind {
             RowKind::User {
                 id,
@@ -656,9 +789,10 @@ impl Transcript {
                     .gap_0p5()
                     .pt_2()
                     .child(bubble)
-                    .children((!content.is_empty()).then(|| {
-                        copy_button(format!("copy-u-{id}"), content.clone(), colors.muted)
-                    }))
+                    .children(
+                        (!content.is_empty())
+                            .then(|| message_copy(format!("copy-u-{id}"), content)),
+                    )
                     .into_any_element()
             }
 
@@ -732,11 +866,12 @@ impl Transcript {
                     );
                 }
                 if complete && !content.is_empty() {
-                    col = col.child(h_flex().w_full().justify_end().child(copy_button(
-                        format!("copy-a-{id}"),
-                        content.clone(),
-                        colors.muted,
-                    )));
+                    col = col.child(
+                        h_flex()
+                            .w_full()
+                            .justify_end()
+                            .child(message_copy(format!("copy-a-{id}"), content)),
+                    );
                 }
                 col.into_any_element()
             }
@@ -832,6 +967,28 @@ impl Transcript {
                 col.into_any_element()
             }
 
+            RowKind::ToolGroup(summary) => {
+                let expanded = self.expanded_groups.contains(&row.key);
+                let (arrow, action) = if expanded {
+                    ("▾", "Collapse")
+                } else {
+                    ("▸", "Expand")
+                };
+                let button = gpui_base::Button::new("toggle")
+                    .text_xs()
+                    .text_color(colors.muted)
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .hover(|s| s.bg(theme.muted))
+                    .child(format!("{arrow}  {summary}"));
+                h_flex()
+                    .child(tool_header(button, format!("{action} {summary}"), expanded))
+                    .into_any_element()
+            }
             RowKind::Tool {
                 id,
                 title,
@@ -840,6 +997,7 @@ impl Transcript {
                 status,
                 output,
                 truncated,
+                ..
             } => {
                 let tool = self.expanded_tools.get(id);
                 let expanded = tool.is_some();
@@ -868,23 +1026,8 @@ impl Transcript {
                     label.push_str(", ");
                     label.push_str(status);
                 }
-                let epoch = self.epoch;
-                let toggle = |tid: String| {
-                    cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                        if this.epoch == epoch {
-                            this.toggle_tool(&tid, cx);
-                        }
-                    })
-                };
-                let accessible_toggle = toggle(id.clone());
                 let header = gpui_base::Button::new("toggle")
-                    .when_some(focus, |button, f| button.track_focus(f))
-                    .debug_selector(|| "tool-toggle".into())
-                    .on_any_mouse_down(|_, w, _| w.prevent_default())
-                    .accessibility_label(label.clone())
                     .items_start()
-                    .aria_expanded(expanded)
-                    .focus_visible(|s| s.border_color(theme.primary))
                     .w_full()
                     .min_w_0()
                     .gap_2()
@@ -897,10 +1040,6 @@ impl Transcript {
                     .cursor_pointer()
                     .text_xs()
                     .line_height(relative(1.5))
-                    .on_click(toggle(id.clone()))
-                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
-                        accessible_toggle(&gpui::ClickEvent::default(), w, cx)
-                    })
                     .child(div().text_color(colors.muted).child(if expanded {
                         "▾"
                     } else {
@@ -924,16 +1063,7 @@ impl Transcript {
                             .child(command),
                     )
                     .children(badge.map(|(label, color)| div().text_color(color).child(label)));
-                #[cfg(target_family = "wasm")]
-                let header = crate::browser::Control {
-                    item: header,
-                    label: label.into(),
-                    disabled: false,
-                    kind: crate::browser::Kind::Button,
-                    row: Some(ix),
-                    reading: focus.cloned(),
-                    track: gpui_base::Button::track_focus,
-                };
+                let header = tool_header(header, label, expanded);
                 let mut col = v_flex()
                     .id(SharedString::from(row.key.clone()))
                     .w_full()
@@ -1156,13 +1286,14 @@ impl Transcript {
         };
 
         let mut wrapper = v_flex()
+            .group("message")
             .w_full()
             .max_w(px(840.))
             .mx_auto()
             .px_4()
             .min_w_0()
             .gap_1();
-        if row.turn_header {
+        if let Some(meta) = &row.turn_header {
             wrapper = wrapper.pt_2().child(
                 h_flex()
                     .items_center()
@@ -1174,7 +1305,14 @@ impl Transcript {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .child("Spark"),
-                    ),
+                    )
+                    .children((!meta.is_empty()).then(|| {
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(colors.muted)
+                            .child(meta.clone())
+                    })),
             );
         }
         let content_el = if let Some(parent) = &row.parent {
@@ -1215,11 +1353,11 @@ impl Transcript {
         let mut wrapper = wrapper
             .id(id)
             .on_key_down(cx.listener(move |this, e, w, cx| this.read_row(ix, e, w, cx)));
-        if !matches!(row.kind, RowKind::Tool { .. }) {
-            let text = row.reading_text(collapsed);
+        if !is_tool {
+            let text = with_time(row.reading_text(collapsed));
             wrapper = wrapper
                 .tab_index(0)
-                .when_some(focus, |row, f| row.track_focus(f))
+                .track_focus(&focus)
                 .role(gpui::Role::Group)
                 .aria_label(text.clone())
                 .on_any_mouse_down(|_, w, _| w.prevent_default())
@@ -1231,7 +1369,7 @@ impl Transcript {
                 disabled: false,
                 kind: crate::browser::Kind::Message,
                 row: Some(ix),
-                reading: focus.cloned(),
+                reading: Some(focus.clone()),
                 track: gpui::InteractiveElement::track_focus,
             }
             .into_any_element();
@@ -1580,7 +1718,7 @@ struct Row {
     key: String,
     parent: Option<Arc<Subagent>>,
     indented: bool,
-    turn_header: bool,
+    turn_header: Option<SharedString>,
     kind: RowKind,
 }
 
@@ -1614,7 +1752,9 @@ enum RowKind {
         status: String,
     },
     ThinkingIndicator,
+    ToolGroup(String),
     Tool {
+        kind: String,
         id: String,
         title: String,
         detail: String,
@@ -1692,7 +1832,7 @@ impl Row {
                 };
                 format!("{direction} {sender} · {content}")
             }
-            RowKind::Tool { title, .. } => title.clone(),
+            RowKind::Tool { title, .. } | RowKind::ToolGroup(title) => title.clone(),
         }
     }
 
@@ -1806,7 +1946,7 @@ fn row(key: String, indented: bool, kind: RowKind) -> Row {
     Row {
         key,
         indented,
-        turn_header: false,
+        turn_header: None,
         parent: None,
         kind,
     }
@@ -1950,6 +2090,35 @@ fn workflow_notice(seg: &Value, workflows: &Workflows) -> Option<String> {
     Some(text)
 }
 
+fn turn_metadata(turn: &Value, segments: &[&Value]) -> String {
+    use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+    let parse = |raw: &str| OffsetDateTime::parse(raw, &Rfc3339).ok();
+    let Some(start) = parse(s(turn, "timestamp"))
+        .or_else(|| segments.iter().find_map(|seg| parse(s(seg, "timestamp"))))
+    else {
+        return String::new();
+    };
+    let Some(utc) = start.checked_to_offset(UtcOffset::UTC) else {
+        return String::new();
+    };
+    let mut meta = format!("· {:02}:{:02} UTC", utc.hour(), utc.minute());
+    // Later peer messages and lifecycle events can be attached to a finished turn.
+    if turn["status"] == "complete"
+        && let Some(last) = segments.iter().rev().find(|seg| {
+            matches!(
+                s(seg, "kind"),
+                "assistant_message" | "plan" | "tool_call" | "reasoning"
+            )
+        })
+        && let Some(end) = parse(s(last, "completed_at"))
+        && let Ok(seconds) = u64::try_from((end - start).whole_seconds())
+        && seconds > 0
+    {
+        meta.push_str(&format!(" · worked {}", format_elapsed(seconds)));
+    }
+    meta
+}
+
 fn build_all_rows(
     turns: &[&Value],
     segments: &[&Value],
@@ -2067,7 +2236,9 @@ fn build_all_rows(
         }
 
         let start = rows.len();
-        if let Some(roots) = threads.remove(&(tid, "")) {
+        let roots = threads.remove(&(tid, "")).unwrap_or_default();
+        let meta = turn_metadata(turn, &roots);
+        if !roots.is_empty() {
             let mut pending: Vec<_> = roots.into_iter().rev().map(|seg| (seg, None)).collect();
             let mut agent_number = 0;
             while let Some((seg, parent)) = pending.pop() {
@@ -2186,6 +2357,7 @@ fn build_all_rows(
                                 format!("tool:{sid}"),
                                 true,
                                 RowKind::Tool {
+                                    kind: s(tc, "kind").to_owned(),
                                     id: sid,
                                     title,
                                     detail,
@@ -2280,20 +2452,23 @@ fn build_all_rows(
                 })
             {
                 *slot = Some(id);
-                continue;
+            } else {
+                rows.push(row(
+                    format!("msg:{id}:failed"),
+                    true,
+                    RowKind::Assistant {
+                        id: format!("{id}:failed"),
+                        retry: Some(id),
+                        content: String::new(),
+                        status: "failed".into(),
+                        error,
+                        is_plan: false,
+                    },
+                ));
             }
-            rows.push(row(
-                format!("msg:{id}:failed"),
-                true,
-                RowKind::Assistant {
-                    id: format!("{id}:failed"),
-                    retry: Some(id),
-                    content: String::new(),
-                    status: "failed".into(),
-                    error,
-                    is_plan: false,
-                },
-            ));
+        }
+        if let Some(first) = rows[start..].iter_mut().find(|r| r.indented) {
+            first.turn_header = Some(meta.into());
         }
     }
     (rows, has_thinking)
@@ -2426,20 +2601,69 @@ fn question_history_notice(seg: &Value) -> (String, bool) {
     (lines.join("\n"), expired)
 }
 
+fn group_summary(rows: &[Row]) -> String {
+    let mut commands = true;
+    let mut failed = 0;
+    let mut running = false;
+    for row in rows {
+        if let RowKind::Tool { kind, status, .. } = &row.kind {
+            commands &= kind == "command_execution";
+            failed += usize::from(status == "failed");
+            running |= status == "running";
+        }
+    }
+    let mut summary = if commands && !running {
+        format!("Ran {} commands", rows.len())
+    } else {
+        format!("{} tool calls", rows.len())
+    };
+    if failed > 0 {
+        summary.push_str(&format!(" · {failed} failed"));
+    }
+    if running {
+        summary.push_str(" · Running…");
+    }
+    summary
+}
+
 fn filter_visible_rows(
     all: &[Row],
     expanded: &HashMap<String, Option<ToolRead>>,
+    groups: &HashSet<String>,
     show_thinking: bool,
     live_thinking: bool,
 ) -> Vec<Row> {
     let mut out = Vec::with_capacity(all.len());
-    let mut in_assistant = false;
+    let mut header = None;
     let mut open = HashSet::new();
-    for r in all {
+    // Split before filtering so even hidden thinking ends a run.
+    let tool = |r: &Row| matches!(&r.kind, RowKind::Tool { kind, .. } if kind != "subagent");
+    for run in
+        all.chunk_by(|a, b| b.turn_header.is_none() && a.parent == b.parent && tool(a) && tool(b))
+    {
+        let r = &run[0];
+        if r.turn_header.is_some() {
+            header = r.turn_header.clone();
+        }
         if r.parent
             .as_ref()
             .is_some_and(|p| !open.contains(p.id.as_str()))
         {
+            continue;
+        }
+        if run.len() > 1 {
+            let key = format!("group:{}", r.key);
+            let expanded = groups.contains(&key);
+            out.push(Row {
+                parent: r.parent.clone(),
+                turn_header: header.take(),
+                ..row(key, true, RowKind::ToolGroup(group_summary(run)))
+            });
+            if expanded {
+                let start = out.len();
+                out.extend_from_slice(run);
+                out[start].turn_header = None;
+            }
             continue;
         }
         if let RowKind::Tool { id, .. } = &r.kind
@@ -2448,7 +2672,7 @@ fn filter_visible_rows(
             open.insert(id.as_str());
         }
         if !r.indented && r.parent.is_none() {
-            in_assistant = false;
+            header.get_or_insert_default();
             out.push(r.clone());
             continue;
         }
@@ -2471,10 +2695,7 @@ fn filter_visible_rows(
             }
             _ => r.clone(),
         };
-        if !in_assistant {
-            in_assistant = true;
-            next.turn_header = true;
-        }
+        next.turn_header = header.take();
         out.push(next);
     }
     out
@@ -2839,16 +3060,15 @@ fn typed_markdown(input: &str) -> String {
     out
 }
 
-fn copy_button(id: impl Into<SharedString>, text: String, muted: gpui::Hsla) -> AnyElement {
-    let button = Button::new(id.into())
+fn copy_button(id: impl Into<SharedString>, text: String, muted: gpui::Hsla) -> Button {
+    Button::new(id.into())
         .ghost()
         .xsmall()
         .text_color(muted)
         .label("Copy")
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        });
-    crate::ui::chat_button(button, "Copy", false)
+        })
 }
 
 fn render_code_actions(
@@ -3084,6 +3304,342 @@ mod tests {
         check(&mut cx, true, true);
         t.update(&mut cx, |t, cx| t.toggle_tool("one", cx));
         check(&mut cx, false, false);
+    }
+
+    #[test]
+    fn completed_turn_time_uses_own_work_and_ignores_later_events() {
+        let mut turn = json!({"timestamp":"2026-06-12T23:05:00-04:00","status":"complete"});
+        let mut answer = json!({"kind":"assistant_message","completed_at":"2026-06-13T03:06:14Z"});
+        let peer = json!({"kind":"peer_message","completed_at":"2026-06-14T03:00:00Z"});
+        assert_eq!(
+            turn_metadata(&turn, &[&answer, &peer]),
+            "· 03:05 UTC · worked 1m 14s"
+        );
+        turn["status"] = json!("streaming");
+        assert_eq!(turn_metadata(&turn, &[&answer]), "· 03:05 UTC");
+        turn["status"] = json!("complete");
+        turn["timestamp"] = json!("invalid");
+        assert!(turn_metadata(&turn, &[&answer]).is_empty());
+        answer["timestamp"] = json!("2026-06-13T03:06:02Z");
+        assert_eq!(turn_metadata(&turn, &[&answer]), "· 03:06 UTC · worked 12s");
+        answer["completed_at"] = json!("2026-06-13T03:06:00Z");
+        assert_eq!(turn_metadata(&turn, &[&answer]), "· 03:06 UTC");
+        answer["completed_at"] = Value::Null;
+        assert_eq!(turn_metadata(&turn, &[&answer]), "· 03:06 UTC");
+    }
+
+    #[gpui::test]
+    fn groups_stop_at_turns_subagents_text_notices_and_hidden_thinking(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let turns = ["a", "b"].map(|id| json!({"id":id,"role":"assistant"}));
+        let call =
+            |id, turn| json!({"id":id,"turn_id":turn,"kind":"tool_call","tool_call":{"title":id}});
+        let segments = [
+            call("1", "a"),
+            call("2", "b"),
+            json!({"id":"agent","turn_id":"b","kind":"tool_call","tool_call":{"kind":"subagent"}}),
+            call("3", "b"),
+            json!({"id":"think","turn_id":"b","kind":"reasoning","content":"Thought"}),
+            call("4", "b"),
+            json!({"id":"answer","turn_id":"b","kind":"assistant_message","content":"Ready"}),
+            call("5", "b"),
+            json!({"id":"notice","turn_id":"b","kind":"context_compaction"}),
+            call("6", "b"),
+            call("7", "b"),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        t.read_with(&cx, |t, _| {
+            assert_eq!(
+                t.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+                [
+                    "tool:1",
+                    "tool:2",
+                    "tool:agent",
+                    "tool:3",
+                    "tool:4",
+                    "msg:answer",
+                    "tool:5",
+                    "notice:notice",
+                    "group:tool:6"
+                ]
+            );
+            assert_eq!(t.rows.last().unwrap().reading_text(false), "2 tool calls");
+        });
+
+        let turn = json!({"id":"a","role":"assistant","status":"complete","timestamp":"2026-06-12T03:05:00Z"});
+        let steered = [
+            json!({"id":"r","turn_id":"a","kind":"reasoning","content":"Thought"}),
+            json!({"id":"u","turn_id":"a","kind":"user_message","content":"Take the east trail"}),
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Ready","completed_at":"2026-06-12T03:05:12Z"}),
+        ];
+        set_owned(&t, &[turn], &steered, true, &mut cx);
+        t.read_with(&cx, |t, _| {
+            assert_eq!(t.rows[1].key, "msg:m");
+            assert_eq!(
+                t.rows[1].turn_header.as_deref(),
+                Some("· 03:05 UTC · worked 12s")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn tool_group_promotion_preserves_open_result_offset(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let calls = [
+            json!({"id":"one","turn_id":"a","kind":"tool_call","tool_call":{"title":"North","output":"Line\n".repeat(80)}}),
+            json!({"id":"two","turn_id":"a","kind":"tool_call","tool_call":{"title":"East"}}),
+        ];
+        let window = cx.update(|w, _| w.window_handle());
+        cx.simulate_window_resize(window, gpui::size(px(640.), px(180.)));
+        set_owned(&t, &turns, &calls[..1], true, &mut cx);
+        t.update(&mut cx, |t, cx| t.toggle_tool("one", cx));
+        cx.run_until_parked();
+        t.update(&mut cx, |t, cx| {
+            t.scroller.update(cx, |s, cx| {
+                s.scroll_to_offset(
+                    gpui::ListOffset {
+                        item_ix: 0,
+                        offset_in_item: px(23.),
+                    },
+                    cx,
+                )
+            })
+        });
+        let check = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            t.read_with(cx, |t, cx| {
+                let pos = t.scroll_position(cx).unwrap();
+                assert_eq!(pos.key, "tool:one");
+                assert_eq!(pos.offset.offset_in_item, px(23.));
+            });
+        };
+        check(&mut cx);
+        set_owned(&t, &turns, &calls, false, &mut cx);
+        check(&mut cx);
+    }
+
+    fn focused_label(cx: &mut VisualTestContext) -> Value {
+        cx.run_until_parked();
+        let tree: Value =
+            serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
+        tree["nodes"][tree["gpui_focus"].as_str().unwrap_or_default()]["aria"]["label"].clone()
+    }
+
+    fn check_promotion_focus(cx: &mut TestAppContext, home: bool) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let calls = ["North", "East"]
+            .map(|id| json!({"id":id,"turn_id":"a","kind":"tool_call","tool_call":{"title":id}}));
+        set_owned(&t, &turns, &calls[..1], true, &mut cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        if home {
+            cx.simulate_keystrokes("home");
+        }
+        assert_eq!(focused_label(&mut cx), "Expand North");
+        set_owned(&t, &turns, &calls, false, &mut cx);
+        assert_eq!(focused_label(&mut cx), "Expand 2 tool calls");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(focused_label(&mut cx), "Collapse 2 tool calls");
+        t.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 3));
+    }
+
+    #[gpui::test]
+    fn tool_group_promotion_keeps_home_focus(cx: &mut TestAppContext) {
+        check_promotion_focus(cx, true);
+    }
+
+    #[gpui::test]
+    fn tool_group_promotion_keeps_tab_focus(cx: &mut TestAppContext) {
+        check_promotion_focus(cx, false);
+    }
+
+    fn check_row_focus(cx: &mut VisualTestContext, steps: &[(&str, &str)]) {
+        for &(key, label) in steps {
+            cx.simulate_keystrokes(key);
+            if key == "enter" {
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+            }
+            assert_eq!(focused_label(cx), label, "after {key}");
+        }
+    }
+
+    #[gpui::test]
+    fn adjacent_tool_returns_focus_to_answer_at_tail(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let segments = [
+            json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{"title":"North"}}),
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Ready"}),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        cx.run_until_parked();
+        t.read_with(&cx, |t, cx| {
+            assert!(t.scroller.read(cx).is_following_tail())
+        });
+        check_row_focus(
+            &mut cx,
+            &[
+                ("tab", "Expand North"),
+                ("end", "Spark · Ready"),
+                ("shift-tab", "Expand North"),
+                ("tab", "Spark · Ready"),
+            ],
+        );
+    }
+
+    // While following the tail GPUI lays out rows in reverse.
+    fn scroll_to_first_row(t: &Entity<Transcript>, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        t.update(cx, |t, cx| {
+            t.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx))
+        });
+        cx.run_until_parked();
+        t.read_with(cx, |t, cx| {
+            assert!(!t.scroller.read(cx).is_following_tail())
+        });
+    }
+
+    #[gpui::test]
+    fn adjacent_tool_returns_focus_to_thinking_when_scrolled_up(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let segments = [
+            json!({"id":"r","turn_id":"a","kind":"reasoning","content":"**Route**"}),
+            json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{"title":"North"}}),
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Line\n\n".repeat(100)}),
+        ];
+        t.update(&mut cx, |t, cx| t.set_show_thinking(true, false, cx));
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        scroll_to_first_row(&t, &mut cx);
+        check_row_focus(
+            &mut cx,
+            &[
+                ("tab", "Hide thinking"),
+                ("tab", "**Route**"),
+                ("home", "**Route**"),
+                ("tab", "Expand North"),
+                ("shift-tab", "**Route**"),
+            ],
+        );
+    }
+
+    fn check_tool_focus(cx: &mut TestAppContext, steps: &[(&str, &str)]) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let segments = [
+            json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{"title":"North"}}),
+            json!({"id":"e","turn_id":"a","kind":"tool_call","tool_call":{"title":"East"}}),
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Line\n\n".repeat(100)}),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
+        scroll_to_first_row(&t, &mut cx);
+        check_row_focus(&mut cx, steps);
+        t.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 4));
+    }
+
+    #[gpui::test]
+    fn tool_group_keeps_focus_after_shift_tab_and_collapse(cx: &mut TestAppContext) {
+        check_tool_focus(
+            cx,
+            &[
+                ("tab", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+                ("tab", "Expand North"),
+                ("shift-tab", "Collapse 2 tool calls"),
+                ("enter", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn mixed_navigation_returns_to_group_heading(cx: &mut TestAppContext) {
+        check_tool_focus(
+            cx,
+            &[
+                ("tab", "Expand 2 tool calls"),
+                ("home", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+                ("tab", "Expand North"),
+                ("shift-tab", "Collapse 2 tool calls"),
+                ("enter", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn mixed_navigation_returns_to_first_call(cx: &mut TestAppContext) {
+        check_tool_focus(
+            cx,
+            &[
+                ("tab", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+                ("down", "Expand North"),
+                ("tab", "Expand East"),
+                ("shift-tab", "Expand North"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn tool_group_keyboard_and_output_survive_streaming(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let mut calls = ["North", "South", "East"].map(|id| {
+            json!({"id":id,"turn_id":"a","kind":"tool_call",
+            "tool_call":{"title":id,"kind":"command_execution","status":"completed"}})
+        });
+        calls[1]["tool_call"]["status"] = json!("failed");
+        calls[0]["tool_call"]["status"] = json!("running");
+        set_owned(&t, &turns, &calls[..2], true, &mut cx);
+        let tree = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+        };
+        let enter = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+        };
+        let collapsed = tree(&mut cx);
+        assert!(collapsed.contains("Expand 2 tool calls · 1 failed · Running…"));
+        assert!(!collapsed.contains("North"));
+        calls[0]["tool_call"]["output"] = json!("Hidden");
+        t.update(&mut cx, |t, cx| assert!(t.update_stream(&calls[0], cx)));
+        cx.update(|w, cx| w.focus_next(cx));
+        enter(&mut cx);
+        assert!(tree(&mut cx).contains("Expand North"));
+        cx.simulate_keystrokes("down");
+        enter(&mut cx);
+        assert!(tree(&mut cx).contains("Hidden"));
+        calls[0]["tool_call"]["output"] = json!("Updated");
+        t.update(&mut cx, |t, cx| assert!(t.update_stream(&calls[0], cx)));
+        calls[0]["tool_call"]["status"] = json!("completed");
+        set_owned(&t, &turns, &calls, false, &mut cx);
+        let expanded = tree(&mut cx);
+        assert!(expanded.contains("Collapse Ran 3 commands · 1 failed"));
+        assert!(expanded.contains("Updated"));
+        cx.simulate_keystrokes("up");
+        enter(&mut cx);
+        assert!(!tree(&mut cx).contains("North"));
+        set_owned(&t, &turns, &calls[..1], false, &mut cx);
+        t.update(&mut cx, |t, cx| t.toggle_tool("North", cx));
+        set_owned(&t, &turns, &calls, false, &mut cx);
+        assert!(tree(&mut cx).contains("Updated"));
     }
 
     #[gpui::test]
@@ -3686,7 +4242,14 @@ mod tests {
             assert_eq!(t.has_thinking, has_thinking);
             assert!(t.all_rows == rows);
             assert!(
-                t.rows == filter_visible_rows(&rows, &t.expanded_tools, t.show_thinking, false)
+                t.rows
+                    == filter_visible_rows(
+                        &rows,
+                        &t.expanded_tools,
+                        &t.expanded_groups,
+                        t.show_thinking,
+                        false
+                    )
             );
         };
         transcript.update(&mut cx, |t, cx| {
@@ -3795,7 +4358,7 @@ mod tests {
         cx.run_until_parked();
         let (rows_before, msg_id_before) = transcript.read_with(&cx, |t, _| {
             assert!(t.has_thinking && !t.show_thinking);
-            assert!(t.rows[1].turn_header);
+            assert!(t.rows[1].turn_header.is_some());
             (
                 t.rows.len(),
                 t.texts.get("msg:s3").map(|c| c.state.entity_id()),
@@ -3988,7 +4551,37 @@ mod tests {
     }
 
     #[gpui::test]
-    fn long_chat_preserves_scroll_on_prepend_and_resets_on_switch(cx: &mut TestAppContext) {
+    fn removing_cached_history_also_discards_its_scroll(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| crate::Spark::new(crate::Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.active = Some("a".into());
+                v.chats.entry("a".into()).or_default().handle = "trail".into();
+                v.summary_generation = Some("db".into());
+                v.history.cursor_revision = Some(1);
+                v.history.generation = Some("db".into());
+                v.history.merge("a", serde_json::from_value(json!({"generation":"db","rows":[
+                    {"kind":"turn","id":"u","position":"1","revision":"1","conversation_id":"a",
+                    "deleted":false,"payload":{"id":"u","role":"user","content":"First"}}
+                ]})).unwrap(), false).unwrap();
+                v.show(true, cx);
+                v.transcript.update(cx, |t, cx| {
+                    t.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx))
+                });
+                v.stash_active_history(cx);
+                assert!(v.restore_cached_history(cx).is_some());
+                assert!(v.transcript.read(cx).scroll_position(cx).is_some());
+                v.stash_active_history(cx);
+                v.history_cache.remove("a");
+                assert!(v.restore_cached_history(cx).is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn long_chat_preserves_scroll_on_prepend_and_return(cx: &mut TestAppContext) {
         let (transcript, mut cx) = mount(cx);
         let make = |range: std::ops::Range<usize>| -> (Vec<Value>, Vec<Value>) {
             let (mut turns, mut segs) = (Vec::new(), Vec::new());
@@ -4046,15 +4639,39 @@ mod tests {
             assert!(text.as_str().contains("[image: Map]"));
         });
 
-        let (other_t, other_s) = make(100..102);
+        let offset = gpui::ListOffset {
+            item_ix: 50,
+            offset_in_item: px(13.),
+        };
+        let a = transcript.update(&mut cx, |t, cx| {
+            t.scroller
+                .update(cx, |s, cx| s.scroll_to_offset(offset, cx));
+            t.scroll_position(cx).unwrap()
+        });
+        let (other_t, other_s) = make(100..140);
         set_owned(&transcript, &other_t, &other_s, true, &mut cx);
         cx.run_until_parked();
         transcript.read_with(&cx, |t, cx| {
             assert!(
-                t.rows.len() == 4
+                t.rows.len() == 80
                     && t.scroller.read(cx).is_following_tail()
+                    && t.scroll_position(cx).is_none()
                     && !t.texts.contains_key("msg:s-25")
             )
+        });
+        set_owned(&transcript, &more_t, &more_s, true, &mut cx);
+        transcript.update(&mut cx, |t, cx| t.restore_scroll(a, cx));
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, cx| {
+            assert!(!t.scroller.read(cx).is_following_tail());
+            assert_eq!(t.scroller.read(cx).logical_scroll_top(), offset);
+        });
+        let (other_t, other_s) = make(100..141);
+        set_owned(&transcript, &other_t, &other_s, true, &mut cx);
+        cx.run_until_parked();
+        transcript.read_with(&cx, |t, cx| {
+            assert!(t.scroller.read(cx).is_following_tail());
+            assert!(t.texts.contains_key("msg:s-140"));
         });
     }
 
@@ -4224,24 +4841,27 @@ mod tests {
         assert_eq!(summary_parts("Map"), ("Thinking", "Map"));
 
         let (transcript, mut cx) = mount(cx);
-        transcript.update_in(&mut cx, |t, w, cx| {
+        let turn = json!({"id":"a","role":"assistant","status":"streaming"});
+        let mut seg =
+            json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":""});
+        transcript.update(&mut cx, |t, cx| {
             assert!(!t.show_thinking && t.thinking_busy);
-            let turn = json!({"id":"a","role":"assistant","status":"streaming"});
-            let mut seg = json!({"id":"r","turn_id":"a","kind":"reasoning","status":"streaming","content":""});
             t.set(&[&turn], &[&seg], &Workflows::default(), true, cx);
             assert!(!t.has_thinking && matches!(t.rows[0].kind, RowKind::ThinkingIndicator));
-            t.set_live_thinking(Some((3,None)), cx);
+            t.set_live_thinking(Some((3, None)), cx);
             assert!(t.rows.is_empty());
-            seg["content"]=json!("Checking routes.");
+            seg["content"] = json!("Checking routes.");
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(t.has_thinking && t.rows.is_empty());
             t.set_show_thinking(true, false, cx);
-            let _ = t.render_row(0, w, cx);
+        });
+        cx.run_until_parked();
+        transcript.update(&mut cx, |t, cx| {
             let text = t.texts["think:r"].state.entity_id();
-            t.set_live_thinking(Some((4,Some(500))),cx);
+            t.set_live_thinking(Some((4, Some(500))), cx);
             assert_eq!(text, t.texts["think:r"].state.entity_id());
-            t.set_live_thinking(None,cx);
-            seg["content"]=json!(" ");
+            t.set_live_thinking(None, cx);
+            seg["content"] = json!(" ");
             seg["status"] = json!("complete");
             t.set(&[&turn], &[&seg], &Workflows::default(), false, cx);
             assert!(!t.has_thinking && t.rows.is_empty());

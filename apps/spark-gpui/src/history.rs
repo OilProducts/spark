@@ -70,6 +70,8 @@ pub struct Thinking {
 
 #[derive(Default)]
 pub struct History {
+    // None follows the tail. The chat's cache lifetime also bounds its reading position.
+    pub(super) scroll: Option<crate::transcript::ScrollPosition>,
     pub thinking: Thinking,
     pub generation: Option<String>,
     pub live_revision: u64,
