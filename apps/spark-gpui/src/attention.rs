@@ -71,6 +71,8 @@ impl AttentionItem {
 
 #[derive(Default)]
 pub(super) struct Inbox {
+    pub open: bool,
+    pub show_snoozed: bool,
     pub focus_request: Option<String>,
     pub items: Option<Vec<AttentionItem>>,
     pub failure: Option<String>,
@@ -96,14 +98,13 @@ impl Inbox {
             .is_some_and(|items| items.contains(item))
     }
 
-    pub fn label(&self, disconnected: bool, reads: &read_state::ReadState) -> String {
+    pub fn label(&self, disconnected: bool, active: usize) -> String {
         if disconnected || self.failure.is_some() {
             return "Inbox · Check failed".into();
         }
         let Some(items) = &self.items else {
             return "Inbox · Checking…".into();
         };
-        let active = self.active_items(reads).count();
         if active == 0 && !items.is_empty() {
             format!("Inbox · {} snoozed", items.len())
         } else {
@@ -176,6 +177,15 @@ fn items(payload: Value) -> Result<Vec<AttentionItem>> {
 }
 
 impl Spark {
+    pub(super) fn trigger_problem_count(&self) -> usize {
+        self.triggers
+            .items
+            .iter()
+            .filter(|t| t.problem.is_some())
+            .count()
+            + self.triggers.invalid.len()
+    }
+
     pub(super) fn refresh_inbox(&mut self, cx: &mut Context<Self>) {
         let request = self.api.attention();
         // As with project discovery, replacing the task cancels older reads.
@@ -193,22 +203,16 @@ impl Spark {
     }
 
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.open = false;
-        if !self.panel_is(Panel::Inbox) {
-            self.leave_overlays(cx);
-            self.overlay = Some(Overlay::Inbox);
-        }
+        self.prepare_popover(cx);
+        self.inbox.open = true;
+        self.inbox.show_snoozed = false;
         self.inbox.focus_request = None;
         self.picker_focus.focus(window, cx);
         self.refresh_inbox(cx);
     }
 
     pub(super) fn close_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay == Some(Overlay::Inbox) {
-            self.overlay = None;
-        }
-        self.inbox.replying = None;
-        self.inbox.notice = None;
+        self.clear_popovers();
         self.return_from_panel(window, cx);
     }
 
@@ -234,8 +238,9 @@ impl Spark {
             return;
         };
         self.sidebar.reveal(&item.project_path);
-        self.close_inbox(window, cx);
+        self.leave_overlays(cx);
         self.select(id.clone(), window, cx);
+        self.return_from_panel(window, cx);
         if item.kind == "chat_question" {
             self.inbox.question = Some(item.clone());
             if self.history_ready() {
@@ -354,10 +359,7 @@ mod tests {
         assert!(!inbox.can_answer(&inbox.items.as_ref().unwrap()[1]));
         inbox.apply(items(json!({"items":[request,request]})));
         assert!(!inbox.can_answer(&target));
-        assert_eq!(
-            inbox.label(false, &Default::default()),
-            "Inbox · Check failed"
-        );
+        assert_eq!(inbox.label(false, 1), "Inbox · Check failed");
         inbox.apply(items(payload));
         assert_eq!(inbox.drafts[&target.id], draft);
         assert!(inbox.can_answer(&target));
@@ -373,7 +375,7 @@ mod tests {
         inbox.apply(items(json!({"items":[question]})));
         assert!(inbox.drafts.is_empty() && inbox.replying.is_none());
         assert!(!inbox.can_answer(&target));
-        assert_eq!(inbox.label(false, &Default::default()), "Inbox · 1");
+        assert_eq!(inbox.label(false, 1), "Inbox · 1");
     }
 
     #[test]
