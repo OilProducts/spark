@@ -92,6 +92,8 @@ impl Spark {
                 .when(disabled, |b| b.text_color(c.muted))
                 .when(!disabled, |b| {
                     b.cursor_pointer()
+                        // Moving focus out of the path field can drop mouse-up in the browser.
+                        .on_any_mouse_down(|_, w, _| w.prevent_default())
                         .on_click(on_browse(Some(path.to_owned())))
                         .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
                             open(&gpui::ClickEvent::default(), w, cx)

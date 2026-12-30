@@ -3936,7 +3936,12 @@ mod nav_tests {
             cx.notify();
         });
         cx.run_until_parked();
-        click(&mut cx, "browse-crumb:1");
+        let home = cx.debug_bounds("browse-crumb:1").unwrap().center();
+        cx.simulate_mouse_down(home, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        cx.update(|w, cx| assert!(app.read(cx).path.focus_handle(cx).is_focused(w)));
+        cx.simulate_mouse_up(home, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
         app.read_with(&cx, |v, cx| assert_eq!(v.path.read(cx).value(), "/home"));
         cx.simulate_keystrokes("escape");
         cx.update(|w, cx| assert!(app.read(cx).composer.focus_handle(cx).is_focused(w)));
