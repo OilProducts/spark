@@ -30,6 +30,8 @@ Spark gives each agent a conversation you can open, question and steer. Use Spar
 
 ## Working with agents
 
+On desktop and in the browser, use the top bar for **Overview**, **Chats**, **Board**, **Triggers**, **Usage**, **Inbox** and **Settings**. Ctrl+Alt+B toggles the resizable chat sidebar. Below 1024 px it opens a drawer. After you link a machine, use the machine name at the top left to switch workspaces. Teal marks a linked workspace. Choose **Local** to return home.
+
 For example, ask a conversation to compare venues for an event. It can ask one peer to check accessibility and another to compare costs. Each peer can ask for clarification in the same conversation. The requester can follow up by message, withdraw an open request, or collect the answers as peers resolve their requests.
 
 - **Overview** groups related conversations across projects and linked machines. Open the agent graph to see who created a chat, who exchanged messages and who owes a reply. Select a remote agent to open its chat on the machine named on its card.

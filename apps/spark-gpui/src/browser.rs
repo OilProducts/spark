@@ -115,7 +115,7 @@ impl Spark {
                 };
                 self.open_overview(w, cx);
                 self.sidebar.reveal(&path);
-                self.sidebar.open = narrow_browser(w);
+                self.sidebar.open = narrow_window(w);
             }
             "chats" => {
                 if !self.overview.summaries {
@@ -157,7 +157,6 @@ impl Spark {
                 } else {
                     None
                 };
-                self.open_overview(w, cx);
                 self.open_triggers(key, w, cx);
             }
             "settings" => self.open_settings(w, cx),
@@ -362,7 +361,7 @@ impl Button {
         self
     }
 
-    pub fn tooltip(mut self, label: &'static str) -> Self {
+    pub fn tooltip(mut self, label: impl Into<gpui::SharedString>) -> Self {
         self.item = self.item.tooltip(label);
         self
     }

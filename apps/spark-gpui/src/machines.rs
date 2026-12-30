@@ -188,6 +188,7 @@ struct Listing {
 
 #[derive(Default)]
 pub(super) struct Switcher {
+    pub(super) open: bool,
     links: Option<Snapshot>,
     local: Option<(String, String)>,
     read: Option<Task<()>>,

@@ -317,12 +317,10 @@ impl Spark {
                 cx.notify();
             });
         }));
-        self.trigger_issues_dirty = true;
-        self.sync_visible_feeds(cx);
+        self.check_definitions(cx);
     }
 
     pub(super) fn check_definitions(&mut self, cx: &mut Context<Self>) {
-        self.trigger_issues_dirty = false;
         let request = self.api.trigger_issues();
         self.triggers.issue_read = Some(cx.spawn(async move |this, cx| {
             let data = api::json(request).await.and_then(|data| {
@@ -348,7 +346,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !(self.overview_visible() || self.panel_is(Panel::Triggers)) {
+        if self.suspended {
             return;
         }
         self.leave_overlays(cx);
@@ -506,6 +504,9 @@ mod tests {
                 assert_eq!(v.active.as_deref(), Some("c"));
                 assert!(!v.panel_is(Panel::Triggers) && !v.send_pending("chat"));
                 v.live = None;
+                v.receive(json!({"type":"trigger.upsert","payload":{}}), window, cx)
+                    .unwrap();
+                assert!(v.triggers.read.is_some() && v.triggers.issue_read.is_some());
             });
         });
     }

@@ -23,7 +23,7 @@ impl Overview {
         }
     }
 
-    fn unread(&self, inbox: &attention::Inbox, reads: &read_state::ReadState) -> bool {
+    pub(super) fn unread(&self, inbox: &attention::Inbox, reads: &read_state::ReadState) -> bool {
         inbox
             .active_items(reads)
             .any(|item| !self.seen.contains(item))
@@ -31,30 +31,6 @@ impl Overview {
 }
 
 impl Spark {
-    pub(super) fn overview_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let visible = self.overview_visible();
-        let unread = self.overview.unread(&self.inbox, &self.reads);
-        let button = Button::new("overview")
-            .w_full()
-            .small()
-            .label(if unread {
-                "●  Overview · New"
-            } else {
-                "Overview"
-            })
-            .aria_selected(visible)
-            .on_click(cx.listener(|v, _, w, cx| v.open_overview(w, cx)));
-        ui::chat_button(
-            button,
-            if unread {
-                "Overview, new attention"
-            } else {
-                "Overview"
-            },
-            false,
-        )
-    }
-
     pub(super) fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel_is(Panel::Board) {
             self.overview.resume_board = true;

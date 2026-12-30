@@ -94,7 +94,7 @@ Spark keeps preference drafts on conflict. `appearance` accepts `system`, `light
 
 ### Home sidebar split
 
-On desktop, GPUI stores the horizontal sidebar width as a fraction of the window width in `home_sidebar_primary_split_ratio` (a finite number from 0 to 1). Drag the divider to resize it. Spark limits the width to 240–480 px and reserves space for the main pane. **Reset layout** clears the ratio and restores the default width of 264 px. Conversation scrolling, selected records and drafts remain session state.
+In desktop and browser windows at least 1024 px wide, GPUI stores the horizontal sidebar width as a fraction of the window width in `home_sidebar_primary_split_ratio` (a finite number from 0 to 1). Drag the divider to resize it. Spark limits the width to 240–480 px and reserves space for the main pane. **Reset layout** clears the ratio and restores the default width of 264 px. Linked workspaces use the home client’s width. Below 1024 px, the top bar opens a chat drawer without changing the saved width. Conversation scrolling, selected records and drafts remain session state.
 
 ## Server and client connections
 
