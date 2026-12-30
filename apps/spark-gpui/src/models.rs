@@ -1218,6 +1218,10 @@ impl Spark {
         }
         let card = div()
             .id("model-panel")
+            .when(chat && !picker.effort_only, |panel| {
+                // Moving focus out of search on pointer down can lose the release on Web.
+                panel.capture_any_mouse_down(|_, w, _| w.prevent_default())
+            })
             .key_context("ModelPicker")
             .track_focus(&self.picker_focus)
             .flex_shrink_0()
