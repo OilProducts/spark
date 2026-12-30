@@ -588,6 +588,7 @@ impl Spark {
         self.peer_on_resume = None;
         #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         self.dictation.leave_draft();
+        self.close_chat_picker(cx);
         self.suspended = true;
         self.live = None;
         self.live_epoch += 1;

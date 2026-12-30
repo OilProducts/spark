@@ -303,6 +303,7 @@ impl Spark {
         };
         let text = self.composer.read(cx).value();
         if !self.chat_visible()
+            || self.chat_picker_open()
             || self.dictating()
             || !self.history_ready()
             || d.questions.is_pending()

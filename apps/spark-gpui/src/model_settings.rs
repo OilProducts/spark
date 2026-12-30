@@ -482,25 +482,52 @@ impl Spark {
         label
     }
 
+    pub(super) fn chat_picker_open(&self) -> bool {
+        self.picker
+            .as_ref()
+            .is_some_and(|p| p.scope == PickerScope::Chat)
+    }
+
+    pub(super) fn close_chat_picker(&mut self, cx: &mut Context<Self>) {
+        if self.chat_picker_open() {
+            self.close_models(cx);
+        }
+    }
+
     pub(super) fn model_button(&self, scope: PickerScope, cx: &mut Context<Self>) -> Button {
         let label = self.model_label(scope);
         let id = match scope {
             PickerScope::Workspace => "workspace-model",
             PickerScope::Utility => "utility-model",
+            // Outside mouse-down dismisses the popover. Give the close button
+            // its own identity so mouse-up cannot click the newly exposed opener.
+            PickerScope::Chat if self.chat_picker_open() => "close-model",
             PickerScope::Chat => "choose-model",
         };
         ui::colors(cx)
             .panel_button(id, self.models_locked(scope))
+            .when(scope == PickerScope::Chat, |b| {
+                b.aria_expanded(self.chat_picker_open())
+            })
             .small()
             .ghost()
             .flex_initial()
             .min_w_24()
             .accessibility_label(label.clone())
-            .child(div().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .debug_selector(move || id.into())
+                    .min_w_0()
+                    .truncate()
+                    .child(label),
+            )
             .on_click(cx.listener(move |view, _, window, cx| view.open_models(scope, window, cx)))
     }
 
     pub(super) fn models_locked(&self, scope: PickerScope) -> bool {
+        if scope == PickerScope::Chat && self.chat_picker_open() {
+            return false;
+        }
         self.model_busy(scope)
             || self.disconnected
             || self.dictating()
@@ -519,6 +546,10 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if scope == PickerScope::Chat && self.chat_picker_open() {
+            self.cancel_models(window, cx);
+            return;
+        }
         if !self.models_locked(scope)
             && let Some(settings) = self.model_view(scope).cloned()
         {
@@ -733,12 +764,13 @@ impl Spark {
                 Ok::<_, anyhow::Error>(())
             }
             .await;
-            let _ = this.update(cx, |view, cx| {
+            let _ = this.update_in(cx, |view, window, cx| {
                 view.finish_model_save(
                     scope,
                     target.as_ref().map(|t| t.0.as_str()),
                     blank.is_some(),
                     result,
+                    window,
                     cx,
                 );
             });
@@ -759,6 +791,7 @@ impl Spark {
         chat: Option<&str>,
         blank: bool,
         result: Result<()>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let error = result.err().map(|error| {
@@ -791,7 +824,7 @@ impl Spark {
             }
         }
         if self.picker.as_ref().is_some_and(|p| p.scope == scope) {
-            self.close_models(cx);
+            self.cancel_models(window, cx);
         }
         // Never apply the acknowledgement over newer live settings.
         if !self.disconnected {
@@ -1001,6 +1034,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn chat_save_and_use_default_restore_the_draft(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.page = BasePage::Chat;
+                v.active = Some("a".into());
+                v.chats.insert("a".into(), Chat::default());
+                v.drafts.insert("a".into(), Draft::default());
+                v.history.generation = Some("db".into());
+                v.composer.update(cx, |s, cx| s.set_value("Unsent", w, cx));
+                v.chat_model = Some(
+                    serde_json::from_value(json!({
+                        "revision":"1", "source":"conversation",
+                        "stored":{"provider":"codex","model":"lake"}
+                    }))
+                    .unwrap(),
+                );
+                let scope = PickerScope::Chat;
+                for group in [
+                    Some(ModelSettings {
+                        provider: Some("codex".into()),
+                        model: Some("ridge".into()),
+                        ..Default::default()
+                    }),
+                    None,
+                ] {
+                    v.open_models(scope, w, cx);
+                    v.model_list = None;
+                    v.discovery = Some(ModelDiscovery {
+                        models: vec![Model {
+                            provider: "codex".into(),
+                            id: "ridge".into(),
+                            ..Default::default()
+                        }],
+                        providers: [("codex".into(), json!({"status":"available"}))].into(),
+                    });
+                    v.picker.as_mut().unwrap().draft = group.clone();
+                    v.save_model(group, w, cx);
+                    assert!(v.model_saving());
+                    v.finish_model_save(scope, Some("a"), false, Ok(()), w, cx);
+                    assert!(v.picker.is_none() && v.composer.focus_handle(cx).is_focused(w));
+                    assert_eq!(v.composer.read(cx).value(), "Unsent");
+                    v.chat_settings_task = None;
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
     fn model_save_reports_rejection_without_exposing_server_details(cx: &mut gpui::TestAppContext) {
         let view = ModelSettingsView::workspace(&invalid_section(json!({}))).unwrap();
         cx.update(gpui_component::init);
@@ -1021,7 +1106,7 @@ mod tests {
                         status: reqwest::StatusCode::from_u16(code).unwrap(),
                         detail: "private probe error".into(),
                     };
-                    v.finish_model_save(scope, None, false, Err(error.into()), cx);
+                    v.finish_model_save(scope, None, false, Err(error.into()), w, cx);
                     assert_eq!(v.error.as_deref(), Some(message));
                 }
             });
@@ -1175,6 +1260,7 @@ mod tests {
                     None,
                     false,
                     Err(anyhow::anyhow!("500 rejected")),
+                    w,
                     cx,
                 );
                 assert!(v.saving_workspace_model.is_none());
@@ -1215,7 +1301,7 @@ mod tests {
                 v.utility_model = Some(newer.clone());
                 v.picker = Some(ModelPicker::new(PickerScope::Utility, &original));
                 v.saving_workspace_model = Some(Task::ready(()));
-                v.finish_model_save(PickerScope::Utility, None, false, Ok(()), cx);
+                v.finish_model_save(PickerScope::Utility, None, false, Ok(()), w, cx);
                 assert!(v.saving_workspace_model.is_none());
                 assert!(v.picker.is_none());
                 assert!(v.error.is_none());

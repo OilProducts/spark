@@ -942,7 +942,12 @@ impl Spark {
         body
     }
 
-    pub(super) fn model_panel(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn model_panel(
+        &self,
+        picker: &ModelPicker,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let c = ui::colors(cx);
         let busy = self.model_busy(picker.scope) || self.disconnected;
         let utility = picker.scope == PickerScope::Utility;
@@ -1055,18 +1060,21 @@ impl Spark {
                 .child(actions),
         );
 
-        div()
+        let chat = picker.scope == PickerScope::Chat;
+        let card = div()
             .id("model-panel")
             .key_context("ModelPicker")
             .track_focus(&self.picker_focus)
             .flex_shrink_0()
-            .mx_6()
-            .mb_3()
+            .when(!chat, |el| {
+                el.mx_6()
+                    .mb_3()
+                    .rounded_xl()
+                    .bg(c.composer)
+                    .border_1()
+                    .border_color(c.border)
+            })
             .p_4()
-            .rounded_xl()
-            .bg(c.composer)
-            .border_1()
-            .border_color(c.border)
             .on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, _, cx| {
                 // GPUI Web maps the browser's default Enter line break back
                 // to an extra press and release, including on key repeat.
@@ -1074,7 +1082,58 @@ impl Spark {
                     cx.stop_propagation();
                 }
             }))
-            .child(body)
+            .child(body);
+        let panel = div()
+            .relative()
+            .min_h_0()
+            .text_color(c.fg)
+            .child(
+                div()
+                    .id("choose-settings")
+                    .min_h_0()
+                    .when(!chat, |el| el.size_full().py_4())
+                    .overflow_y_scroll()
+                    .track_scroll(&picker.scroll)
+                    .child(card),
+            )
+            .vertical_scrollbar(&picker.scroll);
+        if !chat {
+            return panel.flex_1().bg(c.workspace).into_any_element();
+        }
+        // Leave the header and model trigger exposed. On short windows the
+        // card may overlap the text area to keep room for scrolling.
+        div()
+            .absolute()
+            .top(px(72.))
+            .bottom(px(if window.viewport_size().height < px(590.) {
+                78.
+            } else {
+                184.
+            }))
+            .when(!narrow_browser(window), |el| el.ml_4())
+            .left_2()
+            .right_2()
+            .max_w(px(480.))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(
+                panel
+                    .id("model-popover")
+                    .role(gpui::Role::Dialog)
+                    .aria_label("This chat’s model")
+                    .tab_group()
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .max_h(px(480.))
+                    .rounded_xl()
+                    .bg(c.composer)
+                    .border_1()
+                    .border_color(c.border)
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(|view, _, w, cx| view.cancel_models(w, cx))),
+            )
             .into_any_element()
     }
 }
