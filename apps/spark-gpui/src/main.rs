@@ -1717,12 +1717,7 @@ impl Spark {
                 });
                 if self.active.is_some()
                     && self.selected().is_none()
-                    && (self.chats.is_empty()
-                        || self.page != BasePage::Chat
-                        || matches!(
-                            self.visible_panel(),
-                            Panel::Graph | Panel::Usage | Panel::Instructions
-                        ))
+                    && (self.chats.is_empty() || !self.visible_panel().is_chat())
                 {
                     if self.overlay == Some(Overlay::Instructions) {
                         self.overlay = None;
@@ -3184,6 +3179,75 @@ mod nav_tests {
             assert!(chosen.is_focused(w));
             assert!(!app.read(cx).composer.focus_handle(cx).is_focused(w));
             assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), draft);
+        });
+    }
+
+    #[gpui::test]
+    fn external_chat_deletion_preserves_the_covering_panel(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            for (panel, managed) in [
+                (Panel::Settings, None),
+                (Panel::Harnesses, None),
+                (Panel::Machines, None),
+                (Panel::Browse, None),
+                (Panel::Manage, Some("b")),
+                (Panel::Manage, Some("a")),
+            ] {
+                let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+                app.update(cx, |v, cx| {
+                    v.receive(chat_frame("conversations.snapshot", 1), w, cx)
+                        .unwrap();
+                    v.chats.entry("b".into()).or_default().project_path = "/east".into();
+                    v.select("a".into(), w, cx);
+                    v.live = None;
+                    v.awaiting_live_sync = false;
+                    v.project_list = None;
+                    v.receive(chat_frame("conversation.window", 1), w, cx)
+                        .unwrap();
+                    match panel {
+                        Panel::Settings => v.open_settings(w, cx),
+                        Panel::Harnesses => {
+                            v.open_settings(w, cx);
+                            v.open_harnesses(w, cx);
+                        }
+                        Panel::Machines => v.open_machines(w, cx),
+                        Panel::Browse => v.add_project(w, cx),
+                        Panel::Manage => {
+                            v.manage(actions::Target::Chat(managed.unwrap().into()), w, cx)
+                        }
+                        _ => unreachable!(),
+                    }
+                    assert_eq!(v.visible_panel(), panel);
+                    assert_eq!(v.page, BasePage::Chat);
+                    for kind in ["conversation.changes", "conversations.changes"] {
+                        let mut frame = chat_frame(kind, 2);
+                        frame["payload"]["rows"][0]["deleted"] = json!(true);
+                        v.receive(frame, w, cx).unwrap();
+                    }
+                    if managed == Some("a") {
+                        assert!(v.chat_visible());
+                        assert_eq!(v.active.as_deref(), Some("b"));
+                        return;
+                    }
+                    assert_eq!(v.visible_panel(), panel);
+                    assert!(v.active.is_none());
+                    assert_eq!(v.page, BasePage::Overview);
+                    assert!(!v.composer.focus_handle(cx).is_focused(w));
+
+                    let escape = gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    v.handle_panel_escape(&escape, w, cx);
+                    if panel == Panel::Harnesses {
+                        assert_eq!(v.visible_panel(), Panel::Settings);
+                        v.handle_panel_escape(&escape, w, cx);
+                    }
+                    assert!(v.overview_visible() && v.picker_focus.is_focused(w));
+                });
+            }
         });
     }
 

@@ -21,7 +21,7 @@ use gpui_component::{
 use crate::actions::Target;
 use crate::read_state::Status;
 
-use super::{Button, Chat, Input, Panel, Project, Spark, ui};
+use super::{Button, Chat, Input, Overlay, Panel, Project, Spark, ui};
 
 struct Resize(u64);
 
@@ -516,7 +516,10 @@ impl Spark {
                         Button::new("settings")
                             .small()
                             .label(settings)
-                            .aria_selected(self.panel_is(Panel::Settings))
+                            .aria_selected(matches!(
+                                self.overlay,
+                                Some(Overlay::Settings | Overlay::ServerSettings(_))
+                            ))
                             .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx))),
                     ),
             )

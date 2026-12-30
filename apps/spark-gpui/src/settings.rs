@@ -21,7 +21,7 @@ impl Spark {
         self.return_from_panel(w, cx);
     }
 
-    // Auth, model pickers and Machines can also be opened outside Settings.
+    // Model pickers and Machines can also be opened outside Settings.
     pub(super) fn enter_settings_panel(&mut self, cx: &mut Context<Self>) {
         let from_settings = self.overlay == Some(Overlay::Settings);
         self.leave_overlays(cx);
