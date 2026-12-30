@@ -68,7 +68,8 @@ impl Spark {
         let env = self.api.remote.as_ref().map(|r| r.machine.as_str());
         let (view, selection) = match self.visible_panel() {
             Panel::Board => ("board", None),
-            Panel::Harnesses | Panel::Machines | Panel::ServerSettings(_) => ("settings", None),
+            Panel::Settings | Panel::Machines | Panel::ServerSettings(_) => ("settings", None),
+            _ if self.overlay == Some(Overlay::Settings) => ("settings", None),
             _ => match self.page {
                 BasePage::Overview => ("overview", None),
                 BasePage::Triggers => (
@@ -159,10 +160,7 @@ impl Spark {
                 self.open_overview(w, cx);
                 self.open_triggers(key, w, cx);
             }
-            "settings" => {
-                self.open_overview(w, cx);
-                self.open_harnesses(w, cx);
-            }
+            "settings" => self.open_settings(w, cx),
             _ => self.open_overview(w, cx),
         }
         true

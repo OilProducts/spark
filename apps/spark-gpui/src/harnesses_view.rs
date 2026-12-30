@@ -290,6 +290,16 @@ impl Spark {
                                     auth::Provider::Claude
                                 };
                                 r.child(c.action_button(
+                                    format!("sign-in:{epoch}:{ix}"),
+                                    "Sign in…",
+                                    format!("Sign in to {}", provider.label()),
+                                    false,
+                                    saving || self.disconnected,
+                                    cx.listener(move |v, _: &(), w, cx| {
+                                        v.open_auth(provider, w, cx)
+                                    }),
+                                ))
+                                .child(c.action_button(
                                     format!("builtin:{epoch}:{ix}"),
                                     "Settings",
                                     format!("{} settings", provider.label()),

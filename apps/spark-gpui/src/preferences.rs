@@ -161,7 +161,9 @@ impl State {
 
 impl Spark {
     pub(super) fn can_choose_appearance(&self) -> bool {
-        self.overview_visible() && !self.overview.choosing && self.can_save_preferences()
+        self.panel_is(super::Panel::Settings)
+            && self.api.remote.is_none()
+            && self.can_save_preferences()
     }
 
     pub(super) fn choose_appearance(&mut self, choice: Appearance, cx: &mut Context<Self>) {
@@ -359,8 +361,8 @@ impl Spark {
                         "Preference change rejected. Check current settings."
                     }
                     _ if moving => "Order not confirmed. Check the list.",
-                    _ if layout => "Layout not confirmed. Check Overview.",
-                    _ if appearance => "Appearance not confirmed. Check Overview.",
+                    _ if layout => "Layout not confirmed. Check Settings.",
+                    _ if appearance => "Appearance not confirmed. Check Settings.",
                     _ => "Thinking preference not confirmed. Check the toggle.",
                 };
                 result

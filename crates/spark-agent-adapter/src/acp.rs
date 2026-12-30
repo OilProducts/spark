@@ -1807,7 +1807,7 @@ fn turn(
         .get(harness_id)
         .cloned()
         .ok_or_else(|| {
-            format!("ACP harness {harness_id} is not registered, or its registration is invalid. Check Overview > Models & accounts.")
+            format!("ACP harness {harness_id} is not registered, or its registration is invalid. Check Settings > Models & accounts.")
         })?
         .restore_env(
             live_harness(request, harness_id).as_ref(),
@@ -4140,7 +4140,7 @@ fn auth_error(error: &agent_client_protocol::Error) -> String {
 fn setup_error(error: &agent_client_protocol::Error, method: &str) -> String {
     if is_auth_error(error) {
         format!(
-            "{}. Sign in from Overview > Models & accounts, then retry",
+            "{}. Sign in from Settings > Models & accounts, then retry",
             auth_error(error)
         )
     } else {

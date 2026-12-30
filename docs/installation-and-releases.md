@@ -66,7 +66,7 @@ On Linux, `./spark/install.sh` adds `~/.local/bin/spark` pointing to `${XDG_DATA
 
 ### Runtime prerequisites
 
-Spark Desktop runs GPUI natively. The headless server includes the GPUI WebAssembly app for browsers with WebGL. Both packages include skills and guides and run without a build toolchain or source checkout. Install at least one agent CLI on `PATH` or configure it in **Overview → Models & accounts**. Spark supports Codex, Claude Code 2.1.281+ and ACP-compatible agents.
+Spark Desktop runs GPUI natively. The headless server includes the GPUI WebAssembly app for browsers with WebGL. Both packages include skills and guides and run without a build toolchain or source checkout. Install at least one agent CLI on `PATH` or configure it in **Settings → Models & accounts**. Spark supports Codex, Claude Code 2.1.281+ and ACP-compatible agents.
 
 On macOS and Linux, Spark Desktop hydrates its process `PATH` at startup from your interactive login shell (`-ilc`, bounded by a 2-second deadline) merged with standard user/Homebrew directories (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`), so tools configured in `~/.zprofile`, `~/.zshrc`, or `~/.bashrc` work when launched from Finder, Spotlight, Dock, or a desktop launcher.
 
@@ -106,17 +106,17 @@ Open the one-time local link printed by the server or visit [Spark](http://127.0
 
 ## Desktop updates and stored data
 
-Spark Desktop checks the public `latest.json` feed at launch and verifies packages with its embedded signing key. Choose **Review update**, **Release notes** or **Later**. For a manual check, open **Overview → Machines → Check this desktop for updates**. Use the installed pair on Linux or a writable Applications folder on macOS. On Windows the app stops sharing and closes its server before launching the verified NSIS installer.
+Spark Desktop checks the public `latest.json` feed at launch and verifies packages with its embedded signing key. Choose **Review update**, **Release notes** or **Later**. For a manual check, open **Settings → Machines → Check this desktop for updates**. Use the installed pair on Linux or a writable Applications folder on macOS. On Windows the app stops sharing and closes its server before launching the verified NSIS installer.
 
 Save drafts and check the machine and version before choosing **Install and restart**. If Spark reports active sessions, wait for them to finish or explicitly choose **Interrupt and restart**.
 
 ### Update a linked workstation
 
-In **Overview → Machines**, choose **Check for updates** beside the directly paired desktop. The workstation uses its own feed and key. Confirm the machine and version as above. A restart can disconnect the request. Spark checks the installed version for up to 90 seconds without repeating the installation. If verification times out, check the workstation before trying again.
+In **Settings → Machines**, choose **Check for updates** beside the directly paired desktop. The workstation uses its own feed and key. Confirm the machine and version as above. A restart can disconnect the request. Spark checks the installed version for up to 90 seconds without repeating the installation. If verification times out, check the workstation before trying again.
 
 Both machines need a version supporting linked updates. For 0.2.7 and earlier, upgrade locally once. The controls appear only for a directly connected, compatible Desktop target with signed updates configured. Preview and headless servers cannot install updates this way.
 
-Pair only machines you trust. An existing machine-bound pairing grants this access too. Only the local owner can initiate an update through the link. Agents and other linked machines cannot relay the command. To withdraw access, revoke the pairing in **Overview → Machines** on the workstation.
+Pair only machines you trust. An existing machine-bound pairing grants this access too. Only the local owner can initiate an update through the link. Agents and other linked machines cannot relay the command. To withdraw access, revoke the pairing in **Settings → Machines** on the workstation.
 
 ### Database upgrades and recovery
 

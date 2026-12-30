@@ -412,7 +412,6 @@ impl Spark {
                         let Some(offer) = v.update_notice.take() else {
                             return;
                         };
-                        v.open_overview(w, cx);
                         v.open_machines(w, cx);
                         v.show_review(Review::Update(offer), w, cx);
                     }),

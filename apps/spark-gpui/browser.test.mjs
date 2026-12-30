@@ -49,6 +49,12 @@ test('history waits for links, keeps chat selection in place and never switches 
         '#/chats', '#/triggers', '#/triggers/print%20run?project=%2FA%26B', '#/overview', '#/chats',
     ])
 
+    navigate('#/settings')
+    assert.deepEqual(JSON.parse(sync('chats', null, '/Atlas', 'b')), { view: 'settings', env: null })
+    sync('settings', null, undefined, undefined, true)
+    assert.equal(entries.at(-1)[1], '#/settings')
+    assert.equal(sync('settings'), undefined)
+
     // Back cancels a lookup. Returning to Machines is part of Back, not a user move.
     navigate('#/overview')
     assert.equal(JSON.parse(sync('settings')).view, 'overview')

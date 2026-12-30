@@ -165,7 +165,7 @@ codex_jsonrpc_trace = false
 agent_trace = false
 ```
 
-To sign in to Codex, choose **Provider sign-in** from Overview.
+In **Settings → Models & accounts**, choose **Sign in…** beside Codex.
 Sign in once for each Spark runtime. Codex stores and refreshes its own
 credentials.
 Use a device code when Spark runs in Docker or on another computer. Existing
@@ -189,7 +189,7 @@ memory do not apply to Spark's agents. Set `claude_config_dir` to use another
 location. Claude Code keeps a separate sign-in for every explicitly set
 directory, even `~/.claude`, so sign in once after changing it.
 
-To sign in to Claude Code, choose **Provider sign-in** from Overview.
+In **Settings → Models & accounts**, choose **Sign in…** beside Claude Code.
 Spark runs `claude auth login` with the same binary and
 `claude_config_dir` as turns. The browser opens and sign-in completes on its
 own; when no browser can open, such as in Docker, open the sign-in link and
@@ -230,7 +230,7 @@ not persisted in snapshots.
 
 ### ACP harnesses
 
-Any agent that speaks the Agent Client Protocol (ACP) v1 over stdio can be registered under `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml` and selected in chats or defaults as `acp:<id>`. Manage them in **Overview → Models & accounts** (which includes starter templates for OpenCode, Antigravity, Gemini CLI, and Goose), save one at a time via `spark settings set` (`section: "acp_harness"`), or edit `spark.toml` directly.
+Any agent that speaks the Agent Client Protocol (ACP) v1 over stdio can be registered under `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml` and selected in chats or defaults as `acp:<id>`. Manage them in **Settings → Models & accounts** (which includes starter templates for OpenCode, Antigravity, Gemini CLI, and Goose), save one at a time via `spark settings set` (`section: "acp_harness"`), or edit `spark.toml` directly.
 
 ```toml
 [agents.acp_harnesses.opencode]

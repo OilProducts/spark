@@ -59,6 +59,7 @@ mod questions;
 mod read_state;
 mod schedule;
 mod server_settings;
+mod settings;
 mod sidebar;
 mod slash;
 mod slash_view;
@@ -192,7 +193,11 @@ fn mac_menus(cx: &mut App) {
 
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     cx.set_menus([
-        Menu::new(TITLE).items([MenuItem::action(format!("Quit {TITLE}"), Quit)]),
+        Menu::new(TITLE).items([
+            MenuItem::action("Settings…", settings::OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action(format!("Quit {TITLE}"), Quit),
+        ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
@@ -220,6 +225,7 @@ fn run(
         }
         gpui_component::init(cx);
         slash::bind_keys(cx);
+        settings::bind_keys(cx);
         #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         if let Some(home) = &api.home {
             dictation::init(home, cx);
@@ -393,6 +399,7 @@ enum Panel {
     Instructions,
     Usage,
     Harnesses,
+    Settings,
     ServerSettings(server_settings::Section),
     Overview,
     Chat,
@@ -401,11 +408,6 @@ enum Panel {
 impl Panel {
     fn is_chat(self) -> bool {
         self == Self::Chat
-    }
-
-    /// Auth and ModelPicker keep the chat header visible when opened from a chat.
-    fn keeps_chat_header(self) -> bool {
-        matches!(self, Self::Chat | Self::Auth | Self::ModelPicker)
     }
 }
 
@@ -418,6 +420,7 @@ enum BasePage {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Overlay {
+    Settings,
     Board,
     Inbox,
     Graph,
@@ -970,6 +973,8 @@ impl Spark {
             Panel::Usage
         } else if self.harnesses.is_some() {
             Panel::Harnesses
+        } else if self.overlay == Some(Overlay::Settings) {
+            Panel::Settings
         } else {
             match self.page {
                 BasePage::Triggers => Panel::Triggers,
@@ -989,12 +994,6 @@ impl Spark {
 
     fn overview_visible(&self) -> bool {
         self.panel_is(Panel::Overview)
-    }
-
-    fn show_chat_header(&self) -> bool {
-        self.page == BasePage::Chat
-            && self.visible_panel().keeps_chat_header()
-            && self.selected().is_some()
     }
 
     /// Exit any open overlay or tool panel and disarm an active schedule edit
@@ -1029,7 +1028,7 @@ impl Spark {
             }
             Some(Overlay::Graph) => self.controls.close(),
             Some(Overlay::Instructions) => self.instructions_epoch += 1,
-            Some(Overlay::ServerSettings(_)) | None => {}
+            Some(Overlay::Settings | Overlay::ServerSettings(_)) | None => {}
         }
     }
 
@@ -1183,8 +1182,12 @@ impl Spark {
                 self.close_usage(window, cx);
                 true
             }
+            Panel::Settings => {
+                self.close_settings(window, cx);
+                true
+            }
             Panel::ServerSettings(_) => {
-                self.open_overview(window, cx);
+                self.open_settings(window, cx);
                 true
             }
             Panel::Overview if self.overview.choosing => {
@@ -1714,12 +1717,7 @@ impl Spark {
                 });
                 if self.active.is_some()
                     && self.selected().is_none()
-                    && (self.chats.is_empty()
-                        || self.page != BasePage::Chat
-                        || matches!(
-                            self.visible_panel(),
-                            Panel::Graph | Panel::Usage | Panel::Instructions
-                        ))
+                    && (self.chats.is_empty() || !self.visible_panel().is_chat())
                 {
                     if self.overlay == Some(Overlay::Instructions) {
                         self.overlay = None;
@@ -2296,6 +2294,11 @@ impl Render for Spark {
         let frame = div()
             .size_full()
             .flex()
+            .on_action(cx.listener(|v, _: &settings::OpenSettings, w, cx| {
+                if !v.suspended && !w.has_active_dialog(cx) && !keys::composing(w, cx) {
+                    v.open_settings(w, cx);
+                }
+            }))
             .capture_action(keys::escape_composition)
             // Handle Escape across the entire workspace, including the sidebar
             // and the link lookup. A nested workspace gets the first chance.
@@ -2404,7 +2407,7 @@ impl Render for Spark {
         if let Some(banner) = self.update_banner(cx) {
             panel = panel.child(banner);
         }
-        if self.show_chat_header()
+        if visible.is_chat()
             && let Some((id, chat)) = self.selected()
         {
             let target = (id.to_owned(), chat.revision);
@@ -2456,13 +2459,11 @@ impl Render for Spark {
                                 !self.can_interrupt(),
                             ))
                     })
-                    .when(self.auth.is_none(), |row| {
-                        row.when(chat.local() && self.api.remote.is_none(), |row| {
-                            row.child(self.instructions_button(id, chat, cx))
-                        })
-                        .when(chat.registration.is_none(), |row| {
-                            row.child(self.graph_button(true, cx))
-                        })
+                    .when(chat.local() && self.api.remote.is_none(), |row| {
+                        row.child(self.instructions_button(id, chat, cx))
+                    })
+                    .when(chat.registration.is_none(), |row| {
+                        row.child(self.graph_button(true, cx))
                     })
                     .when(self.history.before.is_some(), |row| {
                         row.child(ui::chat_button(
@@ -2537,6 +2538,7 @@ impl Render for Spark {
             Panel::Triggers => panel = panel.child(self.triggers_panel(cx)),
             Panel::Instructions => panel = panel.child(self.instructions_panel(window, cx)),
             Panel::Usage => panel = panel.child(self.usage_panel(cx)),
+            Panel::Settings => panel = panel.child(self.settings_panel(cx)),
             Panel::Harnesses => panel = panel.child(self.harnesses_panel(cx)),
             Panel::ServerSettings(section) => {
                 panel = panel.child(self.server_panel(section, window, cx))
@@ -3181,6 +3183,171 @@ mod nav_tests {
     }
 
     #[gpui::test]
+    fn external_chat_deletion_preserves_the_covering_panel(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            for (panel, managed) in [
+                (Panel::Settings, None),
+                (Panel::Harnesses, None),
+                (Panel::Machines, None),
+                (Panel::Browse, None),
+                (Panel::Manage, Some("b")),
+                (Panel::Manage, Some("a")),
+            ] {
+                let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+                app.update(cx, |v, cx| {
+                    v.receive(chat_frame("conversations.snapshot", 1), w, cx)
+                        .unwrap();
+                    v.chats.entry("b".into()).or_default().project_path = "/east".into();
+                    v.select("a".into(), w, cx);
+                    v.live = None;
+                    v.awaiting_live_sync = false;
+                    v.project_list = None;
+                    v.receive(chat_frame("conversation.window", 1), w, cx)
+                        .unwrap();
+                    match panel {
+                        Panel::Settings => v.open_settings(w, cx),
+                        Panel::Harnesses => {
+                            v.open_settings(w, cx);
+                            v.open_harnesses(w, cx);
+                        }
+                        Panel::Machines => v.open_machines(w, cx),
+                        Panel::Browse => v.add_project(w, cx),
+                        Panel::Manage => {
+                            v.manage(actions::Target::Chat(managed.unwrap().into()), w, cx)
+                        }
+                        _ => unreachable!(),
+                    }
+                    assert_eq!(v.visible_panel(), panel);
+                    assert_eq!(v.page, BasePage::Chat);
+                    for kind in ["conversation.changes", "conversations.changes"] {
+                        let mut frame = chat_frame(kind, 2);
+                        frame["payload"]["rows"][0]["deleted"] = json!(true);
+                        v.receive(frame, w, cx).unwrap();
+                    }
+                    if managed == Some("a") {
+                        assert!(v.chat_visible());
+                        assert_eq!(v.active.as_deref(), Some("b"));
+                        return;
+                    }
+                    assert_eq!(v.visible_panel(), panel);
+                    assert!(v.active.is_none());
+                    assert_eq!(v.page, BasePage::Overview);
+                    assert!(!v.composer.focus_handle(cx).is_focused(w));
+
+                    let escape = gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    v.handle_panel_escape(&escape, w, cx);
+                    if panel == Panel::Harnesses {
+                        assert_eq!(v.visible_panel(), Panel::Settings);
+                        v.handle_panel_escape(&escape, w, cx);
+                    }
+                    assert!(v.overview_visible() && v.picker_focus.is_focused(w));
+                });
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn settings_shortcut_preserves_draft_and_returns_to_the_invoking_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{EntityInputHandler, OperatingSystem, PlatformInfo, PlatformTarget};
+
+        cx.update(gpui_component::init);
+        for (os, shortcut) in [
+            (OperatingSystem::Linux, "ctrl-,"),
+            (OperatingSystem::Mac, "cmd-,"),
+        ] {
+            cx.set_platform_info(PlatformInfo {
+                os,
+                target: PlatformTarget::Native,
+            });
+            cx.update(settings::bind_keys);
+            let mut slot = None;
+            let window = cx.add_window(|w, cx| {
+                let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+                app.update(cx, |v, cx| {
+                    v.receive(chat_frame("conversations.snapshot", 1), w, cx)
+                        .unwrap();
+                    v.select("a".into(), w, cx);
+                    v.live = None;
+                    v.awaiting_live_sync = false;
+                    v.receive(chat_frame("conversation.window", 1), w, cx)
+                        .unwrap();
+                    v.return_from_panel(w, cx);
+                });
+                slot = Some(app.clone());
+                Root::new(app, w, cx)
+            });
+            let app = slot.unwrap();
+            let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            cx.simulate_input("Unsent");
+            let panel = |cx: &gpui::VisualTestContext| app.read_with(cx, |v, _| v.visible_panel());
+            cx.update(|w, cx| {
+                app.read(cx).composer.clone().update(cx, |s, cx| {
+                    s.replace_and_mark_text_in_range(None, "山", None, w, cx)
+                });
+            });
+            cx.simulate_keystrokes(shortcut);
+            assert_eq!(panel(&cx), Panel::Chat);
+            cx.update(|w, cx| {
+                app.read(cx)
+                    .composer
+                    .clone()
+                    .update(cx, |s, cx| s.unmark_text(w, cx));
+                w.open_dialog(cx, |dialog, _, _| dialog);
+            });
+            cx.simulate_keystrokes(shortcut);
+            assert_eq!(panel(&cx), Panel::Chat);
+            cx.update(|w, cx| w.close_dialog(cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(shortcut);
+            assert_eq!(panel(&cx), Panel::Settings);
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            for name in [
+                "Models & accounts",
+                "Provider sign-in",
+                "Appearance, Dark",
+                "Runtime paths",
+                "Machines",
+            ] {
+                assert!(tree.contains(name), "{name}");
+            }
+            cx.simulate_keystrokes("escape");
+            assert_eq!(panel(&cx), Panel::Chat);
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
+                    assert_eq!(v.active.as_deref(), Some("a"));
+                    assert_eq!(v.composer.read(cx).value(), "Unsent山");
+                    assert!(v.composer.focus_handle(cx).is_focused(w));
+                    v.open_machines(w, cx);
+                    assert!(v.panel_is(Panel::Machines));
+                    v.back_from_machines(w, cx);
+                    assert!(v.chat_visible());
+                    v.open_overview(w, cx);
+                    v.open_settings(w, cx);
+                    v.close_settings(w, cx);
+                    assert!(v.overview_visible());
+                    v.open_triggers(None, w, cx);
+                    v.open_settings(w, cx);
+                    v.open_machines(w, cx);
+                    v.back_from_machines(w, cx);
+                    assert!(v.panel_is(Panel::Settings));
+                    v.close_settings(w, cx);
+                    assert!(v.panel_is(Panel::Triggers));
+                })
+            });
+            cx.update(|w, _| w.remove_window());
+        }
+    }
+
+    #[gpui::test]
     fn chat_model_popover_keeps_draft_and_returns_focus(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let mut slot = None;
@@ -3306,7 +3473,7 @@ mod nav_tests {
         });
         cx.run_until_parked();
         let overview = tree(&mut cx);
-        assert!(overview.contains("Provider sign-in") && overview.contains("Workspace default"));
+        assert!(!overview.contains("Provider sign-in") && !overview.contains("Workspace default"));
     }
 
     #[gpui::test]
@@ -3346,7 +3513,7 @@ mod nav_tests {
                 // 1. Chat -> Board -> Overview -> Board preserves destination and focus.
                 v.open_board(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Board);
-                assert!(!v.show_chat_header());
+                assert!(!v.chat_visible());
                 v.board.page = board::Page::Topic(7);
                 v.open_overview(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Overview);
@@ -3459,7 +3626,7 @@ mod nav_tests {
                 v.chat_model = Some(settings);
                 v.open_models(PickerScope::Chat, w, cx);
                 assert_eq!(v.visible_panel(), Panel::Chat);
-                assert!(v.chat_picker_open() && v.show_chat_header() && v.chat_visible());
+                assert!(v.chat_picker_open() && v.chat_visible());
                 v.receive(chat_frame("conversations.changes", 11), w, cx)
                     .unwrap();
                 v.receive(chat_frame("conversation.changes", 11), w, cx)
@@ -3485,7 +3652,7 @@ mod nav_tests {
                 });
                 v.open_models(PickerScope::Workspace, w, cx);
                 assert_eq!(v.visible_panel(), Panel::ModelPicker);
-                assert!(!v.show_chat_header());
+                assert!(!v.chat_visible());
                 v.cancel_models(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Overview);
                 assert!(v.picker_focus.is_focused(w));

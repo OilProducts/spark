@@ -444,7 +444,7 @@ impl Editor {
         });
     }
 
-    fn dirty(&self, cx: &App) -> bool {
+    pub(super) fn dirty(&self, cx: &App) -> bool {
         self.repair.is_some() || self.value(cx) != self.base
     }
 }
@@ -491,11 +491,10 @@ impl Spark {
             _ => title.into(),
         };
         Button::new(section.key())
-            .xsmall()
+            .small()
             .label(label)
             .on_click(cx.listener(move |v, _, w, cx| {
-                if v.overview_visible() {
-                    v.leave_overlays(cx);
+                if v.panel_is(Panel::Settings) {
                     v.overlay = Some(Overlay::ServerSettings(section));
                     v.picker_focus.focus(w, cx);
                     if !v.disconnected {
@@ -672,7 +671,7 @@ impl Spark {
                             .small()
                             .label("Done")
                             .accessibility_label("Done. Any unsaved draft is kept.")
-                            .on_click(cx.listener(|v, _, w, cx| v.open_overview(w, cx))),
+                            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx))),
                     ),
             );
 
@@ -1131,6 +1130,49 @@ mod tests {
         assert!(snap.notes.is_empty());
         let warning = snap.repair.unwrap().warning;
         assert!(warning.contains("command-line URL") && !warning.contains("private"));
+    }
+
+    #[gpui::test]
+    fn linked_settings_names_the_server_and_marks_unsaved_drafts(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| {
+            let link = serde_json::from_value(json!({
+                "environment_id":"west", "label":"Studio", "origin":"https://example.test",
+                "created_at":"2026-01-31T09:05:12Z", "link_revision":"one"
+            }))
+            .unwrap();
+            let api = Api::offline().workspace(&link, "db".into()).unwrap();
+            let app = cx.new(|cx| Spark::new(api, w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.apply_server_settings(Some(&connections()), w, cx);
+                for (section, key, value) in [
+                    (Runtime, "ui_dir", "/draft"),
+                    (Connections, "server_port", "8080"),
+                ] {
+                    v.overlay = Some(Overlay::ServerSettings(section));
+                    v.server_panel(section, w, cx);
+                    v.overview.server_editors[&section].inputs[key]
+                        .update(cx, |s, cx| s.set_value(value, w, cx));
+                    v.open_settings(w, cx);
+                }
+            });
+            Root::new(app, w, cx)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        for label in [
+            "Server · Studio",
+            "Return to the home workspace",
+            "Settings · Unsaved",
+            "Runtime paths · Unsaved",
+            "Connections · Unsaved",
+        ] {
+            assert!(tree.contains(label), "{label}");
+        }
+        assert!(!tree.contains("Reset layout"));
     }
 
     #[gpui::test]
