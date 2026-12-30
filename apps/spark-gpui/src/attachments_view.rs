@@ -1,6 +1,7 @@
 //! Shared native and Wasm draft attachment rows, status, and Attach trigger.
 
 use super::*;
+use gpui::{ImageSource, ObjectFit, StyledImage as _, img};
 use gpui_component::scroll::ScrollableElement as _;
 
 fn remove_a11y(pos: usize, total: usize, file: &Attachment) -> String {
@@ -57,7 +58,7 @@ impl Spark {
         let busy = files.pending();
         let epoch = self.slash.epoch;
         let total = files.files.len();
-        let total_bytes: usize = files.files.iter().map(|f| f.size_bytes).sum();
+        let total_bytes: usize = files.files.iter().map(|f| f.file.size_bytes).sum();
         let mut root = div().flex().flex_col().w_full().min_w_0();
         if busy || total > 0 {
             let status = if let Some((i, n)) = files.progress {
@@ -65,7 +66,10 @@ impl Spark {
             } else if busy {
                 "Updating attachments…".into()
             } else {
-                format!("{total}/{MAX_FILES} files · {total_bytes} B / 50 MiB")
+                format!(
+                    "{total}/{MAX_FILES} files · {} / 50 MiB",
+                    file_size(total_bytes)
+                )
             };
             root = root.child(
                 div()
@@ -79,14 +83,24 @@ impl Spark {
             let compact = narrow || self.slash.open || files.error.is_some();
             let rows = div()
                 .max_h(px(if compact { 56. } else { 156. }))
-                .children(files.files.iter().enumerate().map(|(ix, file)| {
+                .children(files.files.iter().enumerate().map(|(ix, row)| {
+                    let file = &row.file;
                     let pos = ix + 1;
                     let key = file.id.clone();
-                    let meta = format!("{} · {} B", file.media_type, file.size_bytes);
+                    let uploading = files.uploading.as_ref() == Some(&key);
+                    let failed = row.retry.is_some() && !uploading;
+                    let size = file_size(file.size_bytes);
+                    let meta = if uploading {
+                        format!("Uploading… · {size}")
+                    } else if failed {
+                        format!("Upload unconfirmed · {size}")
+                    } else {
+                        format!("Ready · {size} · {}", file.media_type)
+                    };
                     let remove = |key: String| {
                         cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                             if e.click_count() == 1 && epoch == v.slash.epoch {
-                                v.change_files(Some(&key), None, cx);
+                                v.change_files(Some(Edit::Remove(&key)), None, cx);
                                 v.composer.update(cx, |s, cx| s.focus(w, cx));
                             }
                         })
@@ -95,12 +109,21 @@ impl Spark {
                     div()
                         .flex()
                         .flex_shrink_0()
-                        .items_stretch()
+                        .items_center()
                         .gap_1p5()
                         .mb_1()
                         .px_2()
                         .rounded_md()
                         .bg(colors.file)
+                        .children(row.thumbnail.as_ref().map(|image| {
+                            img(ImageSource::Render(image.read(cx).clone()))
+                                .debug_selector(|| "draft-thumbnail".into())
+                                .size(px(44.))
+                                .my_1()
+                                .flex_shrink_0()
+                                .object_fit(ObjectFit::Cover)
+                                .rounded_md()
+                        }))
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -119,10 +142,35 @@ impl Spark {
                                     div()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(colors.muted)
+                                        .text_color(if failed {
+                                            colors.error
+                                        } else {
+                                            colors.muted
+                                        })
                                         .child(meta),
                                 ),
                         )
+                        .when(failed, |r| {
+                            let key = key.clone();
+                            r.child(
+                                Button::new(format!("retry-file:{key}"))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Retry")
+                                    .accessibility_label(format!(
+                                        "Retry uploading {} of {total}: {}",
+                                        pos, file.filename
+                                    ))
+                                    .disabled(locked || busy)
+                                    .on_click(cx.listener(
+                                        move |v, e: &gpui::ClickEvent, _, cx| {
+                                            if e.click_count() == 1 && epoch == v.slash.epoch {
+                                                v.change_files(Some(Edit::Retry(&key)), None, cx);
+                                            }
+                                        },
+                                    )),
+                            )
+                        })
                         .child(
                             gpui_base::Button::new(format!("remove-file:{key}"))
                                 .text_xs()
