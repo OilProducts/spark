@@ -18,7 +18,7 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::actions::Target;
+use crate::actions::{Action, Target};
 use crate::read_state::Status;
 
 use super::{Button, Chat, Input, Panel, Project, Spark, ui};
@@ -733,8 +733,30 @@ impl Spark {
                 }))
             })
             .child(crate::ui::chat_button(toggle, toggle_a11y, false))
-            .when(project.is_favorite, |row| {
-                row.child(tag("★", colors.warning))
+            .when(!project.is_default, |row| {
+                let target = Target::Project(manage_path.clone(), manage_created.clone());
+                let action = if favorite { "Unpin" } else { "Pin" };
+                row.child(
+                    Button::new(SharedString::from(format!("proj-pin:{manage_path}")))
+                        .ghost()
+                        .xsmall()
+                        .label(if favorite { "★" } else { "☆" })
+                        .text_color(if favorite {
+                            colors.warning
+                        } else {
+                            colors.muted
+                        })
+                        .tooltip(format!("{action} project"))
+                        .accessibility_label(format!("{action} project {accessible}"))
+                        .disabled(
+                            self.disconnected
+                                || self.management.confirm
+                                || self.target_busy(&target),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.run_action(&target, Action::Pin(!favorite), w, cx)
+                        })),
+                )
             })
             .when(!expanded && any_needs_you, |row| {
                 row.child(tag("Needs you", colors.warning))
@@ -1045,9 +1067,19 @@ fn render_chat_row(
     let identity = format!("{} @{}", chat.title, chat.handle);
     let accessible = chat_accessible_label(chat, status);
     let has_disclosure = disclosure.is_some();
-    let (meta, meta_color) = chat_meta_line(chat, status, selected, has_disclosure, &colors);
+    let (mut meta, meta_color) = chat_meta_line(chat, status, selected, has_disclosure, &colors);
 
+    if !chat.updated_at.is_empty() {
+        let age = ui::relative_time(&chat.updated_at);
+        meta.push_str(" · ");
+        meta.push_str(if has_disclosure {
+            age.trim_end_matches(" ago")
+        } else {
+            &age
+        });
+    }
     let btn = Button::new(SharedString::from(format!("chat:{id}")))
+        .tooltip(chat.updated_at.clone())
         .aria_selected(selected)
         .ghost()
         .w_full()
@@ -1097,7 +1129,7 @@ fn render_chat_row(
                                 .truncate()
                                 .text_xs()
                                 .text_color(meta_color)
-                                .when(has_disclosure, |m| m.pr(px(94.)))
+                                .when(has_disclosure, |m| m.pr(px(82.)))
                                 .child(meta),
                         ),
                 ),
@@ -1577,6 +1609,42 @@ mod tests {
                 metadata: ChatMetadata::default(),
             },
         )
+    }
+
+    #[gpui::test]
+    fn project_pin_is_a_direct_action_outside_manage(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        let app = cx.update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(crate::Api::offline(), w, cx));
+            app.update(cx, |v, _| {
+                v.live = None;
+                v.projects.push(project(PROJ, "Atlas", "first"));
+            });
+            w.replace_root(cx, |w, cx| gpui_component::Root::new(app.clone(), w, cx));
+            app
+        });
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(gpui::size(px(1200.), px(760.)));
+        for favorite in [false, true] {
+            app.update(cx, |v, cx| {
+                v.projects[0].is_favorite = favorite;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            let action = if favorite { "Unpin" } else { "Pin" };
+            assert!(tree.contains(&format!("{action} project Atlas at {PROJ}")));
+            assert!(tree.contains("Manage Atlas at /work/demo"));
+            app.update_in(cx, |v, w, cx| {
+                let target = Target::Project(PROJ.into(), "first".into());
+                v.run_action(&target, Action::Pin(!favorite), w, cx);
+                assert!(
+                    matches!(v.pending_actions.get(&target), Some(Action::Pin(p)) if *p != favorite)
+                );
+                assert!(v.target.is_none());
+            });
+        }
     }
 
     #[test]

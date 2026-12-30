@@ -239,7 +239,6 @@ fn run(
         )]);
         configure_focus_rings(Theme::global_mut(cx));
         configure_code_colors(Theme::global_mut(cx));
-        Theme::change(ThemeMode::Dark, None, cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         #[cfg(target_os = "macos")]
         mac_menus(cx);
@@ -256,6 +255,27 @@ fn run(
                 ..Default::default()
             },
             move |window, cx| {
+                Theme::change(ThemeMode::from(window.appearance()), None, cx);
+                // Refresh relative ages even when no workspace events arrive.
+                window
+                    .spawn(cx, async |cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_secs(60))
+                                .await;
+                            if cx
+                                .update(|w, _| {
+                                    if w.is_visible() {
+                                        w.refresh();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
                 let view = cx.new(|cx| Spark::new(api, window, cx));
                 // NSApplication termination need not return to the caller of run().
                 #[cfg(target_os = "macos")]
@@ -603,14 +623,19 @@ impl Spark {
         // request finishes after the last live event.
         cx.observe_self(|view, cx| {
             let enabled = view.can_retry_turn();
+            let images = view.chat_visible() && view.history_ready() && !view.disconnected;
             let earlier = view.history.before.as_ref().map(|_| transcript::Earlier {
                 loading: view.older.is_some(),
                 disabled: view.disconnected || view.history_syncing,
                 error: view.earlier_error.clone(),
             });
             let transcript = view.transcript.read(cx);
-            if transcript.retry_enabled != enabled || transcript.earlier != earlier {
+            if transcript.retry_enabled != enabled
+                || transcript.earlier != earlier
+                || transcript.images != images
+            {
                 view.transcript.update(cx, |t, cx| {
+                    t.images = images;
                     t.retry_enabled = enabled;
                     t.set_earlier(earlier, cx);
                     cx.notify();
@@ -1189,6 +1214,20 @@ impl Spark {
             Panel::Chat if self.choosing_project => {
                 self.choosing_project = false;
                 self.return_from_panel(window, cx);
+                true
+            }
+            Panel::Chat
+                if self
+                    .transcript
+                    .update(cx, |t, cx| t.shortcut("escape", window, cx)) =>
+            {
+                true
+            }
+            Panel::Instructions
+                if self
+                    .transcript
+                    .update(cx, |t, cx| t.close_open_find(window, cx)) =>
+            {
                 true
             }
             Panel::Chat if self.api.remote.is_some() && window.focused_input(cx).is_some() => {
@@ -2838,13 +2877,34 @@ impl Render for Spark {
             Panel::ServerSettings(section) => {
                 panel = panel.child(self.server_panel(section, window, cx))
             }
-            Panel::Overview => panel = panel.child(self.overview_panel(cx)),
+            Panel::Overview => panel = panel.child(self.overview_panel(window, cx)),
             Panel::Chat => {
                 panel =
                     panel.capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
                         let mods = e.keystroke.modifiers;
+                        let key = e.keystroke.key.as_str();
+                        if key == "f"
+                            && (mods.control || mods.platform)
+                            && !mods.shift
+                            && !mods.alt
+                            && !e.is_held
+                            && view.chat_visible()
+                            && view.active.is_some()
+                            && view.composer_draft().is_none_or(|(_, d)| d.blank.is_none())
+                            && !view.switcher.open
+                            && !view.slash.open
+                            && !view.choosing_project
+                            && view.picker.is_none()
+                            && !w.has_active_dialog(cx)
+                            && !keys::composing(w, cx)
+                            && view.transcript.update(cx, |t, cx| t.shortcut(key, w, cx))
+                        {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                            return;
+                        }
                         if view.chat_visible()
-                            && e.keystroke.key == "/"
+                            && key == "/"
                             && (mods.control || mods.platform)
                             && !mods.shift
                             && !mods.alt
@@ -3837,7 +3897,9 @@ mod nav_tests {
         }
     }
 
-    fn composer_window(cx: &mut gpui::TestAppContext) -> (Entity<Spark>, gpui::VisualTestContext) {
+    pub(super) fn composer_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Spark>, gpui::VisualTestContext) {
         cx.update(gpui_component::init);
         let mut slot = None;
         let window = cx.open_window(size(px(650.), px(420.)), |w, cx| {
@@ -3883,6 +3945,7 @@ mod nav_tests {
             cx.run_until_parked();
         };
         let check = |cx: &mut gpui::VisualTestContext, panel| {
+            cx.simulate_keystrokes("ctrl-f ctrl-/");
             let bounds = cx.debug_bounds("floating-panel").unwrap();
             assert!(
                 bounds.left() >= px(0.)
@@ -3903,6 +3966,7 @@ mod nav_tests {
                 assert!(v.floating_focus.contains_focused(w, cx));
                 let tree = w.debug_a11y_tree_json().unwrap();
                 assert!(tree.contains("Message Spark") && tree.contains("Hello"));
+                assert!(!tree.contains("Close find"));
             });
         };
         click(&mut cx, "choose-model");
@@ -3966,6 +4030,56 @@ mod nav_tests {
         click(&mut cx, "inbox");
         click(&mut cx, "inbox");
         app.read_with(&cx, |v, _| assert!(v.panel_is(Panel::Settings)));
+    }
+
+    #[gpui::test]
+    fn escape_closes_find_before_instructions_and_the_agent_tab(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_resize(size(px(960.), px(740.)));
+        let transcript = app.read_with(&cx, |v, _| v.transcript.clone());
+        transcript.update(&mut cx, |t, cx| {
+            t.set(
+                &[&json!({"id":"a","role":"assistant"})],
+                &[
+                    &json!({"id":"survey","turn_id":"a","kind":"tool_call",
+                        "tool_call":{"id":"c","kind":"subagent","title":"Survey"}}),
+                    &json!({"id":"east","turn_id":"a","kind":"assistant_message",
+                        "parent_call_id":"c","content":"East path"}),
+                ],
+                &Default::default(),
+                true,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let tree =
+            |cx: &mut gpui::VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        for id in ["agent-survey", "instructions"] {
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(center, Default::default());
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("ctrl-f");
+        assert!(tree(&mut cx).contains("Close find"));
+        cx.simulate_keystrokes("escape");
+        assert!(!tree(&mut cx).contains("Close find"));
+        cx.update(|w, cx| {
+            let v = app.read(cx);
+            assert!(v.panel_is(Panel::Instructions));
+            assert!(
+                v.instructions_editor()
+                    .unwrap()
+                    .1
+                    .input
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        app.read_with(&cx, |v, _| assert!(v.panel_is(Panel::Chat)));
+        assert!(tree(&mut cx).contains("East path"));
+        cx.simulate_keystrokes("escape");
+        assert!(!tree(&mut cx).contains("East path"));
     }
 
     #[gpui::test]

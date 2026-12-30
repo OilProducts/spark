@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use crate::attention::AttentionItem;
-use crate::board_view::{project_display, readable_utc};
+use crate::board_view::project_display;
 use crate::ui::colored_note as note;
 use gpui::{AnyElement, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
@@ -44,7 +44,7 @@ fn open_chat(button: Button, id: &str, chat: &Chat, cx: &Context<Spark>) -> Butt
 }
 
 impl Spark {
-    pub(super) fn overview_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn overview_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = ui::colors(cx);
         let write_disabled = !self.can_create();
         let status = self.overview_status();
@@ -65,22 +65,30 @@ impl Spark {
 
         let groups = self.network().groups;
         let running = running_chats(&self.chats);
-        let recent = recent_chats(
-            &self.chats,
-            &active_attention,
-            self.active.as_deref(),
-            !running.is_empty() || !groups.is_empty(),
-        );
+        let busy = !groups.is_empty() || !running.is_empty();
+        let recent = recent_chats(&self.chats, &active_attention, self.active.as_deref(), busy);
         let home = self
             .projects
             .iter()
             .find(|p| p.is_default && p.folder_exists)
             .map(|p| (p.project_path.clone(), p.created_at.clone()));
 
+        let needs =
+            !active_attention.is_empty() || !issues.is_empty() || !self.triggers.invalid.is_empty();
+        let wide = !narrow_window(window)
+            && !self.overview.choosing
+            && (busy || (needs && !recent.is_empty()));
+        let width = px(if wide { 1152. } else { 760. });
+        let scroll = window
+            .use_state(cx, |_, _| gpui::ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let anchor = gpui::ScrollAnchor::for_handle(scroll.clone());
+        let jump = anchor.clone();
         let header = v_flex()
             .flex_shrink_0()
             .w_full()
-            .max_w(px(760.))
+            .max_w(width)
             .gap_1()
             .child(
                 h_flex()
@@ -106,6 +114,20 @@ impl Spark {
                                 status.unwrap_or("Across all projects"),
                             )),
                     )
+                    .when(!running.is_empty() && !self.overview.choosing, |row| {
+                        row.child(
+                            Button::new("overview-jump")
+                                .debug_selector(|| "overview-jump".into())
+                                .xsmall()
+                                .rounded_full()
+                                .text_color(colors.accent)
+                                .label(format!("{} running ↓", running.len()))
+                                .on_click(move |_, w, cx| {
+                                    jump.scroll_to(w, cx);
+                                    w.on_next_frame(|w, _| w.refresh());
+                                }),
+                        )
+                    })
                     .child(self.graph_button(false, cx))
                     .child(
                         Button::new("overview-refresh")
@@ -166,7 +188,7 @@ impl Spark {
                             })),
                     ),
             );
-        let mut body = v_flex().w_full().flex_1().min_h_0().max_w(px(760.)).gap_4();
+        let mut body = v_flex().w_full().flex_shrink_0().gap_4();
 
         if self.overview.choosing {
             body = body
@@ -197,25 +219,49 @@ impl Spark {
                         .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))),
             );
         } else {
-            body = body.child(self.render_needs_you(
-                &active_attention,
-                &issues,
-                snoozed_count,
-                status.is_some(),
-                cx,
-            ));
+            let mut left = v_flex()
+                .debug_selector(|| "overview-left".into())
+                .min_w_0()
+                .gap_4()
+                .child(self.render_needs_you(
+                    &active_attention,
+                    &issues,
+                    snoozed_count,
+                    status.is_some(),
+                    cx,
+                ));
             if let Some(error) = self.other_status() {
-                body = body.child(note(colors.warning, error));
+                left = left.child(note(colors.warning, error));
             }
+            let mut right = v_flex().min_w_0().gap_4();
             if !groups.is_empty() {
-                body = body.child(self.collaborations(&groups, cx));
+                right = right.child(self.collaborations(&groups, cx));
             }
             if !recent.is_empty() {
-                body = body.child(self.render_chat_section("Recent chats", &recent, false, cx));
+                let section = self.render_chat_section("Recent chats", &recent, false, cx);
+                if wide && busy {
+                    left = left.child(section);
+                } else {
+                    right = right.child(section);
+                }
             }
             if !running.is_empty() {
-                body = body.child(self.render_chat_section("Running now", &running, true, cx));
+                right = right.child(
+                    div()
+                        .id("overview-running")
+                        .debug_selector(|| "overview-running".into())
+                        .anchor_scroll(Some(anchor))
+                        .child(self.render_chat_section("Running now", &running, true, cx)),
+                );
             }
+            body = if wide {
+                body.flex_row()
+                    .items_start()
+                    .child(left.flex_1().flex_grow(1.16))
+                    .child(right.flex_1())
+            } else {
+                body.child(left).child(right)
+            };
         }
 
         v_flex()
@@ -229,11 +275,31 @@ impl Spark {
             .p_4()
             .gap_3()
             .child(header)
-            .child(body.overflow_y_scrollbar().id(if self.overview.choosing {
-                "overview-choices"
+            .child(if self.overview.choosing {
+                body.max_w(width)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id("overview-choices")
+                    .into_any_element()
             } else {
-                "overview-cards"
-            }))
+                div()
+                    .relative()
+                    .w_full()
+                    .max_w(width)
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("overview-cards")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(body),
+                    )
+                    .vertical_scrollbar(&scroll)
+                    .into_any_element()
+            })
             .into_any_element()
     }
 
@@ -303,6 +369,7 @@ impl Spark {
             col = col.child(
                 colors
                     .card_btn(format!("overview-need:{}", item.key(ix)), false)
+                    .tooltip(item.updated_at.clone())
                     .accessibility_label(a11y)
                     .on_click(cx.listener(move |v, _, w, cx| v.overview_item(&open_item, w, cx)))
                     .child(
@@ -444,6 +511,8 @@ impl Spark {
             if g.attention > 0 {
                 counts.push(format!("{} waiting on you", g.attention));
             }
+            let updated = format!("{}Z", g.updated);
+            counts.push(ui::relative_time(&updated));
             let summary = counts.join(" · ");
             let expanded = self.graph.expanded.as_deref() == Some(g.lead);
             let title = format!("{} · @{}", lead.title, lead.handle);
@@ -458,6 +527,7 @@ impl Spark {
                             .flex_1()
                             .min_w_0()
                             .aria_expanded(expanded)
+                            .tooltip(updated)
                             .accessibility_label(format!("{title} · {summary}"))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.graph.expanded = (!expanded).then(|| id.clone());
@@ -579,7 +649,7 @@ impl Spark {
 
         for &(id, chat) in chats {
             let project = project_display(&chat.project_path, &self.projects);
-            let ts = readable_utc(&chat.updated_at);
+            let ts = ui::relative_time(&chat.updated_at);
             let preview = (!is_running).then(|| chat_preview(chat)).flatten();
             let mut meta_parts = Vec::new();
             if !chat.handle.is_empty() {
@@ -610,6 +680,7 @@ impl Spark {
                         ),
                         false,
                     )
+                    .tooltip(chat.updated_at.clone())
                     .accessibility_label(format!("{action} {} · {meta}", chat.title))
                     .map(|b| open_chat(b, id, chat, cx))
                     .child(
@@ -732,6 +803,54 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[gpui::test]
+    fn overview_columns_and_jump_follow_the_viewport_and_activity(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        let app = cx.update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, _| {
+                v.live = None;
+                v.chats = (0..9)
+                    .map(|i| mk_chat(&i.to_string(), "2026-01-01T12:00:00Z", i > 1, false))
+                    .collect();
+            });
+            w.replace_root(cx, |w, cx| Root::new(app.clone(), w, cx));
+            app
+        });
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1024.), px(450.)));
+        cx.run_until_parked();
+        let left = cx.debug_bounds("overview-left").unwrap();
+        let running = cx.debug_bounds("overview-running").unwrap();
+        assert!(running.left() > left.right() && left.size.width > running.size.width);
+        cx.simulate_resize(size(px(1023.), px(450.)));
+        cx.run_until_parked();
+        let left = cx.debug_bounds("overview-left").unwrap();
+        let running = cx.debug_bounds("overview-running").unwrap();
+        assert!(running.top() > left.bottom());
+        let jump = cx.debug_bounds("overview-jump").unwrap().center();
+        cx.simulate_click(jump, Default::default());
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("overview-running").unwrap().top(),
+            left.top()
+        );
+
+        app.update(cx, |v, cx| {
+            v.chats.retain(|_, c| !c.running);
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(1500.), px(780.)));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("overview-left").unwrap().size.width,
+            px(760.)
+        );
+        assert!(cx.debug_bounds("overview-jump").is_none());
     }
 
     #[test]

@@ -17,6 +17,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 gpui-base = { version = "1.1.0", default-features = false }
 gpui-component = { version = "1.1.0", features = ["syntect"] }
 gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11", "runtime_shaders", "font-kit"] }
+jiff = "0.2"
 latex-rust = "=4.0.2"
 markdown = "1"
 mmdflux = { version = "=2.6.1", default-features = false }

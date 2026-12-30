@@ -86,9 +86,9 @@ impl Spark {
             "settings-app",
             "This app".into(),
             if self.api.remote.is_some() {
-                "Return to the home workspace to change appearance and layout for this app."
+                "Return to the home workspace to change appearance, thinking and layout for this app."
             } else {
-                "Appearance and layout apply only to this client."
+                "Appearance, thinking and layout apply only to this client."
             },
         );
         if self.api.remote.is_none() {
@@ -115,20 +115,33 @@ impl Spark {
                             },
                             format!("Appearance, {label}{state}"),
                             selected,
-                            !self.can_choose_appearance(),
+                            !self.can_edit_app_preferences(),
                             cx.listener(move |v, _, _, cx| v.choose_appearance(choice.clone(), cx)),
                         )
                         .aria_selected(selected),
                 );
             }
+            let show = self.preferences.show;
+            app = app.child(h_flex().child(colors.choice_button(
+                "settings-thinking".into(),
+                if show {
+                    "✓ Show thinking"
+                } else {
+                    "Show thinking"
+                },
+                "Show thinking",
+                show,
+                !self.can_edit_app_preferences(),
+                cx.listener(move |v, _, _, cx| v.toggle_thinking(!show, cx)),
+            )));
             let epoch = self.preferences.epoch;
             app = app.child(row.child(colors.workspace_button(
                 "reset-layout".into(),
                 "Reset layout",
                 "Reset layout",
-                !self.can_choose_appearance() || self.preferences.ratio.is_none(),
+                !self.can_edit_app_preferences() || self.preferences.ratio.is_none(),
                 cx.listener(move |v, _, _, cx| {
-                    if v.can_choose_appearance() {
+                    if v.can_edit_app_preferences() {
                         v.save_layout(epoch, None, cx);
                     }
                 }),
