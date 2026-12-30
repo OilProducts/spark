@@ -1140,6 +1140,85 @@ mod tests {
     }
 
     #[gpui::test]
+    fn escape_stays_in_linked_workspace_until_return(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        cx.update(gpui_component::init);
+        let mut views = None;
+        let window = cx.add_window(|w, cx| {
+            let home = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            let target = links(json!({"environment_id":"here","links":[{
+                "environment_id":"west","label":"Studio","origin":"https://example.test",
+                "created_at":"2026-01-31T09:05:12Z","link_revision":"first"
+            }]}))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .target
+            .unwrap();
+            let Target::Link { link, .. } = &target else {
+                panic!()
+            };
+            let api = Api::offline().workspace(link, "db".into()).unwrap();
+            let peer = cx.new(|cx| Spark::new(api, w, cx));
+            home.update(cx, |v, cx| {
+                v.suspend(cx);
+                v.machines = Some(Machines {
+                    reader: Some(Reader {
+                        target: Rc::new(target),
+                        identity: "Studio".into(),
+                        page: Page::Workspace(peer.clone()),
+                    }),
+                    ..Default::default()
+                });
+            });
+            peer.update(cx, |v, cx| {
+                let frame = |kind: &str| {
+                    json!({
+                        "type":kind,"resource":{"id":"a"},"project_path":"/Atlas",
+                        "payload":{"generation":"db","watermark":"1","rows":[summary()]}
+                    })
+                };
+                v.receive(frame("conversations.snapshot"), w, cx).unwrap();
+                v.select("a".into(), w, cx);
+                v.live = None;
+                v.awaiting_live_sync = false;
+                v.receive(frame("conversation.window"), w, cx).unwrap();
+                v.return_from_panel(w, cx);
+            });
+            views = Some((home.clone(), peer));
+            Root::new(home, w, cx)
+        });
+        let (home, peer) = views.unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let mounted = |cx: &gpui::VisualTestContext| {
+            home.read_with(cx, |v, _| v.mounted_workspace() == Some(&peer))
+        };
+        assert!(cx.update(|w, cx| {
+            peer.read(cx)
+                .composer
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+        }));
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|w, cx| peer.read(cx).picker_focus.is_focused(w)));
+        cx.simulate_keystrokes("escape escape");
+        assert!(mounted(&cx), "Escape left linked Chat");
+        cx.update(|w, cx| peer.update(cx, |v, cx| v.open_overview(w, cx)));
+        cx.simulate_keystrokes("escape escape");
+        assert!(mounted(&cx), "Escape left linked Overview");
+        // Return sits below the Local machine switcher. Stop the resumed
+        // subscription before the offline API reports a disconnect.
+        home.update(&mut cx, |_, cx| {
+            cx.observe_self(|v, _| v.live = None).detach()
+        });
+        cx.simulate_click(gpui::point(px(40.), px(50.)), gpui::Modifiers::none());
+        assert!(!mounted(&cx));
+        assert!(home.read_with(&cx, |v, _| v.panel_is(Panel::Machines)));
+    }
+
+    #[gpui::test]
     fn switcher_cancels_checks_and_keeps_three_separate_drafts(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|w, cx| {

@@ -273,7 +273,8 @@ mod tests {
         });
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.simulate_input("One\nTwo\nThree\nFour\nFive\nSix");
-        cx.simulate_window_resize(window.into(), size(px(650.), px(234.)));
+        // Keep 234 px for the editor below the narrow navigation bar.
+        cx.simulate_window_resize(window.into(), size(px(650.), px(275.)));
         cx.update(|w, cx| _ = w.draw(cx));
         let panel = rx
             .try_iter()
@@ -313,7 +314,7 @@ mod tests {
 
         // Wrapped actions below the textarea must not push its first line offscreen.
         cx.simulate_keystrokes("shift-tab shift-tab shift-tab ctrl-home");
-        cx.simulate_window_resize(window.into(), size(px(480.), px(190.)));
+        cx.simulate_window_resize(window.into(), size(px(400.), px(267.)));
         cx.update(|w, cx| {
             _ = w.draw(cx);
             let field = input.read(cx).input_bounds();

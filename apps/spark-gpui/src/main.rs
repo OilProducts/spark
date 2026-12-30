@@ -487,7 +487,6 @@ struct Spark {
     workspace_settings_failed: bool,
     model_list: Option<Task<()>>,
     peers_dirty: bool,
-    trigger_issues_dirty: bool,
     awaiting_live_sync: bool,
     icon: std::sync::Arc<gpui::Image>,
     api: Api,
@@ -684,7 +683,6 @@ impl Spark {
             workspace_settings_failed: false,
             model_list: None,
             peers_dirty: false,
-            trigger_issues_dirty: false,
             awaiting_live_sync: false,
             icon: gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
@@ -1136,6 +1134,9 @@ impl Spark {
                 }
                 true
             }
+            // The mounted workspace handles its own Escape. Only Return or
+            // the machine switcher should leave it, even with focus on the header.
+            Panel::Machines if self.mounted_workspace().is_some() => true,
             Panel::Machines => {
                 self.back_from_machines(window, cx);
                 true
@@ -1232,7 +1233,6 @@ impl Spark {
         self.utility_model = None;
         self.discovery = None;
         self.peers_dirty = false;
-        self.trigger_issues_dirty = false;
         self.refresh_switcher(cx);
         self.open_live(None, cx);
         cx.notify();
@@ -1456,10 +1456,6 @@ impl Spark {
             self.peers_dirty = false;
             self.load_peers(cx);
         }
-        if self.trigger_issues_dirty && self.page != BasePage::Chat {
-            self.trigger_issues_dirty = false;
-            self.check_definitions(cx);
-        }
     }
 
     // Validate before replacing the previous summary or advancing its cursor.
@@ -1521,8 +1517,7 @@ impl Spark {
                     .get_mut("triggers")
                     .map(Value::take)
                     .unwrap_or_default()));
-                self.trigger_issues_dirty = true;
-                self.sync_visible_feeds(cx);
+                self.check_definitions(cx);
             }
             Some("trigger.upsert" | "trigger.delete") => self.refresh_triggers(cx),
             Some("resync_required") if frame["resource"]["kind"] == "trigger" => {
@@ -2263,8 +2258,8 @@ fn sync_active_questions(
     }
 }
 
-fn narrow_browser(window: &Window) -> bool {
-    cfg!(target_family = "wasm") && window.viewport_size().width < px(1024.)
+fn narrow_window(window: &Window) -> bool {
+    window.viewport_size().width < px(1024.)
 }
 
 impl Render for Spark {
@@ -2346,32 +2341,10 @@ impl Render for Spark {
         if self.slash.open && !self.slash_enabled(cx) {
             self.slash.reset(false);
         }
-        let narrow = narrow_browser(window);
+        let narrow = narrow_window(window);
         let frame = if narrow {
             self.transcript.update(cx, |t, _| t.sidebar_width = px(0.));
-            let label = if self.sidebar.open {
-                "Close menu"
-            } else {
-                "Menu"
-            };
-            let menu = Button::new("navigation")
-                .aria_expanded(self.sidebar.open)
-                .ghost()
-                .label(label)
-                .on_click(cx.listener(|view, _, w, cx| {
-                    view.sidebar.open = !view.sidebar.open;
-                    if view.sidebar.open {
-                        view.close_chat_picker(cx);
-                        view.picker_focus.focus(w, cx);
-                        cx.notify();
-                    } else {
-                        view.return_from_panel(w, cx);
-                    }
-                }));
-            let menu = ui::chat_button(menu, label, false);
-            let frame = frame
-                .flex_col()
-                .child(div().flex().flex_shrink_0().px_2().py_1().child(menu));
+            let frame = frame.flex_col().child(self.activity_bar(window, cx));
             if self.sidebar.open {
                 return shell.child(frame.track_focus(&self.picker_focus).child(self.sidebar(
                     window,
@@ -3435,7 +3408,7 @@ mod nav_tests {
                     });
                 }
                 "outside" => {
-                    cx.simulate_click(gpui::point(px(350.), px(30.)), gpui::Modifiers::none())
+                    cx.simulate_click(gpui::point(px(350.), px(70.)), gpui::Modifiers::none())
                 }
                 "cancel" => {
                     // Refresh, Search, Cancel. Button activation completes on key-up.
@@ -3814,7 +3787,7 @@ mod nav_tests {
                 assert!(v.settings_task.is_none());
                 assert!(v.model_list.is_none());
 
-                // Off-screen peer & trigger-issue refreshes defer while on Chat, while Inbox updates.
+                // Chat defers off-screen peers, but the rail shows trigger issues and Inbox.
                 v.receive(
                     json!({"type": "peers.changed", "payload": {"attention_changed": true}}),
                     w,
@@ -3827,9 +3800,9 @@ mod nav_tests {
                     cx,
                 )
                 .unwrap();
-                assert!(v.peers_dirty && v.trigger_issues_dirty);
+                assert!(v.peers_dirty);
                 assert_ne!(v.peer_status(), Some("Refreshing connections…"));
-                assert_eq!(v.triggers.status(), None);
+                assert_eq!(v.triggers.status(), Some("Checking triggers…"));
                 assert!(v.inbox.read.is_some());
 
                 // Delayed chat window at rev 10 cannot mark summary rev 13 read.
@@ -3984,9 +3957,9 @@ mod nav_tests {
                 assert!(v.acp_sign_in.as_ref().unwrap().is_stale());
                 v.acp_sign_in = None;
 
-                // Returning to Overview flushes deferred peer and trigger-issue refreshes.
+                // Returning to Overview flushes deferred peer refreshes.
                 v.open_overview(w, cx);
-                assert!(!v.peers_dirty && !v.trigger_issues_dirty);
+                assert!(!v.peers_dirty);
                 assert_eq!(v.peer_status(), Some("Refreshing connections…"));
                 assert!(v.triggers.status().is_some());
             });

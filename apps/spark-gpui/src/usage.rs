@@ -406,11 +406,8 @@ impl Spark {
             title.push_str(&format!(" · {detail}"));
         }
         Button::new("usage")
-            .w_full()
-            .xsmall()
-            .label(title.clone())
+            .tooltip(title.clone())
             .accessibility_label(title)
-            .aria_selected(self.showing_limits())
             .on_click(cx.listener(|v, e: &gpui::ClickEvent, w, cx| {
                 if e.click_count() != 1 {
                     return;

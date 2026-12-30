@@ -99,7 +99,7 @@ Check the machine ID on the saved link and choose **Open workspace**. The remote
 
 Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Settings → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
+Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input. Repeated Escape keeps you on the linked machine. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Settings → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
@@ -252,11 +252,19 @@ Open **Instructions** in a local workspace chat. Check the handle and project pa
 
 The editor checks the saved text before writing and reads it back afterward. A conflicting edit keeps your draft and blocks Save until you review it. After **Save**, the check and write continue if you leave. Reopen **Instructions** in that chat to check the result. The server accepts no revision condition on this route, so another edit between the last check and the write can still be overwritten.
 
+### Activity rail and chat sidebar
+
+On desktop and in the browser, the Activity rail stays on the left at widths of 1024 px and above. Use **Overview**, **Chats**, **Board**, **Triggers** and **Settings** at the top, or **Usage** and **Inbox** at the bottom. A dot on **Chats** marks running, unread or waiting chats. A red dot on **Triggers** marks a failing or invalid trigger.
+
+Use **«** to hide the chat sidebar. **Chats** reopens it without changing pages. With the sidebar open, **Chats** returns to the active chat or opens the most recent root chat. **Ctrl+Alt+B** toggles the sidebar. Drag its right edge to resize it from 240 to 480 px. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** under **Settings → This app** restores 264 px.
+
+Below 1024 px, the same destinations appear across the top. Choose **Chats** to open the project and chat list. Choose **Chats** again or press Escape to close it.
+
 ### Local Overview
 
-The window and browser start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
+The window and browser start on **Overview**. Choose **Overview** to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
 
-**Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The **New** indicator tracks unseen Inbox activity for this session. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
+**Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The dot on **Overview** tracks unseen Inbox activity for this session. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
 **Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
@@ -264,9 +272,7 @@ Unreadable files and missing folders appear separately from problems with loaded
 
 ### Settings
 
-Choose **Settings** at the bottom of the sidebar or press **Ctrl+,** (**Cmd+,** on Mac). In a narrow browser window, open **Menu → Settings**. **Done** or Escape returns to the previous view with your chat draft intact. A **· Unsaved** label marks server drafts kept in this window.
-
-Use **«** or Ctrl+Alt+B to hide the sidebar and **Show sidebar** to reopen it. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** under **This app** restores 264 px. Browser windows under 1024 px still use **Menu**.
+Choose **Settings** or press **Ctrl+,** (**Cmd+,** on Mac). **Done** or Escape returns to the previous view with your chat draft intact. A dot on **Settings** and an **Unsaved** label beside the affected section mark server drafts kept in this window.
 
 On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
 
@@ -276,9 +282,9 @@ If a save is unconfirmed, use **Overview → Refresh** and reopen Settings to ch
 
 ### Local Usage
 
-Open **Usage** in the sidebar, even before starting a chat. Spark checks Codex, Claude Code and any registered Antigravity harness separately. Each bar shows the reported percentage used, with a UTC reset time when supplied. Use **Refresh** to check again. Changes to provider settings also refresh an open panel. When you reopen the panel, **Last reported** marks earlier limits while fresh readings arrive. A known account change or a failed read clears those values. An account change outside Spark can leave the previous limits visible until the next check finishes. There is no background usage polling.
+Open **Usage**, even before starting a chat. Spark checks Codex, Claude Code and any registered Antigravity harness separately. Each bar shows the reported percentage used, with a UTC reset time when supplied. Use **Refresh** to check again. Changes to provider settings also refresh an open panel. When you reopen the panel, **Last reported** marks earlier limits while fresh readings arrive. A known account change or a failed read clears those values. An account change outside Spark can leave the previous limits visible until the next check finishes. There is no background usage polling.
 
-When the latest assistant turn reports context, the sidebar shows its window and any reported occupancy. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. Spark does not estimate costs.
+When the latest assistant turn reports context, hover over **Usage** to see its window and any reported occupancy. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. Spark does not estimate costs.
 
 ### Web polls and webhooks
 
@@ -327,7 +333,7 @@ The client compares assistant turn IDs at review and confirmation. If it cannot 
 
 ### Project Board
 
-Open **Board** below the sidebar. Select the project path at the top to change projects, including ones with no chats. Check the host and posting status beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
+Open **Board**. Select the project path at the top to change projects, including ones with no chats. Check the host and posting status beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
 
 Choose **New topic** or open a topic to reply. Subjects take up to 160 characters and messages up to 16 KiB. Enter adds a line in the message. Tab to **Post topic** or **Post reply** to submit. Escape backs out. Unsent posts stay in memory for this project registration, destination and thread. After an unconfirmed post, check the board first. Retrying the unchanged draft reuses its post ID. A notification warning means the reply was saved.
 
@@ -343,7 +349,7 @@ A submitted change continues after you leave the panel. If unconfirmed, check th
 
 ### Inbox
 
-Open **Inbox** at the bottom of the sidebar to see what needs you across projects on the current machine. The count follows live updates. After a failed check, the last list may be stale. Use **Refresh** to check again.
+Open **Inbox** to see what needs you across projects on the current machine. The count follows live updates. After a failed check, the last list may be stale. Use **Refresh** to check again.
 
 - For a chat question, **Open chat** reveals the source, including folded agents. Check the question and use the chat’s answer controls.
 - For a request addressed to you, check the handle, path and short request ID. **Reply** opens a separate draft. Enter inserts a new line. Escape keeps the draft in memory while the request stays open. **Send reply** resolves that request as the local owner and can wake the requester. If confirmation fails, check the ID and status before retrying.
@@ -452,7 +458,7 @@ The script builds `apps/spark-gpui/dist`. The server embeds that directory at co
 
 If Spark restarts while the page is open, sign in again when prompted. If you cancel, choose **Reload** inside GPUI to retry. In a paired workspace, choose **Return** first, sign in, then reopen the workspace. This keeps your drafts. Reloading the browser page discards drafts.
 
-Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close menu** or Escape. Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
+Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
 
 Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. The `#/settings` link opens the Settings page. Links only act on the current machine. Switch explicitly in the top bar or Machines to work on a paired desktop. A reload starts at home.
 

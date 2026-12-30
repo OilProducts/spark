@@ -1086,7 +1086,7 @@ mod tests {
         });
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let position = gpui::point(px(390.), px(60.));
+        let position = gpui::point(px(390.), px(80.));
         let header = rx
             .try_iter()
             .find(|s| s.bounds().contains(&position))

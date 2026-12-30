@@ -96,18 +96,23 @@ impl Inbox {
             .is_some_and(|items| items.contains(item))
     }
 
-    pub fn label(&self, disconnected: bool, reads: &read_state::ReadState) -> String {
+    pub fn badge(&self, disconnected: bool, reads: &read_state::ReadState) -> (String, String) {
         if disconnected || self.failure.is_some() {
-            return "Inbox · Check failed".into();
+            return ("Inbox · Check failed".into(), "!".into());
         }
         let Some(items) = &self.items else {
-            return "Inbox · Checking…".into();
+            return ("Inbox · Checking…".into(), "…".into());
         };
         let active = self.active_items(reads).count();
         if active == 0 && !items.is_empty() {
-            format!("Inbox · {} snoozed", items.len())
+            (format!("Inbox · {} snoozed", items.len()), "0".into())
         } else {
-            format!("Inbox · {active}")
+            let count = if active > 99 {
+                "99+".into()
+            } else {
+                active.to_string()
+            };
+            (format!("Inbox · {active}"), count)
         }
     }
 
@@ -355,8 +360,8 @@ mod tests {
         inbox.apply(items(json!({"items":[request,request]})));
         assert!(!inbox.can_answer(&target));
         assert_eq!(
-            inbox.label(false, &Default::default()),
-            "Inbox · Check failed"
+            inbox.badge(false, &Default::default()),
+            ("Inbox · Check failed".into(), "!".into())
         );
         inbox.apply(items(payload));
         assert_eq!(inbox.drafts[&target.id], draft);
@@ -373,7 +378,10 @@ mod tests {
         inbox.apply(items(json!({"items":[question]})));
         assert!(inbox.drafts.is_empty() && inbox.replying.is_none());
         assert!(!inbox.can_answer(&target));
-        assert_eq!(inbox.label(false, &Default::default()), "Inbox · 1");
+        assert_eq!(
+            inbox.badge(false, &Default::default()),
+            ("Inbox · 1".into(), "1".into())
+        );
     }
 
     #[test]
