@@ -385,10 +385,9 @@ impl Spark {
     }
 
     pub(super) fn open_harnesses(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.overview_visible() {
+        if !self.panel_is(crate::Panel::Settings) {
             return;
         }
-        self.leave_overlays(cx);
         self.harnesses = Some(Panel {
             login: self.acp_sign_in.is_some(),
             notice: self.harness_write.notice.take(),
@@ -1256,9 +1255,19 @@ mod tests {
                 assert!(v.harnesses.is_none());
                 v.harness_write.saving = false;
                 v.harness_write.notice = Some(SAVED);
+                v.open_settings(w, cx);
                 v.open_harnesses(w, cx);
                 assert_eq!(v.harnesses.as_ref().unwrap().notice, Some(SAVED));
                 assert!(v.harness_write.notice.is_none());
+                for provider in [Provider::Codex, Provider::Claude] {
+                    v.open_auth(provider, w, cx);
+                    assert!(v.auth.as_ref().unwrap().provider == provider);
+                    v.close_auth(w, cx);
+                    assert!(v.panel_is(crate::Panel::Settings));
+                    v.open_harnesses(w, cx);
+                }
+                v.close_harnesses(v.harnesses.as_ref().unwrap().epoch, w, cx);
+                assert!(v.panel_is(crate::Panel::Settings));
             });
         });
     }

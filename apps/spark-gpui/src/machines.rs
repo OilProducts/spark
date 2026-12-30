@@ -218,11 +218,7 @@ impl Switcher {
     fn set_links(&mut self, links: Snapshot, api: &Api, cx: &Context<Spark>) {
         // A completed panel read also supersedes any pending Overview lookup.
         self.read = None;
-        let linked = !links.rows.is_empty();
         self.links = Some(links);
-        if !linked {
-            return;
-        }
         let request = api.environment();
         self.read = Some(cx.spawn(async move |this, cx| {
             if let Ok(data) = api::json(request).await
@@ -553,10 +549,12 @@ impl Listing {
 
 impl Spark {
     pub(super) fn open_machines(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.overview_visible() || self.disconnected {
+        if self.disconnected
+            || !(self.panel_is(Panel::Settings) || self.overview_visible() || self.chat_visible())
+        {
             return;
         }
-        self.leave_overlays(cx);
+        self.enter_settings_panel(cx);
         self.machines = Some(Machines::default());
         self.picker_focus.focus(w, cx);
         self.refresh_machines(cx);
@@ -594,8 +592,13 @@ impl Spark {
             self.picker_focus.focus(w, cx);
             self.refresh_machines(cx);
         } else {
-            self.open_overview(w, cx);
+            self.close_machines(w, cx);
         }
+    }
+
+    fn close_machines(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.machines = None;
+        self.return_from_panel(w, cx);
     }
 
     fn machine_projects(&mut self, target: &Target, close: bool, cx: &mut Context<Self>) {
@@ -854,7 +857,7 @@ impl Spark {
                 "Close machines",
                 false,
                 false,
-                cx.listener(|v, _, w, cx| v.open_overview(w, cx)),
+                cx.listener(|v, _, w, cx| v.close_machines(w, cx)),
             ));
         let body = if let Some(review) = panel.review.clone() {
             let (verb, cancel, scope, question) = match review.as_ref() {

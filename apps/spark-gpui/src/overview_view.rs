@@ -11,7 +11,6 @@ use crate::ui::colored_note as note;
 use gpui::{AnyElement, SharedString};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex};
-use spark_common::settings::Appearance;
 
 use super::*;
 
@@ -127,27 +126,6 @@ impl Spark {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(ui::chat_button(
-                        Button::new("overview-machines")
-                            .xsmall()
-                            .label("Machines")
-                            .when(self.disconnected, |b| b.text_color(colors.muted))
-                            .on_click(cx.listener(|v, _, w, cx| v.open_machines(w, cx))),
-                        "Machines",
-                        self.disconnected,
-                    ))
-                    .child(
-                        Button::new("overview-harnesses")
-                            .xsmall()
-                            .label("Models & accounts")
-                            .on_click(cx.listener(|v, e: &gpui::ClickEvent, w, cx| {
-                                if e.click_count() == 1 {
-                                    v.open_harnesses(w, cx);
-                                }
-                            })),
-                    )
-                    .child(self.server_button(server_settings::Section::Runtime, cx))
-                    .child(self.server_button(server_settings::Section::Connections, cx))
                     .when_some(home, |row, (home_path, registered)| {
                         row.child(
                             Button::new("overview-new-home")
@@ -194,16 +172,6 @@ impl Spark {
                                 v.add_project(w, cx);
                             })),
                     ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(self.model_button(PickerScope::Workspace, cx).min_w_0())
-                    .child(self.auth_button(cx).flex_shrink_0())
-                    .child(self.model_button(PickerScope::Utility, cx).max_w_full()),
             );
         let mut body = v_flex().w_full().flex_1().min_h_0().max_w(px(760.)).gap_4();
 
@@ -230,8 +198,10 @@ impl Spark {
                     )
                     .child(note(
                         colors.muted,
-                        "Choose Home to start a chat, or add a project folder.",
-                    )),
+                        "Sign in to a provider and choose a model in Settings. Then start a chat in Home or add a project.",
+                    ))
+                    .child(Button::new("onboarding-settings").small().label("Open Settings")
+                        .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))),
             );
         } else {
             body = body.child(self.render_needs_you(
@@ -253,50 +223,6 @@ impl Spark {
             if !running.is_empty() {
                 body = body.child(self.render_chat_section("Running now", &running, true, cx));
             }
-        }
-
-        if !self.overview.choosing && self.api.remote.is_none() {
-            let mut row = h_flex()
-                .flex_shrink_0()
-                .flex_wrap()
-                .gap_1p5()
-                .child(ui::colored_heading("Appearance", colors.muted));
-            for (label, choice) in [
-                ("Light", Appearance::Light),
-                ("Dark", Appearance::Dark),
-                ("System", Appearance::System),
-            ] {
-                let selected = self.preferences.appearance() == &choice;
-                let state = if selected { ", selected" } else { "" };
-                row = row.child(
-                    colors
-                        .action_button(
-                            format!("appearance-{label}"),
-                            if selected {
-                                format!("✓ {label}")
-                            } else {
-                                label.to_owned()
-                            },
-                            format!("Appearance, {label}{state}"),
-                            selected,
-                            !self.can_choose_appearance(),
-                            cx.listener(move |v, _, _, cx| v.choose_appearance(choice.clone(), cx)),
-                        )
-                        .aria_selected(selected),
-                );
-            }
-            let epoch = self.preferences.epoch;
-            body = body.child(row.child(colors.workspace_button(
-                "reset-layout".into(),
-                "Reset layout",
-                "Reset layout",
-                !self.can_choose_appearance() || self.preferences.ratio.is_none(),
-                cx.listener(move |v, _, _, cx| {
-                    if v.can_choose_appearance() {
-                        v.save_layout(epoch, None, cx);
-                    }
-                }),
-            )));
         }
 
         v_flex()

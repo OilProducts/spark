@@ -163,7 +163,6 @@ impl Spark {
         ui::colors(cx)
             .panel_button("provider-sign-in", disabled)
             .small()
-            .ghost()
             .label("Provider sign-in")
             .on_click(cx.listener(|view, _, window, cx| {
                 let group = view
@@ -188,7 +187,7 @@ impl Spark {
         if self.picker.is_some() || self.auth.as_ref().is_some_and(|a| a.provider == provider) {
             return;
         }
-        self.leave_overlays(cx);
+        self.enter_settings_panel(cx);
         self.invalidate_usage(Some(provider.key()));
         let mut auth = SignIn::new(provider);
         auth.busy = self.auth_writes.contains_key(&provider);

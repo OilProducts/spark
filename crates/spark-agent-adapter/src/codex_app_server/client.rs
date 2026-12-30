@@ -121,7 +121,7 @@ impl CodexAppServerClient {
             if error.kind() == std::io::ErrorKind::NotFound {
                 CodexAppServerError::configuration(format!(
                     "codex app-server executable not found: {} (install Codex, or set its program \
-                     in Overview > Models & accounts)",
+                     in Settings > Models & accounts)",
                     executable.display()
                 ))
             } else {

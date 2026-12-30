@@ -472,6 +472,19 @@ impl Spark {
         self.read_machine(target.clone(), identity, None, None, w, cx);
     }
 
+    pub(crate) fn machine_name(&self) -> String {
+        if let Some(name) = &self.api.linked_label {
+            return name.clone();
+        }
+        let local = self.switcher.links.as_ref().and_then(|s| s.server.as_ref());
+        self.switcher
+            .local
+            .as_ref()
+            .filter(|(id, _)| Some(id) == local)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| local.map_or("This computer".into(), |id| visible(id)))
+    }
+
     pub(crate) fn machine_switcher(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let links = self.switcher.links.as_ref();
         let rows = links.map_or(&[][..], |s| s.rows.as_slice());
@@ -479,14 +492,7 @@ impl Spark {
             return None;
         }
         let reader = self.machines.as_ref().and_then(|m| m.reader.as_ref());
-        let local = links.and_then(|s| s.server.as_ref());
-        let name = self
-            .switcher
-            .local
-            .as_ref()
-            .filter(|(id, _)| Some(id) == local)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| local.map_or("This computer".into(), |id| visible(id)));
+        let name = self.machine_name();
         let colors = ui::colors(cx);
         let label = if self.suspended {
             format!("Local · {name}")

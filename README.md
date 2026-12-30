@@ -96,7 +96,7 @@ spark-server serve --host 127.0.0.1 --port 8000
 
 ## Agent harnesses
 
-Codex and Claude Code are built in. Configure their binaries in **Overview → Models & accounts**. Choose **Provider sign-in** from Overview to sign in. To add another coding agent that speaks the Agent Client Protocol (ACP) — such as OpenCode, Antigravity (`agy`), Gemini CLI, or Goose — choose **Add ACP** in **Models & accounts** (starter templates are included), or configure `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml`. See [ACP harnesses](docs/configuration.md#acp-harnesses) for fields, pinned-instruction templates, and CLI updates.
+Codex and Claude Code are built in. Open **Settings → Models & accounts** to configure their binaries or choose **Sign in…** beside either provider. To add another coding agent that speaks the Agent Client Protocol (ACP) — such as OpenCode, Antigravity (`agy`), Gemini CLI, or Goose — choose **Add ACP** in **Models & accounts** (starter templates are included), or configure `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml`. See [ACP harnesses](docs/configuration.md#acp-harnesses) for fields, pinned-instruction templates, and CLI updates.
 
 For ACP harnesses, store harness-specific secrets in `[agents.acp_harnesses.<id>.env]`.
 

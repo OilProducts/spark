@@ -190,7 +190,7 @@ pub(super) async fn inspect_projects(
         let status = api::http_error(&e).map(|e| e.status.as_u16());
         e.context(match status {
             Some(401 | 403) => {
-                "Access denied. Check the link in Overview > Machines and pair again if needed."
+                "Access denied. Check the link in Settings > Machines and pair again if needed."
             }
             Some(503) => {
                 "Host projects unavailable. Check that Spark is running on the other machine."

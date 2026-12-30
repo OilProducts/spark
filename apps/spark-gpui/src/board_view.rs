@@ -415,7 +415,7 @@ impl Spark {
                 if b.links.is_empty() {
                     form = form.child(note(
                         colors.muted,
-                        "Link a machine in Overview > Machines first, then refresh.",
+                        "Link a machine in Settings > Machines first, then refresh.",
                     ));
                 } else {
                     form = form.child(note(colors.muted, "Choose a host machine"));

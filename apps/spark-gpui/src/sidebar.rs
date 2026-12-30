@@ -324,6 +324,16 @@ impl Spark {
         let active_project = active_id
             .and_then(|id| self.chats.get(id))
             .map(|c| c.project_path.as_str());
+        let settings = if self
+            .overview
+            .server_editors
+            .values()
+            .any(|editor| editor.dirty(cx))
+        {
+            "Settings · Unsaved"
+        } else {
+            "Settings"
+        };
         let inbox = self.inbox.label(self.disconnected, &self.reads);
         // Drafts are local to this window, separate from saved chat counts and actions.
         let mut drafts: Vec<_> = self
@@ -480,11 +490,13 @@ impl Spark {
             .child(
                 h_flex()
                     .p_3()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_1()
                     .border_t_1()
                     .border_color(colors.border)
                     .child(
                         Button::new("board")
+                            .small()
                             .label("Board")
                             .accessibility_label("Project Board")
                             .aria_selected(self.panel_is(Panel::Board))
@@ -493,11 +505,19 @@ impl Spark {
                     )
                     .child(
                         Button::new("inbox")
+                            .small()
                             .flex_1()
                             .label(inbox.clone())
                             .accessibility_label(inbox)
                             .aria_selected(self.panel_is(Panel::Inbox))
                             .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
+                    )
+                    .child(
+                        Button::new("settings")
+                            .small()
+                            .label(settings)
+                            .aria_selected(self.panel_is(Panel::Settings))
+                            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx))),
                     ),
             )
     }

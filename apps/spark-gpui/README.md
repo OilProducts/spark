@@ -29,7 +29,7 @@ cargo build --locked -p spark-cli --bin spark --target-dir target/gpui-native &&
 
 The embedded server puts the window’s binary directory first on the agent’s `PATH`. Without `spark` beside the window, agents may find a different CLI or none. When you [attach to a development server](#attach-to-a-development-server), that server sets the agent’s `PATH`.
 
-**Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Overview → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. Agent rows appear while the program and sign-in checks finish. Refreshing keeps the previous rows visible.
+**Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Settings → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. Agent rows appear while the program and sign-in checks finish. Refreshing keeps the previous rows visible.
 
 Choose **Settings** next to Codex or Claude Code to edit the stored workspace values. The labels show what the server currently uses, including environment overrides. **Save** can cause Spark to run the configured program immediately for discovery. Use only trusted executables. Clear Program to search PATH. Clear a directory to restore its default. Edited names cannot start or end with spaces.
 
@@ -61,7 +61,7 @@ The `preview` feature includes `desktop`. Spark Preview uses `~/.spark-preview` 
 
 ### Desktop updates
 
-A configured desktop checks for updates on launch. Choose **Review update**, **Release notes** (for GitHub release feeds) or **Later**. For a manual check, open **Overview → Machines → Check this desktop for updates**.
+A configured desktop checks for updates on launch. Choose **Review update**, **Release notes** (for GitHub release feeds) or **Later**. For a manual check, open **Settings → Machines → Check this desktop for updates**.
 
 The app must host its own server. On Linux use the installed pair. On macOS put **Spark.app** in a writable Applications folder. On Windows, Spark shuts down sharing and its server before launching the verified NSIS installer. To configure updates, build with the base64-encoded Minisign public key file in `SPARK_UPDATER_PUBKEY`. The feed defaults to [Spark releases](https://github.com/OilProducts/spark/releases/latest/download/latest.json). Override it at build time with `SPARK_UPDATE_URL`. Use the Spark release format with a newer version and sign that version in the signature’s trusted comment. The platform keys are `linux-x86_64-tar`, `darwin-aarch64`, `darwin-x86_64` and `windows-x86_64`. Use the Linux tarball, the matching Mac `.app.tar.gz` or the Windows NSIS executable. Debug builds also accept HTTP test fixtures on 127.0.0.1.
 
@@ -81,7 +81,7 @@ Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M**
 
 After you save a link, use the top bar to switch directly between machines. Tab to a machine and press Enter or Space. **Local** returns to the home workspace or cancels a connection check. Drafts stay with each workspace.
 
-Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists from the displayed server.
+Open **Settings → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists from the displayed server.
 
 On the machine you want to work on, open **Network sharing**. Choose **Turn on sharing** and confirm the server ID. Invite only trusted machines. They can open projects, run tasks and, on supported desktop builds, install signed updates and restart Spark.
 
@@ -99,7 +99,7 @@ Check the machine ID on the saved link and choose **Open workspace**. The remote
 
 Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Overview → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
+Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Settings → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
@@ -125,7 +125,7 @@ After confirmation you can leave Machines and reopen it to see the result. It st
 
 ### Runtime paths
 
-Open **Overview → Runtime paths** to edit the server’s UI directory and project roots. Enter one absolute server path per line for roots, or use `~/` for the server’s home directory. Clear a field for defaults. **Save** writes the workspace settings for the next server start. Command-line and environment overrides may take precedence again.
+Open **Settings → Runtime paths** to edit the server’s UI directory and project roots. Enter one absolute server path per line for roots, or use `~/` for the server’s home directory. Clear a field for defaults. **Save** writes the workspace settings for the next server start. Command-line and environment overrides may take precedence again.
 
 Use only trusted UI files. A UI directory without `index.html` can prevent the server from starting, even if Save succeeded. To recover, set `SPARK_UI_DIR` to a valid directory when starting the server or the native window that runs it. Correct the stored setting, then restart without the variable. The server also accepts `--ui-dir`.
 
@@ -133,7 +133,7 @@ Use only trusted UI files. A UI directory without `index.html` can prevent the s
 
 ### Server and command-line connections
 
-Open **Overview → Connections** to edit the stored server host, server port and command-line server URL. Leave a field empty for its default. **Save** changes the workspace settings. Only bind to an address other than loopback if you intend to allow network access. Host and port apply on server restart, subject to command-line and environment overrides. Port `0` selects an available port. The embedded server in the native app always uses a private loopback port.
+Open **Settings → Connections** to edit the stored server host, server port and command-line server URL. Leave a field empty for its default. **Save** changes the workspace settings. Only bind to an address other than loopback if you intend to allow network access. Host and port apply on server restart, subject to command-line and environment overrides. Port `0` selects an available port. The embedded server in the native app always uses a private loopback port.
 
 Use a trusted HTTP or HTTPS URL without credentials, query or fragment. The **In use** notes show the running host and port and the target for new `spark` commands on the server machine. `SPARK_API_BASE_URL` can override that target. Saving does not reconnect the open window or browser. **Done** and Escape keep this draft separately from runtime paths. On a conflict, copy edits you want to keep before choosing **Discard**.
 
@@ -145,7 +145,7 @@ If a running server reports malformed stored settings, **Review repair** opens a
 
 ### Agent environment and diagnostics
 
-Open **Overview → Models & accounts → Environment**. Choose how ACP programs inherit the **server’s** environment. **Core only** passes a limited set including HOME and PATH. **All** can expose secrets, even during discovery immediately after Save. **None** omits inherited variables, so programs found through PATH can become unavailable. Registration variables and values supplied by Spark still apply. These settings affect new launches.
+Open **Settings → Models & accounts → Environment**. Choose how ACP programs inherit the **server’s** environment. **Core only** passes a limited set including HOME and PATH. **All** can expose secrets, even during discovery immediately after Save. **None** omits inherited variables, so programs found through PATH can become unavailable. Registration variables and values supplied by Spark still apply. These settings affect new launches.
 
 **Agent trace** is a separate flag from the Codex protocol log. **Unset** defaults to off. **Off** and **On** store explicit choices. The server’s `SPARK_DEBUG_AGENT_TRACE` overrides the stored flag. This build resolves the flag but does not write an agent trace.
 
@@ -174,14 +174,14 @@ For a signed-out registered ACP agent, open **Sign in…** in **Models & account
 
 Spark tracks one attempt per window. It checks the registration revision and the latest reported workspace methods before starting. Reconnecting or switching chats right as the check finishes can stop dispatch. Discovery is cached and completion events omit the work area. Another client checking the same ID in another project can wake the check early. The server accepts no revision or probe ID with sign-in or cancellation. It rejects methods now marked terminal but a removed method can still reach the agent. Avoid concurrent setup changes.
 
-Open **Provider sign-in** from Overview. Choosing a provider checks its connection. A model can be listed while the provider is signed out.
+Open **Settings → Provider sign-in** or choose **Sign in…** beside Codex or Claude Code in **Settings → Models & accounts**. Choosing a provider checks its connection. A model can be listed while the provider is signed out.
 
 - **Connect Codex** starts browser sign-in. Choose **Use a device code** instead if the server runs on another computer. Use **Open sign-in page** and follow the provider's instructions.
 - **Sign in to Claude** starts the CLI, which may launch a browser on the server. If you use **Open sign-in page**, paste the returned code into the masked field and choose **Submit code**. Keep codes out of chat.
 - Wait for confirmation or choose **Check connection**. **Cancel sign-in** stops the pending attempt. **Close** or Escape dismisses the panel and discards any typed code. Reopen it to check an outstanding attempt. Spark and the provider CLI manage credentials. GPUI refreshes the model list and leaves your draft and model choices alone. Send the message yourself when ready.
 
 1. Select **New chat in Home** or **+ New** beside a project. To add an existing folder, choose **Add project** in the sidebar or Overview. Browse the Spark server’s folders or paste an absolute path and press Enter or **Go**. Check **Current folder**, especially after following a symlink. Only **Select this folder** starts registration. Cancel or Escape before selecting leaves without adding it. After selection, registration continues if you leave. The blank draft opens only if you stay in the folder picker.
-2. Use **Workspace default** from Overview to choose a model and an offered reasoning effort. **Save** applies the choice to all inheriting chats. **Clear default** removes it immediately. To override one chat, open **Choose model** or the model name beside **Attach**, select the model or effort, then **Save**. **Use workspace default** removes the entire chat override immediately. **Escape** cancels staged edits. Enter sends a message and Shift+Enter inserts a line. **Stop** requests an interruption.
+2. Use **Settings → Workspace default** to choose a model and an offered reasoning effort. **Save** applies the choice to all inheriting chats. **Clear default** removes it immediately. To override one chat, open **Choose model** or the model name beside **Attach**, select the model or effort, then **Save**. **Use workspace default** removes the entire chat override immediately. **Escape** cancels staged edits. Enter sends a message and Shift+Enter inserts a line. **Stop** requests an interruption.
 3. Choose one or more files with **Attach**, or drag files over the message box and drop when it highlights. You can also paste an image or copied files into the focused message box. Any accompanying plain text replaces the current selection. Spark uploads a draft copy of each file to the connected server in selection order. Check the row number, filename, detected type and bytes. **Remove** drops that item from the draft and requests deletion of the unused upload. **Send** or Enter submits the files with or without text.
 4. Expand an agent count to see child conversations. **Needs you** marks input requests. Choose an option for each prompt or type an answer where offered. For a prompt that asks for several choices, type the labels separated by commas. Typing replaces a selection. Choosing an option clears the text for that prompt. Tab through long requests and use **Submit answers** when ready. If a reply is unconfirmed, check the chat before submitting again. Spark does not retry it automatically.
 
@@ -256,19 +256,23 @@ The editor checks the saved text before writing and reads it back afterward. A c
 
 The window and browser start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
 
-Use **«** or Ctrl+Alt+B to hide the sidebar and **Show sidebar** to reopen it. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** beside Appearance restores 264 px. Browser windows under 1024 px still use **Menu**.
-
-On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
-
-Scroll to **Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. Spark starts in Dark and applies the choice saved for this client identity when preferences load. Only **System** follows changes to your desktop or browser appearance. With no saved choice Spark stays Dark.
-
-If a save is unconfirmed, use **Refresh** to check the selection. A failed read keeps the last appearance in use and disables changes until preferences load again.
-
 **Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The **New** indicator tracks unseen Inbox activity for this session. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
 **Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
 Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. **Show private diagnostics** reveals file errors on the list and activation errors, delivery errors and recent messages on a trigger. They can include URLs or lines from a project file. Hide them before sharing your screen.
+
+### Settings
+
+Choose **Settings** at the bottom of the sidebar or press **Ctrl+,** (**Cmd+,** on Mac). In a narrow browser window, open **Menu → Settings**. **Done** or Escape returns to the previous view with your chat draft intact. A **· Unsaved** label marks server drafts kept in this window.
+
+Use **«** or Ctrl+Alt+B to hide the sidebar and **Show sidebar** to reopen it. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** under **This app** restores 264 px. Browser windows under 1024 px still use **Menu**.
+
+On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
+
+In the home workspace, open **Settings → This app → Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. Spark starts in Dark and applies the choice saved for this client identity when preferences load. Only **System** follows changes to your desktop or browser appearance. With no saved choice Spark stays Dark.
+
+If a save is unconfirmed, use **Overview → Refresh** and reopen Settings to check the selection. A failed read keeps the last appearance in use and disables changes until preferences load again.
 
 ### Local Usage
 
@@ -385,7 +389,7 @@ If another client changes mode while you write, select the mode for your draft b
 
 ### Automatic chat titles
 
-In **Overview → Utility model**, select **On**, review the provider and model, then **Save**. Spark can send the first message and reply to that provider to name a new chat. Saving starts no turn or title request. **Off → Save** removes the utility choice. **Cancel** or Escape discards staged changes.
+In **Settings → Utility model**, select **On**, review the provider and model, then **Save**. Spark can send the first message and reply to that provider to name a new chat. Saving starts no turn or title request. **Off → Save** removes the utility choice. **Cancel** or Escape discards staged changes.
 
 Utility work starts off and never inherits or changes a chat model. On suggests Codex `gpt-5.6-luna`, then Claude Code `claude-sonnet-5-5`, based on provider availability. A suggested ID can be saved even if discovery omits it. The provider may still reject it. With neither available, recheck and choose a model. ACP cannot run title requests.
 
@@ -393,7 +397,7 @@ Save checks the workspace revision and response, closes the picker, and refreshe
 
 ### Resetting invalid model settings
 
-In **Overview**, choose **Review reset** beside an invalid workspace default or utility model. **Cancel** or Escape leaves the file unchanged. **Save reset** removes the entire selected section, including any unrecognized fields. Clearing the workspace default leaves chats that inherit it without a model. Clearing the utility model turns automatic titles off. Neither action changes chat overrides or sends a message. Reopen the picker to choose a new model.
+In **Settings**, choose **Review reset** beside an invalid workspace default or utility model. **Cancel** or Escape leaves the file unchanged. **Save reset** removes the entire selected section, including any unrecognized fields. Clearing the workspace default leaves chats that inherit it without a model. Clearing the utility model turns automatic titles off. Neither action changes chat overrides or sends a message. Reopen the picker to choose a new model.
 
 Reset requires invalid stored fields and an explicit reset from the server. If Spark can read the workspace default but its provider is unavailable, the usual picker still lets you replace it or choose **Clear default**. For unavailable settings, check the file or agent connection and use **Refresh**.
 
@@ -450,7 +454,7 @@ If Spark restarts while the page is open, sign in again when prompted. If you ca
 
 Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close menu** or Escape. Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
 
-Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. Settings opens Models & accounts. Links only act on the current machine. Switch explicitly in the top bar or Machines to work on a paired desktop. A reload starts at home.
+Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. The `#/settings` link opens the Settings page. Links only act on the current machine. Switch explicitly in the top bar or Machines to work on a paired desktop. A reload starts at home.
 
 The browser shows **Loading Spark…** until GPUI starts, or an alert if the download or WebGL initialization fails. The index and unversioned files revalidate on each load. The packaged JavaScript, Wasm and DejaVu fonts have content hashes and can stay cached for a year. Software WebGL worked in Chromium. Hardware graphics and physical phone input still need validation.
 

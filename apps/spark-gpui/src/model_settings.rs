@@ -507,9 +507,10 @@ impl Spark {
         };
         ui::colors(cx)
             .panel_button(id, self.models_locked(scope))
-            .when(scope == PickerScope::Chat, |b| b.aria_expanded(open))
+            .when(scope == PickerScope::Chat, |b| {
+                b.ghost().aria_expanded(open)
+            })
             .small()
-            .ghost()
             .flex_initial()
             .min_w_24()
             .accessibility_label(label.clone())
@@ -562,7 +563,7 @@ impl Spark {
         if !self.models_locked(scope)
             && let Some(settings) = self.model_view(scope).cloned()
         {
-            self.leave_overlays(cx);
+            self.enter_settings_panel(cx);
             let mut picker = ModelPicker::new(scope, &settings);
             let repairing = picker.repairing();
             if !repairing {
@@ -987,7 +988,7 @@ mod tests {
             app.update(cx, |v, cx| {
                 v.live = None;
                 v.disconnected = false;
-                v.page = BasePage::Overview;
+                v.open_settings(w, cx);
                 v.catalog_failed = true;
                 for scope in [PickerScope::Workspace, PickerScope::Utility] {
                     v.apply_workspace_settings(
@@ -1004,7 +1005,7 @@ mod tests {
                     );
                     assert!(picker.search.is_none() && v.model_list.is_none());
                     v.cancel_models(w, cx);
-                    assert!(v.picker.is_none() && v.saving_workspace_model.is_none());
+                    assert!(v.panel_is(Panel::Settings) && v.saving_workspace_model.is_none());
                     v.open_models(scope, w, cx);
                     v.save_model(Some(ModelSettings::default()), w, cx);
                     assert!(v.saving_workspace_model.is_none());
