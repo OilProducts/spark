@@ -106,13 +106,6 @@ impl Spark {
                                 status.unwrap_or("Across all projects"),
                             )),
                     )
-                    .child(
-                        Button::new("overview-triggers")
-                            .ghost()
-                            .xsmall()
-                            .label("Triggers")
-                            .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
-                    )
                     .child(self.graph_button(false, cx))
                     .child(
                         Button::new("overview-refresh")

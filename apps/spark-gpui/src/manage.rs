@@ -379,7 +379,7 @@ mod tests {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             app.update(cx, |view, cx| {
                 view.live = None;
-                view.chats.entry("a".into()).or_default().title = "Trail survey ".repeat(60);
+                view.chats.entry("a".into()).or_default().title = "Trail survey ".repeat(120);
                 view.manage(Target::Chat("a".into()), w, cx);
                 view.management.confirm = true;
             });

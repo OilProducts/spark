@@ -1112,7 +1112,7 @@ impl Spark {
             } else {
                 184.
             }))
-            .when(!narrow_browser(window), |el| el.ml_4())
+            .when(!narrow_window(window), |el| el.ml_4())
             .left_2()
             .right_2()
             .max_w(px(480.))

@@ -67,6 +67,15 @@ fn snapshot(mut data: Value, machine: &str, active: &str, label: &str) -> Result
 }
 
 impl Graph {
+    // Use only existing reads. Opening the switcher shouldn't contact every peer.
+    pub(crate) fn link_status(&self, machine: &str) -> &'static str {
+        match self.other.get(machine) {
+            Some(Ok(_)) => "Reachable",
+            Some(Err(_)) => "Check failed",
+            None => "Linked",
+        }
+    }
+
     pub(super) fn snapshots(&self) -> impl Iterator<Item = &Snapshot> {
         self.other.values().filter_map(|s| s.as_ref().ok())
     }

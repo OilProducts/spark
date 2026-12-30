@@ -495,6 +495,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn sidebar_drag_saves_the_pointer_fraction(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, point, px, size};
+        cx.update(gpui_component::init);
+        let (app, cx) = cx.add_window_view(|w, cx| {
+            let mut v = Spark::new(Api::offline(), w, cx);
+            v.live = None;
+            v.preferences.client = Some("test".into());
+            v.preferences.view = Some(Preferences {
+                revision: "r1".into(),
+                stored: Default::default(),
+            });
+            v
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        let pos = |x| point(px(x), px(300.));
+        cx.simulate_mouse_down(pos(262.), MouseButton::Left, Default::default());
+        for x in [270., 300., 360.] {
+            cx.simulate_mouse_move(pos(x), MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        }
+        app.read_with(cx, |v, cx| {
+            assert_eq!(v.transcript.read(cx).sidebar_width, px(360.))
+        });
+        cx.simulate_mouse_up(pos(360.), MouseButton::Left, Default::default());
+        app.read_with(cx, |v, _| {
+            assert_eq!(v.preferences.ratio, Some(360. / 1280.))
+        });
+    }
+
+    #[gpui::test]
     fn layout_and_reset_use_the_current_revision_once(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
         cx.update(gpui_component::init);

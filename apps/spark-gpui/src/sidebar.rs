@@ -21,7 +21,7 @@ use gpui_component::{
 use crate::actions::Target;
 use crate::read_state::Status;
 
-use super::{Button, Chat, Input, Overlay, Panel, Project, Spark, ui};
+use super::{Button, Chat, Input, Panel, Project, Spark, ui};
 
 struct Resize(u64);
 
@@ -226,27 +226,53 @@ impl Spark {
         }
     }
 
-    fn toggle_sidebar(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.sidebar.collapsed = !self.sidebar.collapsed;
+    pub(super) fn sidebar_shortcut(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = e.keystroke.modifiers;
+        if e.keystroke.key == "b" && m.control && m.alt && !m.shift && !m.platform {
+            if !e.is_held {
+                self.keys.block("b", true, cx);
+                self.toggle_sidebar(w, cx);
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        if super::narrow_window(w) {
+            self.sidebar.open = !self.sidebar.open;
+            if self.sidebar.open {
+                self.close_chat_picker(cx);
+                self.picker_focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
+        } else {
+            self.sidebar.collapsed = !self.sidebar.collapsed;
+        }
         self.return_from_panel(w, cx);
     }
 
-    fn sidebar_toggle(&self, cx: &Context<Self>) -> AnyElement {
-        let (label, name) = if self.sidebar.collapsed {
-            ("» Show sidebar", "Show sidebar")
+    pub(super) fn sidebar_toggle(&self, narrow: bool, cx: &Context<Self>) -> Button {
+        let (name, expanded) = if narrow {
+            ("Chats drawer", self.sidebar.open)
         } else {
-            ("«", "Hide sidebar")
+            ("Toggle sidebar", !self.sidebar.collapsed)
         };
-        crate::ui::chat_button(
-            Button::new("toggle-sidebar")
-                .aria_expanded(!self.sidebar.collapsed)
-                .small()
-                .ghost()
-                .label(label)
-                .on_click(cx.listener(|v, _, w, cx| v.toggle_sidebar(w, cx))),
-            name,
-            false,
-        )
+        Button::new("toggle-sidebar")
+            .debug_selector(|| "toggle-sidebar".into())
+            .aria_expanded(expanded)
+            .accessibility_label(name)
+            .tooltip(format!("{name} (Ctrl+Alt+B)"))
+            .small()
+            .ghost()
+            .size(px(30.))
+            .child(super::workspace_bar::icon("M3 4h18v16H3z M9 4v16"))
+            .on_click(cx.listener(|v, _, w, cx| v.toggle_sidebar(w, cx)))
     }
 
     pub(super) fn desktop_sidebar(
@@ -255,16 +281,6 @@ impl Spark {
         w: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let frame = frame.capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-            let m = e.keystroke.modifiers;
-            if e.keystroke.key == "b" && m.control && m.alt && !m.shift && !m.platform {
-                if !e.is_held {
-                    v.keys.block("b", true, cx);
-                    v.toggle_sidebar(w, cx);
-                }
-                cx.stop_propagation();
-            }
-        }));
         if !cx.has_active_drag() {
             self.sidebar.dragging = None;
         }
@@ -279,9 +295,7 @@ impl Spark {
             .then_some(owner.preferences.epoch);
         self.transcript.update(cx, |t, _| t.sidebar_width = width);
         if self.sidebar.collapsed {
-            return frame
-                .flex_col()
-                .child(div().flex().px_2().py_1().child(self.sidebar_toggle(cx)));
+            return frame;
         }
         let home = home.unwrap_or_else(|| cx.entity());
         let sidebar = div()
@@ -319,22 +333,10 @@ impl Spark {
         self.sidebar
             .sync_active_project(self.active.as_deref(), &self.chats);
 
-        let overview = self.overview_button(cx);
         let active_id = self.active.as_deref();
         let active_project = active_id
             .and_then(|id| self.chats.get(id))
             .map(|c| c.project_path.as_str());
-        let settings = if self
-            .overview
-            .server_editors
-            .values()
-            .any(|editor| editor.dirty(cx))
-        {
-            "Settings · Unsaved"
-        } else {
-            "Settings"
-        };
-        let inbox = self.inbox.label(self.disconnected, &self.reads);
         // Drafts are local to this window, separate from saved chat counts and actions.
         let mut drafts: Vec<_> = self
             .drafts
@@ -416,20 +418,17 @@ impl Spark {
             .border_color(colors.border)
             .child(
                 h_flex()
-                    .justify_between()
                     .gap_1()
                     .px_2()
-                    .h_16()
-                    .when(!self.sidebar.open, |row| row.child(self.sidebar_toggle(cx)))
+                    .h_12()
+                    .flex_shrink_0()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .text_lg()
+                        div()
+                            .pl_2()
+                            .flex_1()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .when(self.sidebar.open || width >= px(256.), |row| {
-                                row.child(gpui::img(self.icon.clone()).size_7())
-                            })
-                            .child("Spark"),
+                            .child("Chats"),
                     )
                     .child(
                         Button::new("add-project")
@@ -439,9 +438,11 @@ impl Spark {
                             .accessibility_label("Add project")
                             .label("Add project")
                             .on_click(cx.listener(|this, _, w, cx| this.add_project(w, cx))),
-                    ),
+                    )
+                    .when(!self.sidebar.open, |row| {
+                        row.child(self.sidebar_toggle(false, cx))
+                    }),
             )
-            .child(div().px_3().pb_2().child(overview))
             .child(
                 div()
                     .relative()
@@ -486,43 +487,6 @@ impl Spark {
                         .text_color(colors.warning),
                 )
             })
-            .child(div().px_3().py_1().child(self.usage_button(cx)))
-            .child(
-                h_flex()
-                    .p_3()
-                    .flex_wrap()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(colors.border)
-                    .child(
-                        Button::new("board")
-                            .small()
-                            .label("Board")
-                            .accessibility_label("Project Board")
-                            .aria_selected(self.panel_is(Panel::Board))
-                            .disabled(self.projects.is_empty())
-                            .on_click(cx.listener(|v, _, w, cx| v.open_board(w, cx))),
-                    )
-                    .child(
-                        Button::new("inbox")
-                            .small()
-                            .flex_1()
-                            .label(inbox.clone())
-                            .accessibility_label(inbox)
-                            .aria_selected(self.panel_is(Panel::Inbox))
-                            .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
-                    )
-                    .child(
-                        Button::new("settings")
-                            .small()
-                            .label(settings)
-                            .aria_selected(matches!(
-                                self.overlay,
-                                Some(Overlay::Settings | Overlay::ServerSettings(_))
-                            ))
-                            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx))),
-                    ),
-            )
     }
 
     fn render_project(

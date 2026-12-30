@@ -273,7 +273,7 @@ mod tests {
         });
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.simulate_input("One\nTwo\nThree\nFour\nFive\nSix");
-        cx.simulate_window_resize(window.into(), size(px(650.), px(234.)));
+        cx.simulate_window_resize(window.into(), size(px(650.), px(278.)));
         cx.update(|w, cx| _ = w.draw(cx));
         let panel = rx
             .try_iter()
@@ -296,7 +296,7 @@ mod tests {
         // Scroll back to the header, then wheel over the default target.
         let wheel = |cx: &mut gpui::VisualTestContext, dy| {
             cx.simulate_event(gpui::ScrollEvent {
-                position: gpui::point(px(300.), px(90.)),
+                position: gpui::point(px(300.), px(134.)),
                 delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
                 ..Default::default()
             });
@@ -313,7 +313,7 @@ mod tests {
 
         // Wrapped actions below the textarea must not push its first line offscreen.
         cx.simulate_keystrokes("shift-tab shift-tab shift-tab ctrl-home");
-        cx.simulate_window_resize(window.into(), size(px(480.), px(190.)));
+        cx.simulate_window_resize(window.into(), size(px(480.), px(234.)));
         cx.update(|w, cx| {
             _ = w.draw(cx);
             let field = input.read(cx).input_bounds();

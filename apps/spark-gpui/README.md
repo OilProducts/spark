@@ -79,7 +79,7 @@ Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M**
 
 ### Machines
 
-After you save a link, use the top bar to switch directly between machines. Tab to a machine and press Enter or Space. **Local** returns to the home workspace or cancels a connection check. Drafts stay with each workspace.
+After you save a link, the active machine’s name appears at the left of the top bar. Open it to switch machines. Use Tab and Enter or Space to operate the menu. Escape dismisses it. **Manage machines…** opens the home server’s Machines page. **Local** returns to the home workspace or cancels a connection check. Drafts stay with each workspace.
 
 Open **Settings → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists from the displayed server.
 
@@ -95,17 +95,17 @@ Connecting shares this server’s name and ID with the other machine and lets yo
 
 **Turn off sharing** closes network connections and keeps permissions. Revoke unwanted access separately. The desktop build restores saved sharing on launch, including after an update. Development builds without the desktop feature start with sharing inactive. If sharing is saved but inactive, choose **Start sharing** to resume. When attached to a server that requires native confirmation, turn sharing on in the app hosting that server.
 
-Check the machine ID on the saved link and choose **Open workspace**. The remote header shows the machine name and ID. Check it before working, especially if both machines have projects with the same names.
+Check the machine ID on the saved link and choose **Open workspace**. The machine name and top edge turn teal in a linked workspace. Check the active machine before working, especially if both machines have projects with the same names.
 
 Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Settings → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
+Choose **Local** from the machine menu to return home. Escape closes the active panel or moves focus out of a chat input. Repeated presses keep the linked workspace open. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Settings → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
 Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or triggers, joining or leaving a shared Board, pausing inbox delivery and replying to Inbox requests addressed to the user. Links in messages and historical launches use the pairings saved at home. A historical chat or mission opens its chat when the machine, project and conversation match. A run is shown as text.
 
-With older servers **Open workspace** can show a chat list instead. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
+With older servers **Open workspace** can show a chat list instead. Use **Return** there to go back to local Machines. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
 
 When both servers support checked messages, a **Live** workspace chat in this list accepts plain text. Press Enter to send or Shift+Enter for a new line. Slash commands, attachments and other chat actions require the full workspace. Otherwise the chat is read-only. Retrying an unchanged draft reuses its turn ID. Clearing it and reopening the chat discards that ID.
 
@@ -190,7 +190,7 @@ Open **Settings → Provider sign-in** or choose **Sign in…** beside Codex or 
    Typed answers lose surrounding whitespace. **Submit answers** clears masked entries, selections and their undo history immediately, even if the reply is unconfirmed. Check the chat before re-entering an answer.
 
 5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. Keep credentials out of these forms.
-6. Switch chats or load older messages while replies stream. Unsent drafts stay in memory per chat and request. A changed or closed request discards its unsent draft. The transcript shows stored answers and form decisions, including after reopening. An expired request can retain an answer even though it can no longer resume work. GPUI hides masked answers in history and never uses the raw question summary for display or copying. GPUI reconnects after a dropped stream or unavailable server and requests missed changes. It never resends a message automatically. If a different machine answers, choose **Return** and check the saved link. If access is refused or the data was reset, check the connection and choose **Reload**.
+6. Switch chats or load older messages while replies stream. Unsent drafts stay in memory per chat and request. A changed or closed request discards its unsent draft. The transcript shows stored answers and form decisions, including after reopening. An expired request can retain an answer even though it can no longer resume work. GPUI hides masked answers in history and never uses the raw question summary for display or copying. GPUI reconnects after a dropped stream or unavailable server and requests missed changes. It never resends a message automatically. If a different machine answers, choose **Manage machines…** and check the saved link. If access is refused or the data was reset, check the connection and choose **Reload**.
 
 Choose **Retry** on a failed reply to start another turn with the original message and files. Your current draft stays separate. If confirmation is lost, check the transcript before trying again. For an unconfirmed initial send, sending the unchanged draft again reuses its client turn ID.
 
@@ -256,9 +256,9 @@ The editor checks the saved text before writing and reads it back afterward. A c
 
 ### Local Overview
 
-The window and browser start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
+Desktop and browser windows start on **Overview**. Use the top bar to revisit activity without sending your draft. **Chats** returns to the active or most recent chat. Dots mark items in **Needs you**, chat activity and trigger problems. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
 
-**Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The **New** indicator tracks unseen Inbox activity for this session. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
+**Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The Overview button announces new Inbox activity until you visit the page. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
 **Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
@@ -266,9 +266,9 @@ Unreadable files and missing folders appear separately from problems with loaded
 
 ### Settings
 
-Choose **Settings** at the bottom of the sidebar or press **Ctrl+,** (**Cmd+,** on Mac). In a narrow browser window, open **Menu → Settings**. **Done** or Escape returns to the previous view with your chat draft intact. A **· Unsaved** label marks server drafts kept in this window.
+Choose **Settings** at the top right or press **Ctrl+,** (**Cmd+,** on Mac). **Done** or Escape returns to the previous view with your chat draft intact. A dot on Settings marks server drafts kept in this window.
 
-Use **«** or Ctrl+Alt+B to hide the sidebar and **Show sidebar** to reopen it. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** under **This app** restores 264 px. Browser windows under 1024 px still use **Menu**.
+Use the icon beside **Add project** to hide the chat sidebar. The icon moves to the top left so you can reopen it. Ctrl+Alt+B also toggles the sidebar. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** under **This app** restores 264 px. In desktop and browser windows under 1024 px, use the top left icon or Ctrl+Alt+B to open the **Chats drawer**. Escape closes it. Opening the drawer cancels active dictation. Below 600 px in the browser, the bar uses two rows (80 px).
 
 On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
 
@@ -278,9 +278,9 @@ If a save is unconfirmed, use **Overview → Refresh** and reopen Settings to ch
 
 ### Local Usage
 
-Open **Usage** in the sidebar, even before starting a chat. Spark checks Codex, Claude Code and any registered Antigravity harness separately. Each bar shows the reported percentage used, with a UTC reset time when supplied. Use **Refresh** to check again. Changes to provider settings also refresh an open panel. When you reopen the panel, **Last reported** marks earlier limits while fresh readings arrive. A known account change or a failed read clears those values. An account change outside Spark can leave the previous limits visible until the next check finishes. There is no background usage polling.
+Open **Usage** in the top bar, even before starting a chat. Spark checks Codex, Claude Code and any registered Antigravity harness separately. Each bar shows the reported percentage used, with a UTC reset time when supplied. Use **Refresh** to check again. Changes to provider settings also refresh an open panel. When you reopen the panel, **Last reported** marks earlier limits while fresh readings arrive. A known account change or a failed read clears those values. An account change outside Spark can leave the previous limits visible until the next check finishes. There is no background usage polling.
 
-When the latest assistant turn reports context, the sidebar shows its window and any reported occupancy. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. Spark does not estimate costs.
+When the latest assistant turn reports context, hover over **Usage** for the full summary. Wide windows also show the percentage used beside the icon. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. Spark does not estimate costs.
 
 ### Web polls and webhooks
 
@@ -329,7 +329,7 @@ The client compares assistant turn IDs at review and confirmation. If it cannot 
 
 ### Project Board
 
-Open **Board** below the sidebar. Select the project path at the top to change projects, including ones with no chats. Check the host and posting status beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
+Open **Board** from the top bar. Select the project path at the top to change projects, including ones with no chats. Check the host and posting status beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
 
 Choose **New topic** or open a topic to reply. Subjects take up to 160 characters and messages up to 16 KiB. Enter adds a line in the message. Tab to **Post topic** or **Post reply** to submit. Escape backs out. Unsent posts stay in memory for this project registration, destination and thread. After an unconfirmed post, check the board first. Retrying the unchanged draft reuses its post ID. A notification warning means the reply was saved.
 
@@ -345,7 +345,7 @@ A submitted change continues after you leave the panel. If unconfirmed, check th
 
 ### Inbox
 
-Open **Inbox** at the bottom of the sidebar to see what needs you across projects on the current machine. The count follows live updates. After a failed check, the last list may be stale. Use **Refresh** to check again.
+Open **Inbox** at the top right to see what needs you across projects on the current machine. The badge follows live updates and shows **99+** above 99. Hover for the full count. After a failed check, the last list may be stale. Use **Refresh** to check again.
 
 - For a chat question, **Open chat** reveals the source, including folded agents. Check the question and use the chat’s answer controls.
 - For a request addressed to you, check the handle, path and short request ID. **Reply** opens a separate draft. Enter inserts a new line. Escape keeps the draft in memory while the request stays open. **Send reply** resolves that request as the local owner and can wake the requester. If confirmation fails, check the ID and status before retrying.
@@ -452,9 +452,9 @@ bash apps/spark-gpui/package-web.sh &&
 
 The script builds `apps/spark-gpui/dist`. The server embeds that directory at compile time and serves it directly from disk when running in the checkout. Open [Spark](http://127.0.0.1:8048/) in a WebGL browser. Use the server’s one-time local link or sign in with the private token from `target/gpui-home/runtime/owner.token`.
 
-If Spark restarts while the page is open, sign in again when prompted. If you cancel, choose **Reload** inside GPUI to retry. In a paired workspace, choose **Return** first, sign in, then reopen the workspace. This keeps your drafts. Reloading the browser page discards drafts.
+If Spark restarts while the page is open, sign in again when prompted. If you cancel, choose **Reload** inside GPUI to retry. In a paired workspace, choose **Local** first, sign in, then reopen the workspace. This keeps your drafts. Reloading the browser page discards drafts.
 
-Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close menu** or Escape. Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
+Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
 
 Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. The `#/settings` link opens the Settings page. Links only act on the current machine. Switch explicitly in the top bar or Machines to work on a paired desktop. A reload starts at home.
 

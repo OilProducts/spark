@@ -136,6 +136,7 @@ impl Spark {
             return false;
         };
         self.chat_visible()
+            && !self.sidebar.open
             && !self.chat_picker_open()
             && self.history_ready()
             && !self.disconnected
@@ -747,6 +748,19 @@ mod tests {
             assert!(!v.composer.read(cx).is_composing());
             assert_eq!(v.composer.read(cx).value(), "漢");
         });
+    }
+
+    #[gpui::test]
+    fn opening_the_chats_drawer_cancels_dictation(cx: &mut TestAppContext) {
+        let (view, mut cx) = composer(cx);
+        cx.simulate_resize(size(px(720.), px(700.)));
+        let _clip = recording(&view, &mut cx);
+        cx.simulate_keystrokes("ctrl-alt-b");
+        view.read_with(&cx, |v, _| {
+            assert!(v.sidebar.open && !v.can_dictate() && !v.dictating());
+        });
+        cx.simulate_keystrokes("escape");
+        view.read_with(&cx, |v, _| assert!(v.can_dictate() && !v.dictating()));
     }
 
     #[gpui::test]

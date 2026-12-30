@@ -1070,7 +1070,7 @@ mod tests {
         let _sub = cx.update(|cx| {
             cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
         });
-        let window = cx.open_window(size(px(650.), px(234.)), |w, cx| {
+        let window = cx.open_window(size(px(650.), px(278.)), |w, cx| {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             app.update(cx, |v, cx| {
                 v.live = None;
@@ -1086,7 +1086,7 @@ mod tests {
         });
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let position = gpui::point(px(390.), px(60.));
+        let position = gpui::point(px(390.), px(104.));
         let header = rx
             .try_iter()
             .find(|s| s.bounds().contains(&position))

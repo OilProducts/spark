@@ -429,7 +429,7 @@ mod tests {
         let _sub = cx.update(|cx| {
             cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
         });
-        let viewport = size(px(650.), px(190.));
+        let viewport = size(px(650.), px(234.));
         let window = cx.open_window(viewport, |w, cx| {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             app.update(cx, |v, cx| {
@@ -447,7 +447,7 @@ mod tests {
         cx.run_until_parked();
         let panel = rx
             .try_iter()
-            .find(|s| s.bounds().contains(&gpui::point(px(390.), px(60.))))
+            .find(|s| s.bounds().contains(&gpui::point(px(390.), px(104.))))
             .expect("sign-in scroll area");
         assert!(panel.bounds().bottom() <= viewport.height);
 
