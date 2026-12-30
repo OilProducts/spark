@@ -52,6 +52,7 @@ impl Spark {
             let selected = controls.current == mode;
             let id = controls.id.clone();
             let rev = controls.revision;
+            let label = button_a11y(mode, &controls);
             let btn = Button::new(match mode {
                 Mode::Chat => "mode-chat",
                 Mode::Plan => "mode-plan",
@@ -59,7 +60,7 @@ impl Spark {
             .small()
             .ghost()
             .when(!enabled, |button| button.text_color(colors.muted))
-            .tooltip(button_a11y(mode, &controls))
+            .tooltip(label.clone())
             .label(if selected {
                 format!("Confirm {}", mode.label())
             } else {
@@ -71,15 +72,12 @@ impl Spark {
                 }
             }));
 
-            ui::chat_button(
-                btn,
-                format!(
-                    "{} mode. {}",
-                    controls.current.label(),
-                    button_a11y(mode, &controls)
-                ),
-                !enabled,
-            )
+            let label = if selected {
+                label
+            } else {
+                format!("{} mode. {label}", controls.current.label())
+            };
+            ui::chat_button(btn, label, !enabled)
         };
 
         let locked = !controls.can_chat && !controls.can_plan;
@@ -121,6 +119,7 @@ mod tests {
             can_chat: true,
             can_plan: false,
             hint: None,
+            quiet: false,
         };
         assert_eq!(row_a11y(&row), "Mode: Plan. Ask for a plan before edits");
         assert!(button_a11y(Mode::Chat, &row).starts_with("Switch to Chat"));

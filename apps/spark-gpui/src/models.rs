@@ -910,6 +910,8 @@ impl Spark {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .debug_selector(|| "model-search".into())
+                                .block_mouse_except_scroll()
                                 .capture_key_down(cx.listener(
                                     move |view, event: &gpui::KeyDownEvent, w, cx| {
                                         if esc_input.read(cx).is_composing() {

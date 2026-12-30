@@ -2836,6 +2836,7 @@ impl Render for Spark {
                         }
                     };
                     let composer = div()
+                        .debug_selector(|| "composer-card".into())
                         .flex()
                         .flex_col()
                         .flex_shrink_0()
@@ -2846,14 +2847,11 @@ impl Render for Spark {
                         .border_1()
                         .border_color(colors.border)
                         .child(self.file_rows(draft, short, cx))
-                        .when(
-                            !self.slash.open && self.composer.read(cx).value().starts_with('/'),
-                            |card| {
-                                card.when_some(
-                                    self.mode_controls(cx).and_then(|c| c.hint),
-                                    |card, hint| card.child(ui::colored_note(colors.warning, hint)),
-                                )
-                            },
+                        .children(
+                            self.mode_controls(cx)
+                                .filter(|c| !c.quiet)
+                                .and_then(|c| c.hint)
+                                .map(|hint| ui::colored_note(colors.warning, hint)),
                         );
                     #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
                     let composer = composer
@@ -2913,7 +2911,9 @@ impl Render for Spark {
                                         .flex_shrink_0()
                                         .ml_auto()
                                         .when_some(
-                                            self.selected().filter(|(_, chat)| chat.running),
+                                            self.selected().filter(|(_, chat)| {
+                                                chat.running && !draft.questions.is_pending()
+                                            }),
                                             |row, (id, chat)| {
                                                 row.child(self.stop_button(id, chat, cx))
                                             },
@@ -2960,6 +2960,7 @@ impl Render for Spark {
                     }
                     let mut area = div()
                         .track_focus(&self.composer_focus)
+                        .on_any_mouse_down(|_, w, _| w.prevent_default())
                         .relative()
                         .flex()
                         .flex_col()
@@ -3679,8 +3680,7 @@ mod nav_tests {
         }
     }
 
-    #[gpui::test]
-    fn chat_model_popover_keeps_draft_and_returns_focus(cx: &mut gpui::TestAppContext) {
+    fn composer_window(cx: &mut gpui::TestAppContext) -> (Entity<Spark>, gpui::VisualTestContext) {
         cx.update(gpui_component::init);
         let mut slot = None;
         let window = cx.open_window(size(px(650.), px(420.)), |w, cx| {
@@ -3711,6 +3711,88 @@ mod nav_tests {
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
+        (app, cx)
+    }
+
+    #[gpui::test]
+    fn composer_padding_keeps_typing_in_the_draft(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_input("a");
+        let card = cx.debug_bounds("composer-card").unwrap();
+        cx.simulate_click(
+            card.origin + gpui::point(px(5.), px(5.)),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_input("b");
+        app.read_with(&cx, |v, cx| assert_eq!(v.composer.read(cx).value(), "ab"));
+    }
+
+    #[gpui::test]
+    fn composer_keeps_one_stop_for_a_disconnected_question(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        app.update(&mut cx, |v, cx| {
+            v.chats.get_mut("a").unwrap().running = true;
+            v.drafts.get_mut("a").unwrap().questions.sync(&[&json!({
+                "id":"one","request_user_input":{"status":"pending","request_id":"request"}
+            })]);
+            v.disconnected = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Message Spark"));
+        assert_eq!(tree.matches("Interrupt this turn").count(), 1);
+    }
+
+    #[gpui::test]
+    fn composer_shows_blocking_hints_and_command_previews(cx: &mut gpui::TestAppContext) {
+        use mode::Mode::{Chat, Plan};
+        let (app, mut cx) = composer_window(cx);
+        let idle_height = cx.debug_bounds("composer-card").unwrap().size.height;
+        let locked = "Modes locked during a turn.";
+        let compact = "Wait for the turn to finish before /compact.";
+        let fork = "Wait for an idle chat before forking.";
+        let changed = "Mode changed. Select a mode for this draft.";
+        let unavailable = "Plan unavailable. Switch to Chat.";
+        for (text, running, current, composed, hint, visible) in [
+            ("plain", true, Chat, Chat, locked, false),
+            ("/plan x", true, Chat, Chat, locked, true),
+            ("/compact", true, Chat, Chat, compact, true),
+            (" /fork", true, Chat, Chat, fork, true),
+            ("changed", true, Chat, Plan, locked, true),
+            ("changed", false, Chat, Plan, changed, true),
+            ("plan", false, Plan, Plan, unavailable, true),
+        ] {
+            cx.update(|w, cx| {
+                app.update(cx, |v, cx| {
+                    let c = v.chats.get_mut("a").unwrap();
+                    c.running = running;
+                    c.metadata.chat_mode = Some(current);
+                    v.composer.update(cx, |s, cx| s.set_value(text, w, cx));
+                    v.drafts.get_mut("a").unwrap().composed_in = Some(composed);
+                    v.slash.reset(text == "/compact");
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            app.read_with(&cx, |v, cx| {
+                assert_eq!(
+                    v.mode_controls(cx).unwrap().hint.as_deref(),
+                    Some(hint),
+                    "{text}"
+                );
+                if text == "/compact" {
+                    assert!(v.slash.open);
+                }
+            });
+            let height = cx.debug_bounds("composer-card").unwrap().size.height;
+            assert_eq!(height > idle_height, visible, "{text}");
+        }
+    }
+
+    #[gpui::test]
+    fn chat_model_popover_keeps_draft_and_returns_focus(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
         cx.simulate_input("Unsent");
         let tree =
             |cx: &mut gpui::VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
@@ -3750,6 +3832,22 @@ mod nav_tests {
                 bounds.top() >= px(0.) && bounds.bottom() < px(420.) && bounds.right() <= px(650.)
             );
             match action {
+                "escape" => {
+                    let focus = app.read_with(&cx, |v, cx| {
+                        v.picker
+                            .as_ref()
+                            .unwrap()
+                            .search
+                            .as_ref()
+                            .unwrap()
+                            .focus_handle(cx)
+                    });
+                    cx.simulate_keystrokes("tab");
+                    cx.update(|w, _| assert!(!focus.is_focused(w)));
+                    click(&mut cx, "model-search");
+                    cx.update(|w, _| assert!(focus.is_focused(w)));
+                    cx.simulate_keystrokes("escape");
+                }
                 "toggle" => click(&mut cx, "close-model"),
                 "fast toggle" => {
                     // Both events reach the same rendered button before the next frame.

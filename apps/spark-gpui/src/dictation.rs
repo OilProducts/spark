@@ -139,7 +139,6 @@ impl Spark {
             && !self.sidebar.open
             && !self.chat_picker_open()
             && !self.choosing_project
-            && !self.switcher.open
             && self.history_ready()
             && !self.disconnected
             && !self.awaiting_live_sync
@@ -770,6 +769,24 @@ mod tests {
             assert!(!v.composer.read(cx).is_composing());
             assert_eq!(v.composer.read(cx).value(), "漢");
         });
+    }
+
+    #[gpui::test]
+    fn recording_survives_the_machine_menu_until_switching(cx: &mut TestAppContext) {
+        let (view, mut cx) = composer(cx);
+        let clip = recording(&view, &mut cx);
+        view.update(&mut cx, |v, cx| {
+            v.switcher.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(&cx, |v, _| assert!(v.dictating()));
+        // Switching to a linked machine suspends the current workspace.
+        view.update(&mut cx, |v, cx| v.suspend(cx));
+        view.read_with(&cx, |v, _| {
+            assert!(!v.chat_visible() && !v.can_dictate() && !v.dictating())
+        });
+        assert_eq!(clip.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[gpui::test]

@@ -685,12 +685,14 @@ impl Transcript {
                 .w_full()
                 .items_center()
                 .py_2()
+                .px_4()
                 .gap_1()
                 .children(state.error.as_ref().map(|e| {
                     crate::ui::status(
                         "earlier-error",
                         format!("Could not load earlier messages. {e}"),
                     )
+                    .text_color(crate::ui::colors(cx).error)
                     .text_xs()
                     .whitespace_normal()
                 }))
