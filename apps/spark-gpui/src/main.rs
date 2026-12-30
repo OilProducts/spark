@@ -623,7 +623,7 @@ impl Spark {
         // request finishes after the last live event.
         cx.observe_self(|view, cx| {
             let enabled = view.can_retry_turn();
-            let images = view.chat_visible() && view.history_ready() && !view.disconnected;
+            let images = view.chat_rendered() && view.history_ready() && !view.disconnected;
             let earlier = view.history.before.as_ref().map(|_| transcript::Earlier {
                 loading: view.older.is_some(),
                 disabled: view.disconnected || view.history_syncing,
@@ -1044,6 +1044,18 @@ impl Spark {
         } else {
             self.base_panel()
         }
+    }
+
+    fn rendered_panel(&self) -> Panel {
+        match self.visible_panel() {
+            Panel::Browse | Panel::Manage | Panel::Instructions => self.base_panel(),
+            page => page,
+        }
+    }
+
+    // Keep image state with the mounted chat. Input and downloads require the foreground.
+    fn chat_rendered(&self) -> bool {
+        !self.suspended && self.rendered_panel().is_chat()
     }
 
     fn base_panel(&self) -> Panel {
@@ -2682,7 +2694,11 @@ impl Render for Spark {
         if !visible.is_chat() {
             self.choosing_project = false;
             self.close_chat_picker(cx);
+        }
+        if !self.chat_rendered() {
             self.clear_previews(cx);
+        } else if !visible.is_chat() {
+            self.clear_sent(cx);
         }
         if self.choosing_project
             && (!self.can_switch_project()
@@ -2735,12 +2751,7 @@ impl Render for Spark {
             });
         }
 
-        // Keep input, read markers and live updates scoped to the foreground panel.
-        // Only the layout needs to know which page is underneath it.
-        let page = match self.visible_panel() {
-            Panel::Browse | Panel::Manage | Panel::Instructions => self.base_panel(),
-            page => page,
-        };
+        let page = self.rendered_panel();
         let frame = frame.when(!narrow, |frame| self.desktop_sidebar(frame, window, cx));
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
@@ -3931,6 +3942,98 @@ mod nav_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         (app, cx)
+    }
+
+    #[cfg(feature = "desktop")]
+    #[gpui::test]
+    fn inbox_keeps_the_expanded_sent_image_and_its_single_fetch(cx: &mut gpui::TestAppContext) {
+        use std::io::Cursor;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        // The native preview decoder wakes GPUI from Tokio's blocking pool.
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("runtime")).unwrap();
+        std::fs::write(home.path().join("runtime/owner.token"), "test").unwrap();
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(240, 200)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_resize(size(px(1080.), px(850.)));
+        let inbox = |cx: &mut gpui::VisualTestContext| {
+            app.update_in(cx, |v, w, cx| {
+                v.open_inbox(w, cx);
+                v.inbox.read = None;
+            });
+            cx.run_until_parked();
+        };
+        inbox(&mut cx);
+        app.update_in(&mut cx, |v, w, cx| {
+            v.api = Api::local(home.path(), addr).unwrap();
+            let mut frame = chat_frame("conversation.changes", 2);
+            frame["payload"]["watermark"] = json!("301");
+            frame["payload"]["rows"] = json!([{
+                "kind":"turn","id":"1","conversation_id":"a","revision":"2","position":"1",
+                "deleted":false,"payload":{"id":"1","role":"user","content":"Hello",
+                "attachments":[{"id":"map","filename":"map.png","media_type":"image/png","size_bytes":png.len()}]}
+            }]);
+            v.receive(frame, w, cx).unwrap();
+        });
+        // The first paint and the HTTP completion both happen underneath Inbox.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        let server = runtime.spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                BufReader::new(&mut stream).read_line(&mut request).await.unwrap();
+                assert!(request.contains("/attachments/map"));
+                count.fetch_add(1, Ordering::Relaxed);
+                let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", png.len());
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                stream.write_all(&png).await.unwrap();
+            }
+        });
+        while cx.debug_bounds("resize-sent-image").is_none() {
+            cx.run_until_parked();
+            assert!(
+                Instant::now() < deadline,
+                "preview missing after {reads:?} requests"
+            );
+            std::thread::yield_now();
+        }
+        assert!(app.read_with(&cx, |v, _| v.inbox.open));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let button = cx.debug_bounds("resize-sent-image").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        let expanded = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Shrink map.png")));
+        };
+        expanded(&mut cx);
+        inbox(&mut cx);
+        expanded(&mut cx);
+        cx.simulate_keystrokes("escape");
+        expanded(&mut cx);
+        assert!(!server.is_finished());
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
     }
 
     #[gpui::test]
