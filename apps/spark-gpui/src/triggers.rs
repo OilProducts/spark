@@ -29,10 +29,10 @@ pub(super) struct Trigger {
     pub protected: bool,
     pub source: String,
     pub problem: Option<&'static str>,
-    pub last: Option<String>,
-    pub next: Option<String>,
+    pub last: Option<jiff::Timestamp>,
+    pub next: Option<jiff::Timestamp>,
     pub result: Option<&'static str>,
-    pub history: Vec<(String, &'static str)>,
+    pub history: Vec<(jiff::Timestamp, &'static str)>,
     pub diagnostics: Vec<String>,
     pub destination: Option<String>,
     pub definition: Option<schedule::Definition>,
@@ -103,6 +103,13 @@ pub(super) fn source_summary(kind: Source, s: &Value) -> Result<String> {
         (Source::FlowEvent, _) => "Flow event (retired)".into(),
         _ => anyhow::bail!("Unknown trigger source"),
     })
+}
+
+fn timestamp(text: &str) -> Result<jiff::Timestamp> {
+    let stamp = OffsetDateTime::parse(text, &Rfc3339)?;
+    Ok(jiff::Timestamp::from_nanosecond(
+        stamp.unix_timestamp_nanos(),
+    )?)
 }
 
 pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
@@ -219,15 +226,20 @@ pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
             protected: t.protected,
             source: summary,
             problem,
-            last: t.state.last_fired_at.as_deref().map(utc).transpose()?,
-            next: t.state.next_run_at.as_deref().map(utc).transpose()?,
+            last: t
+                .state
+                .last_fired_at
+                .as_deref()
+                .map(timestamp)
+                .transpose()?,
+            next: t.state.next_run_at.as_deref().map(timestamp).transpose()?,
             result,
             history: t
                 .state
                 .recent_history
                 .iter()
                 .take(5)
-                .map(|h| Ok((utc(&h.timestamp)?, outcome(&h.status))))
+                .map(|h| Ok((timestamp(&h.timestamp)?, outcome(&h.status))))
                 .collect::<Result<_>>()?,
             destination: t
                 .action
@@ -480,7 +492,10 @@ mod tests {
         let read = |v: &Value| inventory(json!([v])).unwrap().pop().unwrap();
         let t = read(&data);
         assert_eq!(t.source, "Once · 2046-06-01 15:15:00 UTC");
-        assert_eq!(t.history, [("2026-01-01 00:00:00 UTC".into(), "Failed")]);
+        assert_eq!(
+            t.history,
+            [("2026-01-01T00:00:00Z".parse().unwrap(), "Failed")]
+        );
         assert!(t.problem.is_none());
         assert_eq!(
             t.diagnostics,

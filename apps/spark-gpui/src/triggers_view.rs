@@ -20,9 +20,13 @@ fn status_badge(colors: &ui::Colors, t: &Trigger) -> (gpui::Hsla, &'static str) 
     }
 }
 
-fn trigger_timing(t: &Trigger) -> Option<String> {
-    let next = t.next.as_ref().map(|v| format!("Next: {v}"));
-    let last = t.last.as_ref().map(|v| format!("Last: {v}"));
+fn trigger_timing(t: &Trigger, now: &jiff::Zoned) -> Option<String> {
+    let next = t
+        .next
+        .map(|v| format!("Next: {}", ui::relative_time_at(v, now)));
+    let last = t
+        .last
+        .map(|v| format!("Last: {}", ui::relative_time_at(v, now)));
     match (next, last) {
         (Some(a), Some(b)) => Some(format!("{a} · {b}")),
         (a, b) => a.or(b),
@@ -337,6 +341,7 @@ impl Spark {
         let (system, custom): (Vec<_>, Vec<_>) =
             self.triggers.items.iter().partition(|t| t.protected);
 
+        let now = jiff::Zoned::now();
         for (kind, rows) in [("Custom", custom), ("System", system)] {
             if rows.is_empty() {
                 continue;
@@ -355,7 +360,7 @@ impl Spark {
                     .gap_0p5()
                     .child(title(t, badge))
                     .child(note(colors.muted, row_meta(t, &self.projects)))
-                    .when_some(trigger_timing(t), |c, text| {
+                    .when_some(trigger_timing(t, &now), |c, text| {
                         c.child(note(colors.muted, text))
                     });
                 group =
@@ -511,10 +516,22 @@ impl Spark {
                 _ => {}
             }
         }
+        let now = jiff::Zoned::now();
+        let with_time = |stamp: jiff::Timestamp| {
+            let local = stamp.to_zoned(now.time_zone().clone());
+            format!(
+                "{} ({})",
+                ui::relative_time_at(stamp, &now),
+                local.strftime("%b %-d, %Y · %H:%M:%S %:z")
+            )
+        };
         let status_card = colors.section(
             "Status",
             vec![
-                format!("Last triggered: {}", t.last.as_deref().unwrap_or("Never")),
+                format!(
+                    "Last triggered: {}",
+                    t.last.map_or_else(|| "Never".into(), with_time)
+                ),
                 format!(
                     "Next run: {}",
                     if t.enabled
@@ -522,9 +539,9 @@ impl Spark {
                             .as_ref()
                             .is_some_and(|d| d.source_type == Source::BoardReply)
                     {
-                        "On new replies"
+                        "On new replies".into()
                     } else {
-                        t.next.as_deref().unwrap_or("None scheduled")
+                        t.next.map_or_else(|| "None scheduled".into(), with_time)
                     }
                 ),
                 format!("Last result: {}", t.result.unwrap_or("Never")),
@@ -535,7 +552,7 @@ impl Spark {
         } else {
             t.history
                 .iter()
-                .map(|(ts, outcome)| format!("{outcome} · {ts}"))
+                .map(|(ts, outcome)| format!("{outcome} · {}", with_time(*ts)))
                 .collect()
         };
 
@@ -583,10 +600,10 @@ mod tests {
             protected,
             source: "Every 5 minutes".into(),
             problem: None,
-            last: Some("2026-12-27 00:10:00 UTC".into()),
-            next: Some("2026-12-27 00:15:00 UTC".into()),
+            last: Some("2026-12-27T00:10:00Z".parse().unwrap()),
+            next: Some("2026-12-27T00:15:00Z".parse().unwrap()),
             result: Some("Succeeded"),
-            history: vec![("2026-12-27 00:10:00 UTC".into(), "Succeeded")],
+            history: vec![("2026-12-27T00:10:00Z".parse().unwrap(), "Succeeded")],
             definition: None,
             diagnostics: vec![],
             destination: Some("chat-1".into()),
@@ -643,9 +660,10 @@ mod tests {
             ..Default::default()
         }];
         let t = mk_trigger("/tmp/atlas-east", "sync", "Trail sync", false);
+        let now = "2026-12-27T00:12:00Z[UTC]".parse().unwrap();
         assert_eq!(
-            trigger_timing(&t).as_deref(),
-            Some("Next: 2026-12-27 00:15:00 UTC · Last: 2026-12-27 00:10:00 UTC")
+            trigger_timing(&t, &now).as_deref(),
+            Some("Next: in 3m · Last: 2m ago")
         );
 
         let invalid = vec![

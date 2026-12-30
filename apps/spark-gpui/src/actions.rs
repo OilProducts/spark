@@ -540,7 +540,8 @@ impl Spark {
             || (matches!(action, Action::Remove)
                 && target.path(self).is_some_and(|p| self.project_writing(p)))
             || self.disconnected
-            || self.target.as_ref() != Some(target)
+            || (self.target.as_ref() != Some(target)
+                && !matches!((target, &action), (Target::Project(..), Action::Pin(_))))
             || self.management.confirm != matches!(action, Action::Delete | Action::Remove)
         {
             return;

@@ -16,6 +16,7 @@ use std::rc::Rc;
 #[derive(Clone)]
 struct Row {
     name: String,
+    badge: &'static str,
     detail: String,
     target: Option<Target>,
 }
@@ -119,6 +120,7 @@ fn link_snapshot(data: Value) -> Result<Snapshot> {
             };
             Ok(Row {
                 name,
+                badge: "Saved",
                 detail,
                 target,
             })
@@ -159,20 +161,16 @@ fn grants(data: Value) -> Result<Snapshot> {
         }
         ensure!(token.revoked_at.is_null());
         rows.push(Row {
-            name: if token.label.trim().is_empty() {
-                "Unnamed machine".into()
+            name: link_name(&token.label),
+            badge: if token.is_current {
+                "Current connection"
             } else {
-                visible(&token.label)
+                "Access granted"
             },
             detail: format!(
-                "Permission {} · Granted {}{}",
+                "Permission {} · Granted {}",
                 i + 1,
-                triggers::utc(&token.created_at)?,
-                if token.is_current {
-                    " · Current connection"
-                } else {
-                    ""
-                }
+                triggers::utc(&token.created_at)?
             ),
             target: (!token.is_current).then(|| Target::Grant(token.token_id.clone())),
         });
@@ -216,6 +214,26 @@ impl Spark {
 }
 
 impl Switcher {
+    pub(super) fn name(&self, id: &str) -> String {
+        if let Some(snapshot) = &self.links {
+            if let Some((local, name)) = &self.local
+                && local == id
+                && snapshot.server.as_deref() == Some(id)
+            {
+                return name.clone();
+            }
+            for row in &snapshot.rows {
+                if let Some(Target::Link { link, .. }) = &row.target
+                    && link.environment_id == id
+                    && !link.label.trim().is_empty()
+                {
+                    return row.name.clone();
+                }
+            }
+        }
+        id.escape_default().to_string()
+    }
+
     fn set_links(&mut self, links: Snapshot, api: &Api, cx: &Context<Spark>) {
         // A completed panel read also supersedes any pending Overview lookup.
         self.read = None;
@@ -370,6 +388,17 @@ fn copy_button(label: &'static str, value: &str, cx: &App) -> AnyElement {
     })
 }
 
+fn machine_badge(text: gpui::SharedString, colors: &ui::Colors) -> impl IntoElement + use<> {
+    div()
+        .rounded_full()
+        .bg(colors.selected)
+        .text_color(colors.accent)
+        .text_xs()
+        .px_2()
+        .py_0p5()
+        .child(text)
+}
+
 impl Listing {
     fn server_lines(&self) -> Option<Vec<String>> {
         let snapshot = self.result.as_ref()?.as_ref().ok()?;
@@ -424,7 +453,7 @@ impl Listing {
                     h_flex()
                         .id(i)
                         .role(Role::Group)
-                        .aria_label(format!("{title} · {} · {}", row.name, row.detail))
+                        .aria_label(format!("{title} · {} · {} · {}", row.name, row.badge, row.detail))
                         .tab_index(0)
                         .border_1()
                         .border_color(gpui::transparent_black())
@@ -435,14 +464,13 @@ impl Listing {
                         .justify_between()
                         .gap_1()
                         .child(
-                            div()
-                                .min_w_0()
-                                .max_w_full()
-                                .text_sm()
-                                .whitespace_normal()
-                                .child(row.name.clone()),
+                            v_flex().min_w_0().max_w_full().gap_1()
+                                .child(h_flex().flex_wrap().gap_2()
+                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal()
+                                        .child(row.name.clone()))
+                                    .child(machine_badge(row.badge.into(), &colors)))
+                                .child(ui::colored_note(colors.muted, row.detail.clone())),
                         )
-                        .child(ui::colored_note(colors.muted, row.detail.clone()))
                         .when_some(row.target.clone(), |r, target| {
                             let r = r.when(matches!(target, Target::Link { .. }), |r| {
                                 let destination = target.clone();
@@ -809,8 +837,8 @@ impl Spark {
                     .flex_1()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if let Some(peer) = &self.api.remote {
-                        format!("Machines · {}", peer.machine.escape_default())
+                    .child(if !local {
+                        format!("Machines · {}", self.machine_name())
                     } else if panel.sharing.is_some() {
                         "Network sharing".into()
                     } else {
@@ -995,7 +1023,8 @@ impl Spark {
                             ))
                         },
                     );
-                    body.when_some(panel.links.server_lines(), |body, lines| {
+                    body.when_some(panel.links.server_lines(), |body, mut lines| {
+                        lines.insert(0, self.machine_name());
                         body.child(colors.section("This server", lines))
                     })
                     .children(invite)
@@ -1108,7 +1137,7 @@ mod tests {
         let mut current = grant("a", "Desk");
         current["is_current"] = json!(true);
         let rows = grants(json!({"tokens":[current]})).unwrap().rows;
-        assert!(rows[0].detail.contains("Current connection"));
+        assert_eq!(rows[0].badge, "Current connection");
         assert!(rows[0].target.is_none());
         current.as_object_mut().unwrap().remove("is_current");
         assert!(grants(json!({"tokens":[current]})).is_err());
@@ -1490,6 +1519,26 @@ mod tests {
     }
 
     #[test]
+    fn board_names_require_a_matching_local_or_saved_machine() {
+        let mut switcher = Switcher {
+            links: Some(
+                link_snapshot(
+                    json!({"environment_id":"here","links":[link("east","Desk"),link("north","")]}),
+                )
+                .unwrap(),
+            ),
+            local: Some(("here".into(), "Studio".into())),
+            ..Default::default()
+        };
+        assert_eq!(switcher.name("here"), "Studio");
+        assert_eq!(switcher.name("east"), "Desk");
+        assert_eq!(switcher.name("north"), "north");
+        assert_eq!(switcher.name("unknown"), "unknown");
+        switcher.local = Some(("previous".into(), "Old name".into()));
+        assert_eq!(switcher.name("previous"), "previous");
+    }
+
+    #[test]
     fn saved_links_distinguish_matching_labels_without_showing_addresses() {
         let rows = links(json!({
             "environment_id":"here",
@@ -1497,6 +1546,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(rows[0].name, "Desk");
+        assert_eq!(rows[0].badge, "Saved");
         assert_eq!(rows[0].detail, "ID east · Added 2026-01-31 09:05:12 UTC");
         assert!(rows[1].detail.starts_with(r"ID east\u{200d}"));
         assert_eq!(rows[2].name, "Unnamed machine");

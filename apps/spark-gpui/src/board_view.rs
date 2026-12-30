@@ -15,6 +15,14 @@ const MAX_SHORT_CHARS: usize = 160;
 const MAX_BODY_BYTES: usize = 16_384;
 
 impl Spark {
+    fn board_machines<'a>(&'a self, cx: &'a App) -> &'a machines::Switcher {
+        self.sidebar
+            .home
+            .as_ref()
+            .and_then(|h| h.upgrade())
+            .map_or(&self.switcher, |home| &home.read(cx).switcher)
+    }
+
     pub(super) fn new_topic_button(&self, cx: &Context<Self>) -> Option<Button> {
         let b = &self.board;
         let epoch = b.epoch;
@@ -42,8 +50,11 @@ impl Spark {
         let project = project_display(&b.project_path, &self.projects);
         let host = b.access.as_ref().map(|access| {
             let mut label = match (&access.binding, &self.api.remote) {
-                (Some(host), _) => format!("Shared · {}", host.environment_id),
-                (None, Some(remote)) => format!("Hosted by {}", remote.machine),
+                (Some(host), _) => format!(
+                    "Shared · {}",
+                    self.board_machines(cx).name(&host.environment_id)
+                ),
+                (None, Some(_)) => format!("Hosted by {}", self.machine_name()),
                 (None, None) => "Local".into(),
             };
             if !access.can_post {
@@ -75,16 +86,6 @@ impl Spark {
                     cx.notify();
                 })),
         );
-        if let Some(host) = host {
-            row = row.child(
-                div()
-                    .max_w(px(90.))
-                    .truncate()
-                    .text_xs()
-                    .text_color(colors.muted)
-                    .child(host),
-            );
-        }
         if self.api.remote.is_none()
             && let Some(access) = &b.access
         {
@@ -104,7 +105,21 @@ impl Spark {
                     ),
             );
         }
-        let mut col = v_flex().px_2().pb_3().gap_2().child(row);
+        let mut col = v_flex()
+            .px_2()
+            .pb_3()
+            .gap_2()
+            .child(row)
+            .when_some(host, |col, host| {
+                col.child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .truncate()
+                        .text_color(colors.muted)
+                        .child(host),
+                )
+            });
         if self.sidebar.open {
             col = col
                 .when_some(b.error.clone(), |c, e| c.child(note(colors.error, e)))
@@ -156,10 +171,11 @@ impl Spark {
         let page = self.board.page;
         let loading = self.board.loading;
         let project_text = project_display(&self.board.project_path, &self.projects);
-        let remote = self.api.remote.as_ref().map(|r| r.machine.as_str());
+        let remote = self.api.remote.as_ref().map(|_| self.machine_name());
         let host_text = host_summary(
             self.board.access.as_ref(),
-            remote,
+            remote.as_deref(),
+            self.board_machines(cx),
             self.board.error.is_some() || self.disconnected,
             loading,
         );
@@ -408,11 +424,17 @@ impl Spark {
         let path = &b.project_path;
         let confirmation = if let Some(host) = host {
             format!(
-                "Leave board {} · {} for {path}",
-                host.environment_id, host.project_path
+                "Leave board {} · {} · {} for {path}",
+                self.board_machines(cx).name(&host.environment_id),
+                host.environment_id,
+                host.project_path
             )
         } else if let Some((link, project)) = b.selection(cx) {
-            format!("Join board {} · {project} for {path}", link.environment_id)
+            format!(
+                "Join board {} · {} · {project} for {path}",
+                machines::link_name(&link.label),
+                link.environment_id
+            )
         } else {
             format!("Join board for {path}")
         };
@@ -651,6 +673,7 @@ impl Spark {
                     epoch,
                     self.board.page == Page::Topic(topic.id),
                     self.board.visible_thread(topic.id),
+                    self.board_machines(cx),
                     cx,
                 ));
             }
@@ -722,20 +745,17 @@ impl Spark {
                 .into_any_element();
         };
 
-        let meta = format!(
-            "Topic ID {} · {} · {}",
-            thread.topic.id,
-            display_author(&thread.topic.author),
-            readable_utc(&thread.topic.created_at)
-        );
+        let author = display_author(&thread.topic.author, self.board_machines(cx));
+        let topic = format!("Topic ID {} · {author}", thread.topic.id);
+        let meta = format!("{topic} · {}", ui::relative_time(&thread.topic.created_at));
         col = col
             .child(
                 v_flex()
                     .id("board-topic-post")
                     .role(Role::Group)
                     .aria_label(format!(
-                        "{}. {meta}. {}",
-                        thread.topic.subject, thread.message
+                        "{}. {topic} · {}. {}",
+                        thread.topic.subject, thread.topic.created_at, thread.message
                     ))
                     .tab_index(0)
                     .focus_visible(|s| s.border_color(colors.accent))
@@ -788,16 +808,16 @@ impl Spark {
         }
 
         for reply in &thread.replies {
-            let meta = format!(
-                "{} · {}",
-                display_author(&reply.author),
-                readable_utc(&reply.created_at)
-            );
+            let author = display_author(&reply.author, self.board_machines(cx));
+            let meta = format!("{author} · {}", ui::relative_time(&reply.created_at));
             col = col.child(
                 v_flex()
                     .id(SharedString::from(format!("board-reply-{}", reply.id)))
                     .role(Role::Group)
-                    .aria_label(format!("{meta}. {}", reply.message))
+                    .aria_label(format!(
+                        "{author} · {}. {}",
+                        reply.created_at, reply.message
+                    ))
                     .tab_index(0)
                     .focus_visible(|s| s.border_color(colors.accent))
                     .gap_1()
@@ -943,6 +963,7 @@ fn render_topic_row(
     epoch: u64,
     selected: bool,
     thread: Option<&board::Thread>,
+    machines: &machines::Switcher,
     cx: &Context<Spark>,
 ) -> AnyElement {
     let id = topic.id;
@@ -951,7 +972,10 @@ fn render_topic_row(
     } else {
         format!("{} replies", topic.reply_count)
     };
-    let meta = format!("#{id} · {} · {replies}", display_author(&topic.author));
+    let meta = format!(
+        "#{id} · {} · {replies}",
+        display_author(&topic.author, machines)
+    );
     Button::new(SharedString::from(format!("board-topic-{id}")))
         .ghost()
         .w_full()
@@ -959,11 +983,11 @@ fn render_topic_row(
         .px_3()
         .py_2()
         .aria_selected(selected)
+        .tooltip(topic.updated_at.clone())
         .when(selected, |b| b.bg(ui::colors(cx).selected))
         .accessibility_label(format!(
             "Open topic #{id} {}: {meta} · Updated {}",
-            topic.subject,
-            readable_utc(&topic.updated_at)
+            topic.subject, topic.updated_at
         ))
         .on_click(cx.listener(move |v, _, w, cx| v.board_page(Page::Topic(id), epoch, w, cx)))
         .child(
@@ -988,7 +1012,10 @@ fn render_topic_row(
                     )
                 })
                 .child(note(ui::colors(cx).muted, meta))
-                .child(note(ui::colors(cx).muted, readable_utc(&topic.updated_at))),
+                .child(note(
+                    ui::colors(cx).muted,
+                    ui::relative_time(&topic.updated_at),
+                )),
         )
         .into_any_element()
 }
@@ -1009,14 +1036,19 @@ pub(super) fn project_display(path: &str, projects: &[Project]) -> String {
 fn host_summary(
     access: Option<&Access>,
     remote: Option<&str>,
+    machines: &machines::Switcher,
     stale: bool,
     refreshing: bool,
 ) -> Option<String> {
     let access = access?;
     let host = match &access.binding {
-        Some(host) => format!("Hosted by {} · {}", host.environment_id, host.project_path),
+        Some(host) => format!(
+            "Hosted by {} · {}",
+            machines.name(&host.environment_id),
+            host.project_path
+        ),
         None => match remote {
-            Some(id) => format!("Hosted by {}", id.escape_default()),
+            Some(name) => format!("Hosted by {name}"),
             None => "This machine".into(),
         },
     };
@@ -1036,24 +1068,19 @@ fn host_summary(
     Some(format!("{host} · {perm}"))
 }
 
-fn display_author(author: &str) -> &str {
-    if author == "user" { "User" } else { author }
+fn display_author(author: &str, machines: &machines::Switcher) -> String {
+    let (handle, machine) = author
+        .rsplit_once('@')
+        .map_or((author, None), |(h, id)| (h, Some(id)));
+    let handle = if handle == "user" { "User" } else { handle };
+    match machine {
+        Some(id) => format!("{handle}@{}", machines.name(id)),
+        None => handle.to_owned(),
+    }
 }
 
-pub(super) fn readable_utc(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let is_utc = trimmed.ends_with('Z') || trimmed.ends_with("+00:00");
-    let body = trimmed.split('.').next().unwrap_or(trimmed);
-    let body = body
-        .strip_suffix('Z')
-        .or_else(|| body.strip_suffix("+00:00"))
-        .unwrap_or(body)
-        .replace('T', " ");
-    if is_utc { format!("{body} UTC") } else { body }
-}
+// Attention and graph metadata also use the shared list format.
+pub(super) use crate::ui::relative_time as readable_utc;
 
 #[cfg(test)]
 mod tests {
@@ -1095,8 +1122,8 @@ mod tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-        assert!(tree.contains("Change board project: /Atlas · Hosted by pine"));
-        assert!(!tree.contains("Shared · pine"));
+        assert!(tree.contains("Change board project: /Atlas · Hosted by Studio"));
+        assert!(!tree.contains("Shared · Studio"));
         assert!(tree.contains("New board topic"));
         assert!(!tree.contains("Join shared board"));
         cx.simulate_resize(size(px(720.), px(700.)));
@@ -1225,6 +1252,7 @@ mod tests {
 
     #[test]
     fn linked_board_defers_posting_permission_to_the_host() {
+        let machines = machines::Switcher::default();
         let mut shared = Access {
             board_key: "pine:/maps".into(),
             binding: Some(board::Host {
@@ -1234,18 +1262,18 @@ mod tests {
             can_post: true,
         };
         assert_eq!(
-            host_summary(Some(&shared), None, false, false).unwrap(),
+            host_summary(Some(&shared), None, &machines, false, false).unwrap(),
             "Hosted by pine · /maps · Host checks each post"
         );
         shared.can_post = false;
         assert_eq!(
-            host_summary(Some(&shared), None, false, false).unwrap(),
+            host_summary(Some(&shared), None, &machines, false, false).unwrap(),
             "Hosted by pine · /maps · Read-only"
         );
     }
 
     #[test]
-    fn formats_board_host_destination_utc_and_duplicate_project_paths() {
+    fn formats_board_host_destination_and_duplicate_project_paths() {
         assert_eq!(project_display("/tmp/atlas-a", &[]), "/tmp/atlas-a");
         let projects = vec![
             Project {
@@ -1271,32 +1299,33 @@ mod tests {
             project_display("/tmp/gone", &projects),
             "/tmp/gone (removed)"
         );
+        let machines = machines::Switcher::default();
         let local = Access {
             board_key: "east".into(),
             binding: None,
             can_post: true,
         };
         assert_eq!(
-            host_summary(Some(&local), Some("east"), false, false).unwrap(),
+            host_summary(Some(&local), Some("east"), &machines, false, false).unwrap(),
             "Hosted by east · Can post"
         );
         assert_eq!(
-            host_summary(Some(&local), None, false, false).unwrap(),
+            host_summary(Some(&local), None, &machines, false, false).unwrap(),
             "This machine · Can post"
         );
         assert_eq!(
-            host_summary(Some(&local), None, false, true).unwrap(),
+            host_summary(Some(&local), None, &machines, false, true).unwrap(),
             "This machine · Refreshing… · Posting paused"
         );
         assert_eq!(
-            host_summary(Some(&local), None, true, false).unwrap(),
+            host_summary(Some(&local), None, &machines, true, false).unwrap(),
             "This machine (last known) · Posting paused"
         );
-        assert_eq!(display_author("user"), "User");
-        assert_eq!(display_author("quiet-pine"), "quiet-pine");
+        assert_eq!(display_author("user", &machines), "User");
+        assert_eq!(display_author("quiet-pine", &machines), "quiet-pine");
         assert_eq!(
-            readable_utc("2026-01-31T09:05:12.123456Z"),
-            "2026-01-31 09:05:12 UTC"
+            display_author("quiet-pine@unknown", &machines),
+            "quiet-pine@unknown"
         );
     }
 }
