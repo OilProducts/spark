@@ -478,6 +478,15 @@ impl Transcript {
             changed.push(ix);
             row.sync_text(&mut self.texts, cx);
         }
+        // A collapsed call gives its keyboard focus to the new group heading.
+        if let Some((key, _)) = &mut self.reading
+            && !live.contains(key)
+        {
+            let group = format!("group:{key}");
+            if live.contains(&group) {
+                *key = group;
+            }
+        }
         self.texts.retain(|key, _| live.contains(key));
         self.expanded_groups.retain(|key| live.contains(key));
         self.expanded_tools
@@ -504,7 +513,18 @@ impl Transcript {
             let end = previous.len() - suffix;
             let inserted = next.len() - suffix - start;
             if start != end || inserted != 0 {
+                // Splice resets anchors inside its range, even when an open result survives.
+                let anchor = scroller.logical_scroll_top();
+                let following = scroller.is_following_tail();
                 scroller.splice(start..end, inserted, cx);
+                if !following
+                    && (start..end).contains(&anchor.item_ix)
+                    && let Some(item_ix) = next
+                        .iter()
+                        .position(|r| r.key == previous[anchor.item_ix].key)
+                {
+                    scroller.scroll_to_offset(gpui::ListOffset { item_ix, ..anchor }, cx);
+                }
             }
             for ix in changed {
                 if ix < start || ix >= start + inserted {
@@ -652,14 +672,28 @@ impl Transcript {
             let mount = w.use_keyed_state(id, cx, |_, _| ());
             id = gpui::ElementId::View(mount.entity_id());
         }
-        let theme = cx.theme();
-        let colors = transcript_colors(theme);
-
-        let focus = self
+        let mut focus = self
             .reading
             .as_ref()
             .filter(|(key, _)| *key == row.key)
-            .map(|(_, f)| f);
+            .map(|(_, f)| f.clone());
+        // Tab can focus a tool without going through read_row.
+        if focus.is_none() && matches!(row.kind, RowKind::Tool { .. }) {
+            let own = w
+                .use_keyed_state(format!("focus-{}", row.key), cx, |_, cx| {
+                    cx.focus_handle().tab_stop(true)
+                })
+                .read(cx)
+                .clone();
+            if own.is_focused(w) {
+                self.reading = Some((row.key.clone(), own.clone()));
+            }
+            focus = Some(own);
+        }
+        let focus = focus.as_ref();
+        let theme = cx.theme();
+        let colors = transcript_colors(theme);
+
         let with_time = |mut label: String| {
             if let Some(meta) = &row.turn_header
                 && !meta.is_empty()
@@ -2643,7 +2677,7 @@ fn filter_visible_rows(
             open.insert(id.as_str());
         }
         if !r.indented && r.parent.is_none() {
-            header = Some(SharedString::default());
+            header.get_or_insert_default();
             out.push(r.clone());
             continue;
         }
@@ -3336,6 +3370,97 @@ mod tests {
             );
             assert_eq!(t.rows.last().unwrap().reading_text(false), "2 tool calls");
         });
+
+        let turn = json!({"id":"a","role":"assistant","status":"complete","timestamp":"2026-06-12T03:05:00Z"});
+        let steered = [
+            json!({"id":"r","turn_id":"a","kind":"reasoning","content":"Thought"}),
+            json!({"id":"u","turn_id":"a","kind":"user_message","content":"Take the east trail"}),
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Ready","completed_at":"2026-06-12T03:05:12Z"}),
+        ];
+        set_owned(&t, &[turn], &steered, true, &mut cx);
+        t.read_with(&cx, |t, _| {
+            assert_eq!(t.rows[1].key, "msg:m");
+            assert_eq!(
+                t.rows[1].turn_header.as_deref(),
+                Some("· 03:05 UTC · worked 12s")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn tool_group_promotion_preserves_open_result_offset(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let calls = [
+            json!({"id":"one","turn_id":"a","kind":"tool_call","tool_call":{"title":"North","output":"Line\n".repeat(80)}}),
+            json!({"id":"two","turn_id":"a","kind":"tool_call","tool_call":{"title":"East"}}),
+        ];
+        let window = cx.update(|w, _| w.window_handle());
+        cx.simulate_window_resize(window, gpui::size(px(640.), px(180.)));
+        set_owned(&t, &turns, &calls[..1], true, &mut cx);
+        t.update(&mut cx, |t, cx| t.toggle_tool("one", cx));
+        cx.run_until_parked();
+        t.update(&mut cx, |t, cx| {
+            t.scroller.update(cx, |s, cx| {
+                s.scroll_to_offset(
+                    gpui::ListOffset {
+                        item_ix: 0,
+                        offset_in_item: px(23.),
+                    },
+                    cx,
+                )
+            })
+        });
+        let check = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            t.read_with(cx, |t, cx| {
+                let pos = t.scroll_position(cx).unwrap();
+                assert_eq!(pos.key, "tool:one");
+                assert_eq!(pos.offset.offset_in_item, px(23.));
+            });
+        };
+        check(&mut cx);
+        set_owned(&t, &turns, &calls, false, &mut cx);
+        check(&mut cx);
+    }
+
+    fn check_promotion_focus(cx: &mut TestAppContext, home: bool) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_accessibility_activation();
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let calls = ["North", "East"]
+            .map(|id| json!({"id":id,"turn_id":"a","kind":"tool_call","tool_call":{"title":id}}));
+        let focused = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let tree: Value =
+                serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
+            tree["nodes"][tree["gpui_focus"].as_str().unwrap_or_default()]["aria"]["label"].clone()
+        };
+        set_owned(&t, &turns, &calls[..1], true, &mut cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        if home {
+            cx.simulate_keystrokes("home");
+        }
+        assert_eq!(focused(&mut cx), "Expand North");
+        set_owned(&t, &turns, &calls, false, &mut cx);
+        assert_eq!(focused(&mut cx), "Expand 2 tool calls");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(focused(&mut cx), "Collapse 2 tool calls");
+        t.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 3));
+    }
+
+    #[gpui::test]
+    fn tool_group_promotion_keeps_home_focus(cx: &mut TestAppContext) {
+        check_promotion_focus(cx, true);
+    }
+
+    #[gpui::test]
+    fn tool_group_promotion_keeps_tab_focus(cx: &mut TestAppContext) {
+        check_promotion_focus(cx, false);
     }
 
     #[gpui::test]
