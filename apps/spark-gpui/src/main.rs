@@ -848,7 +848,7 @@ impl Spark {
             self.discovery = None;
             self.catalog_failed = false;
         }
-        self.stash_active_history();
+        self.stash_active_history(cx);
         if let Some(previous) = self.active.replace(id.clone())
             && let Some(draft) = self.drafts.get_mut(&previous)
         {
@@ -1261,12 +1261,13 @@ impl Spark {
             .then_some((id, identity, revision))
     }
 
-    fn stash_active_history(&mut self) {
+    fn stash_active_history(&mut self, cx: &App) {
         let Some((id, identity, _)) = self.resumable_history() else {
             return;
         };
         let id = id.to_owned();
-        let history = std::mem::take(&mut self.history);
+        let mut history = std::mem::take(&mut self.history);
+        history.scroll = self.transcript.read(cx).scroll_position(cx);
         self.history_cache.put(id, identity, history);
     }
 
@@ -1278,6 +1279,10 @@ impl Spark {
         self.history = history;
         self.history_syncing = true;
         self.show(true, cx);
+        if let Some(position) = self.history.scroll.take() {
+            self.transcript
+                .update(cx, |t, cx| t.restore_scroll(position, cx));
+        }
         Some((identity.generation, revision))
     }
 

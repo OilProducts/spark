@@ -196,7 +196,9 @@ Choose **Retry** on a failed reply to start another turn with the original messa
 
 To read a conversation, use Tab or Shift+Tab to focus a visible message or tool heading. Up and Down move between entries, including those outside the window. Home and End go to the first and last loaded entries. Choose **Load earlier** to reach older history. After scrolling up, choose **Jump to bottom** to resume following new messages. If your screen reader handles the arrow keys, switch to focus mode. If you scroll the focused row out of view with the pointer, Tab to a visible entry again.
 
-To inspect a tool result, click its heading or focus it and press Enter or Space. Repeat to collapse it. Each result opens independently.
+Consecutive tool calls share a summary within a turn. Subagent calls stay separate. Click the summary or focus it and press Enter or Space to show the individual calls. Open a tool result the same way. Repeat to collapse it. Each result opens independently.
+
+Assistant headers show the start time in UTC and, for completed turns with timing data, how long Spark worked. Hover over a message or Tab to **Copy** to reveal the button.
 
 Expand a **Subagent** heading to read its recorded activity below the result. Each indented entry names the subagent that produced it. Open nested calls the same way. **Show thinking** applies here too. Only activity with a matching subagent in the loaded turn appears. Closing a subagent also closes the tools inside it.
 
@@ -214,7 +216,7 @@ Older chats can show workflow requests, launches and run recoveries. These are r
 
 After **Send**, the submitted draft stays read-only until the result arrives. You can switch chats immediately and send elsewhere. A background settings or model check can use the last verified selection. Spark rechecks the intended chat and model before sending. If they changed, review the draft and the new settings.
 
-Visited chats stay in memory for fast switching, capped at 12 chats and 4,000 loaded rows total and never written to disk. Oversized chats reload on return. Reopening a cached chat displays its last loaded transcript, older pages and draft immediately, while actions such as **Send**, **Stop**, pending question replies, **Load earlier** and read marking wait until the live stream catches up. **Reload**, deleted chats and database resets clear the cache. A chat that falls past the server’s catch-up limit reloads its latest window automatically. If only the chat list has too many changes, Spark refreshes that list and resumes the open chat.
+Visited chats stay in memory for fast switching, capped at 12 chats and 4,000 loaded rows total and never written to disk. Oversized chats reload on return. Reopening a cached chat displays its last loaded transcript, older pages, reading position and draft immediately, while actions such as **Send**, **Stop**, pending question replies, **Load earlier** and read marking wait until the live stream catches up. **Reload**, deleted chats and database resets clear the cache. A chat that falls past the server’s catch-up limit reloads its latest window automatically. If only the chat list has too many changes, Spark refreshes that list and resumes the open chat.
 
 A new draft starts in Chat mode with inherited settings and no pinned instructions. Switch back using its numbered **Draft** button. Empty drafts disappear when you switch chats. Drafts with text or files stay in this window until you close it. Opening a draft creates no saved chat. Sending the first message or saving chat settings gives it a sidebar entry and handle. Uploads can reserve an unlisted server record. After removing the last file, choosing the already active mode can leave that record unlisted.
 
