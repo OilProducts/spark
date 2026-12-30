@@ -10,6 +10,58 @@ use gpui_component::v_flex;
 
 use super::*;
 
+pub(super) fn relative_time(raw: &str) -> String {
+    match raw.parse() {
+        Ok(stamp) => relative_time_at(stamp, &jiff::Zoned::now()),
+        Err(_) => raw.to_owned(),
+    }
+}
+
+pub(super) fn relative_time_at(stamp: jiff::Timestamp, now: &jiff::Zoned) -> String {
+    let delta = stamp.duration_since(now.timestamp()).as_secs();
+    let seconds = delta.abs();
+    let span = match seconds {
+        0..60 => return if delta > 0 { "in <1m" } else { "just now" }.into(),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        86400..604800 => format!("{}d", seconds / 86400),
+        _ => {
+            let local = stamp.to_zoned(now.time_zone().clone());
+            let format = if local.year() == now.year() {
+                "%b %-d"
+            } else {
+                "%b %-d, %Y"
+            };
+            return local.strftime(format).to_string();
+        }
+    };
+    if delta > 0 {
+        format!("in {span}")
+    } else {
+        format!("{span} ago")
+    }
+}
+
+#[test]
+fn relative_times_use_elapsed_time_and_local_calendar_dates() {
+    let now = "2026-06-10T12:00:00-04:00[-04:00]".parse().unwrap();
+    for (stamp, expected) in [
+        ("2026-06-10T15:59:45Z", "just now"),
+        ("2026-06-10T11:56:00-04:00", "4m ago"),
+        ("2026-06-10T14:00:00Z", "2h ago"),
+        ("2026-06-07T16:00:00Z", "3d ago"),
+        ("2026-06-10T16:00:30Z", "in <1m"),
+        ("2026-06-10T16:15:00Z", "in 15m"),
+        ("2026-06-10T19:00:00Z", "in 3h"),
+        ("2026-05-21T01:00:00Z", "May 20"),
+        ("2026-01-01T01:00:00Z", "Dec 31, 2025"),
+    ] {
+        assert_eq!(relative_time_at(stamp.parse().unwrap(), &now), expected);
+    }
+    assert_eq!(relative_time("unknown"), "unknown");
+    assert_eq!(relative_time(""), "");
+}
+
 pub(super) fn chat_button(
     button: Button,
     name: impl Into<SharedString>,

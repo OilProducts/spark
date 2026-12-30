@@ -239,7 +239,6 @@ fn run(
         )]);
         configure_focus_rings(Theme::global_mut(cx));
         configure_code_colors(Theme::global_mut(cx));
-        Theme::change(ThemeMode::Dark, None, cx);
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         #[cfg(target_os = "macos")]
         mac_menus(cx);
@@ -256,6 +255,27 @@ fn run(
                 ..Default::default()
             },
             move |window, cx| {
+                Theme::change(ThemeMode::from(window.appearance()), None, cx);
+                // Refresh relative ages even when no workspace events arrive.
+                window
+                    .spawn(cx, async |cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_secs(60))
+                                .await;
+                            if cx
+                                .update(|w, _| {
+                                    if w.is_visible() {
+                                        w.refresh();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
                 let view = cx.new(|cx| Spark::new(api, window, cx));
                 // NSApplication termination need not return to the caller of run().
                 #[cfg(target_os = "macos")]
@@ -2776,7 +2796,7 @@ impl Render for Spark {
             Panel::ServerSettings(section) => {
                 panel = panel.child(self.server_panel(section, window, cx))
             }
-            Panel::Overview => panel = panel.child(self.overview_panel(cx)),
+            Panel::Overview => panel = panel.child(self.overview_panel(window, cx)),
             Panel::Chat => {
                 panel =
                     panel.capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {

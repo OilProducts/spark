@@ -7322,6 +7322,7 @@ dependencies = [
  "gpui_platform",
  "gpui_platform_web",
  "image",
+ "jiff 0.2.35",
  "js-sys",
  "latex-rust",
  "markdown",

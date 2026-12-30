@@ -260,11 +260,13 @@ The editor checks the saved text before writing and reads it back afterward. A c
 
 ### Local Overview
 
-Desktop and browser windows start on **Overview**. Use the top bar to revisit activity without sending your draft. **Chats** returns to the active or most recent chat. Dots mark items in **Needs you**, chat activity and trigger problems. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
+Desktop and browser windows start on **Overview**. Use the top bar to revisit activity without sending your draft. **Chats** returns to the active or most recent chat. Dots mark items in **Needs you**, chat activity and trigger problems. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. Use the running count to jump to **Running now**. At 1024 px and wider, active sections share two columns. Narrow windows and quiet workspaces use one centered column.
+
+Overview, chat rows, Board and Triggers show recent activity as elapsed time. Older items use local calendar dates. Hover over a chat to see its full timestamp. Board hosts and authors use saved machine names when available.
 
 **Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The Overview button announces new Inbox activity until you visit the page. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
-**Triggers** groups custom and system triggers in the sidebar, including disabled schedules. Select one to inspect it or use **New** to choose a source and project. Under 1024 px, use the top left button or Ctrl+Alt+B to reopen the trigger list. Selecting a trigger or choosing **New** closes the drawer. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
+**Triggers** groups custom and system triggers in the sidebar, including disabled schedules. Select one to inspect it or use **New** to choose a source and project. Under 1024 px, use the top left button or Ctrl+Alt+B to reopen the trigger list. Selecting a trigger or choosing **New** closes the drawer. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. Firing details include local times and UTC offsets. One-off schedule editing uses UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
 Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. **Show private diagnostics** reveals file errors on the list and activation errors, delivery errors and recent messages on a trigger. They can include URLs or lines from a project file. Hide them before sharing your screen.
 
@@ -276,7 +278,9 @@ Use the icon beside **Add project** to hide the chat sidebar. The icon moves to 
 
 On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
 
-In the home workspace, open **Settings → This app → Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. Spark starts in Dark and applies the choice saved for this client identity when preferences load. Only **System** follows changes to your desktop or browser appearance. With no saved choice Spark stays Dark.
+In the home workspace, open **Settings → This app → Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. With no saved choice, **System** follows your desktop or browser appearance. An explicit **Light** or **Dark** choice takes effect when preferences load and stays fixed.
+
+Under **This app**, **Show thinking** changes the same preference as the transcript control, even before you open a chat. Return home from a linked workspace to change these defaults.
 
 If a save is unconfirmed, use **Overview → Refresh** and reopen Settings to check the selection. A failed read keeps the last appearance in use and disables changes until preferences load again.
 
@@ -368,7 +372,7 @@ The Inbox API omits question segment IDs. GPUI matches the chat, request ID, tim
 
 Use **…** on a sidebar row without switching chats. Check the handle and project path before making changes. **Rename** edits the title. **Fork** opens a separate chat with the history Spark copies, including notices about omitted files. Your original chat keeps its draft and attachments. Neither action sends a message.
 
-**Pin project** moves a registered project into the starred group below Home. **Unpin project** moves it back to the unstarred group. A missing folder can still be removed from Spark. Home has no project actions.
+Click the star on a project row to pin or unpin it directly. **Pin project** in the **…** menu also moves a registered project into the starred group below Home. **Unpin project** moves it back to the unstarred group. A missing folder can still be removed from Spark. Home has no project actions.
 
 Drag a project name onto another header in the same group or Tab to the name and press **Alt+Up** or **Alt+Down**. Press **Escape** to cancel a drag. Home stays first. Newly registered folders lead their group, including folders added again at the same path. Project pickers keep their usual order.
 

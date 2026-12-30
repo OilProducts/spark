@@ -122,7 +122,7 @@ pub(super) struct State {
     // Keep the last confirmed display choices if a refresh invalidates the revision.
     appearance: Option<Appearance>,
     pub ratio: Option<f64>,
-    show: bool,
+    pub show: bool,
     pub keys: Vec<String>,
     pub epoch: u64,
     pub notice: Option<&'static str>,
@@ -130,8 +130,7 @@ pub(super) struct State {
 
 impl State {
     pub fn appearance(&self) -> &Appearance {
-        // The API reports System for null. Only an explicit System follows the OS.
-        self.appearance.as_ref().unwrap_or(&Appearance::Dark)
+        self.appearance.as_ref().unwrap_or(&Appearance::System)
     }
 
     pub fn busy(&self) -> bool {
@@ -160,14 +159,14 @@ impl State {
 }
 
 impl Spark {
-    pub(super) fn can_choose_appearance(&self) -> bool {
+    pub(super) fn can_edit_app_preferences(&self) -> bool {
         self.panel_is(super::Panel::Settings)
             && self.api.remote.is_none()
             && self.can_save_preferences()
     }
 
     pub(super) fn choose_appearance(&mut self, choice: Appearance, cx: &mut Context<Self>) {
-        if self.can_choose_appearance()
+        if self.can_edit_app_preferences()
             && let Some(view) = &self.preferences.view
             && view.stored.appearance.as_ref() != Some(&choice)
         {
@@ -210,7 +209,10 @@ impl Spark {
     }
 
     pub(super) fn toggle_thinking(&mut self, show: bool, cx: &mut Context<Self>) {
-        if self.preferences.busy() || show == self.preferences.show || !self.chat_visible() {
+        if self.preferences.busy()
+            || show == self.preferences.show
+            || !(self.chat_visible() || self.can_edit_app_preferences())
+        {
             return;
         }
         if let Some(view) = &self.preferences.view {
@@ -561,12 +563,44 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_explicit_system_tracks_window_changes(cx: &mut gpui::TestAppContext) {
+    fn settings_thinking_requires_a_home_revision(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let link = serde_json::from_value(json!({
+                "environment_id":"west", "label":"Studio", "origin":"https://example.test",
+                "created_at":"first", "link_revision":"one"
+            }))
+            .unwrap();
+            for api in [
+                Api::offline(),
+                Api::offline().workspace(&link, "db".into()).unwrap(),
+            ] {
+                let app = cx.new(|cx| Spark::new(api, w, cx));
+                app.update(cx, |v, cx| {
+                    v.open_settings(w, cx);
+                    let show = !v.preferences.show;
+                    v.toggle_thinking(show, cx);
+                    assert_ne!(v.preferences.show, show);
+                    v.preferences.client = Some("test".into());
+                    v.preferences.view = Some(Preferences {
+                        revision: "r1".into(),
+                        stored: Default::default(),
+                    });
+                    v.toggle_thinking(show, cx);
+                    assert_eq!(v.preferences.saving, v.api.remote.is_none());
+                });
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn unset_and_system_track_window_changes(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
             let mut prefs = State::default();
             for (choice, dark_on_light, dark_on_dark) in [
-                (None, true, true),
+                (None, false, true),
                 (Some(Appearance::System), false, true),
                 (Some(Appearance::Light), false, false),
                 (Some(Appearance::Dark), true, true),

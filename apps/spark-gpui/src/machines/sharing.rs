@@ -58,7 +58,7 @@ impl Issued {
             raw: raw.into(),
             code: pin.is_none(),
             copied: false,
-            expires: triggers::utc(expires)?,
+            expires: expires.into(),
             deadline,
             revealed: None,
             expiry: None,
@@ -151,11 +151,8 @@ impl Sharing {
         } else {
             "Sharing off".into()
         };
-        let summary = format!(
-            "{} · ID {} · {state}",
-            visible(&status.display_name),
-            self.server.escape_default()
-        );
+        let name = link_name(&status.display_name);
+        let id = format!("ID {}", self.server.escape_default());
         let toggle = |enable, label: &'static str| {
             let target = status.clone();
             colors.action_button(
@@ -191,7 +188,26 @@ impl Sharing {
             });
         let warning = "Invite only trusted machines. They can open projects and run tasks here. On configured desktops they can also install signed updates and restart Spark.";
         let mut card = card
-            .child(ui::status("sharing-status", summary))
+            .child(
+                v_flex()
+                    .id("sharing-status")
+                    .gap_1()
+                    .role(Role::Group)
+                    .aria_label(format!("{name} · {state} · {id}"))
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(colors.accent))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                            .child(machine_badge(state.into(), &colors)),
+                    )
+                    .child(ui::colored_note(colors.muted, id))
+                    .map(ui::group),
+            )
             .child(ui::status("sharing-access", warning).text_sm())
             .child(controls);
         let issue = |code, id: &str, label: &'static str| {
@@ -241,7 +257,7 @@ impl Sharing {
             };
             let notice = format!(
                 "Single-use {noun} · Expires {}. Keep it private. Paste it into Machines on the other machine.",
-                issued.expires
+                ui::relative_time(&issued.expires)
             );
             let show_pin = issued.code && status.active && !status.cert_sha256.is_empty();
             if show_pin {
@@ -251,7 +267,7 @@ impl Sharing {
                 ));
             }
             card = card
-                .child(ui::status("invite-expiry", notice).text_sm())
+                .child(ui::status("invite-expiry", notice).text_sm().text_color(colors.muted))
                 .child(
                     h_flex()
                         .gap_2()

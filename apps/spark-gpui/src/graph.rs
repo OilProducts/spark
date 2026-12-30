@@ -146,7 +146,7 @@ pub(super) struct Group<'a> {
     pub working: usize,
     pub attention: usize,
     pub detail: Detail<'a>,
-    updated: &'a str,
+    pub(super) updated: &'a str,
 }
 
 pub(super) struct Network<'a> {
