@@ -677,19 +677,23 @@ impl Transcript {
             .as_ref()
             .filter(|(key, _)| *key == row.key)
             .map(|(_, f)| f.clone());
-        // Tab and Shift+Tab can focus either heading without going through read_row.
         let is_tool = matches!(row.kind, RowKind::Tool { .. } | RowKind::ToolGroup(_));
-        if focus.is_none() && is_tool {
-            let own = w
-                .use_keyed_state(format!("focus-{}", row.key), cx, |_, cx| {
-                    cx.focus_handle().tab_stop(true)
-                })
-                .read(cx)
-                .clone();
-            if own.is_focused(w) {
-                self.reading = Some((row.key.clone(), own.clone()));
+        if is_tool {
+            // Keep the handle from arrow navigation in the tab order after reading moves on.
+            let state = w.use_keyed_state(format!("focus-{}", row.key), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            });
+            if let Some(handle) = &focus {
+                if state.read(cx) != handle {
+                    state.update(cx, |saved, _| *saved = handle.clone());
+                }
+            } else {
+                let own = state.read(cx).clone();
+                if own.is_focused(w) {
+                    self.reading = Some((row.key.clone(), own.clone()));
+                }
+                focus = Some(own);
             }
-            focus = Some(own);
         }
         let focus = focus.as_ref();
         let theme = cx.theme();
@@ -3465,30 +3469,80 @@ mod tests {
         check_promotion_focus(cx, false);
     }
 
-    #[gpui::test]
-    fn tool_group_keeps_focus_after_shift_tab_and_collapse(cx: &mut TestAppContext) {
+    fn check_tool_focus(cx: &mut TestAppContext, steps: &[(&str, &str)]) {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
         let turns = [json!({"id":"a","role":"assistant"})];
-        let calls = ["North", "East"]
-            .map(|id| json!({"id":id,"turn_id":"a","kind":"tool_call","tool_call":{"title":id}}));
-        set_owned(&t, &turns, &calls, true, &mut cx);
+        let segments = [
+            json!({"id":"n","turn_id":"a","kind":"tool_call","tool_call":{"title":"North"}}),
+            json!({"id":"e","turn_id":"a","kind":"tool_call","tool_call":{"title":"East"}}),
+            json!({"id":"m","turn_id":"a","kind":"assistant_message","content":"Line\n\n".repeat(100)}),
+        ];
+        set_owned(&t, &turns, &segments, true, &mut cx);
         cx.run_until_parked();
-        for (key, label) in [
-            ("tab", "Expand 2 tool calls"),
-            ("enter", "Collapse 2 tool calls"),
-            ("tab", "Expand North"),
-            ("shift-tab", "Collapse 2 tool calls"),
-            ("enter", "Expand 2 tool calls"),
-            ("enter", "Collapse 2 tool calls"),
-        ] {
+        // Read from the top. While following the tail GPUI lays out rows in reverse.
+        t.update(&mut cx, |t, cx| {
+            t.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx))
+        });
+        cx.run_until_parked();
+        t.read_with(&cx, |t, cx| {
+            assert!(!t.scroller.read(cx).is_following_tail())
+        });
+        for &(key, label) in steps {
             cx.simulate_keystrokes(key);
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
+            if key == "enter" {
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+            }
             assert_eq!(focused_label(&mut cx), label, "after {key}");
         }
-        t.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 3));
+        t.read_with(&cx, |t, _| assert_eq!(t.rows.len(), 4));
+    }
+
+    #[gpui::test]
+    fn tool_group_keeps_focus_after_shift_tab_and_collapse(cx: &mut TestAppContext) {
+        check_tool_focus(
+            cx,
+            &[
+                ("tab", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+                ("tab", "Expand North"),
+                ("shift-tab", "Collapse 2 tool calls"),
+                ("enter", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn mixed_navigation_returns_to_group_heading(cx: &mut TestAppContext) {
+        check_tool_focus(
+            cx,
+            &[
+                ("tab", "Expand 2 tool calls"),
+                ("home", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+                ("tab", "Expand North"),
+                ("shift-tab", "Collapse 2 tool calls"),
+                ("enter", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn mixed_navigation_returns_to_first_call(cx: &mut TestAppContext) {
+        check_tool_focus(
+            cx,
+            &[
+                ("tab", "Expand 2 tool calls"),
+                ("enter", "Collapse 2 tool calls"),
+                ("down", "Expand North"),
+                ("tab", "Expand East"),
+                ("shift-tab", "Expand North"),
+            ],
+        );
     }
 
     #[gpui::test]
