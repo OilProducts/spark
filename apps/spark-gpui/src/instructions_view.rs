@@ -2,7 +2,7 @@
 
 use crate::graph_view::chat_full;
 use crate::instructions::{Action, LIMIT};
-use crate::ui::{Colors, colored_heading, colored_note};
+use crate::ui::{Colors, colored_note};
 use gpui::{AnyElement, Focusable, Hsla, Modifiers};
 use gpui_base::InteractiveElementExt as _;
 use gpui_component::{h_flex, v_flex};
@@ -109,12 +109,26 @@ impl Spark {
                     .on_click(on_action(epoch, Action::Done, cx)),
             );
 
-        // Keep the caret and actions visible even when a long path or a live
-        // conflict expands the target card at the minimum window size.
         let notice = status
             .notice
             .unwrap_or("Applies to future turns here. Enter adds a line. Ctrl/Cmd+Enter saves.");
-        let context = c.section("Target chat", vec![chat.clone(), notice.to_owned()]);
+        let context = div()
+            .id("instructions-notice")
+            .role(gpui::Role::Group)
+            .aria_label(format!("{chat} · {notice}"))
+            .tab_index(0)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|s| s.border_color(c.accent))
+            .child(colored_note(
+                if status.notice.is_some() {
+                    c.warning
+                } else {
+                    c.muted
+                },
+                notice,
+            ))
+            .map(ui::group);
         let scroll = window
             .use_state(cx, |_, _| gpui::ScrollHandle::new())
             .read(cx)
@@ -122,7 +136,7 @@ impl Spark {
         let reveal = scroll.clone();
         let input = ed.input.clone();
         let last = window.use_state(cx, |_, _| std::cell::Cell::new(None));
-        let editor_card = c.card()
+        let editor_card = v_flex().gap_1()
             .on_children_prepainted(move |children, window, cx| {
                 // Follow focus and layout changes, including wrapping and auto-grow.
                 // The third panel item is this card. Its unscrolled bounds stay
@@ -132,8 +146,8 @@ impl Spark {
                 let target = input.focus_handle(cx).is_focused(window)
                     .then(|| (viewport, reveal.bounds_for_item(2), input.read(cx).cursor()));
                 if last.read(cx).replace(target) != target && target.is_some() {
-                    // Scroll at most past the heading, leaving the gap above the field.
-                    let y = (reveal.offset().y + viewport.top() - children[0].bottom())
+                    // Reveal the field without scrolling past its first line.
+                    let y = (reveal.offset().y + viewport.top() - children[0].top())
                         .clamp(-reveal.max_offset().y, px(0.));
                     if y != reveal.offset().y {
                         reveal.set_offset(gpui::point(px(0.), y));
@@ -142,7 +156,6 @@ impl Spark {
                 }
             })
             .flex_shrink_0()
-            .child(colored_heading("Instructions", c.muted))
             .child(
                 Textarea::new(&ed.input)
                     .aria_label(format!("Pinned instructions for {chat} · {badge_text} · {}", byte_counter(status.bytes)))
@@ -204,38 +217,33 @@ impl Spark {
             .track_scroll(&scroll)
             .bg(c.workspace)
             .text_color(c.fg)
-            .track_focus(&self.picker_focus)
             .size_full()
-            .p_3()
-            .gap_2p5()
+            .px_4()
+            .py_2()
+            .gap_1()
             .capture_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, w, cx| {
-                if let Some(action) = shortcut(
-                    &event.keystroke.key,
-                    event.keystroke.modifiers,
-                    event.is_held,
-                ) {
+                if !keys::composing(w, cx)
+                    && let Some(action) = shortcut(
+                        &event.keystroke.key,
+                        event.keystroke.modifiers,
+                        event.is_held,
+                    )
+                {
                     w.prevent_default();
                     cx.stop_propagation();
                     v.instructions_action(epoch, action, w, cx);
                 }
             }))
             .child(header)
-            .child(
-                div()
-                    .h_auto()
-                    // ponytail: cap long paths at a third of the window to leave room
-                    // for the editor, but always fit the usual two-line notice.
-                    .flex_shrink_0()
-                    .max_h((window.viewport_size().height * 0.32).max(px(128.)))
-                    .min_w_0()
-                    .child(context)
-                    .overflow_y_scrollbar()
-                    .id("instructions-scroll"),
-            )
+            .child(context)
             .child(editor_card);
         div()
+            .debug_selector(|| "instructions-drawer".into())
             .relative()
-            .flex_1()
+            .h((window.viewport_size().height * 0.34).clamp(px(148.), px(184.)))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(c.divider)
             .min_h_0()
             .min_w_0()
             .child(panel)
@@ -275,9 +283,10 @@ mod tests {
         cx.simulate_input("One\nTwo\nThree\nFour\nFive\nSix");
         cx.simulate_window_resize(window.into(), size(px(650.), px(278.)));
         cx.update(|w, cx| _ = w.draw(cx));
+        let drawer = cx.debug_bounds("instructions-drawer").unwrap();
         let panel = rx
             .try_iter()
-            .find(|s| s.bounds().contains(&gpui::point(px(400.), px(230.))))
+            .find(|s| s.bounds().contains(&drawer.center()))
             .unwrap();
         let visible = |index| {
             let mut item = panel.bounds_for_item(index).unwrap();
@@ -296,7 +305,7 @@ mod tests {
         // Scroll back to the header, then wheel over the default target.
         let wheel = |cx: &mut gpui::VisualTestContext, dy| {
             cx.simulate_event(gpui::ScrollEvent {
-                position: gpui::point(px(300.), px(134.)),
+                position: gpui::point(drawer.left() + px(5.), drawer.top() + px(10.)),
                 delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
                 ..Default::default()
             });

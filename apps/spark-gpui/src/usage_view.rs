@@ -76,12 +76,41 @@ fn meter_color(c: &Colors, percent: f64) -> Hsla {
     }
 }
 
+fn countdown(seconds: i64) -> Option<String> {
+    let minutes = (seconds + 30) / 60;
+    match seconds {
+        ..=0 => None,
+        1..60 => Some("<1m".into()),
+        _ if minutes >= 1440 => Some(format!("{}d {}h", minutes / 1440, minutes % 1440 / 60)),
+        _ if minutes >= 60 => Some(format!("{}h {}m", minutes / 60, minutes % 60)),
+        _ => Some(format!("{minutes}m")),
+    }
+}
+
 fn limit_detail(limit: &Limit) -> String {
     let pct = limit.used_percent.round() as u8;
-    match &limit.reset {
+    match limit.reset.as_deref().and_then(|s| triggers::utc(s).ok()) {
         Some(reset) => format!("{pct}% used · reset {reset}"),
         None => format!("{pct}% used"),
     }
+}
+
+fn relative_detail(limit: &Limit) -> String {
+    #[cfg(target_family = "wasm")]
+    let now = (js_sys::Date::now() / 1000.) as i64;
+    #[cfg(not(target_family = "wasm"))]
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    if let Some(reset) = &limit.reset
+        && let Ok(at) =
+            time::OffsetDateTime::parse(reset, &time::format_description::well_known::Rfc3339)
+        && let Some(left) = countdown(at.unix_timestamp() - now)
+    {
+        return format!(
+            "{}% used · resets in {left}",
+            limit.used_percent.round() as u8
+        );
+    }
+    limit_detail(limit)
 }
 
 const REFRESHING_NOTE: &str = "Last reported · refreshing…";
@@ -174,7 +203,7 @@ fn provider_card(c: &Colors, track: Hsla, ix: usize, provider: &Provider) -> Any
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("{} · {}", provider.name, limit.label)),
                         )
-                        .child(colored_note(c.muted, limit_detail(limit))),
+                        .child(colored_note(c.muted, relative_detail(limit))),
                 )
                 .child(
                     div()
@@ -284,8 +313,7 @@ impl Spark {
             .id(title)
             .bg(c.workspace)
             .text_color(c.fg)
-            .track_focus(&self.picker_focus)
-            .flex_1()
+            .flex_initial()
             .min_h_0()
             .min_w_0()
             .p_3()
@@ -293,7 +321,7 @@ impl Spark {
             .child(header)
             .child(
                 div()
-                    .flex_1()
+                    .flex_initial()
                     .min_h_0()
                     .min_w_0()
                     .child(body)
@@ -360,11 +388,24 @@ mod tests {
     }
 
     #[test]
+    fn reset_countdown() {
+        assert_eq!(countdown(-1), None);
+        for (seconds, expected) in [
+            (59, "<1m"),
+            (2700, "45m"),
+            (7500, "2h 5m"),
+            (273600, "3d 4h"),
+        ] {
+            assert_eq!(countdown(seconds).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn window_labels_include_usage_reset_and_refresh_state() {
         let with_reset = Limit {
             label: "5-hour window".into(),
             used_percent: 72.4,
-            reset: Some("2026-12-27 05:00:00 UTC".into()),
+            reset: Some("2026-12-27T05:00:00Z".into()),
         };
         let without_reset = Limit {
             label: "Weekly window".into(),

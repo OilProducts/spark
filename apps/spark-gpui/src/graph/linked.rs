@@ -128,7 +128,7 @@ impl Spark {
         if self.disconnected
             || self.suspended
             || self.chats.is_empty()
-            || !(self.overview_visible() || self.panel_is(Panel::Graph))
+            || !matches!(self.visible_panel(), Panel::Overview | Panel::Graph)
         {
             self.graph.poll = None;
             if !self.graph.other.is_empty() {

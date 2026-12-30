@@ -20,6 +20,14 @@ pub(super) fn teal(cx: &App) -> Hsla {
     }
 }
 
+pub(super) fn height(w: &Window) -> gpui::Pixels {
+    px(if w.viewport_size().width < px(600.) {
+        80.
+    } else {
+        44.
+    })
+}
+
 impl Spark {
     fn open_chats(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let chat = self.active.clone().or_else(|| self.first_chat_in(None));
@@ -46,9 +54,8 @@ impl Spark {
         let narrow = narrow_window(w);
         let phone = w.viewport_size().width < px(600.);
         let c = ui::colors(cx);
-        let problems = !self.triggers.invalid.is_empty()
-            || self.triggers.items.iter().any(|t| t.problem.is_some());
-        let pending = self.inbox.active_items(&self.reads).count();
+        let problems = self.trigger_problem_count();
+        let pending = self.inbox.active_items(&self.reads).count() + problems;
         let activity = self
             .chats
             .iter()
@@ -63,7 +70,7 @@ impl Spark {
         } else {
             "Settings"
         };
-        let inbox = self.inbox.label(self.disconnected, &self.reads);
+        let inbox = self.inbox.label(self.disconnected, pending);
         let button = |id: &'static str, selected| {
             Button::new(id)
                 .debug_selector(move || id.into())
@@ -79,7 +86,7 @@ impl Spark {
         let dot = |color: Hsla| div().size(px(6.)).rounded_full().bg(color);
         let overview = button("overview", self.overview_visible())
             .label("Overview")
-            .when(pending > 0 || problems, |b| {
+            .when(pending > 0, |b| {
                 b.child(dot(c.warning)).accessibility_label(
                     if self.overview.unread(&self.inbox, &self.reads) {
                         "Overview, new attention"
@@ -106,7 +113,7 @@ impl Spark {
         .on_click(cx.listener(|v, _, w, cx| v.open_board(w, cx)));
         let triggers = button("triggers", self.panel_is(Panel::Triggers))
             .label("Triggers")
-            .when(problems, |b| {
+            .when(problems > 0, |b| {
                 b.child(dot(c.error))
                     .accessibility_label("Triggers, problems")
             })
@@ -130,7 +137,13 @@ impl Spark {
                         }),
                 )
             })
-            .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx)));
+            .on_click(cx.listener(|v, _, w, cx| {
+                if v.panel_is(Panel::Inbox) {
+                    v.close_inbox(w, cx);
+                } else {
+                    v.open_inbox(w, cx);
+                }
+            }));
         let settings_active = matches!(
             self.overlay,
             Some(Overlay::Settings | Overlay::ServerSettings(_))
@@ -144,10 +157,19 @@ impl Spark {
 
         let bar = h_flex()
             .id("workspace-bar")
+            .when(self.inbox.open || self.usage.is_some(), |bar| {
+                let open = self.foreground_panel();
+                bar.on_click(cx.listener(move |v, _, w, cx| {
+                    if v.foreground_panel() == open {
+                        v.clear_popovers();
+                        v.return_from_panel(w, cx);
+                    }
+                }))
+            })
             .role(Role::Navigation)
             .aria_label("Workspace")
             .w_full()
-            .h(px(if phone { 80. } else { 44. }))
+            .h(height(w))
             .flex_shrink_0()
             .px_2()
             .gap_1()
@@ -185,7 +207,7 @@ impl Spark {
             .flex_1()
             .min_w_0()
             .justify_end()
-            .child(self.usage_button(button("usage", self.showing_limits()), narrow, cx))
+            .child(self.usage_button(button("usage", self.usage.is_some()), narrow, cx))
             .child(inbox)
             .child(settings);
         let destinations = [overview, chats, board, triggers];
@@ -289,7 +311,7 @@ mod tests {
         for label in [
             "Overview, ",
             "Chats, activity",
-            "Inbox · 120",
+            "Inbox · 121",
             "Triggers, problems",
             "Settings · Unsaved",
         ] {
@@ -342,7 +364,7 @@ mod tests {
             ("overview", Panel::Overview),
         ] {
             click(cx, id);
-            app.read_with(cx, |v, _| assert_eq!(v.visible_panel(), panel));
+            app.read_with(cx, |v, _| assert_eq!(v.foreground_panel(), panel));
             let tree: Value =
                 serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
             let labels = tree.to_string();

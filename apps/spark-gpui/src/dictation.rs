@@ -136,6 +136,7 @@ impl Spark {
             return false;
         };
         self.chat_visible()
+            && self.overlay.is_none()
             && !self.sidebar.open
             && !self.chat_picker_open()
             && !self.choosing_project

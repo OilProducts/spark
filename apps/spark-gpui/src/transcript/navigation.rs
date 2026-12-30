@@ -220,6 +220,22 @@ impl Transcript {
         false
     }
 
+    // Escape in the instructions drawer can close Find, but must leave the tab open.
+    pub(crate) fn close_open_find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(thread) = &self.thread
+            && thread
+                .pane
+                .update(cx, |pane, cx| pane.close_open_find(w, cx))
+        {
+            return true;
+        }
+        if self.find.is_some() {
+            self.close_find(w, cx);
+            return true;
+        }
+        false
+    }
+
     fn end_find(&mut self, cx: &mut Context<Self>) -> Option<gpui::FocusHandle> {
         let find = self.find.take()?;
         if find.following {

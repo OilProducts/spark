@@ -1787,6 +1787,7 @@ impl Transcript {
                 let state = state.downgrade();
                 actions = actions.child(
                     Button::new(format!("resize:{turn_id}:{att_ix}"))
+                        .debug_selector(|| "resize-sent-image".into())
                         .ghost()
                         .xsmall()
                         .label(label)

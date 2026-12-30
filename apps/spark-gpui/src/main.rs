@@ -437,7 +437,7 @@ enum Panel {
 
 impl Panel {
     fn is_chat(self) -> bool {
-        self == Self::Chat
+        matches!(self, Self::Chat | Self::Instructions)
     }
 }
 
@@ -452,7 +452,6 @@ enum BasePage {
 enum Overlay {
     Settings,
     Board,
-    Inbox,
     Graph,
     Instructions,
     ServerSettings(server_settings::Section),
@@ -508,6 +507,7 @@ struct Spark {
     mode_focus: gpui::FocusHandle,
     composer_focus: gpui::FocusHandle,
     picker_focus: gpui::FocusHandle,
+    floating_focus: gpui::FocusHandle,
     workspace_model: Option<ModelSettingsView>,
     utility_model: Option<ModelSettingsView>,
     chat_model: Option<ModelSettingsView>,
@@ -610,6 +610,8 @@ impl Spark {
                 view.mode_focus.focus(window, cx);
                 // GPUI suppresses refresh inside the focus-lost draw pass.
                 window.defer(cx, |window, _| window.refresh());
+            } else if view.floating_focus.is_rendered(window) {
+                view.floating_focus.focus(window, cx);
             } else if view.picker_focus.is_rendered(window) {
                 view.picker_focus.focus(window, cx);
             }
@@ -621,7 +623,7 @@ impl Spark {
         // request finishes after the last live event.
         cx.observe_self(|view, cx| {
             let enabled = view.can_retry_turn();
-            let images = view.chat_visible() && view.history_ready() && !view.disconnected;
+            let images = view.chat_rendered() && view.history_ready() && !view.disconnected;
             let earlier = view.history.before.as_ref().map(|_| transcript::Earlier {
                 loading: view.older.is_some(),
                 disabled: view.disconnected || view.history_syncing,
@@ -728,6 +730,7 @@ impl Spark {
             mode_focus: cx.focus_handle(),
             composer_focus,
             picker_focus: cx.focus_handle(),
+            floating_focus: cx.focus_handle(),
             workspace_model: None,
             utility_model: None,
             chat_model: None,
@@ -873,8 +876,8 @@ impl Spark {
         let from_menu = std::mem::take(&mut self.sidebar.open);
         self.peer_on_resume = None;
         let switching = self.active.as_ref() != Some(&id);
-        let keep_overlay = matches!(self.overlay, Some(Overlay::Board | Overlay::Inbox));
-        if !keep_overlay && !self.chat_visible() {
+        let keep_overlay = self.inbox.open || self.overlay == Some(Overlay::Board);
+        if !keep_overlay && (self.overlay.is_some() || !self.chat_visible()) {
             // Avoid reloading the old chat's models when switching straight to another chat.
             if switching
                 && self
@@ -1000,13 +1003,22 @@ impl Spark {
             })
     }
 
+    fn foreground_panel(&self) -> Panel {
+        if self.inbox.open {
+            Panel::Inbox
+        } else if self.usage.is_some() {
+            Panel::Usage
+        } else {
+            self.visible_panel()
+        }
+    }
+
+    // Sidebar, browser history and the Board feed stay on the underlying page.
     fn visible_panel(&self) -> Panel {
         if self.adding.is_some() {
             Panel::Browse
         } else if self.overlay == Some(Overlay::Board) {
             Panel::Board
-        } else if self.overlay == Some(Overlay::Inbox) {
-            Panel::Inbox
         } else if self.machines.is_some() {
             Panel::Machines
         } else if self.target.is_some() {
@@ -1025,31 +1037,72 @@ impl Spark {
             Panel::Instructions
         } else if let Some(Overlay::ServerSettings(section)) = self.overlay {
             Panel::ServerSettings(section)
-        } else if self.usage.is_some() {
-            Panel::Usage
         } else if self.harnesses.is_some() {
             Panel::Harnesses
         } else if self.overlay == Some(Overlay::Settings) {
             Panel::Settings
         } else {
-            match self.page {
-                BasePage::Triggers => Panel::Triggers,
-                BasePage::Overview => Panel::Overview,
-                BasePage::Chat => Panel::Chat,
-            }
+            self.base_panel()
+        }
+    }
+
+    fn rendered_panel(&self) -> Panel {
+        match self.visible_panel() {
+            Panel::Browse | Panel::Manage | Panel::Instructions => self.base_panel(),
+            page => page,
+        }
+    }
+
+    // Keep image state with the mounted chat. Input and downloads require the foreground.
+    fn chat_rendered(&self) -> bool {
+        !self.suspended && self.rendered_panel().is_chat()
+    }
+
+    fn base_panel(&self) -> Panel {
+        match self.page {
+            BasePage::Triggers => Panel::Triggers,
+            BasePage::Overview => Panel::Overview,
+            BasePage::Chat => Panel::Chat,
         }
     }
 
     fn panel_is(&self, panel: Panel) -> bool {
-        !self.suspended && self.visible_panel() == panel
+        !self.suspended
+            && (self.foreground_panel() == panel
+                || panel == Panel::Board && self.visible_panel() == panel)
     }
 
     fn chat_visible(&self) -> bool {
-        !self.suspended && self.visible_panel().is_chat()
+        !self.suspended && self.foreground_panel().is_chat()
     }
 
     fn overview_visible(&self) -> bool {
         self.panel_is(Panel::Overview)
+    }
+
+    fn clear_popovers(&mut self) {
+        self.usage = None;
+        self.inbox.open = false;
+        self.inbox.replying = None;
+        self.inbox.notice = None;
+    }
+
+    fn prepare_popover(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.visible_panel(),
+            Panel::Browse
+                | Panel::Manage
+                | Panel::ModelPicker
+                | Panel::Instructions
+                | Panel::Triggers
+        ) {
+            self.leave_overlays(cx);
+        } else {
+            self.switcher.open = false;
+            self.sidebar.open = false;
+            self.clear_popovers();
+            self.close_chat_picker(cx);
+        }
     }
 
     /// Exit any open overlay or tool panel and disarm an active schedule edit
@@ -1069,7 +1122,7 @@ impl Spark {
             self.acp_sign_in = None;
         }
         self.machines = None;
-        self.usage = None;
+        self.clear_popovers();
         self.clear_management();
         self.auth = None;
         self.close_models(cx);
@@ -1079,10 +1132,6 @@ impl Spark {
         }
         match self.overlay.take() {
             Some(Overlay::Board) => self.board.cancel_read(),
-            Some(Overlay::Inbox) => {
-                self.inbox.replying = None;
-                self.inbox.notice = None;
-            }
             Some(Overlay::Graph) => self.controls.close(),
             Some(Overlay::Instructions) => self.instructions_epoch += 1,
             Some(Overlay::Settings | Overlay::ServerSettings(_)) | None => {}
@@ -1142,7 +1191,7 @@ impl Spark {
         {
             return;
         }
-        let handled = match self.visible_panel() {
+        let handled = match self.foreground_panel() {
             _ if self.switcher.open => {
                 self.switcher.open = false;
                 cx.notify();
@@ -1170,7 +1219,7 @@ impl Spark {
                 }
                 true
             }
-            Panel::ModelPicker | Panel::Chat if self.picker.is_some() => {
+            Panel::ModelPicker | Panel::Chat | Panel::Instructions if self.picker.is_some() => {
                 self.cancel_models(window, cx);
                 true
             }
@@ -1183,6 +1232,13 @@ impl Spark {
                 if self
                     .transcript
                     .update(cx, |t, cx| t.shortcut("escape", window, cx)) =>
+            {
+                true
+            }
+            Panel::Instructions
+                if self
+                    .transcript
+                    .update(cx, |t, cx| t.close_open_find(window, cx)) =>
             {
                 true
             }
@@ -1250,6 +1306,15 @@ impl Spark {
                 } else {
                     self.close_triggers(window, cx);
                 }
+                true
+            }
+            Panel::Instructions => {
+                self.instructions_action(
+                    self.instructions_epoch,
+                    instructions::Action::Done,
+                    window,
+                    cx,
+                );
                 true
             }
             Panel::Usage => {
@@ -1534,7 +1599,9 @@ impl Spark {
         if self.disconnected {
             return;
         }
-        if self.peers_dirty && (self.page == BasePage::Overview || self.panel_is(Panel::Graph)) {
+        if self.peers_dirty
+            && (self.page == BasePage::Overview || self.visible_panel() == Panel::Graph)
+        {
             self.peers_dirty = false;
             self.load_peers(cx);
         }
@@ -1794,7 +1861,7 @@ impl Spark {
                 });
                 if self.active.is_some()
                     && self.selected().is_none()
-                    && (self.chats.is_empty() || !self.visible_panel().is_chat())
+                    && (self.chats.is_empty() || self.foreground_panel() != Panel::Chat)
                 {
                     if self.overlay == Some(Overlay::Instructions) {
                         self.overlay = None;
@@ -2615,11 +2682,23 @@ impl Render for Spark {
         if let Some(reader) = self.machine_reader(cx) {
             return shell.child(frame.child(reader));
         }
-        let visible = self.visible_panel();
+        if self.switcher.open || self.sidebar.open {
+            self.clear_popovers();
+            self.close_chat_picker(cx);
+            self.choosing_project = false;
+            if self.slash.open {
+                self.slash.reset(false);
+            }
+        }
+        let visible = self.foreground_panel();
         if !visible.is_chat() {
             self.choosing_project = false;
             self.close_chat_picker(cx);
+        }
+        if !self.chat_rendered() {
             self.clear_previews(cx);
+        } else if !visible.is_chat() {
+            self.clear_sent(cx);
         }
         if self.choosing_project
             && (!self.can_switch_project()
@@ -2642,8 +2721,11 @@ impl Render for Spark {
         {
             self.mark_visible();
         }
+        let modal = matches!(visible, Panel::Browse | Panel::Manage);
         let shell = shell
-            .capture_key_down(cx.listener(Self::sidebar_shortcut))
+            .when(!modal, |s| {
+                s.capture_key_down(cx.listener(Self::sidebar_shortcut))
+            })
             .child(self.workspace_bar(window, cx));
         if narrow {
             self.transcript.update(cx, |t, _| t.sidebar_width = px(0.));
@@ -2669,13 +2751,14 @@ impl Render for Spark {
             });
         }
 
+        let page = self.rendered_panel();
         let frame = frame.when(!narrow, |frame| self.desktop_sidebar(frame, window, cx));
         let mut panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
         if let Some(banner) = self.update_banner(cx) {
             panel = panel.child(banner);
         }
-        if visible.is_chat()
+        if page.is_chat()
             && let Some((id, chat)) = self.selected()
         {
             panel = panel.child(
@@ -2742,6 +2825,9 @@ impl Render for Spark {
                     ),
             );
         }
+        if self.visible_panel() == Panel::Instructions {
+            panel = panel.child(self.instructions_panel(window, cx));
+        }
         let chat_error = self
             .active
             .as_ref()
@@ -2777,16 +2863,12 @@ impl Render for Spark {
                     .child(Self::reload_button(window, cx)),
             );
         }
-        match visible {
-            Panel::Browse => {
-                if let Some(browser) = &self.adding {
-                    panel = panel.child(self.browse_panel(browser, cx));
-                }
+        match page {
+            Panel::Browse | Panel::Manage | Panel::Inbox | Panel::Usage | Panel::Instructions => {
+                unreachable!()
             }
             Panel::Board => panel = panel.child(self.board_panel(window, cx)),
-            Panel::Inbox => panel = panel.child(self.inbox_panel(cx)),
             Panel::Machines => panel = panel.child(self.machines_panel(window, cx)),
-            Panel::Manage => panel = panel.child(self.management_panel(cx)),
             Panel::Auth => {
                 panel = panel
                     .bg(colors.workspace)
@@ -2801,8 +2883,6 @@ impl Render for Spark {
                 panel = panel.child(self.graph_panel(cx));
             }
             Panel::Triggers => panel = panel.child(self.triggers_panel(cx)),
-            Panel::Instructions => panel = panel.child(self.instructions_panel(window, cx)),
-            Panel::Usage => panel = panel.child(self.usage_panel(cx)),
             Panel::Settings => panel = panel.child(self.settings_panel(cx)),
             Panel::Harnesses => panel = panel.child(self.harnesses_panel(cx)),
             Panel::ServerSettings(section) => {
@@ -2819,7 +2899,7 @@ impl Render for Spark {
                             && !mods.shift
                             && !mods.alt
                             && !e.is_held
-                            && !view.suspended
+                            && view.chat_visible()
                             && view.active.is_some()
                             && view.composer_draft().is_none_or(|(_, d)| d.blank.is_none())
                             && !view.switcher.open
@@ -2834,7 +2914,8 @@ impl Render for Spark {
                             cx.stop_propagation();
                             return;
                         }
-                        if e.keystroke.key == "/"
+                        if view.chat_visible()
+                            && key == "/"
                             && (mods.control || mods.platform)
                             && !mods.shift
                             && !mods.alt
@@ -3072,7 +3153,91 @@ impl Render for Spark {
         if let Some(picker) = &self.picker {
             panel = panel.child(self.model_panel(picker, window, cx));
         }
-        shell.child(frame.child(panel))
+        let shell = shell.child(frame.child(panel));
+
+        use gpui_base::FocusTrapElement as _;
+        let (label, width, height, content) = match visible {
+            Panel::Inbox => ("Inbox", 410., 560., self.inbox_panel(cx)),
+            Panel::Usage => ("Usage", 380., 600., self.usage_panel(cx)),
+            Panel::Browse => (
+                "Add a project",
+                580.,
+                520.,
+                self.browse_panel(self.adding.as_ref().unwrap(), cx),
+            ),
+            Panel::Manage => ("Manage", 480., 420., self.management_panel(cx)),
+            _ => return shell,
+        };
+        // The background page owns picker_focus, including during live changes.
+        if self.picker_focus.is_focused(window) {
+            self.floating_focus.focus(window, cx);
+        }
+        let viewport = window.viewport_size();
+        let top = if modal {
+            px(0.)
+        } else {
+            workspace_bar::height(window)
+        };
+        let inset = px(8.);
+        let width = px(width).min(viewport.width - inset * 2.).max(px(0.));
+        let height = px(height)
+            .min(viewport.height - top - inset * 2.)
+            .max(px(0.));
+        let right =
+            px(if visible == Panel::Usage { 94. } else { 44. }).min(viewport.width - width - inset);
+        let backdrop = div()
+            .id("dismiss-panel")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .when(modal, |el| el.bg(gpui::black().opacity(0.4)))
+            .on_click(cx.listener(move |v, _, w, cx| {
+                if v.foreground_panel() == visible {
+                    if modal {
+                        v.leave_overlays(cx);
+                    } else {
+                        v.clear_popovers();
+                    }
+                    v.return_from_panel(w, cx);
+                }
+            }));
+        let card = div()
+            .id("floating-panel")
+            .debug_selector(|| "floating-panel".into())
+            .flex()
+            .flex_col()
+            .w(width)
+            .max_h(height)
+            .when(visible == Panel::Browse, |c| c.h(height))
+            .rounded_xl()
+            .overflow_hidden()
+            .shadow_lg()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.workspace)
+            .occlude()
+            .role(gpui::Role::Dialog)
+            .aria_label(label)
+            .when(modal, |el| {
+                el.a11y_synthetic_children(|b| b.parent_node().set_modal())
+            })
+            .child(content)
+            .focus_trap("floating-panel", &self.floating_focus);
+        shell.child(
+            div()
+                .absolute()
+                .top(top)
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .when(modal, |el| el.items_center().justify_center())
+                .when(!modal, |el| {
+                    el.items_start().justify_end().pt(inset).pr(right)
+                })
+                .child(backdrop)
+                .child(card),
+        )
     }
 }
 
@@ -3576,6 +3741,9 @@ mod nav_tests {
                 (Panel::Settings, None),
                 (Panel::Harnesses, None),
                 (Panel::Machines, None),
+                (Panel::Inbox, None),
+                (Panel::Usage, None),
+                (Panel::Instructions, None),
                 (Panel::Browse, None),
                 (Panel::Manage, Some("b")),
                 (Panel::Manage, Some("a")),
@@ -3598,13 +3766,16 @@ mod nav_tests {
                             v.open_harnesses(w, cx);
                         }
                         Panel::Machines => v.open_machines(w, cx),
+                        Panel::Inbox => v.open_inbox(w, cx),
+                        Panel::Usage => v.run_shortcut("/status", w, cx),
+                        Panel::Instructions => v.open_instructions(w, cx),
                         Panel::Browse => v.add_project(w, cx),
                         Panel::Manage => {
                             v.manage(actions::Target::Chat(managed.unwrap().into()), w, cx)
                         }
                         _ => unreachable!(),
                     }
-                    assert_eq!(v.visible_panel(), panel);
+                    assert_eq!(v.foreground_panel(), panel);
                     assert_eq!(v.page, BasePage::Chat);
                     for kind in ["conversation.changes", "conversations.changes"] {
                         let mut frame = chat_frame(kind, 2);
@@ -3616,11 +3787,15 @@ mod nav_tests {
                         assert_eq!(v.active.as_deref(), Some("b"));
                         return;
                     }
-                    assert_eq!(v.visible_panel(), panel);
                     assert!(v.active.is_none());
                     assert_eq!(v.page, BasePage::Overview);
                     assert!(!v.composer.focus_handle(cx).is_focused(w));
 
+                    if panel == Panel::Instructions {
+                        assert!(v.overview_visible());
+                        return;
+                    }
+                    assert_eq!(v.foreground_panel(), panel);
                     let escape = gpui::KeyDownEvent {
                         keystroke: gpui::Keystroke::parse("escape").unwrap(),
                         is_held: false,
@@ -3767,6 +3942,396 @@ mod nav_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         (app, cx)
+    }
+
+    #[cfg(feature = "desktop")]
+    #[gpui::test]
+    fn inbox_keeps_the_expanded_sent_image_and_its_single_fetch(cx: &mut gpui::TestAppContext) {
+        use std::io::Cursor;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        // The native preview decoder wakes GPUI from Tokio's blocking pool.
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("runtime")).unwrap();
+        std::fs::write(home.path().join("runtime/owner.token"), "test").unwrap();
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(240, 200)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_resize(size(px(1080.), px(850.)));
+        let inbox = |cx: &mut gpui::VisualTestContext| {
+            app.update_in(cx, |v, w, cx| {
+                v.open_inbox(w, cx);
+                v.inbox.read = None;
+            });
+            cx.run_until_parked();
+        };
+        inbox(&mut cx);
+        app.update_in(&mut cx, |v, w, cx| {
+            v.api = Api::local(home.path(), addr).unwrap();
+            let mut frame = chat_frame("conversation.changes", 2);
+            frame["payload"]["watermark"] = json!("301");
+            frame["payload"]["rows"] = json!([{
+                "kind":"turn","id":"1","conversation_id":"a","revision":"2","position":"1",
+                "deleted":false,"payload":{"id":"1","role":"user","content":"Hello",
+                "attachments":[{"id":"map","filename":"map.png","media_type":"image/png","size_bytes":png.len()}]}
+            }]);
+            v.receive(frame, w, cx).unwrap();
+        });
+        // The first paint and the HTTP completion both happen underneath Inbox.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        let server = runtime.spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                BufReader::new(&mut stream).read_line(&mut request).await.unwrap();
+                assert!(request.contains("/attachments/map"));
+                count.fetch_add(1, Ordering::Relaxed);
+                let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", png.len());
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                stream.write_all(&png).await.unwrap();
+            }
+        });
+        while cx.debug_bounds("resize-sent-image").is_none() {
+            cx.run_until_parked();
+            assert!(
+                Instant::now() < deadline,
+                "preview missing after {reads:?} requests"
+            );
+            std::thread::yield_now();
+        }
+        assert!(app.read_with(&cx, |v, _| v.inbox.open));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let button = cx.debug_bounds("resize-sent-image").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        let expanded = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Shrink map.png")));
+        };
+        expanded(&mut cx);
+        inbox(&mut cx);
+        expanded(&mut cx);
+        cx.simulate_keystrokes("escape");
+        expanded(&mut cx);
+        assert!(!server.is_finished());
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+    }
+
+    #[gpui::test]
+    fn floating_tools_keep_the_chat_mounted_and_contain_focus(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_input("Unsent");
+        cx.simulate_resize(size(px(360.), px(740.)));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, id| {
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(center, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let check = |cx: &mut gpui::VisualTestContext, panel| {
+            cx.simulate_keystrokes("ctrl-f ctrl-/");
+            let bounds = cx.debug_bounds("floating-panel").unwrap();
+            assert!(
+                bounds.left() >= px(0.)
+                    && bounds.right() <= px(360.)
+                    && bounds.bottom() <= px(740.)
+                    && bounds.size.height > px(50.),
+                "{bounds:?}"
+            );
+            if matches!(panel, Panel::Manage | Panel::Browse) {
+                assert_eq!(bounds.center().x, px(180.));
+                assert!((bounds.center().y - px(370.)).abs() <= px(0.5));
+            } else {
+                assert!(bounds.top() >= px(80.));
+            }
+            cx.update(|w, cx| {
+                let v = app.read(cx);
+                assert!(v.panel_is(panel) && !v.chat_picker_open());
+                assert!(v.floating_focus.contains_focused(w, cx));
+                let tree = w.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Message Spark") && tree.contains("Hello"));
+                assert!(!tree.contains("Close find"));
+            });
+        };
+        click(&mut cx, "choose-model");
+        click(&mut cx, "inbox");
+        check(&mut cx, Panel::Inbox);
+        click(&mut cx, "usage");
+        check(&mut cx, Panel::Usage);
+        click(&mut cx, "usage");
+        assert!(cx.debug_bounds("floating-panel").is_none());
+        for command in ["/usage", "/context", "/status", "/skills"] {
+            app.update_in(&mut cx, |v, w, cx| v.run_shortcut(command, w, cx));
+            cx.run_until_parked();
+            check(&mut cx, Panel::Usage);
+            cx.simulate_keystrokes("escape");
+        }
+        app.update_in(&mut cx, |v, w, cx| {
+            v.manage(actions::Target::Chat("a".into()), w, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab tab tab");
+        check(&mut cx, Panel::Manage);
+        cx.simulate_click(gpui::point(px(20.), px(110.)), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("floating-panel").is_none());
+        app.update_in(&mut cx, |v, w, cx| {
+            v.project_list = None;
+            v.project_error = None;
+            v.add_project(w, cx);
+        });
+        cx.run_until_parked();
+        check(&mut cx, Panel::Browse);
+        app.update(&mut cx, |v, cx| {
+            v.adding.as_mut().unwrap().directory = Some(
+                serde_json::from_value(json!({
+                    "current_path":"/home/alex/maps","roots":[],"entries":[]
+                }))
+                .unwrap(),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let home = cx.debug_bounds("browse-crumb:1").unwrap().center();
+        cx.simulate_mouse_down(home, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        cx.update(|w, cx| assert!(app.read(cx).path.focus_handle(cx).is_focused(w)));
+        cx.simulate_mouse_up(home, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        app.read_with(&cx, |v, cx| assert_eq!(v.path.read(cx).value(), "/home"));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, cx| assert!(app.read(cx).composer.focus_handle(cx).is_focused(w)));
+        app.update_in(&mut cx, |v, w, cx| {
+            v.open_graph(None, w, cx);
+            v.open_inbox(w, cx);
+            v.receive(json!({"type":"peers.changed","payload":{}}), w, cx)
+                .unwrap();
+            assert_eq!(v.visible_panel(), Panel::Graph);
+            assert!(v.panel_is(Panel::Inbox) && !v.peers_dirty);
+        });
+        cx.simulate_keystrokes("escape escape");
+        click(&mut cx, "settings");
+        click(&mut cx, "inbox");
+        click(&mut cx, "inbox");
+        app.read_with(&cx, |v, _| assert!(v.panel_is(Panel::Settings)));
+    }
+
+    #[gpui::test]
+    fn escape_closes_find_before_instructions_and_the_agent_tab(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_resize(size(px(960.), px(740.)));
+        let transcript = app.read_with(&cx, |v, _| v.transcript.clone());
+        transcript.update(&mut cx, |t, cx| {
+            t.set(
+                &[&json!({"id":"a","role":"assistant"})],
+                &[
+                    &json!({"id":"survey","turn_id":"a","kind":"tool_call",
+                        "tool_call":{"id":"c","kind":"subagent","title":"Survey"}}),
+                    &json!({"id":"east","turn_id":"a","kind":"assistant_message",
+                        "parent_call_id":"c","content":"East path"}),
+                ],
+                &Default::default(),
+                true,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let tree =
+            |cx: &mut gpui::VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        for id in ["agent-survey", "instructions"] {
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(center, Default::default());
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("ctrl-f");
+        assert!(tree(&mut cx).contains("Close find"));
+        cx.simulate_keystrokes("escape");
+        assert!(!tree(&mut cx).contains("Close find"));
+        cx.update(|w, cx| {
+            let v = app.read(cx);
+            assert!(v.panel_is(Panel::Instructions));
+            assert!(
+                v.instructions_editor()
+                    .unwrap()
+                    .1
+                    .input
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        app.read_with(&cx, |v, _| assert!(v.panel_is(Panel::Chat)));
+        assert!(tree(&mut cx).contains("East path"));
+        cx.simulate_keystrokes("escape");
+        assert!(!tree(&mut cx).contains("East path"));
+    }
+
+    #[gpui::test]
+    fn instructions_drawer_preserves_edits_and_returns_to_the_draft(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_resize(size(px(360.), px(740.)));
+        cx.simulate_input("Chat draft");
+        let toggle = |cx: &mut gpui::VisualTestContext| {
+            let center = cx.debug_bounds("instructions").unwrap().center();
+            cx.simulate_click(center, Default::default());
+            cx.run_until_parked();
+        };
+        toggle(&mut cx);
+        let drawer = cx.debug_bounds("instructions-drawer").unwrap();
+        assert!(
+            drawer.top() > px(80.)
+                && drawer.bottom() < cx.debug_bounds("composer-card").unwrap().top()
+        );
+        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Hello")));
+        app.read_with(&cx, |v, _| assert!(v.chat_visible()));
+        cx.simulate_input("Use metric");
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, cx| {
+            let v = app.read(cx);
+            assert!(v.chat_visible() && v.composer.focus_handle(cx).is_focused(w));
+            assert_eq!(v.composer.read(cx).value(), "Chat draft");
+        });
+        toggle(&mut cx);
+        cx.simulate_keystrokes("ctrl-enter");
+        app.read_with(&cx, |v, cx| {
+            assert_eq!(
+                v.instructions_editor().unwrap().1.input.read(cx).value(),
+                "Use metric"
+            );
+            // Offline verification fails before PUT, so the draft must remain recoverable.
+            assert!(
+                v.instructions_status(cx)
+                    .notice
+                    .unwrap()
+                    .contains("Nothing sent")
+            );
+        });
+        toggle(&mut cx);
+        assert!(cx.debug_bounds("instructions-drawer").is_none());
+    }
+
+    #[gpui::test]
+    fn instructions_allow_chat_commands_and_questions(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_resize(size(px(960.), px(800.)));
+        cx.simulate_input("/instructions");
+        app.update_in(&mut cx, |v, w, cx| {
+            v.chats.get_mut("a").unwrap().metadata.chat_mode = Some(mode::Mode::Chat);
+            v.send(w, cx);
+            assert!(v.panel_is(Panel::Instructions));
+            assert!(v.composer.read(cx).value().is_empty());
+            v.run_shortcut("/usage", w, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("instructions-drawer").is_some());
+        assert!(cx.debug_bounds("floating-panel").is_some());
+        cx.simulate_keystrokes("escape");
+        app.update(&mut cx, |v, cx| {
+            v.drafts.get_mut("a").unwrap().questions.sync(&[&json!({
+                "id":"one","request_user_input":{"status":"pending","request_id":"request",
+                "questions":[{"id":"q","question":"Where?","is_secret":false,
+                    "question_type":"MULTIPLE_CHOICE","options":[{"label":"Lake"}]}]}
+            })]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Choose Lake and submit. The offline API cannot confirm the answer.
+        for _ in 0..2 {
+            cx.simulate_keystrokes("tab enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+        }
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Reply unconfirmed"));
+        app.update_in(&mut cx, |v, w, cx| {
+            assert!(v.panel_is(Panel::Instructions));
+            v.chats.entry("b".into()).or_default();
+            v.select("b".into(), w, cx);
+            assert!(v.panel_is(Panel::Chat));
+        });
+    }
+
+    #[gpui::test]
+    fn inbox_separates_replies_snoozes_and_trigger_navigation(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_resize(size(px(960.), px(800.)));
+        app.update_in(&mut cx, |v, w, cx| {
+            let request: attention::AttentionItem = serde_json::from_value(json!({
+                "kind":"user_request","id":"q","question":"Which units?",
+                "project_path":"/east","updated_at":"now"
+            })).unwrap();
+            let mut later = request.clone();
+            later.id = "later".into();
+            later.question = Some("Tomorrow?".into());
+            v.reads.snooze(&v.api, &later, true);
+            v.triggers.apply(Ok(json!([{"id":"daily","project_path":"/east","name":"Trail check","revision":"1",
+                "enabled":true,"protected":false,"action":{"mode":"conversation","conversation_id":"a"},
+                "source_type":"schedule","source":{"kind":"interval","interval_seconds":900},
+                "state":{"last_result":"failed","last_error":"private","recent_history":[]}}])));
+            v.open_inbox(w, cx);
+            v.inbox.read = None;
+            v.inbox.failure = None;
+            v.inbox.items = Some(vec![request.clone(), later]);
+            v.begin_reply(&request, w, cx);
+        });
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        for label in [
+            "Inbox · 2",
+            "Show snoozed (1)",
+            "Last firing failed",
+            "Trail check",
+        ] {
+            assert!(tree.contains(label), "{label}");
+        }
+        assert!(!tree.contains("Tomorrow?") && !tree.contains("private"));
+        cx.simulate_input("Miles");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("Feet");
+        app.read_with(&cx, |v, cx| {
+            assert_eq!(v.inbox.drafts["q"].read(cx).value(), "Miles\nFeet")
+        });
+        cx.simulate_keystrokes("ctrl-enter");
+        app.read_with(&cx, |v, _| {
+            assert!(v.inbox.notice.as_ref().unwrap().contains("not confirmed"))
+        });
+        cx.simulate_keystrokes("escape");
+        app.read_with(&cx, |v, _| {
+            assert!(v.inbox.open && v.inbox.replying.is_none())
+        });
+        for id in ["inbox-snoozed", "inbox-trigger"] {
+            let point = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+            if id == "inbox-snoozed" {
+                assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Tomorrow?")));
+            }
+        }
+        app.read_with(&cx, |v, _| {
+            assert!(v.panel_is(Panel::Triggers));
+            assert_eq!(v.triggers.selected, Some(("/east".into(), "daily".into())));
+        });
     }
 
     #[gpui::test]
@@ -3966,6 +4531,22 @@ mod nav_tests {
         });
         cx.run_until_parked();
         assert!(tree(&mut cx).contains("Reasoning effort: Default"));
+        click(&mut cx, "instructions");
+        app.update_in(&mut cx, |v, w, cx| {
+            let mut picker = ModelPicker::new(PickerScope::Chat, v.chat_model.as_ref().unwrap());
+            picker.effort_only = true;
+            v.picker = Some(picker);
+            v.picker_focus.focus(w, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        app.read_with(&cx, |v, _| assert!(v.chat_picker_open()));
+        cx.simulate_keystrokes("escape");
+        app.read_with(&cx, |v, _| {
+            assert!(!v.chat_picker_open() && v.panel_is(Panel::Instructions));
+        });
+        cx.simulate_keystrokes("escape");
+        app.read_with(&cx, |v, _| assert!(v.panel_is(Panel::Chat)));
         click(&mut cx, "choose-model");
         cx.simulate_input("ri");
         cx.simulate_keystrokes("down");
@@ -4041,6 +4622,10 @@ mod nav_tests {
                 assert_eq!(v.visible_panel(), Panel::Board);
                 assert!(!v.chat_visible());
                 v.board.page = board::Page::Topic(7);
+                v.open_inbox(w, cx);
+                v.open_board(w, cx);
+                assert_eq!(v.foreground_panel(), Panel::Board);
+                assert_eq!(v.board.page, board::Page::Topic(7));
                 v.open_overview(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Overview);
                 assert!(v.overview.resume_board);
@@ -4121,7 +4706,7 @@ mod nav_tests {
                 v.schedule_action(v.schedule.epoch, schedule::Action::Delete, w, cx);
                 assert_eq!(v.schedule.page, schedule::Page::Confirm);
                 v.open_inbox(w, cx);
-                assert_eq!(v.visible_panel(), Panel::Inbox);
+                assert_eq!(v.foreground_panel(), Panel::Inbox);
                 assert_eq!(v.schedule.page, schedule::Page::Inspector);
                 v.close_inbox(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Triggers);

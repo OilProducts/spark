@@ -218,8 +218,21 @@ fn download(name: &str, bytes: &[u8]) -> Result<&'static str, &'static str> {
 }
 
 impl Spark {
-    fn file_current(&self, epoch: u64, chat: &str, project: &str, sent: &Sent, cx: &App) -> bool {
-        self.chat_visible()
+    fn file_current(
+        &self,
+        epoch: u64,
+        chat: &str,
+        project: &str,
+        sent: &Sent,
+        preview: bool,
+        cx: &App,
+    ) -> bool {
+        let available = if preview {
+            self.chat_rendered()
+        } else {
+            self.chat_visible()
+        };
+        available
             && !self.disconnected
             && !self.history_syncing
             && self.transcript.read(cx).epoch == epoch
@@ -253,7 +266,9 @@ impl Spark {
             busy: true,
             notice: Some("Saving…"),
         };
-        if !sent.file.valid() || !self.file_current(epoch, &id, &path, &sent, cx) {
+        if !sent.file.valid()
+            || !self.file_current(epoch, &id, &path, &sent, event.preview.is_some(), cx)
+        {
             return;
         }
         let request = self
@@ -263,6 +278,7 @@ impl Spark {
             let Some(format) = image_format(&sent.file.media_type) else {
                 return;
             };
+            let view = cx.weak_entity();
             let _ = target.update(cx, |inline, cx| {
                 if inline.task.is_some() {
                     return;
@@ -283,6 +299,12 @@ impl Spark {
                     .await;
                     let _ = this.update(cx, |inline, cx| {
                         inline.task = None;
+                        let current = view.read_with(cx, |v, cx| {
+                            v.file_current(epoch, &id, &path, &sent, true, cx)
+                        });
+                        if !current.unwrap_or(false) {
+                            return;
+                        }
                         match result {
                             Ok(image) => inline.image = Some(Arc::new(image)),
                             Err(error) => inline.error = Some(error),
@@ -323,8 +345,9 @@ impl Spark {
                 };
                 let bytes = read.await.map_err(|_| read_error)?;
                 // Check again immediately before handing the original to the OS or browser.
-                let current =
-                    this.read_with(cx, |v, cx| v.file_current(epoch, &id, &path, &sent, cx));
+                let current = this.read_with(cx, |v, cx| {
+                    v.file_current(epoch, &id, &path, &sent, false, cx)
+                });
                 if !current.unwrap_or(false) {
                     return Ok(None);
                 }
@@ -341,7 +364,7 @@ impl Spark {
                 v.sent_task = None;
                 sent.busy = false;
                 sent.notice = result.unwrap_or_else(Some);
-                let current = v.file_current(epoch, &id, &path, &sent, cx);
+                let current = v.file_current(epoch, &id, &path, &sent, false, cx);
                 v.transcript
                     .update(cx, |t, cx| t.set_sent(current.then_some(sent), cx));
             });

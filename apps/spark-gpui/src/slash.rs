@@ -323,7 +323,10 @@ impl Spark {
             }
             _ => return,
         }
-        if !self.chat_visible() || self.chat_picker_open() {
+        if !self.chat_visible()
+            || self.chat_picker_open()
+            || name == "/instructions" && self.panel_is(Panel::Instructions)
+        {
             self.composer.update(cx, |s, cx| s.set_value("", w, cx));
             self.track_draft_mode(cx);
         }

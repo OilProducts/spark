@@ -94,13 +94,15 @@ fn reported(
             None => anyhow::bail!("Unknown registration"),
         }
     }
-    let mut limits = Vec::<Limit>::deserialize(&data["windows"])?;
-    for limit in &mut limits {
+    let limits = Vec::<Limit>::deserialize(&data["windows"])?;
+    for limit in &limits {
         ensure!(
             label(&limit.label) && (0.0..=100.0).contains(&limit.used_percent),
             "Invalid window"
         );
-        limit.reset = limit.reset.as_deref().map(triggers::utc).transpose()?;
+        if let Some(reset) = &limit.reset {
+            time::OffsetDateTime::parse(reset, &time::format_description::well_known::Rfc3339)?;
+        }
     }
     let mut name = name.to_owned();
     if optional && let Some(custom) = data["name"].as_str().filter(|s| label(s) && *s != name) {
@@ -395,7 +397,7 @@ impl Spark {
         let turn = self
             .history
             .latest_assistant()
-            .filter(|_| self.chat_visible() && !self.disconnected);
+            .filter(|_| self.visible_panel().is_chat() && !self.disconnected);
         let title = turn
             .and_then(|t| context(t, false))
             .map_or_else(|| "Usage".to_owned(), |detail| format!("Usage · {detail}"));
@@ -409,11 +411,11 @@ impl Spark {
                     return;
                 }
                 v.sidebar.open = false;
-                if v.showing_limits() {
+                if v.usage.is_some() {
                     v.close_usage(w, cx);
                     return;
                 }
-                v.leave_overlays(cx);
+                v.prepare_popover(cx);
                 v.picker_focus.focus(w, cx);
                 v.refresh_usage(cx);
             }))
@@ -560,7 +562,10 @@ mod tests {
         let Plan::Reported(windows) = provider.plan else {
             panic!()
         };
-        assert_eq!(windows[0].reset.as_deref(), Some("2046-01-01 21:15:00 UTC"));
+        assert_eq!(
+            triggers::utc(windows[0].reset.as_deref().unwrap()).unwrap(),
+            "2046-01-01 21:15:00 UTC"
+        );
         assert!(windows[1].reset.is_none());
         assert!(
             reported(
