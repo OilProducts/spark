@@ -9,6 +9,7 @@ use super::*;
 
 // Paths belong to the server, which may use a different OS from this client.
 // Keep original prefixes, including a drive or UNC share, for navigation.
+// ponytail: verbatim roots are not parsed; add if long Windows paths need root crumbs.
 fn breadcrumbs(path: &str) -> Vec<(&str, &str)> {
     let unc = path.starts_with(r"\\") || path.starts_with("//");
     let windows = unc || !path.starts_with('/');

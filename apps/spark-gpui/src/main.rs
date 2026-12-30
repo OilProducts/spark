@@ -417,7 +417,7 @@ enum Panel {
 
 impl Panel {
     fn is_chat(self) -> bool {
-        self == Self::Chat
+        matches!(self, Self::Chat | Self::Instructions)
     }
 }
 
@@ -852,7 +852,7 @@ impl Spark {
         self.peer_on_resume = None;
         let switching = self.active.as_ref() != Some(&id);
         let keep_overlay = self.inbox.open || self.overlay == Some(Overlay::Board);
-        if !keep_overlay && !self.chat_visible() {
+        if !keep_overlay && (self.overlay.is_some() || !self.chat_visible()) {
             // Avoid reloading the old chat's models when switching straight to another chat.
             if switching
                 && self
@@ -1036,7 +1036,7 @@ impl Spark {
     }
 
     fn chat_visible(&self) -> bool {
-        self.panel_is(Panel::Chat)
+        !self.suspended && self.foreground_panel().is_chat()
     }
 
     fn overview_visible(&self) -> bool {
@@ -1182,7 +1182,7 @@ impl Spark {
                 }
                 true
             }
-            Panel::ModelPicker | Panel::Chat if self.picker.is_some() => {
+            Panel::ModelPicker | Panel::Chat | Panel::Instructions if self.picker.is_some() => {
                 self.cancel_models(window, cx);
                 true
             }
@@ -1548,7 +1548,9 @@ impl Spark {
         if self.disconnected {
             return;
         }
-        if self.peers_dirty && (self.page == BasePage::Overview || self.panel_is(Panel::Graph)) {
+        if self.peers_dirty
+            && (self.page == BasePage::Overview || self.visible_panel() == Panel::Graph)
+        {
             self.peers_dirty = false;
             self.load_peers(cx);
         }
@@ -1808,7 +1810,7 @@ impl Spark {
                 });
                 if self.active.is_some()
                     && self.selected().is_none()
-                    && (self.chats.is_empty() || !self.foreground_panel().is_chat())
+                    && (self.chats.is_empty() || self.foreground_panel() != Panel::Chat)
                 {
                     if self.overlay == Some(Overlay::Instructions) {
                         self.overlay = None;
@@ -2773,7 +2775,7 @@ impl Render for Spark {
                     ),
             );
         }
-        if visible == Panel::Instructions {
+        if self.visible_panel() == Panel::Instructions {
             panel = panel.child(self.instructions_panel(window, cx));
         }
         let chat_error = self
@@ -3670,6 +3672,7 @@ mod nav_tests {
                 (Panel::Machines, None),
                 (Panel::Inbox, None),
                 (Panel::Usage, None),
+                (Panel::Instructions, None),
                 (Panel::Browse, None),
                 (Panel::Manage, Some("b")),
                 (Panel::Manage, Some("a")),
@@ -3694,6 +3697,7 @@ mod nav_tests {
                         Panel::Machines => v.open_machines(w, cx),
                         Panel::Inbox => v.open_inbox(w, cx),
                         Panel::Usage => v.run_shortcut("/status", w, cx),
+                        Panel::Instructions => v.open_instructions(w, cx),
                         Panel::Browse => v.add_project(w, cx),
                         Panel::Manage => {
                             v.manage(actions::Target::Chat(managed.unwrap().into()), w, cx)
@@ -3712,11 +3716,15 @@ mod nav_tests {
                         assert_eq!(v.active.as_deref(), Some("b"));
                         return;
                     }
-                    assert_eq!(v.foreground_panel(), panel);
                     assert!(v.active.is_none());
                     assert_eq!(v.page, BasePage::Overview);
                     assert!(!v.composer.focus_handle(cx).is_focused(w));
 
+                    if panel == Panel::Instructions {
+                        assert!(v.overview_visible());
+                        return;
+                    }
+                    assert_eq!(v.foreground_panel(), panel);
                     let escape = gpui::KeyDownEvent {
                         keystroke: gpui::Keystroke::parse("escape").unwrap(),
                         is_held: false,
@@ -3945,6 +3953,15 @@ mod nav_tests {
         app.read_with(&cx, |v, cx| assert_eq!(v.path.read(cx).value(), "/home"));
         cx.simulate_keystrokes("escape");
         cx.update(|w, cx| assert!(app.read(cx).composer.focus_handle(cx).is_focused(w)));
+        app.update_in(&mut cx, |v, w, cx| {
+            v.open_graph(None, w, cx);
+            v.open_inbox(w, cx);
+            v.receive(json!({"type":"peers.changed","payload":{}}), w, cx)
+                .unwrap();
+            assert_eq!(v.visible_panel(), Panel::Graph);
+            assert!(v.panel_is(Panel::Inbox) && !v.peers_dirty);
+        });
+        cx.simulate_keystrokes("escape escape");
         click(&mut cx, "settings");
         click(&mut cx, "inbox");
         click(&mut cx, "inbox");
@@ -3968,6 +3985,7 @@ mod nav_tests {
                 && drawer.bottom() < cx.debug_bounds("composer-card").unwrap().top()
         );
         assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Hello")));
+        app.read_with(&cx, |v, _| assert!(v.chat_visible()));
         cx.simulate_input("Use metric");
         cx.simulate_keystrokes("escape");
         cx.update(|w, cx| {
@@ -3992,6 +4010,49 @@ mod nav_tests {
         });
         toggle(&mut cx);
         assert!(cx.debug_bounds("instructions-drawer").is_none());
+    }
+
+    #[gpui::test]
+    fn instructions_allow_chat_commands_and_questions(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = composer_window(cx);
+        cx.simulate_resize(size(px(960.), px(800.)));
+        cx.simulate_input("/instructions");
+        app.update_in(&mut cx, |v, w, cx| {
+            v.chats.get_mut("a").unwrap().metadata.chat_mode = Some(mode::Mode::Chat);
+            v.send(w, cx);
+            assert!(v.panel_is(Panel::Instructions));
+            assert!(v.composer.read(cx).value().is_empty());
+            v.run_shortcut("/usage", w, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("instructions-drawer").is_some());
+        assert!(cx.debug_bounds("floating-panel").is_some());
+        cx.simulate_keystrokes("escape");
+        app.update(&mut cx, |v, cx| {
+            v.drafts.get_mut("a").unwrap().questions.sync(&[&json!({
+                "id":"one","request_user_input":{"status":"pending","request_id":"request",
+                "questions":[{"id":"q","question":"Where?","is_secret":false,
+                    "question_type":"MULTIPLE_CHOICE","options":[{"label":"Lake"}]}]}
+            })]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Choose Lake and submit. The offline API cannot confirm the answer.
+        for _ in 0..2 {
+            cx.simulate_keystrokes("tab enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+        }
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Reply unconfirmed"));
+        app.update_in(&mut cx, |v, w, cx| {
+            assert!(v.panel_is(Panel::Instructions));
+            v.chats.entry("b".into()).or_default();
+            v.select("b".into(), w, cx);
+            assert!(v.panel_is(Panel::Chat));
+        });
     }
 
     #[gpui::test]
@@ -4253,6 +4314,22 @@ mod nav_tests {
         });
         cx.run_until_parked();
         assert!(tree(&mut cx).contains("Reasoning effort: Default"));
+        click(&mut cx, "instructions");
+        app.update_in(&mut cx, |v, w, cx| {
+            let mut picker = ModelPicker::new(PickerScope::Chat, v.chat_model.as_ref().unwrap());
+            picker.effort_only = true;
+            v.picker = Some(picker);
+            v.picker_focus.focus(w, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        app.read_with(&cx, |v, _| assert!(v.chat_picker_open()));
+        cx.simulate_keystrokes("escape");
+        app.read_with(&cx, |v, _| {
+            assert!(!v.chat_picker_open() && v.panel_is(Panel::Instructions));
+        });
+        cx.simulate_keystrokes("escape");
+        app.read_with(&cx, |v, _| assert!(v.panel_is(Panel::Chat)));
         click(&mut cx, "choose-model");
         cx.simulate_input("ri");
         cx.simulate_keystrokes("down");
@@ -4328,6 +4405,10 @@ mod nav_tests {
                 assert_eq!(v.visible_panel(), Panel::Board);
                 assert!(!v.chat_visible());
                 v.board.page = board::Page::Topic(7);
+                v.open_inbox(w, cx);
+                v.open_board(w, cx);
+                assert_eq!(v.foreground_panel(), Panel::Board);
+                assert_eq!(v.board.page, board::Page::Topic(7));
                 v.open_overview(w, cx);
                 assert_eq!(v.visible_panel(), Panel::Overview);
                 assert!(v.overview.resume_board);

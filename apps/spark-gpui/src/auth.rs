@@ -533,10 +533,6 @@ mod tests {
                 assert!(!view.can_send(cx));
                 assert!(view.mode_controls(cx).unwrap().can_chat);
                 view.drafts.get_mut("chat").unwrap().composed_in = Some(mode::Mode::Chat);
-                view.overlay = Some(Overlay::Instructions);
-                view.send(window, cx);
-                assert!(!view.send_pending("chat"));
-                view.leave_overlays(cx);
                 assert!(view.can_send(cx));
                 view.refresh_usage(cx);
                 view.send(window, cx);
@@ -584,6 +580,10 @@ mod tests {
                 view.close_auth(window, cx);
                 assert!(view.can_send(cx));
                 assert_eq!(view.composer.read(cx).value().as_ref(), "Draft");
+                view.open_instructions(window, cx);
+                assert!(view.panel_is(Panel::Instructions));
+                view.send(window, cx);
+                assert!(view.send_pending("chat"));
             });
         });
     }
