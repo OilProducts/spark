@@ -38,11 +38,9 @@ impl Spark {
         }
     }
 
-    pub(super) fn workspace_bar(
-        &self,
-        narrow: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn workspace_bar(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let narrow = narrow_window(w);
+        let phone = w.viewport_size().width < px(600.);
         let c = ui::colors(cx);
         let problems = !self.triggers.invalid.is_empty()
             || self.triggers.items.iter().any(|t| t.problem.is_some());
@@ -70,6 +68,7 @@ impl Spark {
                 .flex_shrink_0()
                 .h(px(30.))
                 .px(px(if narrow { 6. } else { 10. }))
+                .selected(selected)
                 .aria_selected(selected)
                 .when(selected, |b| b.bg(c.selected).text_color(c.fg))
         };
@@ -139,12 +138,12 @@ impl Spark {
             .when(unsaved, |b| b.child(dot(c.warning)))
             .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)));
 
-        h_flex()
+        let bar = h_flex()
             .id("workspace-bar")
             .role(Role::Navigation)
             .aria_label("Workspace")
             .w_full()
-            .h(px(44.))
+            .h(px(if phone { 80. } else { 44. }))
             .flex_shrink_0()
             .px_2()
             .gap_1()
@@ -165,34 +164,42 @@ impl Spark {
                         .h(px(2.))
                         .bg(teal(cx)),
                 )
+            });
+        let left = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .map(|row| {
+                if narrow || self.sidebar.collapsed {
+                    row.child(self.sidebar_toggle(narrow, cx))
+                } else {
+                    row.child(gpui::img(self.icon.clone()).size_6())
+                }
             })
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .map(|row| {
-                        if narrow || self.sidebar.collapsed {
-                            row.child(self.sidebar_toggle(narrow, cx))
-                        } else {
-                            row.child(gpui::img(self.icon.clone()).size_6())
-                        }
-                    })
-                    .children(self.machine_switcher(cx)),
-            )
-            .child(overview)
-            .child(chats)
-            .child(board)
-            .child(triggers)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_end()
-                    .child(self.usage_button(button("usage", self.showing_limits()), narrow, cx))
-                    .child(inbox)
-                    .child(settings),
-            )
+            .children(self.machine_switcher(cx));
+        let right = h_flex()
+            .flex_1()
+            .min_w_0()
+            .justify_end()
+            .child(self.usage_button(button("usage", self.showing_limits()), narrow, cx))
+            .child(inbox)
+            .child(settings);
+        let destinations = [overview, chats, board, triggers];
+        if phone {
+            bar.flex_col()
+                .justify_center()
+                .child(h_flex().w_full().child(left).child(right))
+                .child(
+                    h_flex()
+                        // Remount the browser controls in reading order when the row moves.
+                        .id("phone-destinations")
+                        .w_full()
+                        .justify_between()
+                        .children(destinations),
+                )
+        } else {
+            bar.child(left).children(destinations).child(right)
+        }
     }
 }
 
@@ -215,7 +222,14 @@ mod tests {
         cx.update(gpui_component::init);
         let cx = cx.add_empty_window();
         let app = cx.update(|w, cx| {
-            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            let link = serde_json::from_value(json!({
+                "environment_id":"west","label":"Studio with a very long machine name",
+                "origin":"https://example.test","created_at":"2026-01-31T09:05:12Z",
+                "link_revision":"one"
+            }))
+            .unwrap();
+            let api = Api::offline().workspace(&link, "db".into()).unwrap();
+            let app = cx.new(|cx| Spark::new(api, w, cx));
             app.update(cx, |v, _| v.live = None);
             w.replace_root(cx, |w, cx| Root::new(app.clone(), w, cx));
             app
@@ -224,7 +238,7 @@ mod tests {
         cx.simulate_resize(size(px(1280.), px(800.)));
         cx.run_until_parked();
         click(cx, "board");
-        app.update(cx, |v, cx| {
+        app.update_in(cx, |v, w, cx| {
             assert!(v.overview_visible());
             v.projects.push(Project {
                 project_path: "/Atlas".into(),
@@ -250,18 +264,69 @@ mod tests {
             v.triggers
                 .invalid
                 .push(serde_json::from_value(json!({"project_path":"/Atlas"})).unwrap());
+            let paths = json!({"runs_dir":null,"ui_dir":null,"project_roots":[]});
+            v.apply_server_settings(
+                Some(&json!({"runtime":{
+                    "scope":"workspace","revision":"1","validation_errors":[],
+                    "stored":paths,"effective":paths,"active_startup":paths,
+                    "sources":{"ui_dir":"stored","project_roots":"stored"}
+                }})),
+                w,
+                cx,
+            );
+            v.overlay = Some(Overlay::ServerSettings(server_settings::Section::Runtime));
+            v.picker_focus.focus(w, cx);
             cx.notify();
         });
         cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab"); // Done, then UI directory
+        cx.simulate_input("/draft");
         let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         for label in [
             "Overview, ",
             "Chats, activity",
             "Inbox · 120",
             "Triggers, problems",
+            "Settings · Unsaved",
         ] {
             assert!(tree.contains(label), "{label}");
         }
+        let mut overlaps = Vec::new();
+        for (width, height) in [(600., 44.), (390., 80.), (360., 80.)] {
+            cx.simulate_resize(size(px(width), px(780.)));
+            cx.run_until_parked();
+            let mut controls = Vec::new();
+            for id in [
+                "toggle-sidebar",
+                "machine-switcher",
+                "overview",
+                "chats",
+                "board",
+                "triggers",
+                "usage",
+                "inbox",
+                "settings",
+            ] {
+                let bounds = cx.debug_bounds(id).unwrap();
+                assert!(
+                    !bounds.is_empty()
+                        && bounds.left() >= px(0.)
+                        && bounds.right() <= px(width)
+                        && bounds.top() >= px(0.)
+                        && bounds.bottom() <= px(height),
+                    "{width}: {id} {bounds:?}"
+                );
+                for (other, rect) in &controls {
+                    if bounds.intersects(rect) {
+                        overlaps.push((width, *other, id));
+                    }
+                }
+                controls.push((id, bounds));
+            }
+        }
+        assert!(overlaps.is_empty(), "{overlaps:?}");
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
         for (id, panel) in [
             ("triggers", Panel::Triggers),
             ("board", Panel::Board),

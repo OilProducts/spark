@@ -89,6 +89,7 @@ use gpui_component::{
 };
 #[cfg(not(target_family = "wasm"))]
 use gpui_component::{
+    Selectable,
     button::Button,
     input::{Input, Textarea},
 };
@@ -2358,7 +2359,7 @@ impl Render for Spark {
         }
         let shell = shell
             .capture_key_down(cx.listener(Self::sidebar_shortcut))
-            .child(self.workspace_bar(narrow, cx));
+            .child(self.workspace_bar(window, cx));
         if narrow {
             self.transcript.update(cx, |t, _| t.sidebar_width = px(0.));
             if self.sidebar.open {

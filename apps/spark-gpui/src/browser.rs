@@ -361,6 +361,11 @@ impl Button {
         self
     }
 
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.item = gpui_component::Selectable::selected(self.item, selected);
+        self
+    }
+
     pub fn tooltip(mut self, label: impl Into<gpui::SharedString>) -> Self {
         self.item = self.item.tooltip(label);
         self
