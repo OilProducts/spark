@@ -24,7 +24,11 @@ impl Spark {
     fn open_chats(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let chat = self.active.clone().or_else(|| self.first_chat_in(None));
         let reveal = self.chat_visible() || chat.is_none();
-        self.leave_overlays(cx);
+        if chat.is_none() {
+            self.open_overview(w, cx);
+        } else {
+            self.leave_overlays(cx);
+        }
         if reveal && !narrow_window(w) {
             self.sidebar.collapsed = false;
         }
@@ -341,6 +345,23 @@ mod tests {
             app.read_with(cx, |v, _| assert_eq!(v.visible_panel(), panel));
             let tree: Value =
                 serde_json::from_str(&cx.update(|w, _| w.debug_a11y_tree_json().unwrap())).unwrap();
+            let labels = tree.to_string();
+            assert_eq!(
+                labels.contains("Add project"),
+                !matches!(panel, Panel::Board | Panel::Triggers)
+            );
+            assert_eq!(
+                labels.contains("Change board project"),
+                panel == Panel::Board
+            );
+            assert_eq!(
+                labels.contains("Refresh triggers"),
+                panel == Panel::Triggers
+            );
+            assert!(
+                !labels.contains("New trigger"),
+                "linked workspaces are read-only"
+            );
             let selected: Vec<_> = tree["nodes"]
                 .as_object()
                 .unwrap()
@@ -380,6 +401,15 @@ mod tests {
         assert!(cx.debug_bounds("toggle-sidebar").unwrap().bottom() <= px(44.));
         click(cx, "toggle-sidebar");
         assert_eq!(width(cx), px(264.));
+        app.update_in(cx, |v, _, cx| {
+            v.preferences.ratio = Some(0.3125);
+            cx.notify();
+        });
+        click(cx, "triggers");
+        assert_eq!(width(cx), px(320.));
+        click(cx, "chats");
+        app.read_with(cx, |v, _| assert!(v.overview_visible()));
+        assert_eq!(width(cx), px(320.));
         for (w, h) in [(720., 700.), (650., 420.)] {
             cx.simulate_resize(size(px(w), px(h)));
             cx.run_until_parked();

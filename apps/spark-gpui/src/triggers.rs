@@ -85,12 +85,9 @@ pub(super) fn source_summary(kind: Source, s: &Value) -> Result<String> {
             )
         }
         (Source::Schedule, Some("interval")) | (Source::Poll, _) => {
-            let seconds = s["interval_seconds"].as_u64().unwrap_or_default();
+            let seconds = s["interval_seconds"].as_i64().unwrap_or_default();
             ensure!(seconds > 0);
-            let (unit, label) = [(86400, "d"), (3600, "h"), (60, "min"), (1, "s")]
-                .into_iter()
-                .find(|(n, _)| seconds.is_multiple_of(*n))
-                .unwrap();
+            let (unit, _, label) = schedule::interval_unit(seconds);
             let prefix = if kind == Source::Poll {
                 "Poll every"
             } else {
@@ -351,6 +348,7 @@ impl Spark {
         }
         self.leave_overlays(cx);
         self.page = BasePage::Triggers;
+        self.sidebar.open = key.is_none() && narrow_window(window);
         self.triggers.selected = key;
         self.sync_visible_feeds(cx);
         self.picker_focus.focus(window, cx);
@@ -404,6 +402,76 @@ mod tests {
             "source_type":"schedule","source":{"kind":"once","run_at":"2046-06-01T09:15:00-06:00"},
             "state":{"last_result":"failure","last_error":"private",
                 "recent_history":[{"timestamp":"2026-01-01T00:00:00Z","status":"failed","message":"private"}]}})
+    }
+
+    #[gpui::test]
+    fn trigger_list_shares_the_inspector_and_editor_until_drawer_width(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use schedule::Action;
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        let key = ("/Atlas".to_owned(), "daily".to_owned());
+        let app = cx.update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.overview.summaries = true;
+                v.projects.push(Project {
+                    project_path: "/Atlas".into(),
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                let mut system = row("/Atlas", "east");
+                system["protected"] = json!(true);
+                system["id"] = json!("system");
+                v.triggers.apply(Ok(json!([row("/Atlas", "east"), system])));
+                v.triggers.invalid.push(Invalid {
+                    project_path: "/Atlas".into(),
+                    trigger_id: Some("broken".into()),
+                    error: Some("private file".into()),
+                });
+                v.open_triggers(Some(key.clone()), w, cx);
+            });
+            w.replace_root(cx, |w, cx| Root::new(app.clone(), w, cx));
+            app
+        });
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1024.), px(700.)));
+        for label in ["Recent history", "Time (HH:MM UTC)"] {
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            for expected in [
+                label,
+                "Inspect trigger Trail check · Custom",
+                "Inspect trigger Trail check · System",
+                "broken in /Atlas",
+                "New trigger",
+            ] {
+                assert!(tree.contains(expected), "{expected}");
+            }
+            assert!(!tree.contains("private file"));
+            if label == "Recent history" {
+                app.update_in(cx, |v, w, cx| {
+                    v.schedule_action(v.schedule.epoch, Action::Edit, w, cx)
+                });
+            }
+        }
+        cx.simulate_resize(size(px(720.), px(700.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape escape");
+        app.update_in(cx, |v, w, cx| {
+            assert!(v.sidebar.open);
+            v.open_triggers(Some(key), w, cx);
+            assert!(!v.sidebar.open);
+            v.toggle_sidebar(w, cx);
+            assert!(v.sidebar.open);
+            v.schedule_action(v.schedule.epoch, Action::New(Source::Schedule), w, cx);
+            assert!(!v.sidebar.open);
+            assert_eq!(v.schedule.page, schedule::Page::Projects);
+        });
+        cx.simulate_keystrokes("escape");
+        app.read_with(cx, |v, _| assert!(v.sidebar.open));
     }
 
     #[test]

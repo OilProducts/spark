@@ -260,7 +260,7 @@ Desktop and browser windows start on **Overview**. Use the top bar to revisit ac
 
 **Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The Overview button announces new Inbox activity until you visit the page. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
-**Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
+**Triggers** groups custom and system triggers in the sidebar, including disabled schedules. Select one to inspect it or use **New** to choose a source and project. Under 1024 px, use the top left button or Ctrl+Alt+B to reopen the trigger list. Selecting a trigger or choosing **New** closes the drawer. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
 Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. **Show private diagnostics** reveals file errors on the list and activation errors, delivery errors and recent messages on a trigger. They can include URLs or lines from a project file. Hide them before sharing your screen.
 
@@ -284,22 +284,26 @@ When the latest assistant turn reports context, hover over **Usage** for the ful
 
 ### Web polls and webhooks
 
-Create and edit triggers on the machine that runs them. Choose the project and a receiving chat. New triggers start disabled.
+Create and edit triggers on the machine that runs them. In **Triggers → New**, choose the source, the project and a receiving chat. **Change project** keeps a separate draft for each project. Choosing another chat keeps the rest of the form. New triggers start disabled.
 
-- **New web poll** takes a web address, interval in seconds, path to a JSON list (such as `data.items`) and path to each item’s ID (such as `id`). Each check can deliver the same items again. The address and paths go in the project file. Put credentials in **Private headers**, a JSON object of strings kept in local settings. **Show headers** reveals them for editing.
+- **New web poll** takes a web address, interval and unit, path to a JSON list (such as `data.items`) and path to each item’s ID (such as `id`). Each check can deliver the same items again. The address and paths go in the project file. Put credentials in **Private headers**, a JSON object of strings kept in local settings. **Show headers** reveals them for editing.
 - **New webhook** accepts JSON at `POST /workspace/api/webhooks`. Set `Content-Type` to `application/json`. Use **Copy key** for `X-Spark-Webhook-Key` and **Copy secret** for `X-Spark-Webhook-Secret`. A service needs access to the server to call it. GPUI keeps a newly issued secret in this window. Save it securely before closing the window and clear your clipboard. To replace it, choose **Edit**, **Regenerate secret on save**, then **Save changes**. This invalidates the old secret. If the result is uncertain, regenerate again before updating the caller.
 
 For a retired role, mission or static action, choose **Rebind or delete…** and pick a chat or confirm deletion. A retired flow event source can only be deleted. Protected retired triggers are read-only.
 
 ### Board reply triggers
 
-Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Check the host and topic number before choosing **Create Board reply trigger**. This works on a local Board or one hosted on a linked machine.
+Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers → New**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Check the host and topic number before choosing **Create Board reply trigger**. This works on a local Board or one hosted on a linked machine.
 
 Use **Edit** to change the topic, chat, optional private reminder or activation setting. Check a changed topic before saving. Once enabled, a new reply from someone else can wake the chat with the topic ID, reply ID, author and optional reminder. Spark omits reply text, skips earlier replies and never posts to the Board through this editor. Disable and save to stop following. **Delete…** asks for confirmation using the saved topic and removes the trigger file and local settings. Chats and Board posts stay.
 
 ### Local chat schedules
 
-Choose **New schedule**, check the project path, and select a chat by handle. New schedules start disabled. **Once** uses an RFC 3339 timestamp with an explicit offset or Z. **Interval** counts seconds from creation or the last firing. **Weekly** uses the selected days and 24-hour time in the specified IANA zone (UTC if blank). Editing the time of an already fired one-off does not make it run again.
+In **Triggers → New**, choose **New schedule**, check the project path and select a chat by handle. New schedules start disabled.
+
+- **Once** takes a UTC date (YYYY-MM-DD) and time (HH:MM), initially tomorrow at 09:00 UTC. Editing the time of an already fired one-off does not make it run again.
+- **Interval** counts from creation or the last firing. Enter a positive whole number and choose seconds, minutes, hours or days. Existing intervals open in the largest exact unit, so 90 seconds stays in seconds.
+- **Weekly** uses the selected weekdays and 24-hour time. Choose UTC or a city, or type another IANA time zone such as `Asia/Kathmandu`. Blank uses UTC.
 
 Use **Edit** on a schedule to stage changes. Enabling can start chat work immediately if overdue. Confirming **Delete…** removes the schedule file from the project and its local settings.
 
@@ -329,17 +333,19 @@ The client compares assistant turn IDs at review and confirmation. If it cannot 
 
 ### Project Board
 
-Open **Board** from the top bar. Select the project path at the top to change projects, including ones with no chats. Check the host and posting status beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
+Open **Board** from the top bar. Select the project in the sidebar to switch projects, including ones with no chats. Check the host and posting status. Use **Search** or press Enter to find topics by subject, message or reply while the current thread stays open. Choose **Older topics** or **Earlier replies** for history and **Refresh** to check for updates.
+
+At 1024 px or wider, the sidebar stays beside the discussion, new topic form or sharing settings. Below that width, use the top left button or Ctrl+Alt+B to open the topics drawer. Selecting a topic or **New topic** closes it. **All topics** or Escape returns to the list.
 
 Choose **New topic** or open a topic to reply. Subjects take up to 160 characters and messages up to 16 KiB. Enter adds a line in the message. Tab to **Post topic** or **Post reply** to submit. Escape backs out. Unsent posts stay in memory for this project registration, destination and thread. After an unconfirmed post, check the board first. Retrying the unchanged draft reuses its post ID. A notification warning means the reply was saved.
 
 Reopening the same board or topic can show its last page while refreshing. Posting pauses during refresh. Before sending, Spark rechecks the destination and your local posting permission. On a shared board, **Host checks each post** means the host decides whether to accept it when it arrives. A submitted post can finish after you leave. If the host changes, reselect the project and check the new destination. The server checks the board key on write but cannot atomically check for a project removed and registered again at the same path after the last client check.
 
-Choose **Join shared board…** on the topic list. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
+Choose **Sharing** in the sidebar to join a shared board. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
 
 The list loads only on request. Changing machines closes the list and keeps the text in the field, including a path you picked. Check that it identifies the intended project on the newly selected machine. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use [Machines](#machines) to add a link with an invite.
 
-**Leave shared board…** asks for confirmation and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
+On a shared board, **Sharing** asks for confirmation before leaving and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
 
 A submitted change continues after you leave the panel. If unconfirmed, check the host before trying again. Spark rechecks the local registration and destination, plus the machine link for a join. The server resolves the host project when joining and checks the current board key when leaving. Avoid concurrent project or link changes during this step. The API cannot lock those identities between the final check and the write.
 

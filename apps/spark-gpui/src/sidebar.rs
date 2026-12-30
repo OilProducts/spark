@@ -259,7 +259,14 @@ impl Spark {
 
     pub(super) fn sidebar_toggle(&self, narrow: bool, cx: &Context<Self>) -> Button {
         let (name, expanded) = if narrow {
-            ("Chats drawer", self.sidebar.open)
+            (
+                match self.visible_panel() {
+                    Panel::Board => "Board topics drawer",
+                    Panel::Triggers => "Triggers drawer",
+                    _ => "Chats drawer",
+                },
+                self.sidebar.open,
+            )
         } else {
             ("Toggle sidebar", !self.sidebar.collapsed)
         };
@@ -330,6 +337,59 @@ impl Spark {
         width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let colors = sidebar_colors(cx.theme());
+        let (title, action) = match self.visible_panel() {
+            Panel::Board => ("Board", self.new_topic_button(cx)),
+            Panel::Triggers => ("Triggers", self.new_trigger_button(cx)),
+            _ => (
+                "Chats",
+                Some(
+                    Button::new("add-project")
+                        .ghost()
+                        .xsmall()
+                        .disabled(!self.can_create() || self.adding.is_some())
+                        .accessibility_label("Add project")
+                        .label("Add project")
+                        .on_click(cx.listener(|this, _, w, cx| this.add_project(w, cx))),
+                ),
+            ),
+        };
+        let col = v_flex()
+            .map(|col| {
+                if self.sidebar.open {
+                    col.flex_1().min_h_0().w_full()
+                } else {
+                    col.w(width).flex_shrink_0()
+                }
+            })
+            .bg(colors.bg)
+            .text_color(colors.fg)
+            .border_r_1()
+            .border_color(colors.border)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .px_2()
+                    .h_12()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .pl_2()
+                            .flex_1()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .children(action)
+                    .when(!self.sidebar.open, |row| {
+                        row.child(self.sidebar_toggle(false, cx))
+                    }),
+            );
+        match self.visible_panel() {
+            Panel::Board => return col.child(self.board_sidebar(cx)),
+            Panel::Triggers => return col.child(self.trigger_sidebar(cx)),
+            _ => {}
+        }
         self.sidebar
             .sync_active_project(self.active.as_deref(), &self.chats);
 
@@ -354,7 +414,6 @@ impl Spark {
         {
             self.sidebar.scroll.scroll_to_item(drafts.len() + index);
         }
-        let colors = sidebar_colors(cx.theme());
         let drafts = drafts.into_iter().map(|(id, chat)| {
             let selected = active_id == Some(id);
             let id = id.clone();
@@ -404,89 +463,50 @@ impl Spark {
             })
             .collect();
 
-        v_flex()
-            .map(|col| {
-                if self.sidebar.open {
-                    col.flex_1().min_h_0().w_full()
-                } else {
-                    col.w(width).flex_shrink_0()
-                }
-            })
-            .bg(colors.bg)
-            .text_color(colors.fg)
-            .border_r_1()
-            .border_color(colors.border)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .px_2()
-                    .h_12()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .pl_2()
-                            .flex_1()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Chats"),
-                    )
-                    .child(
-                        Button::new("add-project")
-                            .ghost()
-                            .xsmall()
-                            .disabled(!self.can_create() || self.adding.is_some())
-                            .accessibility_label("Add project")
-                            .label("Add project")
-                            .on_click(cx.listener(|this, _, w, cx| this.add_project(w, cx))),
-                    )
-                    .when(!self.sidebar.open, |row| {
-                        row.child(self.sidebar_toggle(false, cx))
-                    }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("conversations")
-                            .track_scroll(&self.sidebar.scroll)
-                            .overflow_y_scroll()
-                            .size_full()
-                            .px_2()
-                            .pb_3()
-                            .when(blocks.is_empty(), |col| {
-                                col.child(
-                                    tag(
-                                        if self.project_error.is_some() || self.disconnected {
-                                            "Projects unavailable"
-                                        } else {
-                                            "Loading projects…"
-                                        },
-                                        colors.muted,
-                                    )
-                                    .px_3()
-                                    .py_2(),
+        col.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("conversations")
+                        .track_scroll(&self.sidebar.scroll)
+                        .overflow_y_scroll()
+                        .size_full()
+                        .px_2()
+                        .pb_3()
+                        .when(blocks.is_empty(), |col| {
+                            col.child(
+                                tag(
+                                    if self.project_error.is_some() || self.disconnected {
+                                        "Projects unavailable"
+                                    } else {
+                                        "Loading projects…"
+                                    },
+                                    colors.muted,
                                 )
-                            })
-                            .children(drafts)
-                            .children(blocks),
-                    )
-                    .vertical_scrollbar(&self.sidebar.scroll),
-            )
-            .when(self.reads.session_only, |col| {
-                col.child(tag("Read status and snoozes last this session", colors.warning).px_3())
-            })
-            .when_some(self.preferences.notice, |col, notice| {
-                col.child(
-                    ui::status("preference-notice", notice)
-                        .px_3()
-                        .text_xs()
-                        .whitespace_normal()
-                        .text_color(colors.warning),
+                                .px_3()
+                                .py_2(),
+                            )
+                        })
+                        .children(drafts)
+                        .children(blocks),
                 )
-            })
+                .vertical_scrollbar(&self.sidebar.scroll),
+        )
+        .when(self.reads.session_only, |col| {
+            col.child(tag("Read status and snoozes last this session", colors.warning).px_3())
+        })
+        .when_some(self.preferences.notice, |col, notice| {
+            col.child(
+                ui::status("preference-notice", notice)
+                    .px_3()
+                    .text_xs()
+                    .whitespace_normal()
+                    .text_color(colors.warning),
+            )
+        })
     }
 
     fn render_project(

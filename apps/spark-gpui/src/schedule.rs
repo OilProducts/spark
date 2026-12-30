@@ -1,6 +1,42 @@
 //! Local trigger editor. Private bindings and activation aren't versioned by the definition.
 use super::*;
 use reqwest::Method;
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
+pub(super) const UNITS: [(i64, &str, &str); 4] = [
+    (86400, "Days", "d"),
+    (3600, "Hours", "h"),
+    (60, "Minutes", "min"),
+    (1, "Seconds", "s"),
+];
+
+pub(super) fn interval_unit(seconds: i64) -> (i64, &'static str, &'static str) {
+    UNITS
+        .into_iter()
+        .find(|(unit, _, _)| seconds % unit == 0)
+        .unwrap()
+}
+
+fn once_fields(run_at: Option<&str>) -> (String, String) {
+    if let Some(timestamp) = run_at {
+        // Inventory validates timestamps before an editor can open.
+        let utc = OffsetDateTime::parse(timestamp, &Rfc3339)
+            .unwrap()
+            .to_offset(UtcOffset::UTC);
+        return (
+            utc.date().to_string(),
+            format!("{:02}:{:02}", utc.hour(), utc.minute()),
+        );
+    }
+    #[cfg(target_family = "wasm")]
+    let now = OffsetDateTime::from_unix_timestamp((js_sys::Date::now() / 1000.) as i64).unwrap();
+    #[cfg(not(target_family = "wasm"))]
+    let now = OffsetDateTime::now_utc();
+    (
+        (now.date() + time::Duration::DAY).to_string(),
+        "09:00".into(),
+    )
+}
 
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const CHANGED: &str = "Trigger changed. Discard any edits and reopen it.";
@@ -137,6 +173,8 @@ pub(super) enum Action {
     ChooseChat,
     Chat(Option<String>),
     Kind(Kind),
+    Unit(i64),
+    Zone(&'static str),
     Day(usize),
     Toggle,
     Save,
@@ -153,6 +191,7 @@ type Key = (String, String, Option<String>, Source); // path, registration, trig
 pub(super) struct Schedule {
     pub new_source: Source,
     pub diagnostics: bool,
+    pub file_diagnostics: bool,
     pub reveal: bool,
     // Only a direct write returns the secret. Keep it even if the editor was closed during the save.
     secrets: HashMap<(String, String), (String, String)>,
@@ -183,8 +222,10 @@ pub(super) struct Editor {
     pub kind: Kind,
     pub days: [bool; 7],
     pub name: Entity<InputState>,
-    pub once: Entity<InputState>,
-    pub seconds: Entity<InputState>,
+    pub date: Entity<InputState>,
+    pub once_time: Entity<InputState>,
+    pub interval: Entity<InputState>,
+    pub unit: i64,
     pub clock: Entity<InputState>,
     pub zone: Entity<InputState>,
     pub reminder: Entity<TextareaState>,
@@ -223,6 +264,13 @@ impl Editor {
             .unwrap_or_default();
         let mut input =
             |value: &str| cx.new(|cx| InputState::new(w, cx).default_value(value.to_owned()));
+        let seconds = source["interval_seconds"].as_i64().unwrap_or(3600);
+        let unit = interval_unit(seconds).0;
+        let (date, once_time) = once_fields(
+            source["run_at"]
+                .as_str()
+                .filter(|_| key.3 == Source::Schedule && source["kind"] == "once"),
+        );
         let ed = Self {
             source_type: key.3,
             regenerate: false,
@@ -252,13 +300,10 @@ impl Editor {
                     .as_array()
                     .is_some_and(|a| a.iter().any(|d| d == day))
             }),
-            once: input(source["run_at"].as_str().unwrap_or_default()),
-            seconds: input(
-                &source["interval_seconds"]
-                    .as_i64()
-                    .unwrap_or(3600)
-                    .to_string(),
-            ),
+            date: input(&date),
+            once_time: input(&once_time),
+            interval: input(&(seconds / unit).to_string()),
+            unit,
             clock: input(&format!(
                 "{:02}:{:02}",
                 source["hour"].as_u64().unwrap_or(9),
@@ -283,6 +328,10 @@ impl Editor {
             }),
             original,
         };
+        if ed.source_type == Source::Schedule {
+            cx.subscribe(&ed.zone, |_, _, _: &InputEvent, cx| cx.notify())
+                .detach();
+        }
         if ed.source_type == Source::BoardReply {
             cx.subscribe(&ed.topic, |v, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
@@ -354,11 +403,12 @@ impl Editor {
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
         let old = self.original.as_ref();
         let interval = || {
-            text(&self.seconds)
+            text(&self.interval)
                 .parse::<i64>()
                 .ok()
                 .filter(|n| *n > 0)
-                .ok_or("Enter a positive interval in whole seconds.")
+                .and_then(|n| n.checked_mul(self.unit))
+                .ok_or("Enter a positive whole number within the interval limit.")
         };
         match self.source_type {
             Source::Webhook => return Ok(old.map_or_else(|| json!({}), |d| d.source.clone())),
@@ -400,7 +450,17 @@ impl Editor {
             Source::Schedule => {}
         }
         let source = match self.kind {
-            Kind::Once => json!({"kind":"once","run_at":text(&self.once)}),
+            Kind::Once => {
+                let date = text(&self.date);
+                let clock = text(&self.once_time);
+                // A name-only edit must preserve offsets, seconds and fractional seconds exactly.
+                if let Some(old) = old.filter(|d| d.source["kind"] == "once")
+                    && once_fields(old.source["run_at"].as_str()) == (date.clone(), clock.clone())
+                {
+                    return Ok(old.source.clone());
+                }
+                json!({"kind":"once","run_at":format!("{date}T{clock}:00Z")})
+            }
             Kind::Interval => json!({"kind":"interval","interval_seconds":interval()?}),
             Kind::Weekly => {
                 let time = text(&self.clock);
@@ -432,9 +492,10 @@ impl Editor {
                 value
             }
         };
-        triggers::source_summary(Source::Schedule, &source).map_err(
-            |_| "Check the date, time and zone. Once needs a timestamp with Z or an offset.",
-        )?;
+        triggers::source_summary(Source::Schedule, &source).map_err(|_| match self.kind {
+            Kind::Once => "Enter a valid UTC date (YYYY-MM-DD) and 24-hour time (HH:MM).",
+            _ => "Check the 24-hour time (HH:MM) and IANA time zone.",
+        })?;
         Ok(source)
     }
 }
@@ -487,6 +548,7 @@ impl Schedule {
             self.drafts.insert(ed.key(), ed);
         }
         self.diagnostics = false;
+        self.file_diagnostics = false;
         self.reveal = false;
         self.page = Page::Inspector;
         self.epoch += 1;
@@ -687,13 +749,12 @@ impl Spark {
             Diagnostics if page == Page::Inspector => {
                 self.schedule.diagnostics = !self.schedule.diagnostics
             }
-            New(source)
-                if page == Page::Inspector
-                    && self.triggers.selected.is_none()
-                    && source != Source::FlowEvent =>
-            {
+            New(source) if source != Source::FlowEvent => {
+                self.schedule.leave(cx);
+                self.triggers.selected = None;
+                self.sidebar.open = false;
                 self.schedule.new_source = source;
-                self.schedule.page = Page::Projects
+                self.schedule.page = Page::Projects;
             }
             Edit | Project(_) if self.triggers_status().is_none() => {
                 let (path, trigger) = match &action {
@@ -750,10 +811,14 @@ impl Spark {
             {
                 self.schedule.page = Page::Form;
             }
-            Back => self.schedule.leave(cx),
+            Back => {
+                self.schedule.leave(cx);
+                self.sidebar.open = narrow_window(w) && self.triggers.selected.is_none();
+            }
             Discard if page == Page::Form => {
                 self.schedule.editor = None;
                 self.schedule.leave(cx);
+                self.sidebar.open = narrow_window(w) && self.triggers.selected.is_none();
             }
             Chat(id) if page == Page::Chats => {
                 if id.as_ref().is_none_or(|id| {
@@ -785,6 +850,10 @@ impl Spark {
                     Toggle => ed.enabled = !ed.enabled,
                     ChooseChat if !ed.protected => self.schedule.page = Page::Chats,
                     Kind(kind) if !ed.protected => ed.kind = kind,
+                    Unit(unit) if !ed.protected => ed.unit = unit,
+                    Zone(zone) if !ed.protected => {
+                        ed.zone.update(cx, |s, cx| s.set_value(zone, w, cx))
+                    }
                     Day(i) if !ed.protected && i < 7 => ed.days[i] = !ed.days[i],
                     Delete
                         if ed.id.is_some() && !ed.protected && self.schedule_block().is_none() =>
@@ -1149,6 +1218,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn structured_schedules_round_trip_and_reject_invalid_edits(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let spark = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            spark.update(cx, |v, cx| {
+                v.live = None;
+                let key = (
+                    "/East".into(),
+                    "registered".into(),
+                    Some("survey".into()),
+                    Source::Schedule,
+                );
+                for (seconds, unit, number) in [
+                    (90, 1, "90"),
+                    (300, 60, "5"),
+                    (7200, 3600, "2"),
+                    (259200, 86400, "3"),
+                ] {
+                    let mut data = row();
+                    data["source"] = json!({"kind":"interval","interval_seconds":seconds});
+                    let t = one(data.clone()).unwrap();
+                    let ed = Editor::new(key.clone(), Some(&t), w, cx);
+                    assert_eq!(ed.unit, unit);
+                    assert_eq!(ed.interval.read(cx).value(), number);
+                    assert_eq!(ed.source(cx).unwrap(), data["source"]);
+                    for invalid in ["", "0", "-2", "1.5", "9223372036854775808"] {
+                        ed.interval.update(cx, |s, cx| s.set_value(invalid, w, cx));
+                        assert!(ed.source(cx).is_err());
+                    }
+                }
+                let t = one(row()).unwrap();
+                let mut ed = Editor::new(key.clone(), Some(&t), w, cx);
+                assert_eq!(ed.date.read(cx).value(), "2046-06-01");
+                assert_eq!(ed.once_time.read(cx).value(), "15:15");
+                assert_eq!(ed.source(cx).unwrap(), row()["source"]);
+                for (date, time) in [
+                    ("2046-02-29", "10:10"),
+                    ("2048-02-29", "24:00"),
+                    ("2048-02-29", "9:5"),
+                ] {
+                    ed.date.update(cx, |s, cx| s.set_value(date, w, cx));
+                    ed.once_time.update(cx, |s, cx| s.set_value(time, w, cx));
+                    assert!(ed.source(cx).is_err());
+                }
+                ed.once_time.update(cx, |s, cx| s.set_value("08:05", w, cx));
+                assert_eq!(ed.source(cx).unwrap()["run_at"], "2048-02-29T08:05:00Z");
+                ed.kind = Kind::Weekly;
+                assert!(ed.source(cx).is_err());
+                ed.days[2] = true;
+                for zone in ["UTC", "America/Chicago", "Asia/Kathmandu"] {
+                    ed.zone.update(cx, |s, cx| s.set_value(zone, w, cx));
+                    let mut data = row();
+                    data["source"] =
+                        json!({"kind":"weekly","weekdays":["wed"],"hour":9,"minute":0});
+                    if zone != "UTC" {
+                        data["source"]["timezone"] = json!(zone);
+                    }
+                    assert_eq!(ed.source(cx).unwrap(), data["source"]);
+                    data["source"]["timezone"] = json!(zone);
+                    let t = one(data.clone()).unwrap();
+                    let loaded = Editor::new(key.clone(), Some(&t), w, cx);
+                    assert_eq!(loaded.source(cx).unwrap(), data["source"]);
+                }
+                ed.zone
+                    .update(cx, |s, cx| s.set_value("Invalid zone", w, cx));
+                assert!(ed.source(cx).is_err());
+                ed.zone.update(cx, |s, cx| s.set_value("UTC", w, cx));
+                ed.clock.update(cx, |s, cx| s.set_value("12:60", w, cx));
+                assert!(ed.source(cx).is_err());
+                ed.kind = Kind::Interval;
+                ed.interval
+                    .update(cx, |s, cx| s.set_value("9223372036854775807", w, cx));
+                assert!(ed.source(cx).is_err());
+            });
+        });
+    }
+
+    #[gpui::test]
     fn editing_a_poll_keeps_headers_and_refuses_invalid_json(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|w,cx| {
@@ -1161,7 +1308,7 @@ mod tests {
                 let t = one(data).unwrap();
                 let ed = Editor::new(("/East".into(),"registered".into(),Some("survey".into()),Source::Poll),Some(&t),w,cx);
                 assert!(ed.headers.read(cx).presentation().is_masked());
-                ed.seconds.update(cx, |s,cx| s.set_value("600",w,cx));
+                ed.interval.update(cx, |s,cx| s.set_value("10",w,cx));
                 let patch = ed.values(cx).unwrap().body("/East",ed.original.as_ref(),false).unwrap();
                 assert_eq!(patch["source"]["headers"]["Accept"],"application/json");
                 assert_eq!(patch["source"]["interval_seconds"],600);
