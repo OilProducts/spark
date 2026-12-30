@@ -231,7 +231,7 @@ impl Spark {
 
     pub(super) fn clear_previews(&mut self, cx: &mut Context<Self>) {
         self.clear_sent(cx);
-        self.transcript.update(cx, |t, cx| t.close_image(cx));
+        self.transcript.update(cx, |t, cx| t.close_images(cx));
     }
 
     pub(super) fn clear_sent(&mut self, cx: &mut Context<Self>) {
@@ -537,7 +537,7 @@ impl Spark {
         let selection =
             (deleted.is_none() && retry.is_none() && dropped.is_none()).then(|| pick(cx));
         let mut total: usize = files.files.iter().map(|a| a.file.size_bytes).sum();
-        let slots = MAX_FILES - files.files.len();
+        let mut slots = MAX_FILES - files.files.len();
         files.start(
             id.clone(),
             async move |view, cx| {
@@ -624,7 +624,7 @@ impl Spark {
                 let mut failures = Vec::new();
                 // Read and upload one file at a time. Bound even a batch of rejected files.
                 for (ix, picked) in batch.into_iter().enumerate() {
-                    if ix >= slots {
+                    if slots == 0 || ix == MAX_FILES {
                         failures.push("remaining files. Limit 10.".to_string());
                         break;
                     }
@@ -684,6 +684,7 @@ impl Spark {
                         Ok(())
                     })??;
                     total += bytes.len();
+                    slots -= 1;
                     upload(local, bytes, cx).await?;
                 }
                 if let Some(first) = failures.first() {
@@ -1123,6 +1124,44 @@ mod tests {
             let mut body = json!({});
             files.add_to(&mut body);
             assert_eq!(body["attachment_ids"], json!(["ready", "retried"]));
+        });
+    }
+
+    #[gpui::test]
+    fn rejected_file_preserves_last_attachment_slot(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        app.update(&mut cx, |app, cx| {
+            let files = &mut app.drafts.get_mut("a").unwrap().attachments;
+            for i in 0..MAX_FILES - 1 {
+                files.files.push(DraftFile {
+                    file: Attachment {
+                        id: i.to_string(),
+                        filename: format!("note-{i}.txt"),
+                        media_type: "text/plain".into(),
+                        size_bytes: 1,
+                    },
+                    retry: None,
+                    thumbnail: None,
+                });
+            }
+            let image = |size| {
+                Picked::Image(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    vec![0; size],
+                ))
+            };
+            app.change_files(None, Some(vec![image(MAX_FILE + 1), image(4)]), cx);
+        });
+        cx.run_until_parked();
+        app.read_with(&cx, |app, _| {
+            let files = &app.drafts["a"].attachments;
+            assert!(files.error.as_deref().unwrap().contains("Over 20 MiB"));
+            assert_eq!(files.files.len(), MAX_FILES);
+            // The offline API leaves the accepted file available for Retry.
+            assert_eq!(
+                files.files.last().unwrap().retry.as_deref(),
+                Some([0; 4].as_slice())
+            );
         });
     }
 

@@ -59,6 +59,13 @@ enum Image {
 }
 
 impl Transcript {
+    pub(crate) fn close_images(&mut self, cx: &mut App) {
+        self.close_image(cx);
+        if let Some(thread) = &self.thread {
+            thread.pane.update(cx, |pane, cx| pane.close_image(cx));
+        }
+    }
+
     pub(crate) fn close_image(&mut self, cx: &mut App) {
         if let Some(old) = self.web_image.take() {
             if let Image::Loaded(image) = old.result {

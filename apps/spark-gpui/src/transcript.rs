@@ -124,7 +124,7 @@ pub struct Transcript {
     scroller: Entity<MessageScrollerState>,
     agents: Vec<usize>,
     thread: Option<navigation::Thread>,
-    is_pane: bool,
+    author: Option<SharedString>,
     find: Option<navigation::Find>,
     pub(super) epoch: u64,
     pub(super) sent: Option<Sent>,
@@ -171,7 +171,7 @@ impl Transcript {
             scroller,
             agents: Vec::new(),
             thread: None,
-            is_pane: false,
+            author: None,
             find: None,
             epoch: 0,
             sent: None,
@@ -248,7 +248,7 @@ impl Transcript {
             // An earlier page can supply the first assistant row in memory.
             && (self.all_rows.is_empty() || !all_rows.ends_with(&self.all_rows))
         {
-            self.reply = Some(reply.reading_text(false).into());
+            self.reply = Some(reply.reading_text(false, self.author.as_deref()).into());
         } else if let Some(last) = all_rows.last()
             && matches!(last.kind, RowKind::User { .. })
             && self.all_rows.last().is_none_or(|old| old.key != last.key)
@@ -758,6 +758,9 @@ impl Transcript {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
         };
+        // ponytail: Main and pane share #messages. Keep the pane's rows after the main list.
+        #[cfg(target_family = "wasm")]
+        let dom_row = ix + if self.author.is_some() { 1 << 30 } else { 0 };
         // TextView installs the safe Markdown rules during layout. A collapsed
         // body has no TextView and must not start a default parse on its own.
         let collapsed = matches!(&row.kind, RowKind::Thinking { id, .. } if self.collapsed_thinking.contains(id));
@@ -845,7 +848,7 @@ impl Transcript {
                 label: label.into(),
                 disabled: false,
                 kind: crate::browser::Kind::Expanded(expanded),
-                row: Some(ix),
+                row: Some(dom_row),
                 reading: Some(focus.clone()),
                 track: gpui_base::Button::track_focus,
             };
@@ -1271,7 +1274,7 @@ impl Transcript {
                             label: lines.join("\n").into(),
                             disabled: false,
                             kind: crate::browser::Kind::ToolOutput,
-                            row: Some(ix),
+                            row: Some(dom_row),
                             reading: None,
                             track: gpui::InteractiveElement::track_focus,
                         }
@@ -1404,7 +1407,7 @@ impl Transcript {
             .px_4()
             .min_w_0()
             .gap_1();
-        if self.active_match() == Some(ix) {
+        if self.active_match() == Some(row.key.as_str()) {
             wrapper = wrapper
                 .bg(colors.accent.opacity(0.16))
                 .border_l_2()
@@ -1471,7 +1474,7 @@ impl Transcript {
             .id(id)
             .on_key_down(cx.listener(move |this, e, w, cx| this.read_row(ix, e, w, cx)));
         if !is_tool {
-            let text = with_time(row.reading_text(collapsed));
+            let text = with_time(row.reading_text(collapsed, self.author.as_deref()));
             wrapper = wrapper
                 .tab_index(0)
                 .track_focus(&focus)
@@ -1485,7 +1488,7 @@ impl Transcript {
                 label: text.into(),
                 disabled: false,
                 kind: crate::browser::Kind::Message,
-                row: Some(ix),
+                row: Some(dom_row),
                 reading: Some(focus.clone()),
                 track: gpui::InteractiveElement::track_focus,
             }
@@ -1617,7 +1620,7 @@ impl Render for Transcript {
             panes = panes.child(main);
         }
         root = root.child(panes);
-        if !self.is_pane && (cfg!(target_family = "wasm") || window.is_a11y_active()) {
+        if self.author.is_none() && (cfg!(target_family = "wasm") || window.is_a11y_active()) {
             // Start quiet on each visit. Keep one status object until we leave,
             // then give it a fresh ID because Orca remembers removed objects.
             let mount = window.use_state(cx, |_, _| self.reply = None);
@@ -1986,7 +1989,24 @@ enum RowKind {
 }
 
 impl Row {
-    fn reading_text(&self, collapsed: bool) -> String {
+    fn reading_text(&self, collapsed: bool, pane_author: Option<&str>) -> String {
+        let body = self.body_text(collapsed);
+        match self.kind {
+            RowKind::User { .. } => format!("You · {body}"),
+            RowKind::Assistant { .. } => {
+                let author = self
+                    .parent
+                    .as_ref()
+                    .map(|p| p.label.as_ref())
+                    .or(pane_author)
+                    .unwrap_or("Spark");
+                format!("{author} · {body}")
+            }
+            _ => body,
+        }
+    }
+
+    fn body_text(&self, collapsed: bool) -> String {
         match &self.kind {
             RowKind::User {
                 content,
@@ -1995,7 +2015,7 @@ impl Row {
                 error,
                 ..
             } => {
-                let mut text = format!("You · {content}");
+                let mut text = content.clone();
                 for a in attachments {
                     text.push_str(&format!(" · {}", attachment_label(a, 0, false)));
                 }
@@ -2010,14 +2030,10 @@ impl Row {
                 error,
                 ..
             } => {
-                let author = self.parent.as_ref().map_or("Spark", |p| p.label.as_ref());
-                let mut text = format!("{author} · {content}");
                 if status == "failed" && content.trim().is_empty() {
-                    return format!(
-                        "{author} · {}",
-                        error.as_deref().unwrap_or("Response failed.")
-                    );
+                    return error.as_deref().unwrap_or("Response failed.").to_owned();
                 }
+                let mut text = content.clone();
                 if status == "failed"
                     && let Some(e) = error.as_deref().filter(|e| *e != content)
                 {
@@ -3388,6 +3404,7 @@ mod tests {
 
     #[gpui::test]
     fn thread_tabs_split_at_1024_and_escape_restores_the_main_list(cx: &mut TestAppContext) {
+        use gpui::Focusable;
         let (app, mut cx) = crate::nav_tests::composer_window(cx);
         let t = app.read_with(&cx, |app, _| app.transcript.clone());
         let tree = |cx: &mut VisualTestContext| {
@@ -3429,21 +3446,87 @@ mod tests {
         cx.run_until_parked();
         click("split-tab", &mut cx);
         let split = tree(&mut cx);
-        assert!(split.contains("Main question") && split.contains("Updated east"));
+        assert!(
+            split.contains("Main question") && split.contains("Subagent 1 · Survey · Updated east")
+        );
         cx.simulate_resize(gpui::size(px(1023.), px(720.)));
         let narrow = tree(&mut cx);
         assert!(!narrow.contains("Main question") && narrow.contains("Updated east"));
         assert!(cx.debug_bounds("split-tab").is_none());
+
+        // In a linked workspace, only a subsequent Escape leaves the composer.
+        cx.update(|w, cx| {
+            app.update(cx, |app, cx| {
+                let link = serde_json::from_value(json!({
+                    "environment_id":"west","label":"Studio","origin":"https://example.test",
+                    "created_at":"2026-01-31T09:05:12Z","link_revision":"first"
+                }))
+                .unwrap();
+                app.api = app.api.workspace(&link, "db".into()).unwrap();
+                app.composer.update(cx, |input, cx| input.focus(w, cx));
+            })
+        });
+        cx.simulate_keystrokes("ctrl-f escape");
+        assert!(tree(&mut cx).contains("Updated east"));
         cx.simulate_keystrokes("escape");
         let all = tree(&mut cx);
         assert!(all.contains("Main question") && !all.contains("Updated east"));
+        cx.update(|w, cx| assert!(app.read(cx).composer.focus_handle(cx).is_focused(w)));
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, cx| assert!(app.read(cx).picker_focus.is_focused(w)));
+    }
+
+    #[cfg(feature = "dictation")]
+    #[gpui::test]
+    fn escape_dismisses_dictation_before_split(cx: &mut TestAppContext) {
+        use crate::dictation::{Phase, State};
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        let t = app.read_with(&cx, |app, _| app.transcript.clone());
+        cx.simulate_resize(gpui::size(px(1024.), px(720.)));
+        set_owned(
+            &t,
+            &[json!({"id":"a","role":"assistant"})],
+            &[
+                json!({"id":"survey","turn_id":"a","kind":"tool_call","tool_call":{"id":"c","kind":"subagent","title":"Survey"}}),
+            ],
+            true,
+            &mut cx,
+        );
+        cx.run_until_parked();
+        let split = cx.debug_bounds("split-tab").unwrap().center();
+        cx.simulate_click(split, Default::default());
+        cx.update(|w, cx| {
+            app.update(cx, |app, cx| {
+                app.dictation = State::Active {
+                    identity: app.history_identity("a"),
+                    phase: Phase::Starting,
+                    _task: gpui::Task::ready(()),
+                };
+                app.composer.update(cx, |input, cx| input.focus(w, cx));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        app.read_with(&cx, |app, _| assert!(app.dictating()));
+        cx.simulate_keystrokes("ctrl-f");
+        let pane = t.read_with(&cx, |t, _| t.thread.as_ref().unwrap().pane.clone());
+        pane.read_with(&cx, |p, _| assert!(p.find.is_some()));
+        cx.simulate_keystrokes("escape");
+        pane.read_with(&cx, |p, _| assert!(p.find.is_none()));
+        app.read_with(&cx, |app, _| assert!(app.dictating()));
+
+        cx.simulate_keystrokes("escape");
+        app.read_with(&cx, |app, _| assert!(matches!(app.dictation, State::Idle)));
+        t.read_with(&cx, |t, _| assert!(t.thread.is_some()));
+        cx.simulate_keystrokes("escape");
+        t.read_with(&cx, |t, _| assert!(t.thread.is_none()));
     }
 
     #[gpui::test]
     fn find_in_chat_cycles_rows_and_restores_follow_and_focus(cx: &mut TestAppContext) {
         let (app, mut cx) = crate::nav_tests::composer_window(cx);
         let t = app.read_with(&cx, |app, _| app.transcript.clone());
-        let turns: Vec<_> = (0..40)
+        let mut turns: Vec<_> = (0..40)
             .map(|i| {
                 let text = if i == 1 || i == 15 { "TRail" } else { "Other" };
                 json!({"id":i.to_string(), "role":"user", "content":text})
@@ -3453,10 +3536,10 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-f");
         cx.simulate_input("tRaIl");
-        let check = |cx: &mut VisualTestContext, ix| {
+        let check = |cx: &mut VisualTestContext, ix: usize| {
             cx.run_until_parked();
             t.read_with(cx, |t, cx| {
-                assert_eq!(t.active_match(), Some(ix));
+                assert_eq!(t.active_match(), Some(t.rows[ix].key.as_str()));
                 assert_eq!(t.scroller.read(cx).logical_scroll_top().item_ix, ix);
                 assert!(t.scroll_position(cx).is_none());
             });
@@ -3469,6 +3552,9 @@ mod tests {
             });
             check(&mut cx, ix);
         }
+        turns.insert(0, json!({"id":"earlier","role":"user","content":"Trail"}));
+        set_owned(&t, &turns, &[], false, &mut cx);
+        check(&mut cx, 16);
         cx.simulate_input("x");
         cx.run_until_parked();
         assert!(
@@ -3488,6 +3574,29 @@ mod tests {
         t.read_with(&cx, |t, _| assert!(t.find.is_some()));
         set_owned(&t, &[], &[], true, &mut cx);
         t.read_with(&cx, |t, _| assert!(t.find.is_none()));
+    }
+
+    #[gpui::test]
+    fn find_ignores_authors_but_matches_their_names_in_messages(cx: &mut TestAppContext) {
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        let t = app.read_with(&cx, |app, _| app.transcript.clone());
+        for (query, ix) in [("you", 0), ("spark", 1)] {
+            let mut turns = [
+                json!({"id":"q","role":"user","content":"Question"}),
+                json!({"id":"a","role":"assistant","content":"Answer"}),
+            ];
+            set_owned(&t, &turns, &[], true, &mut cx);
+            cx.simulate_keystrokes("ctrl-f");
+            cx.simulate_input(query);
+            cx.run_until_parked();
+            t.read_with(&cx, |t, _| assert_eq!(t.active_match(), None));
+            turns[ix]["content"] = json!("Did you see a spark?");
+            set_owned(&t, &turns, &[], false, &mut cx);
+            t.read_with(&cx, |t, _| {
+                assert_eq!(t.active_match(), Some(t.rows[ix].key.as_str()))
+            });
+            cx.simulate_keystrokes("escape");
+        }
     }
 
     #[gpui::test]
@@ -3707,7 +3816,10 @@ mod tests {
                     "group:tool:6"
                 ]
             );
-            assert_eq!(t.rows.last().unwrap().reading_text(false), "2 tool calls");
+            assert_eq!(
+                t.rows.last().unwrap().reading_text(false, None),
+                "2 tool calls"
+            );
         });
 
         let turn = json!({"id":"a","role":"assistant","status":"complete","timestamp":"2026-06-12T03:05:00Z"});

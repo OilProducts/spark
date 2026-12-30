@@ -196,13 +196,13 @@ Choose **Retry** on a failed reply to start another turn with the original messa
 
 To read a conversation, use Tab or Shift+Tab to focus a visible message or tool heading. Up and Down move between entries, including those outside the window. Home and End go to the first and last loaded entries. Choose **Load earlier** to reach older history. After scrolling up, choose **Jump to bottom** to resume following new messages. If your screen reader handles the arrow keys, switch to focus mode. If you scroll the focused row out of view with the pointer, Tab to a visible entry again.
 
-Press **Ctrl+F** (Mac **Cmd+F**) to search loaded rows in the current thread, including visible tool headings and commands. Matches ignore case and count each row once. **Enter** moves to the next match and **Shift+Enter** moves back. **Escape** closes Find and resumes following new messages if you were at the bottom. Expand a group or load earlier messages to include them.
+Press **Ctrl+F** (Mac **Cmd+F**) to search loaded rows in the current thread, including visible tool headings and commands. In Split mode, Find searches the subagent thread. Expanded file diffs are excluded. Matches ignore case and count each row once. **Enter** moves to the next match and **Shift+Enter** moves back. **Escape** closes Find and resumes following new messages if you were at the bottom. Expand a group or load earlier messages to include them.
 
 Consecutive tool calls share a summary within a turn. Subagent calls stay separate. Click the summary or focus it and press Enter or Space to show the individual calls. Open a tool result the same way. Repeat to collapse it. Each result opens independently.
 
 Assistant headers show the start time in UTC and, for completed turns with timing data, how long Spark worked. Hover over a message or Tab to **Copy** to reveal the button.
 
-When a chat has subagents, select a tab above the messages to read that thread. **Split** keeps the main chat alongside it at window widths of 1,024 pixels or more. In a narrower window the selected thread fills the panel. **All** or **Escape** returns to the main chat at your previous position.
+When a chat has subagents, select a tab above the messages to read that thread. **Split** keeps the main chat alongside it at window widths of 1,024 pixels or more. In a narrower window the selected thread fills the panel. **All** or **Escape** returns to the main chat at your previous position. In a linked read-only chat, use **All** because **Escape** returns to Machines.
 
 Expand a **Subagent** heading to read its recorded activity below the result. Each indented entry names the subagent that produced it. Open nested calls the same way. **Show thinking** applies here too. Only activity with a matching subagent in the loaded turn appears. Closing a subagent also closes the tools inside it.
 

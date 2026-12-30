@@ -14,7 +14,7 @@ pub(super) struct Find {
     _subscription: Subscription,
     previous: Option<gpui::FocusHandle>,
     pub(super) following: bool,
-    matches: Vec<usize>,
+    matches: Vec<String>,
     current: usize,
 }
 
@@ -65,6 +65,9 @@ impl Transcript {
         }
         thread.pane.update(cx, |pane, cx| {
             let reset = pane.all_rows.is_empty();
+            pane.author = rows[0]
+                .agent()
+                .map(|(_, title, _)| tool_summary(title).into());
             pane.all_rows = rows;
             pane.show_thinking = self.show_thinking;
             pane.read_only = self.read_only;
@@ -75,10 +78,7 @@ impl Transcript {
     fn select_thread(&mut self, id: Option<String>, split: bool, cx: &mut Context<Self>) {
         self.end_find(cx);
         self.thread = id.map(|id| {
-            let pane = cx.new(|cx| Self {
-                is_pane: true,
-                ..Self::new(cx)
-            });
+            let pane = cx.new(Self::new);
             cx.subscribe(&pane, |_, _, _: &ToolOpened, cx| cx.emit(ToolOpened))
                 .detach();
             cx.subscribe(&pane, |_, _, peer: &PeerChat, cx| cx.emit(peer.clone()))
@@ -238,20 +238,21 @@ impl Transcript {
         }
     }
 
-    pub(super) fn active_match(&self) -> Option<usize> {
+    pub(super) fn active_match(&self) -> Option<&str> {
         let find = self.find.as_ref()?;
-        find.matches.get(find.current).copied()
+        find.matches.get(find.current).map(String::as_str)
     }
 
+    // ponytail: Rescan and lowercase visible rows on refresh. Cache if long chats lag.
     pub(super) fn refresh_find(&mut self, restart: bool, cx: &mut Context<Self>) {
-        let old = self.active_match();
+        let old = self.active_match().map(str::to_owned);
         let Some(find) = &mut self.find else { return };
         let query = find.input.read(cx).value().to_lowercase();
         find.matches.clear();
         if !query.is_empty() {
-            for (ix, row) in self.rows.iter().enumerate() {
+            for row in &self.rows {
                 let collapsed = matches!(&row.kind, RowKind::Thinking { id, .. } if self.collapsed_thinking.contains(id));
-                let mut text = row.reading_text(collapsed);
+                let mut text = row.body_text(collapsed);
                 if let RowKind::Tool {
                     detail,
                     files,
@@ -276,16 +277,18 @@ impl Transcript {
                     }
                 }
                 if text.to_lowercase().contains(&query) {
-                    find.matches.push(ix);
+                    find.matches.push(row.key.clone());
                 }
             }
         }
         find.current = if restart {
             0
         } else {
-            find.current.min(find.matches.len().saturating_sub(1))
+            old.as_ref()
+                .and_then(|key| find.matches.iter().position(|m| m == key))
+                .unwrap_or_else(|| find.current.min(find.matches.len().saturating_sub(1)))
         };
-        if restart || old != self.active_match() {
+        if restart || old.as_deref() != self.active_match() {
             self.reveal_match(cx);
         }
         cx.notify();
@@ -303,7 +306,9 @@ impl Transcript {
     }
 
     fn reveal_match(&self, cx: &mut Context<Self>) {
-        if let Some(ix) = self.active_match() {
+        if let Some(key) = self.active_match()
+            && let Some(ix) = self.rows.iter().position(|row| row.key == key)
+        {
             self.scroller.update(cx, |s, cx| s.scroll_to_item(ix, cx));
         } else if self.find.as_ref().is_some_and(|f| f.following) {
             self.scroller

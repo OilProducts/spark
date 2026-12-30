@@ -1159,6 +1159,13 @@ impl Spark {
                 self.return_from_panel(window, cx);
                 true
             }
+            Panel::Chat
+                if self
+                    .transcript
+                    .update(cx, |t, cx| t.shortcut("escape", window, cx)) =>
+            {
+                true
+            }
             Panel::Chat if self.api.remote.is_some() && window.focused_input(cx).is_some() => {
                 self.picker_focus.focus(window, cx);
                 true
@@ -2787,11 +2794,10 @@ impl Render for Spark {
                     panel.capture_key_down(cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
                         let mods = e.keystroke.modifiers;
                         let key = e.keystroke.key.as_str();
-                        if ((key == "f"
+                        if key == "f"
                             && (mods.control || mods.platform)
                             && !mods.shift
-                            && !mods.alt)
-                            || (key == "escape" && !mods.modified()))
+                            && !mods.alt
                             && !e.is_held
                             && !view.suspended
                             && view.active.is_some()
