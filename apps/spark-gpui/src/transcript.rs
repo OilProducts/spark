@@ -14,6 +14,7 @@ use gpui::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
     Styled as _, StyledImage as _, Subscription, Window, div, img, px, relative, rgb,
 };
+use gpui_base::ElementExt as _;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Theme,
     button::ButtonVariants as _,
@@ -1604,14 +1605,19 @@ impl Render for Transcript {
         let mut panes = h_flex().w_full().flex_1().min_h_0().min_w_0();
         if let Some(thread) = &self.thread {
             if wide && thread.split {
-                panes = panes.child(main.border_r_1().border_color(cx.theme().border));
+                panes = panes.child(
+                    main.border_r_1()
+                        .border_color(cx.theme().border)
+                        .contain_text_selection("transcript-main"),
+                );
             }
             panes = panes.child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(thread.pane.clone()),
+                    .child(thread.pane.clone())
+                    .contain_text_selection("transcript-thread"),
             );
         } else {
             panes = panes.child(main);
@@ -3358,6 +3364,138 @@ mod tests {
         let (tr, sr): (Vec<&Value>, Vec<&Value>) = (turns.iter().collect(), segs.iter().collect());
         t.update(cx, |v, cx| {
             v.set(&tr, &sr, &Workflows::default(), reset, cx)
+        });
+    }
+
+    fn drag(
+        cx: &mut VisualTestContext,
+        from: gpui::Point<gpui::Pixels>,
+        to: gpui::Point<gpui::Pixels>,
+    ) {
+        let button = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(from, button, Default::default());
+        cx.simulate_mouse_move(to, button, Default::default());
+        cx.simulate_mouse_up(to, button, Default::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn transcript_selection_in_split(cx: &mut TestAppContext) {
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        cx.simulate_resize(gpui::size(px(1100.), px(800.)));
+        let t = app.read_with(&cx, |app, _| app.transcript.clone());
+        set_owned(
+            &t,
+            &[json!({"id":"a","role":"assistant"})],
+            &[
+                json!({"id":"main","turn_id":"a","kind":"assistant_message","content":"Main message"}),
+                json!({"id":"survey","turn_id":"a","kind":"tool_call","tool_call":{"id":"c","kind":"subagent","title":"Survey"}}),
+                json!({"id":"east","turn_id":"a","kind":"assistant_message","parent_call_id":"c","content":"East path"}),
+            ],
+            true,
+            &mut cx,
+        );
+        cx.run_until_parked();
+        let split = cx.debug_bounds("split-tab").unwrap().center();
+        cx.simulate_click(split, Default::default());
+        cx.run_until_parked();
+        let (main, east) = t.read_with(&cx, |t, cx| {
+            let pane = t.thread.as_ref().unwrap().pane.read(cx);
+            (
+                t.texts["msg:main"].state.read(cx).bounds().origin,
+                pane.texts["msg:east"].state.read(cx).bounds().origin,
+            )
+        });
+        let start = gpui::point(px(2.), px(10.));
+        let end = gpui::point(px(85.), px(10.));
+        for (from, to, expected) in [
+            (main + start, east + end, "Main message"),
+            (east + end, main + start, "East path"),
+        ] {
+            drag(&mut cx, from, to);
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            });
+            let copied = cx
+                .update(|_, cx| cx.read_from_clipboard().and_then(|s| s.text()))
+                .unwrap();
+            assert_eq!(copied, expected);
+        }
+        let selected = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| gpui_base::TextSelection::has_selection(w, cx))
+        };
+        assert!(selected(&mut cx));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        });
+        let thread = t.read_with(&cx, |t, _| t.thread.as_ref().unwrap().pane.clone());
+        assert!(thread.read_with(&cx, |p, _| p.find.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(thread.read_with(&cx, |p, _| p.find.is_none()));
+        assert!(selected(&mut cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!selected(&mut cx));
+        assert!(t.read_with(&cx, |t, _| t.thread.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(t.read_with(&cx, |t, _| t.thread.is_none()));
+
+        let select_main = |cx: &mut VisualTestContext| {
+            drag(cx, main + start, main + end);
+            assert!(selected(cx));
+        };
+        select_main(&mut cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!selected(&mut cx));
+        select_main(&mut cx);
+        let agent = cx.debug_bounds("agent-survey").unwrap().center();
+        cx.simulate_click(agent, Default::default());
+        assert!(t.read_with(&cx, |t, _| t.thread.is_some()));
+        assert!(!selected(&mut cx));
+    }
+
+    #[gpui::test]
+    fn transcript_selection_mac(cx: &mut TestAppContext) {
+        cx.set_platform_info(gpui::PlatformInfo {
+            os: gpui::OperatingSystem::Mac,
+            target: gpui::PlatformTarget::Web,
+        });
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        cx.simulate_keystrokes("a b c cmd-a cmd-c");
+        let copied = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|s| s.text()))
+        };
+        assert_eq!(copied(&mut cx).as_deref(), Some("abc"));
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("old".into())));
+        cx.simulate_keystrokes("cmd-x");
+        let draft = |cx: &VisualTestContext| {
+            app.read_with(cx, |v, cx| v.composer.read(cx).value().to_string())
+        };
+        assert_eq!(draft(&cx), "");
+        cx.simulate_keystrokes("cmd-v");
+        assert_eq!(draft(&cx), "abc");
+        let origin = app.read_with(&cx, |v, cx| {
+            v.transcript.read(cx).texts["user:1"]
+                .state
+                .read(cx)
+                .bounds()
+                .origin
+        });
+        drag(
+            &mut cx,
+            origin + gpui::point(px(1.), px(10.)),
+            origin + gpui::point(px(20.), px(10.)),
+        );
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        assert_eq!(copied(&mut cx).as_deref(), Some("Hello"));
+        app.update_in(&mut cx, |v, w, cx| {
+            assert!(gpui_base::TextSelection::has_selection(w, cx));
+            v.chats.entry("b".into()).or_default();
+            v.select("b".into(), w, cx);
+            assert!(!gpui_base::TextSelection::has_selection(w, cx));
         });
     }
 

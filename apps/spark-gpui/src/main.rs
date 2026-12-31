@@ -212,6 +212,25 @@ fn mac_menus(cx: &mut App) {
     ]);
 }
 
+fn init_components(cx: &mut App) {
+    use gpui::KeyBinding;
+    use gpui_component::input;
+
+    gpui_component::init(cx);
+    // GPUI chooses clipboard bindings at compile time, but Wasm runs on any host.
+    if !cfg!(target_os = "macos") && cx.platform_info().is_mac() {
+        cx.bind_keys([
+            KeyBinding::new("cmd-c", input::Copy, Some("Root")),
+            KeyBinding::new("cmd-c", input::Copy, Some("TextView")),
+            KeyBinding::new("cmd-a", input::SelectAll, Some("TextView")),
+            KeyBinding::new("cmd-c", input::Copy, Some("Input")),
+            KeyBinding::new("cmd-a", input::SelectAll, Some("Input")),
+            KeyBinding::new("cmd-x", input::Cut, Some("Input")),
+            KeyBinding::new("cmd-v", input::Paste, Some("Input")),
+        ]);
+    }
+}
+
 fn run(
     app: gpui::Application,
     api: Api,
@@ -225,7 +244,7 @@ fn run(
                 .add_fonts(fonts.into_iter().map(Into::into).collect())
                 .expect("Load browser fonts");
         }
-        gpui_component::init(cx);
+        init_components(cx);
         slash::bind_keys(cx);
         settings::bind_keys(cx);
         #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
@@ -950,7 +969,7 @@ impl Spark {
         browser::sync_input();
         // set_value is silent. File operations may have finished while away.
         self.track_draft_mode(cx);
-        self.switch_chat(cx);
+        self.switch_chat(window, cx);
         if self.chat_visible() {
             self.return_from_panel(window, cx);
         }
@@ -1561,7 +1580,8 @@ impl Spark {
     /// Switch the active chat on the single live stream using the summary
     /// cursor and, for visited chats, the cached conversation cursor so the
     /// transcript appears immediately while reconciling in the background.
-    fn switch_chat(&mut self, cx: &mut Context<Self>) {
+    fn switch_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        gpui_base::TextSelection::clear(window, cx);
         if self.disconnected || self.summary_generation.is_none() {
             self.connect(cx);
             return;
@@ -1872,7 +1892,7 @@ impl Spark {
                         self.page = BasePage::Overview;
                     }
                     self.sync_visible_feeds(cx);
-                    self.switch_chat(cx);
+                    self.switch_chat(window, cx);
                 } else if self.active.is_some()
                     && self.selected().is_none()
                     && let Some(id) = self.first_chat_in(previous.as_deref())
@@ -1896,7 +1916,7 @@ impl Spark {
                     self.history = History::default();
                     self.history_syncing = false;
                     self.show(true, cx);
-                    self.switch_chat(cx);
+                    self.switch_chat(window, cx);
                     return Ok(());
                 }
                 anyhow::bail!("Conversation data was reset")
@@ -2175,7 +2195,13 @@ impl Spark {
             })
     }
 
-    fn move_blank_draft(&mut self, path: &str, stamp: &str, cx: &mut Context<Self>) {
+    fn move_blank_draft(
+        &mut self,
+        path: &str,
+        stamp: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Even a removed upload can have reserved the original ID in the old project.
         let id = draft_id(path);
         let old = self.active.replace(id.clone()).unwrap();
@@ -2186,7 +2212,7 @@ impl Spark {
         self.drafts.insert(id, draft);
         self.discovery = None;
         self.catalog_failed = false;
-        self.switch_chat(cx);
+        self.switch_chat(window, cx);
     }
 
     fn draft_projects(&self, cx: &Context<Self>) -> gpui::AnyElement {
@@ -2240,7 +2266,7 @@ impl Spark {
                                 }
                                 v.choosing_project = false;
                                 if !current {
-                                    v.move_blank_draft(&path, &stamp, cx);
+                                    v.move_blank_draft(&path, &stamp, w, cx);
                                 }
                                 v.return_from_panel(w, cx);
                             }),
@@ -3558,7 +3584,7 @@ mod nav_tests {
                 v.drafts.get_mut(&original).unwrap().saving_model = Some(Task::ready(()));
                 assert!(!v.can_switch_project());
                 v.drafts.get_mut(&original).unwrap().saving_model = None;
-                v.move_blank_draft("/west", "one", cx);
+                v.move_blank_draft("/west", "one", w, cx);
                 v.live = None;
                 let (id, chat) = v.selected().unwrap();
                 assert_ne!(id, original);
@@ -3911,7 +3937,7 @@ mod nav_tests {
     pub(super) fn composer_window(
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<Spark>, gpui::VisualTestContext) {
-        cx.update(gpui_component::init);
+        cx.update(init_components);
         let mut slot = None;
         let window = cx.open_window(size(px(650.), px(420.)), |w, cx| {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
