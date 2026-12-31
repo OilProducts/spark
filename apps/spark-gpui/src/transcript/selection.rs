@@ -22,6 +22,7 @@ struct MountedRow {
     key: String,
     state: Entity<TextViewState>,
     bounds: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
 }
 
 struct Span {
@@ -38,7 +39,7 @@ pub(super) struct Selection {
     mounted: Vec<MountedRow>,
     scroll: AutoScroll,
     stall: (Option<ListOffset>, u8),
-    pub(super) applied: HashMap<String, Range<usize>>,
+    pub(super) applied: HashMap<String, RangeHighlight>,
     pub(super) highlight_notified: HashSet<EntityId>,
 }
 
@@ -109,13 +110,14 @@ impl Selection {
         let owner = cx.entity();
         div().child(view).on_prepaint(move |bounds, _, cx| {
             owner.update(cx, |t, _| {
-                let bounds = bounds.intersect(&t.selection.viewport);
-                if bounds.size.height > px(0.) && bounds.size.width >= px(1.) {
+                let visible = bounds.intersect(&t.selection.viewport);
+                if visible.size.height >= px(1.) && visible.size.width >= px(1.) {
                     t.selection.mounted.push(MountedRow {
                         ix,
                         key,
                         state,
                         bounds,
+                        visible,
                     });
                 }
             });
@@ -126,11 +128,11 @@ impl Selection {
         let row = self
             .mounted
             .iter()
-            .filter(|r| r.bounds.top() <= pos.y)
+            .filter(|r| r.visible.top() <= pos.y)
             .max_by_key(|r| r.ix)
             .or_else(|| self.mounted.iter().min_by_key(|r| r.ix))?;
-        let b = row.bounds;
-        if press && !b.contains(&pos) {
+        let (b, v) = (row.bounds, row.visible);
+        if press && !v.contains(&pos) {
             return None;
         }
         let state = row.state.read(cx);
@@ -141,8 +143,8 @@ impl Selection {
         } else {
             state
                 .source_offset_for_point(point(
-                    pos.x.clamp(b.left() + px(0.5), b.right() - px(0.5)),
-                    pos.y,
+                    pos.x.clamp(v.left() + px(0.5), v.right() - px(0.5)),
+                    pos.y.clamp(v.top(), v.bottom() - px(0.5)),
                 ))?
                 .offset()
         };
@@ -246,7 +248,10 @@ impl Transcript {
             for row in &self.selection.mounted {
                 let text = row.state.read(cx).rendered_text();
                 if let Some(r) = range(ends, row.ix, &text).filter(|r| !r.is_empty()) {
-                    next.insert(row.key.clone(), r);
+                    next.insert(
+                        row.key.clone(),
+                        RangeHighlight::new(r, cx.theme().selection),
+                    );
                 }
             }
         }
@@ -268,9 +273,7 @@ impl Transcript {
                 // An empty set also notifies if the old range covered only custom
                 // objects. That consumes the guard before the next layout change.
                 cached.state.update(cx, |s, cx| {
-                    let highlight =
-                        new.map(|r| RangeHighlight::new(r.clone(), cx.theme().selection));
-                    s.set_range_highlights(highlight, cx)
+                    s.set_range_highlights(new.cloned(), cx)
                         .expect("range from current rendered text");
                 });
                 cx.notify();
@@ -324,7 +327,7 @@ impl Transcript {
     }
 
     // The first canvas resets the frame before the scroller prepaints its rows.
-    // The last paints after TextView hit maps are current, before endpoint retirement.
+    // The last registers in the current scope, then defers updates until paint is over.
     pub(super) fn selection_host<E: IntoElement>(
         &self,
         scroller: E,
@@ -379,17 +382,37 @@ impl Transcript {
             .child(scroller)
             .child(
                 canvas(
-                    |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
-                    move |bounds, hitbox, w, cx| {
-                        let view = &paint;
-                        project(view, None, w, cx);
-                        let selection = &view.read(cx).selection;
-                        if selection.span.as_ref().is_some_and(|s| s.promoted) {
-                            let handle = selection.handle.clone();
-                            let reg = TextSelectionRegistration::new(hitbox, bounds)
-                                .with_rendered_element(&handle, w, cx);
-                            handle.register(reg, w, cx);
-                            view.update(cx, |t, cx| t.highlights(cx));
+                    |_, w, _| {
+                        // Copy and clear only. Keep this participant beyond every native
+                        // row so it cannot win a hit or precede text on the next press.
+                        w.insert_hitbox(
+                            Bounds::new(point(px(1e7), px(1e7)), Default::default()),
+                            HitboxBehavior::Normal,
+                        )
+                    },
+                    move |_, hitbox, w, cx| {
+                        let selection = &paint.read(cx).selection;
+                        if let Some(span) = &selection.span {
+                            if span.promoted {
+                                let handle = selection.handle.clone();
+                                let bounds = hitbox.bounds;
+                                let reg = TextSelectionRegistration::new(hitbox, bounds)
+                                    .with_rendered_element(&handle, w, cx);
+                                handle.register(reg, w, cx);
+                            }
+                            let view = paint.clone();
+                            w.defer(cx, move |w, cx| {
+                                let t = view.read(cx);
+                                if t.selection
+                                    .mounted
+                                    .iter()
+                                    .any(|r| t.rows.get(r.ix).is_none_or(|row| row.key != r.key))
+                                {
+                                    return;
+                                }
+                                project(&view, None, w, cx);
+                                view.update(cx, |t, cx| t.highlights(cx));
+                            });
                         }
                         let view = paint.clone();
                         w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {

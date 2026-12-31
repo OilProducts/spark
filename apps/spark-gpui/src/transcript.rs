@@ -1350,6 +1350,9 @@ impl Transcript {
                     };
                     let accessible = open(peer.clone());
                     let button = gpui_base::Button::new(format!("open-{}", row.key))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            gpui_base::GlobalState::suppress_text_selection(cx)
+                        })
                         .min_w_0()
                         .px_1()
                         .py_0p5()
@@ -3509,6 +3512,159 @@ mod tests {
         cx.run_until_parked();
         assert!(t.read_with(&cx, |t, _| t.collapsed_thinking.contains("r")));
         assert!(!cx.update(gpui_base::TextSelection::has_selection));
+    }
+
+    fn selection_window(
+        cx: &mut TestAppContext,
+        tall: bool,
+    ) -> (Entity<Transcript>, VisualTestContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_resize(gpui::size(px(650.), px(360.)));
+        let mut rows = (0..30).map(message).collect::<Vec<_>>();
+        if tall {
+            rows[1]["content"] = json!(
+                (0..40)
+                    .map(|i| format!("Paragraph {i:02} sample"))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            );
+        }
+        set_owned(
+            &t,
+            &[json!({"id":"a","role":"assistant"})],
+            &rows,
+            true,
+            &mut cx,
+        );
+        scroll_to_first_row(&t, &mut cx);
+        (t, cx)
+    }
+
+    #[gpui::test]
+    fn tall_message_keeps_native_selection_until_its_real_edge(cx: &mut TestAppContext) {
+        let (t, mut cx) = selection_window(cx, true);
+        let left = gpui::MouseButton::Left;
+        for bottom in [true, false] {
+            let start = gpui::point(at(&t, "msg:1", &cx).x, px(160.));
+            let edge = gpui::point(start.x, px(if bottom { 370. } else { -10. }));
+            cx.simulate_mouse_down(start, left, Default::default());
+            cx.simulate_mouse_move(edge, left, Default::default());
+            cx.run_until_parked();
+            cx.simulate_mouse_up(edge, left, Default::default());
+            let copy = cx.update(gpui_base::TextSelection::selected_text);
+            assert!(
+                t.read_with(&cx, |t, _| t.selection.applied.is_empty()),
+                "premature promotion: {copy:?}"
+            );
+            assert!(
+                !copy.is_empty() && !copy.contains(if bottom { "39 sample" } else { "00 sample" }),
+                "{copy:?}"
+            );
+            t.update(&mut cx, |t, cx| {
+                t.scroller.update(cx, |s, cx| {
+                    s.scroll_to_offset(
+                        gpui::ListOffset {
+                            item_ix: 1,
+                            offset_in_item: px(600.),
+                        },
+                        cx,
+                    )
+                })
+            });
+            cx.run_until_parked();
+        }
+        scroll_to_first_row(&t, &mut cx);
+        let start = at(&t, "msg:1", &cx);
+        cx.simulate_mouse_down(start, left, Default::default());
+        cx.simulate_mouse_move(gpui::point(start.x, px(370.)), left, Default::default());
+        t.update(&mut cx, |t, cx| {
+            t.scroller.update(cx, |s, cx| s.scroll_to_item(2, cx))
+        });
+        cx.run_until_parked();
+        let end = at(&t, "msg:2", &cx);
+        cx.simulate_mouse_move(end, left, Default::default());
+        cx.simulate_mouse_up(end, left, Default::default());
+        let copy = cx.update(gpui_base::TextSelection::selected_text);
+        assert!(copy.ends_with("39 sample\n\nMes"), "{copy:?}");
+    }
+
+    #[gpui::test]
+    fn promoted_highlights_follow_remount_and_theme_without_swallowing_notifications(
+        cx: &mut TestAppContext,
+    ) {
+        use futures_util::{FutureExt as _, StreamExt as _};
+
+        let (t, mut cx) = selection_window(cx, false);
+        let a = at(&t, "msg:0", &cx);
+        let b = at(&t, "msg:2", &cx);
+        drag(&mut cx, a, b);
+        t.read_with(&cx, |t, _| {
+            assert!(
+                t.selection.highlight_notified.is_empty(),
+                "{:?}",
+                t.selection.highlight_notified
+            )
+        });
+        t.update(&mut cx, |t, cx| {
+            t.scroller.update(cx, MessageScrollerState::scroll_to_end)
+        });
+        cx.run_until_parked();
+        assert!(t.read_with(&cx, |t, _| t.selection.applied.is_empty()));
+        let anchor = t.read_with(&cx, |t, _| t.texts["msg:0"].state.clone());
+        let mut repaint = cx.notifications(&anchor);
+        scroll_to_first_row(&t, &mut cx);
+        assert!(repaint.next().now_or_never().flatten().is_some());
+        let scroller = t.read_with(&cx, |t, _| {
+            assert!(t.selection.applied.contains_key("msg:0"));
+            assert!(t.selection.highlight_notified.is_empty());
+            t.scroller.clone()
+        });
+        for mode in [
+            gpui_component::ThemeMode::Dark,
+            gpui_component::ThemeMode::Light,
+        ] {
+            cx.update(|_, cx| Theme::change(mode, None, cx));
+            cx.run_until_parked();
+            t.read_with(&cx, |t, cx| {
+                assert_eq!(
+                    t.selection.applied["msg:0"].background(),
+                    cx.theme().selection
+                )
+            });
+        }
+        let mut notifications = cx.notifications(&scroller);
+        anchor.update(&mut cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(notifications.next().now_or_never().flatten().is_some());
+        cx.update(|w, cx| {
+            gpui_base::TextSelection::activate_scope(gpui_base::TextSelectionScopeId::new(), w, cx)
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(gpui_base::TextSelection::has_selection));
+        assert!(t.read_with(&cx, |t, _| t.selection.applied.is_empty()));
+    }
+
+    #[gpui::test]
+    fn native_drag_in_tall_message_after_promotion(cx: &mut TestAppContext) {
+        let (t, mut cx) = selection_window(cx, true);
+        let a = at(&t, "msg:0", &cx);
+        let b = at(&t, "msg:1", &cx);
+        drag(&mut cx, a, b);
+        assert!(!t.read_with(&cx, |t, _| t.selection.applied.is_empty()));
+        drag(&mut cx, b, b + gpui::point(px(75.), px(0.)));
+        let copy = cx.update(gpui_base::TextSelection::selected_text);
+        assert!(copy.contains("graph"), "{copy:?}");
+    }
+
+    #[gpui::test]
+    fn native_drag_from_blank_space_after_promotion(cx: &mut TestAppContext) {
+        let (t, mut cx) = selection_window(cx, false);
+        let a = at(&t, "msg:0", &cx);
+        let b = at(&t, "msg:1", &cx);
+        drag(&mut cx, a, b);
+        drag(&mut cx, b - gpui::point(px(0.), px(17.)), b);
+        let copy = cx.update(gpui_base::TextSelection::selected_text);
+        assert_eq!(copy.trim(), "Mes");
     }
 
     fn message(i: usize) -> Value {
