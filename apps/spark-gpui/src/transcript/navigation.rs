@@ -75,7 +75,14 @@ impl Transcript {
         });
     }
 
-    fn select_thread(&mut self, id: Option<String>, split: bool, cx: &mut Context<Self>) {
+    fn select_thread(
+        &mut self,
+        id: Option<String>,
+        split: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        gpui_base::TextSelection::clear(w, cx);
         self.end_find(cx);
         self.thread = id.map(|id| {
             let pane = cx.new(Self::new);
@@ -129,8 +136,8 @@ impl Transcript {
                         format!("{title} · {state}"),
                         selected == Some(id),
                         false,
-                        cx.listener(move |this, _, _, cx| {
-                            this.select_thread(Some(key.clone()), split, cx);
+                        cx.listener(move |this, _, w, cx| {
+                            this.select_thread(Some(key.clone()), split, w, cx);
                         }),
                     ))
             }));
@@ -152,7 +159,7 @@ impl Transcript {
                     all,
                     selected.is_none(),
                     false,
-                    cx.listener(|this, _, _, cx| this.select_thread(None, false, cx)),
+                    cx.listener(|this, _, w, cx| this.select_thread(None, false, w, cx)),
                 ))
                 .child(tabs)
                 .when(wide, |bar| {
@@ -163,12 +170,13 @@ impl Transcript {
                             "Split",
                             split,
                             false,
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |this, _, w, cx| {
                                 if let Some(thread) = &mut this.thread {
+                                    gpui_base::TextSelection::clear(w, cx);
                                     thread.split = !thread.split;
                                     cx.notify();
                                 } else {
-                                    this.select_thread(Some(first.clone()), true, cx);
+                                    this.select_thread(Some(first.clone()), true, w, cx);
                                 }
                             }),
                         ),
@@ -179,16 +187,23 @@ impl Transcript {
     }
 
     pub(crate) fn shortcut(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(thread) = &self.thread {
-            if thread.pane.update(cx, |pane, cx| pane.shortcut(key, w, cx)) {
+        if key == "escape" {
+            if self.close_open_find(w, cx) {
                 return true;
             }
-            if key == "escape" {
-                self.select_thread(None, false, cx);
+            if gpui_base::TextSelection::has_selection(w, cx) {
+                gpui_base::TextSelection::clear(w, cx);
+                return true;
+            }
+            if self.thread.is_some() {
+                self.select_thread(None, false, w, cx);
                 return true;
             }
         }
         if key == "f" {
+            if let Some(thread) = &self.thread {
+                return thread.pane.update(cx, |pane, cx| pane.shortcut(key, w, cx));
+            }
             if self.find.is_none() {
                 let input = cx.new(|cx| InputState::new(w, cx).placeholder("Find in chat…"));
                 let subscription = cx.subscribe(&input, |this, _, event, cx| {
@@ -211,10 +226,6 @@ impl Transcript {
                 .input
                 .update(cx, |input, cx| input.focus(w, cx));
             cx.notify();
-            return true;
-        }
-        if key == "escape" && self.find.is_some() {
-            self.close_find(w, cx);
             return true;
         }
         false
