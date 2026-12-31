@@ -261,14 +261,14 @@ impl ReadState {
 #[cfg(not(target_family = "wasm"))]
 fn load(api: &Api) -> Result<Option<ReadState>> {
     Ok(spark_storage::read_json_optional(
-        api.read_file.as_ref().context("No read file")?,
+        api.client_file("read").context("No read file")?,
     )?)
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn store(api: &Api, state: &ReadState) -> Result<()> {
     Ok(spark_storage::write_atomic(
-        api.read_file.as_ref().context("No read file")?,
+        api.client_file("read").context("No read file")?,
         serde_json::to_vec(state)?,
     )?)
 }
@@ -402,7 +402,6 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let mut home = Api::offline();
         home.home = Some(dir.clone());
-        home.read_file = Some(dir.join("gpui-read.json"));
         let peer = |name: &str, pairing: &str| {
             let link = serde_json::from_value(json!({
                 "environment_id":name,"label":"Studio","origin":"https://example.test",
@@ -413,7 +412,7 @@ mod tests {
         };
         let west = peer("west/lab", "first");
         assert_eq!(
-            west.read_file.as_ref().unwrap().parent(),
+            west.client_file("read").unwrap().parent(),
             Some(dir.as_path())
         );
         assert!(west.home.is_none());
@@ -443,7 +442,7 @@ mod tests {
         assert!(!open(&west, "db").is_snoozed(&item));
         assert!(!open(&west, "db").unread("chat", 2));
         a.snooze(&west, &item, true);
-        let path = west.read_file.as_ref().unwrap();
+        let path = &west.client_file("read").unwrap();
         assert!(!fs::read_to_string(path).unwrap().contains("Save the print"));
         let fresh = open(&west, "replacement");
         assert!(!fresh.is_snoozed(&item) && fresh.unread("chat", 2));
