@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 mod links;
 mod navigation;
+mod selection;
 
 use crate::attachments::{Attachment, FileEvent, Inline, Sent, file_size};
 use crate::history::Workflows;
@@ -140,6 +141,7 @@ pub struct Transcript {
     thinking_focus: gpui::FocusHandle,
     reading: Option<(String, gpui::FocusHandle)>,
     live_thinking: Option<(u64, Option<u64>)>,
+    selection: selection::Selection,
     texts: HashMap<String, CachedText>,
     expanded_groups: HashSet<String>,
     expanded_tools: HashMap<String, Option<ToolRead>>,
@@ -187,6 +189,7 @@ impl Transcript {
             thinking_focus: cx.focus_handle(),
             reading: None,
             live_thinking: None,
+            selection: selection::Selection::new(cx),
             texts: HashMap::new(),
             expanded_groups: HashSet::new(),
             expanded_tools: HashMap::new(),
@@ -487,6 +490,7 @@ impl Transcript {
             // Hidden tools and subagent activity only need their stored text updated.
             return row.parent.is_some() || matches!(row.kind, RowKind::Tool { .. });
         };
+        let invalid = self.selection.endpoint(&key) && !selection::extends(&self.rows[ix], row);
         self.rows[ix].kind.clone_from(&row.kind);
         if redraw {
             self.rows[ix].sync_text(&mut self.texts, cx);
@@ -494,6 +498,9 @@ impl Transcript {
             if !matches!(row.kind, RowKind::Assistant { .. }) || !self.texts.contains_key(&key) {
                 self.remeasure_row(ix, cx);
             }
+        }
+        if invalid {
+            self.clear_selection(cx);
         }
         self.refresh_find(false, cx);
         true
@@ -527,6 +534,18 @@ impl Transcript {
             if live.contains(&group) && !old.contains_key(&group) {
                 *key = group;
             }
+        }
+        if reset
+            || previous
+                .iter()
+                .filter(|r| self.selection.endpoint(&r.key))
+                .any(|r| {
+                    !next
+                        .iter()
+                        .any(|n| n.key == r.key && selection::extends(r, n))
+                })
+        {
+            self.clear_selection(cx);
         }
         self.texts.retain(|key, _| live.contains(key));
         self.expanded_groups.retain(|key| live.contains(key));
@@ -584,10 +603,16 @@ impl Transcript {
     }
 
     fn new_text(key: &str, markdown: &str, cx: &mut Context<Self>) -> CachedText {
-        let state = cx.new(|cx| TextViewState::markdown(markdown, cx).selectable(true));
+        let state = cx.new(|cx| {
+            TextViewState::markdown(markdown, cx)
+                .selectable(true)
+                .hit_testable(true)
+        });
         let obs_key = key.to_string();
-        let sub = cx.observe(&state, move |this, _, cx| {
-            this.remeasure_key(&obs_key, cx);
+        let sub = cx.observe(&state, move |this, state, cx| {
+            if !this.selection.highlight_notified.remove(&state.entity_id()) {
+                this.remeasure_key(&obs_key, cx);
+            }
         });
         CachedText { state, _sub: sub }
     }
@@ -614,11 +639,12 @@ impl Transcript {
 
     fn text_view(
         &self,
+        ix: usize,
         state: &Entity<TextViewState>,
         enable_copy: bool,
         streaming: bool,
         cx: &Context<Self>,
-    ) -> TextView {
+    ) -> impl IntoElement + use<> {
         let read_only = self.read_only;
         let diagrams = enable_copy && !read_only;
         let mut extensions = MarkdownExtensions::default()
@@ -633,7 +659,7 @@ impl Transcript {
         if diagrams {
             extensions = extensions.plugin(crate::diagram::Mermaid(state.entity_id()));
         }
-        TextView::new(state)
+        let view = TextView::new(state)
             .selectable(true)
             .stream_fade(streaming)
             .style(Self::markdown_style(cx.theme()))
@@ -651,7 +677,9 @@ impl Transcript {
             })
             .code_block_actions(move |block, _, cx| {
                 render_code_actions(block.lang(), block.code(), enable_copy, cx)
-            })
+            });
+        self.selection
+            .track(ix, self.rows[ix].key.clone(), state.clone(), view, cx)
     }
 
     // Only mounted rows have tab stops. Scroll and give the destination a
@@ -830,6 +858,9 @@ impl Transcript {
             };
             let accessible_toggle = toggle();
             let header = button
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    gpui_base::GlobalState::suppress_text_selection(cx)
+                })
                 .track_focus(&focus)
                 .debug_selector(|| "tool-toggle".into())
                 .on_any_mouse_down(|_, w, _| w.prevent_default())
@@ -881,7 +912,7 @@ impl Transcript {
                     .text_sm()
                     .text_color(theme.accent_foreground);
                 if let Some(cached) = self.texts.get(&row.key) {
-                    bubble = bubble.child(self.text_view(&cached.state, false, false, cx));
+                    bubble = bubble.child(self.text_view(ix, &cached.state, false, false, cx));
                 }
                 bubble = bubble.children(cards);
                 if let Some(note) = delivery {
@@ -936,7 +967,7 @@ impl Transcript {
                 }
                 if !failed && (complete || !content.trim().is_empty()) {
                     if let Some(cached) = self.texts.get(&row.key) {
-                        col = col.child(self.text_view(&cached.state, complete, streaming, cx));
+                        col = col.child(self.text_view(ix, &cached.state, complete, streaming, cx));
                     }
                 } else if failed {
                     let msg = if !content.trim().is_empty() {
@@ -1018,7 +1049,11 @@ impl Transcript {
                                 Self::toggle_set(&mut this.collapsed_thinking, &tid);
                                 this.refresh_find(false, cx);
                                 if expanded {
-                                    this.texts.remove(&format!("think:{tid}"));
+                                    let key = format!("think:{tid}");
+                                    if this.selection.endpoint(&key) {
+                                        this.clear_selection(cx);
+                                    }
+                                    this.texts.remove(&key);
                                 }
                                 this.remeasure_row(ix, cx);
                             }
@@ -1034,6 +1069,9 @@ impl Transcript {
                         h_flex().w_full().min_w_0().child(
                             crate::ui::base_button(
                                 gpui_base::Button::new(format!("think-{id}"))
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        gpui_base::GlobalState::suppress_text_selection(cx)
+                                    })
                                     .text_xs()
                                     .px_1()
                                     .h_5()
@@ -1073,7 +1111,7 @@ impl Transcript {
                             .border_l_2()
                             .border_color(theme.border)
                             .text_color(colors.muted)
-                            .child(self.text_view(&cached.state, false, false, cx)),
+                            .child(self.text_view(ix, &cached.state, false, false, cx)),
                     );
                 }
                 col.into_any_element()
@@ -1368,7 +1406,7 @@ impl Transcript {
                             })),
                     );
                 if let Some(cached) = self.texts.get(&row.key) {
-                    card = card.child(self.text_view(&cached.state, true, false, cx));
+                    card = card.child(self.text_view(ix, &cached.state, true, false, cx));
                 }
                 card.into_any_element()
             }
@@ -1582,7 +1620,7 @@ impl Render for Transcript {
         if self.rows.is_empty() {
             main = main.children(self.earlier_button(cx));
         }
-        main = main.child(scroller);
+        main = main.child(self.selection_host(scroller, cx));
         if !self.rows.is_empty() && !self.scroller.read(cx).is_following_tail() {
             let label = "Jump to bottom";
             let button = Button::new("jump-to-bottom")
@@ -1620,7 +1658,7 @@ impl Render for Transcript {
                     .contain_text_selection("transcript-thread"),
             );
         } else {
-            panes = panes.child(main);
+            panes = panes.child(main.contain_text_selection("transcript-main"));
         }
         root = root.child(panes);
         if self.author.is_none() && (cfg!(target_family = "wasm") || window.is_a11y_active()) {
@@ -3380,6 +3418,250 @@ mod tests {
     }
 
     #[gpui::test]
+    fn selection_over_tools(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_resize(gpui::size(px(650.), px(300.)));
+        let mut turns = vec![json!({"id":"a","role":"assistant"})];
+        let mut rows = vec![message(0)];
+        for i in 1..40 {
+            turns.push(json!({"id":i.to_string(),"role":"assistant"}));
+            rows.push(json!({"id":i.to_string(),"turn_id":i.to_string(),"kind":"tool_call","tool_call":{"title":"Check"}}));
+        }
+        set_owned(&t, &turns, &rows, true, &mut cx);
+        scroll_to_first_row(&t, &mut cx);
+        let start = at(&t, "msg:0", &cx);
+        let left = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(start, left, Default::default());
+        let edge = gpui::point(start.x, px(390.));
+        cx.simulate_mouse_move(edge, left, Default::default());
+        for _ in 0..8 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(edge, left, Default::default());
+        assert!(t.read_with(
+            &cx,
+            |t, cx| t.scroller.read(cx).logical_scroll_top().item_ix > 0
+        ));
+        assert_eq!(
+            cx.update(gpui_base::TextSelection::selected_text),
+            "sage 00 sample"
+        );
+    }
+
+    #[gpui::test]
+    fn native_selection_and_highlight_notifications(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let turns = [json!({"id":"a","role":"assistant"})];
+        let mut table = message(1);
+        table["content"] = json!("| First | Second |\n|---|---|\n| North | South |");
+        let thinking =
+            json!({"id":"r","turn_id":"a","kind":"reasoning","content":"**Route**\nThinking body"});
+        t.update(&mut cx, |t, cx| t.set_show_thinking(true, false, cx));
+        set_owned(&t, &turns, &[message(0), table, thinking], true, &mut cx);
+        cx.run_until_parked();
+        let position = at(&t, "msg:0", &cx);
+        let button = gpui::MouseButton::Left;
+        let copy = gpui_base::TextSelection::selected_text;
+        for (click_count, expected) in [(2, "Message"), (3, "Message 00 sample")] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                button,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position,
+                button,
+                click_count,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.update(copy).trim(), expected);
+        }
+        let cell = t.read_with(&cx, |t, cx| {
+            t.texts["msg:1"]
+                .state
+                .read(cx)
+                .bounds_for_source_offset(2, Default::default())
+                .unwrap()
+                .center()
+        });
+        drag(&mut cx, cell, cell + gpui::point(px(300.), px(0.)));
+        assert_eq!(cx.update(copy).trim(), "First");
+        let end = at(&t, "think:r", &cx);
+        // Native selection changes notify TextView on press and on handoff.
+        cx.simulate_mouse_down(position, button, Default::default());
+        cx.simulate_mouse_move(end, button, Default::default());
+        cx.run_until_parked();
+        let scroller = t.read_with(&cx, |t, _| t.scroller.clone());
+        let watch = cx
+            .update(|_, cx| cx.observe(&scroller, |_, _| panic!("highlight remeasured the list")));
+        cx.simulate_mouse_move(position, button, Default::default());
+        cx.simulate_mouse_move(end, button, Default::default());
+        cx.simulate_mouse_up(end, button, Default::default());
+        cx.run_until_parked();
+        assert!(cx.update(copy).contains("North"));
+        drop(watch);
+        let toggle = end - gpui::point(px(0.), px(24.));
+        cx.simulate_click(toggle, Default::default());
+        cx.run_until_parked();
+        assert!(t.read_with(&cx, |t, _| t.collapsed_thinking.contains("r")));
+        assert!(!cx.update(gpui_base::TextSelection::has_selection));
+    }
+
+    fn message(i: usize) -> Value {
+        json!({"id":i.to_string(),"turn_id":"a","kind":"assistant_message","content":format!("Message {i:02} sample")})
+    }
+
+    fn at(t: &Entity<Transcript>, key: &str, cx: &VisualTestContext) -> gpui::Point<gpui::Pixels> {
+        t.read_with(cx, |t, cx| {
+            t.texts[key].state.read(cx).bounds().origin + gpui::point(px(32.), px(10.))
+        })
+    }
+
+    #[gpui::test]
+    fn virtual_selection(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_resize(gpui::size(px(650.), px(360.)));
+        let mut rows = (0..60).map(message).collect::<Vec<_>>();
+        rows[30]["content"] = json!("**Middle** [link](https://example.com)");
+        let turns = [
+            json!({"id":"a","role":"assistant"}),
+            json!({"id":"raw","role":"user","content":"*raw* []"}),
+            json!({"id":"b","role":"assistant"}),
+        ];
+        for row in &mut rows[31..] {
+            row["turn_id"] = json!("b");
+        }
+        set_owned(&t, &turns, &rows, true, &mut cx);
+        scroll_to_first_row(&t, &mut cx);
+        let a = at(&t, "msg:0", &cx);
+        let b = at(&t, "msg:2", &cx);
+        drag(&mut cx, a, b);
+        let copy = gpui_base::TextSelection::selected_text;
+        let visible = "sage 00 sample\n\nMessage 01 sample\n\nMes";
+        assert_eq!(cx.update(copy), visible);
+        t.update(&mut cx, |t, cx| {
+            t.scroller.update(cx, MessageScrollerState::scroll_to_end)
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(copy), visible);
+        let end = at(&t, "msg:59", &cx);
+        cx.simulate_click(
+            end,
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        let extended = cx.update(copy);
+        assert!(extended.starts_with(visible), "{extended:?}");
+        assert!(extended.contains("\n\nMiddle link\n\n"));
+        assert!(extended.contains("\n\n*raw* []\n\nMessage 31 sample"));
+        assert!(extended.ends_with("\n\nMes"));
+        assert!(t.read_with(&cx, |t, _| !t.texts.contains_key("msg:30")
+            && !t.texts.contains_key("user:raw")));
+        scroll_to_first_row(&t, &mut cx);
+        let left = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(a, left, Default::default());
+        cx.simulate_mouse_move(b, left, Default::default());
+        let edge = gpui::point(b.x, px(420.));
+        cx.simulate_mouse_move(edge, left, Default::default());
+        for _ in 0..12 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(edge, left, Default::default());
+        let top = t.read_with(&cx, |t, cx| {
+            t.scroller.read(cx).logical_scroll_top().item_ix
+        });
+        assert!(top > 6);
+        let selected = cx.update(copy);
+        let pieces = selected.split("\n\n").collect::<Vec<_>>();
+        assert!(pieces.len() > top);
+        assert_eq!(pieces[0], "sage 00 sample");
+        for (ix, piece) in pieces.iter().enumerate().skip(1) {
+            assert_eq!(*piece, format!("Message {ix:02} sample"));
+        }
+        scroll_to_first_row(&t, &mut cx);
+        assert_eq!(cx.update(copy), selected);
+        assert!(t.read_with(&cx, |t, _| t.selection.applied.contains_key("msg:0")));
+        cx.update(|w, cx| t.update(cx, |t, cx| assert!(t.shortcut("escape", w, cx))));
+        assert!(!cx.update(gpui_base::TextSelection::has_selection));
+    }
+
+    #[gpui::test]
+    fn selection_copies_custom_blocks(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        cx.simulate_resize(gpui::size(px(800.), px(1000.)));
+        let mut body = message(1);
+        body["status"] = json!("complete");
+        body["content"] = json!(
+            "Inline $$x+1$$\n\n![Map](https://example.invalid/map.png)\n\n```mermaid\ngraph TD; A-->B\n```"
+        );
+        let turns = [json!({"id":"a","role":"assistant","status":"complete"})];
+        set_owned(&t, &turns, &[message(0), body, message(2)], true, &mut cx);
+        cx.run_until_parked();
+        let start = at(&t, "msg:0", &cx);
+        let end = at(&t, "msg:2", &cx);
+        drag(&mut cx, start, end);
+        let copy = cx.update(gpui_base::TextSelection::selected_text);
+        for part in ["x+1", "[image: Map]", "graph TD; A-->B"] {
+            assert!(copy.contains(part), "{copy:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn selection_lifecycle_and_links(cx: &mut TestAppContext) {
+        let (t, mut cx) = mount(cx);
+        let mut rows = vec![message(0), message(1), message(2)];
+        rows[2]["content"] = json!("[Explore](https://example.com/)");
+        let turns = [json!({"id":"a","role":"assistant"})];
+        set_owned(&t, &turns, &rows, true, &mut cx);
+        cx.run_until_parked();
+        let a = at(&t, "msg:0", &cx);
+        let link = at(&t, "msg:2", &cx);
+        drag(&mut cx, a, link);
+        assert!(cx.opened_url().is_none());
+        let copy = gpui_base::TextSelection::selected_text;
+        let selected = cx.update(copy);
+        assert!(selected.contains("Message 01 sample"));
+        rows[0]["content"] = json!("Message 00 sample extended");
+        t.update(&mut cx, |t, cx| assert!(t.update_stream(&rows[0], cx)));
+        cx.run_until_parked();
+        assert!(cx.update(copy).contains("extended"));
+        rows.insert(0, message(3));
+        set_owned(&t, &turns, &rows, false, &mut cx);
+        cx.run_until_parked();
+        assert!(cx.update(copy).starts_with("sage 00 sample extended"));
+        rows[1]["content"] = json!("replacement");
+        set_owned(&t, &turns, &rows, false, &mut cx);
+        cx.run_until_parked();
+        assert!(!cx.update(gpui_base::TextSelection::has_selection));
+        let link = at(&t, "msg:2", &cx);
+        cx.simulate_click(link, Default::default());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/"));
+        for reset in [true, false] {
+            let start = at(&t, "msg:0", &cx);
+            drag(&mut cx, start, link);
+            assert!(cx.update(gpui_base::TextSelection::has_selection));
+            set_owned(
+                &t,
+                &turns,
+                &rows[..if reset { 4 } else { 3 }],
+                reset,
+                &mut cx,
+            );
+            cx.run_until_parked();
+            assert!(!cx.update(gpui_base::TextSelection::has_selection));
+        }
+    }
+
+    #[gpui::test]
     fn transcript_selection_in_split(cx: &mut TestAppContext) {
         let (app, mut cx) = crate::nav_tests::composer_window(cx);
         cx.simulate_resize(gpui::size(px(1100.), px(800.)));
@@ -3391,6 +3673,7 @@ mod tests {
                 json!({"id":"main","turn_id":"a","kind":"assistant_message","content":"Main message"}),
                 json!({"id":"survey","turn_id":"a","kind":"tool_call","tool_call":{"id":"c","kind":"subagent","title":"Survey"}}),
                 json!({"id":"east","turn_id":"a","kind":"assistant_message","parent_call_id":"c","content":"East path"}),
+                message(1),
             ],
             true,
             &mut cx,
@@ -3425,6 +3708,15 @@ mod tests {
         }
         let selected =
             |cx: &mut VisualTestContext| cx.update(gpui_base::TextSelection::has_selection);
+        let next = at(&t, "msg:1", &cx);
+        drag(&mut cx, main + start, gpui::point(east.x, next.y));
+        assert_eq!(
+            cx.update(gpui_base::TextSelection::selected_text),
+            "Main message\n\nMessage 01 sample"
+        );
+        cx.simulate_click(east + start, Default::default());
+        assert!(!selected(&mut cx));
+        drag(&mut cx, main + start, next);
         assert!(selected(&mut cx));
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {
             "cmd-f"
