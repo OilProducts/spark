@@ -82,16 +82,21 @@ impl Spark {
                 .child(self.model_button(PickerScope::Utility, cx).max_w_full()),
         );
 
+        let home = self.preference_home();
+        let detached = self.api.remote.is_some() && home.is_none();
         let mut app = section(
             "settings-app",
             "This app".into(),
-            if self.api.remote.is_some() {
+            if detached {
                 "Return to the home workspace to change appearance, thinking and layout for this app."
             } else {
                 "Appearance, thinking and layout apply only to this client."
             },
         );
-        if self.api.remote.is_none() {
+        if !detached {
+            let owner = home.as_ref().map_or(self, |h| h.read(cx));
+            let disabled = !owner.can_save_preferences();
+            let prefs = &owner.preferences;
             let mut row = h_flex()
                 .flex_shrink_0()
                 .flex_wrap()
@@ -102,7 +107,7 @@ impl Spark {
                 ("Dark", Appearance::Dark),
                 ("System", Appearance::System),
             ] {
-                let selected = self.preferences.appearance() == &choice;
+                let selected = prefs.appearance() == &choice;
                 let state = if selected { ", selected" } else { "" };
                 row = row.child(
                     colors
@@ -115,13 +120,17 @@ impl Spark {
                             },
                             format!("Appearance, {label}{state}"),
                             selected,
-                            !self.can_edit_app_preferences(),
-                            cx.listener(move |v, _, _, cx| v.choose_appearance(choice.clone(), cx)),
+                            disabled,
+                            cx.listener(move |v, _, _, cx| {
+                                v.edit_app_preferences(cx, |owner, cx| {
+                                    owner.choose_appearance(choice.clone(), cx)
+                                })
+                            }),
                         )
                         .aria_selected(selected),
                 );
             }
-            let show = self.preferences.show;
+            let show = prefs.show;
             app = app.child(h_flex().child(colors.choice_button(
                 "settings-thinking".into(),
                 if show {
@@ -131,21 +140,25 @@ impl Spark {
                 },
                 "Show thinking",
                 show,
-                !self.can_edit_app_preferences(),
+                disabled,
                 cx.listener(move |v, _, _, cx| v.toggle_thinking(!show, cx)),
             )));
-            let epoch = self.preferences.epoch;
+            let epoch = prefs.epoch;
             app = app.child(row.child(colors.workspace_button(
                 "reset-layout".into(),
                 "Reset layout",
                 "Reset layout",
-                !self.can_edit_app_preferences() || self.preferences.ratio.is_none(),
+                disabled || prefs.ratio.is_none(),
                 cx.listener(move |v, _, _, cx| {
-                    if v.can_edit_app_preferences() {
-                        v.save_layout(epoch, None, cx);
-                    }
+                    v.edit_app_preferences(cx, |owner, cx| owner.save_layout(epoch, None, cx));
+                    v.sidebar.collapsed = false;
                 }),
             )));
+            if home.is_some()
+                && let Some(notice) = prefs.notice
+            {
+                app = app.child(ui::colored_note(colors.muted, notice));
+            }
         }
         let server = section(
             "settings-server",
