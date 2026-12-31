@@ -71,7 +71,7 @@ A fork gets a fresh handle, completed message text, model settings, chat mode an
 | `/context` | See the latest reported context window and occupancy, when available. |
 | `/usage` | See reported token counts and provider plan limits. Spark labels partial history and keeps cumulative provider totals separate from per-turn counts. |
 
-Setting effort on an inherited model pins that model to the chat. Ambiguous model names and unsupported levels produce an error and leave the draft intact. The local owner can use `/instructions`, `/rename` and `/fork` on saved chats on this machine.
+Setting effort on an inherited model pins that model to the chat. Ambiguous model names and unsupported levels produce an error and leave the draft intact. Use `/instructions`, `/rename` and `/fork` on saved chats in local and linked workspaces.
 
 ## Explore
 

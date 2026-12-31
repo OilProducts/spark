@@ -224,9 +224,7 @@ impl Spark {
         let a11y = format!("{title} · {meta} ({}) · {ask}", item.id);
 
         let mut actions = h_flex().flex_wrap().gap_2();
-        if is_request && self.api.remote.is_some() {
-            actions = actions.child(colored_note(colors.muted, "Reply on that machine."));
-        } else if is_request && !is_replying {
+        if is_request && !is_replying {
             let reply_item = item.clone();
             actions = actions.child(
                 Button::new(SharedString::from(format!("inbox-reply:{key}")))

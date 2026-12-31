@@ -1,4 +1,4 @@
-//! Local owner requests and chat questions share a list, never a submission path.
+//! User requests and chat questions share a list, never a submission path.
 use super::*;
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -255,8 +255,7 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.api.remote.is_some()
-            || self.inbox.sending.contains(&item.id)
+        if self.inbox.sending.contains(&item.id)
             || !self.inbox.contains(item)
             || item.kind != "user_request"
         {
@@ -310,22 +309,24 @@ impl Spark {
                 let inbox = &mut v.inbox;
                 inbox.sending.remove(&item.id);
                 let who = item.display_title();
-                inbox.notice = Some(
-                    if result.is_ok_and(|ack| ack["id"] == item.id && ack["status"] == "resolved") {
-                        if inbox.contains(&item) {
-                            inbox.drafts.remove(&item.id);
-                            if inbox.replying.as_ref() == Some(&item.id) {
-                                inbox.replying = None;
-                            }
+                inbox.notice = Some(if api::forbidden(&result) {
+                    format!("Reply to {who} rejected. {}", api::FORBIDDEN)
+                } else if result
+                    .is_ok_and(|ack| ack["id"] == item.id && ack["status"] == "resolved")
+                {
+                    if inbox.contains(&item) {
+                        inbox.drafts.remove(&item.id);
+                        if inbox.replying.as_ref() == Some(&item.id) {
+                            inbox.replying = None;
                         }
-                        if let Some(items) = &mut inbox.items {
-                            items.retain(|i| *i != item);
-                        }
-                        format!("Spark saved your reply to {who}.")
-                    } else {
-                        format!("Reply to {who} not confirmed. Check the request before retrying.")
-                    },
-                );
+                    }
+                    if let Some(items) = &mut inbox.items {
+                        items.retain(|i| *i != item);
+                    }
+                    format!("Spark saved your reply to {who}.")
+                } else {
+                    format!("Reply to {who} not confirmed. Check the request before retrying.")
+                });
                 v.refresh_inbox(cx);
             });
         })

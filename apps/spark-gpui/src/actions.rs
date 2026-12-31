@@ -1,4 +1,4 @@
-//! Local owner actions. Live summaries own chat state, including tombstones.
+//! Chat and project actions. Live summaries own chat state, including tombstones.
 use super::*;
 use std::collections::HashSet;
 
@@ -99,10 +99,11 @@ enum CommandEntry {
 
 fn classify_command_error(error: &anyhow::Error, fork: bool) -> CommandError {
     match api::http_error(error).map(|e| e.status.as_u16()) {
-        Some(400 | 403 | 404 | 409 | 422) if fork => {
+        Some(403) => CommandError::Rejected(api::FORBIDDEN),
+        Some(400 | 404 | 409 | 422) if fork => {
             CommandError::Rejected("Fork rejected. Check the chat is idle before retrying.")
         }
-        Some(400 | 403 | 404 | 409 | 422) => {
+        Some(400 | 404 | 409 | 422) => {
             CommandError::Rejected("Rename rejected. Check the chat and title.")
         }
         _ if fork => CommandError::UncertainFork,
@@ -718,11 +719,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fork_requires_idle_and_an_uncertain_copy_blocks_resubmission(cx: &mut gpui::TestAppContext) {
+    fn local_and_linked_chat_commands_guard_running_and_uncertain_forks(
+        cx: &mut gpui::TestAppContext,
+    ) {
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|w, cx| {
-            cx.new(|cx| Spark::new(Api::offline(), w, cx))
-                .update(cx, |v, cx| {
+            let link = serde_json::from_value(json!({
+                "environment_id":"west","label":"Studio","origin":"https://example.test",
+                "created_at":"today","link_revision":"first"
+            }))
+            .unwrap();
+            for api in [
+                Api::offline(),
+                Api::offline().workspace(&link, "one".into()).unwrap(),
+            ] {
+                cx.new(|cx| Spark::new(api, w, cx)).update(cx, |v, cx| {
                     v.active = Some("a".into());
                     v.page = BasePage::Chat;
                     v.overview.summaries = true;
@@ -734,6 +745,12 @@ mod tests {
                     chat.metadata.chat_mode = Some(mode::Mode::Chat);
                     chat.running = true;
                     v.drafts.entry("a".into()).or_default();
+                    v.composer
+                        .update(cx, |s, cx| s.set_value("/instructions", w, cx));
+                    assert!(v.can_send(cx));
+                    v.send(w, cx);
+                    assert!(v.instructions_editor().is_some());
+                    v.return_from_panel(w, cx);
                     v.composer
                         .update(cx, |s, cx| s.set_value("/rename Trail", w, cx));
                     assert!(v.can_send(cx));
@@ -754,6 +771,7 @@ mod tests {
                     v.track_draft_mode(cx);
                     assert!(v.drafts["a"].fork_notice.is_none());
                 });
+            }
         });
     }
 
@@ -869,6 +887,11 @@ mod tests {
             }
             .into()
         };
+        for fork in [false, true] {
+            assert!(
+                matches!(classify_command_error(&http(403), fork), CommandError::Rejected(message) if message.contains("permissions"))
+            );
+        }
         assert_eq!(
             classify_command_error(&http(409), true),
             CommandError::Rejected("Fork rejected. Check the chat is idle before retrying.")

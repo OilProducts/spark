@@ -83,7 +83,7 @@ After you save a link, the active machine’s name appears at the left of the to
 
 Open **Settings → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists from the displayed server.
 
-On the machine you want to work on, open **Network sharing**. Choose **Turn on sharing** and confirm the server ID. Invite only trusted machines. They can open projects, run tasks and, on supported desktop builds, install signed updates and restart Spark.
+On the machine you want to work on, open **Network sharing**. Choose **Turn on sharing** and confirm the server ID. Invite only trusted machines. Paired machines have operator access. They can open projects, run tasks, manage chats and settings, and install signed updates and restart Spark on configured desktops.
 
 Optionally name the machine you’re inviting, then choose **Create invite**. Use **Copy invite** to transfer it privately. If clipboard access fails, choose **Show invite** to select it yourself. Anyone with the invite can use it once before it expires. Refreshing or leaving sharing discards the displayed copy. Copies already shared or on your clipboard remain usable.
 
@@ -103,7 +103,7 @@ Choose **Local** from the machine menu to return home. Escape closes the active 
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
-Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or triggers, joining or leaving a shared Board, pausing inbox delivery and replying to Inbox requests addressed to the user. Links in messages and historical launches use the pairings saved at home. A historical chat or mission opens its chat when the machine, project and conversation match. A run is shown as text.
+In a linked workspace you can rename or fork chats, edit pinned instructions, pause or resume inbox delivery and reply to Inbox requests addressed to you. To edit triggers or join or leave a shared Board, open Spark on the host machine. Links in messages and historical launches use the pairings saved at home. A historical chat or mission opens its chat when the machine, project and conversation match. A run is shown as text.
 
 With older servers **Open workspace** can show a chat list instead. Use **Return** there to go back to local Machines. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
 
@@ -258,7 +258,7 @@ When Spark reports live thinking progress, the elapsed time and any reported tok
 
 ### Pinned chat instructions
 
-Choose **Instructions** in a local chat header to open or collapse the editor above the transcript. Check the handle and project path, then enter guidance for future turns. Enter adds a line. **Save** or Ctrl/Cmd+Enter pins the text, up to 32 KiB of UTF-8 after trimming. **Clear** stages removal until **Clear & save**. **Revert** replaces your draft with the latest known saved text. **Done**, Escape and switching chats keep unsaved edits in memory for that chat.
+Choose **Instructions** in a saved chat header to open or collapse the editor above the transcript. Check the handle and project path, then enter guidance for future turns. Enter adds a line. **Save** or Ctrl/Cmd+Enter pins the text, up to 32 KiB of UTF-8 after trimming. **Clear** stages removal until **Clear & save**. **Revert** replaces your draft with the latest known saved text. **Done**, Escape and switching chats keep unsaved edits in memory for that chat.
 
 The editor checks the saved text before writing and reads it back afterward. A conflicting edit keeps your draft and blocks Save until you review it. After **Save**, the check and write continue if you leave. Reopen **Instructions** in that chat to check the result. The server accepts no revision condition on this route, so another edit between the last check and the write can still be overwritten.
 
@@ -335,7 +335,7 @@ Overview and Agent graph also show linked chats connected to this workspace. Whi
 
 Solid arrows show who created whom. Dashed lines connect peers. **Open requests only** keeps the same group and shows arrows from requester to assignee, even if the focus has no requests. Each ask has its own detail. Peer message counts include request traffic. Requests for you contribute to attention and stay in Inbox.
 
-Open **Chat controls** and select local chats from the current view. Check the handle and project path for matching titles. Changing focus or filter clears the selection. A failed peer check can split a group or hide requests. Controls wait for a complete view. Use **Refresh** to retry. On a linked machine you can interrupt working turns. Pause and Resume require opening Spark there.
+Open **Chat controls** and select chats on the active machine. Check the handle and project path for matching titles. Changing focus or filter clears the selection. A failed peer check can split a group or hide requests. Controls wait for a complete view. Use **Refresh** to retry. Pause, Resume and Interrupt work in both local and linked workspaces.
 
 - **Pause** queues incoming events while current work continues. You can still send manually.
 - **Resume** allows delivery and may start queued work. A failed response can follow a saved change. Check the live **Inbox paused** labels and per-chat results before trying again. The client never automatically repeats a write.
@@ -366,13 +366,13 @@ A submitted change continues after you leave the panel. If unconfirmed, check th
 Open **Inbox** at the top right to see pending requests, chat questions and trigger problems across projects on the current machine. Choose **Inspect** to open a failing trigger or review invalid definitions in Triggers. Click outside or choose **Inbox** again to close the popover. The badge follows live updates and shows **99+** above 99. Hover for the full count. After a failed check, the last list may be stale. Use **Refresh** to check again.
 
 - For a chat question, **Open chat** reveals the source, including folded agents. Check the question and use the chat’s answer controls.
-- For a request addressed to you, check the handle, path and short request ID. **Reply** opens a separate draft. Enter inserts a new line. Escape closes the reply and keeps the draft in memory while the request stays open. A second Escape closes Inbox. **Send reply** or Ctrl/Cmd+Enter resolves that request as the local owner and can wake the requester. If confirmation fails, check the ID and status before retrying.
+- For a request addressed to you, check the handle, path and short request ID. **Reply** opens a separate draft. Enter inserts a new line. Escape closes the reply and keeps the draft in memory while the request stays open. A second Escape closes Inbox. **Send reply** or Ctrl/Cmd+Enter resolves that request as the user and can wake the requester. If confirmation fails, check the ID and status before retrying.
 
-**Snooze** moves a question or request below the active list and removes it from the Inbox count and Overview’s **Needs you** list. The chat can still show **Needs you**. Choose **Show snoozed** and then **Restore** to bring the item back. Snoozing closes an open reply and keeps the draft in this window. You can snooze a request while visiting a machine, but only its owner can reply.
+**Snooze** moves a question or request below the active list and removes it from the Inbox count and Overview’s **Needs you** list. The chat can still show **Needs you**. Choose **Show snoozed** and then **Restore** to bring the item back. Snoozing closes an open reply and keeps the draft in this window. You can snooze or reply while visiting a linked machine.
 
 The Inbox API omits question segment IDs. GPUI matches the chat, request ID, timestamp and first prompt, then binds answers to the actual segment. If there is no unique match, check the warning and review the chat. An identical replacement in the same second can look the same in the list and retain a snooze if the client missed the closure.
 
-### Manage local chats and projects
+### Manage chats and projects
 
 Choose **…** on a sidebar row to open a dialog without switching chats. Click outside or press Escape to close it. Check the handle and project path before making changes. **Rename** edits the title. **Fork** opens a separate chat with the history Spark copies, including notices about omitted files. Your original chat keeps its draft and attachments. Neither action sends a message.
 
@@ -388,7 +388,7 @@ GPUI rechecks the project path, registration or chat identity, and affected chat
 
 ### Slash commands
 
-Type `/` at the start of a local workspace message or use the **/** button. The floating list groups commands under Work, Conversation, Settings and Explore. Narrow the list with a prefix like `/re`. Use ↑ or ↓ to choose, then Tab or click to insert. Enter completes a partial command. Press Enter again to run it once any required text is ready. Shift+Enter adds a line. Escape or a click outside dismisses the list and keeps the text.
+Type `/` at the start of a workspace message or use the **/** button. The floating list groups commands under Work, Conversation, Settings and Explore. Narrow the list with a prefix like `/re`. Use ↑ or ↓ to choose, then Tab or click to insert. Enter completes a partial command. Press Enter again to run it once any required text is ready. Shift+Enter adds a line. Escape or a click outside dismisses the list and keeps the text.
 
 - `/help` opens the list. `/instructions`, `/agents`, `/context`, `/usage` and bare `/model` open existing panels without sending a turn. Attached files stay in the draft.
 - `/status` shows this chat’s identity, activity, pinned instruction state, model, context and loaded usage. `/skills` lists the 14 bundled skills. Status names the linked machine when visiting and checks the project’s Git branch and short commit on the selected machine. Neither command runs a skill or checks plan limits. Close or press Escape to return.

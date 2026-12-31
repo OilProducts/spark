@@ -897,7 +897,7 @@ impl Spark {
                 } => (
                     "Turn on sharing",
                     "Cancel sharing change",
-                    "Paired machines can open projects and run tasks here. On supported desktop builds they can also install signed updates and restart Spark. This saves the sharing setting.",
+                    "Paired machines have operator access. They can open projects, run tasks, manage chats and settings, and install signed updates and restart Spark on configured desktops. This saves the sharing setting.",
                     format!(
                         "Share this server (ID {}) on your network?",
                         server.escape_default()

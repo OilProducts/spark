@@ -761,6 +761,17 @@ pub fn http_error(error: &anyhow::Error) -> Option<&HttpError> {
     error.downcast_ref::<HttpError>()
 }
 
+pub const FORBIDDEN: &str =
+    "This server does not allow that action. Check permissions and server version.";
+
+pub fn forbidden(result: &Result<Value>) -> bool {
+    result
+        .as_ref()
+        .err()
+        .and_then(http_error)
+        .is_some_and(|e| e.status == reqwest::StatusCode::FORBIDDEN)
+}
+
 pub fn parse_tool_output(data: Value) -> Result<String> {
     #[derive(serde::Deserialize)]
     struct Output {

@@ -13,7 +13,7 @@ pub(super) fn conversation_frame(
     let mut persona = assistant_instructions(settings, project_path)
         .unwrap_or_else(|error| format!("You are the Spark workspace assistant. (The assistant instructions could not be read: {error})"));
     if let Some(text) = instructions {
-        persona.push_str("\n\nInstructions pinned by the owner for this conversation:\n");
+        persona.push_str("\n\nInstructions pinned by the user for this conversation:\n");
         persona.push_str(text);
     }
     format!(

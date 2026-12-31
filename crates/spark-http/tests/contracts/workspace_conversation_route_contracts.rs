@@ -8,10 +8,9 @@ use spark_storage::ProjectRegistry;
 use tower::ServiceExt;
 
 #[tokio::test]
-async fn chat_owner_mutations_require_an_existing_chat_and_owner() {
+async fn chat_mutations_require_an_existing_chat_and_reject_agents() {
     use super::environment_auth_route_contracts::agent_request;
     use spark_agent_adapter::AgentSession;
-    use spark_storage::environment::EnvironmentRepository;
     use spark_workspace::live::conversations_changes_envelope;
 
     let temp = tempfile::tempdir().unwrap();
@@ -26,9 +25,7 @@ async fn chat_owner_mutations_require_an_existing_chat_and_owner() {
     let path = "/workspace/api/conversations/chat/inbox";
     let pause = json!({"paused": true});
     let pin = json!({"instructions":"Keep a daily log."});
-    let env = EnvironmentRepository::new(&settings.data_dir);
-    let (code, _) = env.create_pairing_code("peer").unwrap();
-    let (_, peer) = env.pair(&code, "peer").unwrap().unwrap();
+    let (_, peer) = super::environment_auth_route_contracts::pair_token(&app, "peer").await;
     let mutations = [
         ("PUT", "inbox", pause.clone()),
         ("PUT", "instructions", pin),
@@ -39,24 +36,20 @@ async fn chat_owner_mutations_require_an_existing_chat_and_owner() {
         ),
         ("POST", "fork", json!({"project_path":"/project"})),
     ];
-    for token in [
-        peer,
-        store
-            .agent_tokens
-            .token(AgentSession::Conversation("chat".into()))
-            .unwrap(),
-    ] {
-        for (method, field, body) in &mutations {
-            agent_request(
-                &app,
-                &token,
-                method,
-                &format!("/workspace/api/conversations/chat/{field}"),
-                body.clone(),
-                StatusCode::FORBIDDEN,
-            )
-            .await;
-        }
+    let agent = store
+        .agent_tokens
+        .token(AgentSession::Conversation("chat".into()))
+        .unwrap();
+    for (method, field, body) in &mutations {
+        agent_request(
+            &app,
+            &agent,
+            method,
+            &format!("/workspace/api/conversations/chat/{field}"),
+            body.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
     }
     for invalid in [
         json!({}),
@@ -95,6 +88,26 @@ async fn chat_owner_mutations_require_an_existing_chat_and_owner() {
             );
         }
     }
+    for (method, field, body) in &mutations {
+        agent_request(
+            &app,
+            &peer,
+            method,
+            &format!("/workspace/api/conversations/chat/{field}"),
+            body.clone(),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    agent_request(
+        &app,
+        &peer,
+        "PUT",
+        path,
+        json!({"paused":false}),
+        StatusCode::OK,
+    )
+    .await;
     crate::seed_historical_run_node(&settings.data_dir, "node", "/project", None);
     repo.delete_conversation("chat", "/project").unwrap();
     for (id, expected) in [
@@ -1926,7 +1939,8 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
     let path = "/workspace/api/conversation-requests";
     let open =
         json!({"conversation_handle":editor, "to":archivist, "message":"Check the catalogue"});
-    for token in [&b, &c] {
+    let (_, peer) = super::environment_auth_route_contracts::pair_token(&app, "peer").await;
+    for token in [&b, &c, &peer] {
         agent_request(
             &app,
             token,
@@ -1955,6 +1969,9 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
     let update = format!("{path}/{id}");
     let change = |handle: &str, status: &str| json!({"conversation_handle":handle, "status":status,"message":format!("Report {status}")});
     for (from, token, status, expected) in [
+        (&archivist, &peer, "resolved", StatusCode::FORBIDDEN),
+        (&editor, &peer, "withdrawn", StatusCode::FORBIDDEN),
+        (&"user".to_owned(), &peer, "resolved", StatusCode::FORBIDDEN),
         (&outsider, &c, "resolved", StatusCode::FORBIDDEN),
         (&editor, &a, "resolved", StatusCode::FORBIDDEN),
         (&archivist, &b, "withdrawn", StatusCode::FORBIDDEN),
@@ -2113,7 +2130,7 @@ async fn peer_requests_bind_the_actor_and_route_each_update_to_the_other_partici
 }
 
 #[tokio::test]
-async fn user_requests_only_the_owner_can_answer_and_only_an_answer_wakes_the_requester() {
+async fn user_requests_allow_paired_replies_and_only_an_answer_wakes_the_requester() {
     use super::environment_auth_route_contracts::agent_request;
     use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
     use spark_agent_adapter::{AgentSession, AgentTurnOutput};
@@ -2200,8 +2217,8 @@ async fn user_requests_only_the_owner_can_answer_and_only_an_answer_wakes_the_re
     )
     .await;
     assert_eq!(filtered["requests"], json!([first]));
-    let (status, result, _) = request_json(app.clone(), "POST", &url, Some(answer.clone())).await;
-    assert_eq!(status, StatusCode::OK, "{result}");
+    let (_, peer) = super::environment_auth_route_contracts::pair_token(&app, "peer").await;
+    let result = agent_request(&app, &peer, "POST", &url, answer.clone(), StatusCode::OK).await;
     assert_eq!(result["status"], "resolved");
     assert_eq!(result["update"], answer["message"]);
     assert_eq!(

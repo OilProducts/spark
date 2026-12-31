@@ -116,9 +116,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn overview_opens_owner_requests_for_reading_on_a_paired_machine(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn overview_opens_user_replies_at_home_and_on_a_paired_machine(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         cx.add_empty_window().update(|w, cx| {
             let link = serde_json::from_value(json!({
@@ -135,15 +133,14 @@ mod tests {
                 Api::offline(),
                 Api::offline().workspace(&link, "db".into()).unwrap(),
             ] {
-                let owner = api.remote.is_none();
                 let app = cx.new(|cx| Spark::new(api, w, cx));
                 app.update(cx, |v, cx| {
                     v.live = None;
                     v.inbox.items = Some(vec![item.clone()]);
                     v.overview_item(&item, w, cx);
                     assert!(v.panel_is(Panel::Inbox));
-                    assert_eq!(v.inbox.can_answer(&item), owner);
-                    assert_eq!(v.inbox.drafts.contains_key(&item.id), owner);
+                    assert!(v.inbox.can_answer(&item));
+                    assert!(v.inbox.drafts.contains_key(&item.id));
                 });
             }
         });

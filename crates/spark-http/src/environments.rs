@@ -421,6 +421,10 @@ async fn proxy_linked_environment(
     Path((environment_id, _)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response, WorkspaceApiError> {
+    // Forwarding would let a peer act with this machine's credentials.
+    if matches!(principal, Principal::Peer { .. }) {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
     if request.method() != Method::GET {
         principal.reject_agent()?;
     }
@@ -431,13 +435,6 @@ async fn proxy_linked_environment(
         .to_string();
     if path == DESKTOP_UPDATE
         && (principal != Principal::LocalOwner || request.method() != Method::POST)
-    {
-        return Err(crate::workspace::forbidden_caller().into());
-    }
-    // A direct peer token may only access boards hosted here. Forwarding
-    // through our proxy would attribute the other machine's posts to us.
-    if matches!(principal, Principal::Peer { .. })
-        && (path == "workspace/api/board" || path.starts_with("workspace/api/board/"))
     {
         return Err(crate::workspace::forbidden_caller().into());
     }
@@ -739,14 +736,16 @@ struct RemoteConversationQuestion {
     question: String,
 }
 
-/// Agent credentials cannot write through linked environment controls.
+/// Only the local owner may answer through this machine’s link.
 async fn answer_remote_conversation_question(
     Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     Path(target): Path<RemoteConversationQuestion>,
     payload: Option<Json<Value>>,
 ) -> ApiResult<Value> {
-    principal.reject_agent()?;
+    if principal != Principal::LocalOwner {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
     blocking(move || {
         let id = environments::route_id("conversation", &target.conversation)?;
         let question = environments::route_id("question", &target.question)?;
