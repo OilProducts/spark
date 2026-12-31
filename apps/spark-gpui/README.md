@@ -511,7 +511,7 @@ Messages and expanded thinking can show inline math such as `$$x^2$$` and displa
 
 Mermaid code blocks appear as source while a reply streams. Completed replies and peer messages show diagrams inline. Choose **Code** to read the source, **Diagram** to switch back or **Expand** for a larger view. Escape or **Close** returns to the message. **Copy** always copies the source.
 
-Spark renders flowcharts, sequence, state, class, entity relationship, Gantt and pie diagrams, mind maps and Git graphs locally with [merman](https://crates.io/crates/merman) ([notices](merman-notice.txt)), resvg and the bundled STIX fonts. Links are inert. Unsupported, invalid or overly complex diagrams and blocks over 16 KiB stay as code.
+Spark renders flowcharts, sequence, state, class, entity relationship, Gantt and pie diagrams, mind maps and Git graphs locally with [merman](https://crates.io/crates/merman) ([notices](merman-notice.txt)), resvg and the bundled STIX fonts. Links are inert. Unsupported, invalid or overly complex diagrams, labels with characters outside the bundled fonts, URLs and blocks over 16 KiB stay as code.
 
 ### Checks from the repository root
 

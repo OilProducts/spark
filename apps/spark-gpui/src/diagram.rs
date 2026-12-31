@@ -24,14 +24,34 @@ use std::{collections::VecDeque, sync::Arc};
 
 const MAX_BYTES: usize = 16 * 1024;
 
+// usvg keeps .notdef (glyph 0) when no bundled font covers a character.
+fn missing_glyph(group: &usvg::Group) -> bool {
+    group.children().iter().any(|node| match node {
+        usvg::Node::Group(group) => missing_glyph(group),
+        usvg::Node::Text(text) => text
+            .layouted()
+            .iter()
+            .flat_map(|span| &span.positioned_glyphs)
+            .any(|glyph| glyph.id.0 == 0),
+        _ => false,
+    })
+}
+
 fn preview(source: &str, dark: bool) -> Option<RenderImage> {
     if source.len() > MAX_BYTES {
         return None;
     }
     let lower = source.to_ascii_lowercase();
-    if ["<script", "javascript:", "file:", "url(", "http:", "https:"]
-        .iter()
-        .any(|token| lower.contains(token))
+    if [
+        "<script",
+        "javascript:",
+        "file://",
+        "url(",
+        "http://",
+        "https://",
+    ]
+    .iter()
+    .any(|token| lower.contains(token))
     {
         return None;
     }
@@ -83,9 +103,16 @@ fn preview(source: &str, dark: bool) -> Option<RenderImage> {
     fonts.set_monospace_family(latex_rust::STIX_TWO_TEXT_NAME);
     fonts.set_serif_family(latex_rust::STIX_TWO_TEXT_NAME);
     let tree = usvg::Tree::from_str(svg.svg(), &options).ok()?;
+    if missing_glyph(tree.root()) {
+        return None;
+    }
     // Fit the bitmap budget before allocating, preserving the aspect ratio.
     let size = tree.size();
     let scale = 2_f32.min(2400. / size.width()).min(1600. / size.height());
+    // Below this, 16 px labels are under 4 px even at full bitmap size.
+    if scale < 0.25 {
+        return None;
+    }
     let size = size.scale_by(scale)?.to_int_size();
     let (width, height) = (size.width(), size.height());
     let mut pixels = tiny_skia::Pixmap::new(width, height)?;
@@ -419,7 +446,23 @@ mod tests {
     }
 
     #[test]
+    fn diagram_supported_labels_and_layouts() {
+        for source in [
+            "flowchart LR\n%% 星\nA[\"→ ⚠️ Café\"] --> B",
+            "sequenceDiagram\nApp->>Profile: load",
+            "sequenceDiagram\nClient->>HTTP: GET",
+            "gantt\ndateFormat YYYY-MM-DD\nsection Studio\nPlan :2026-01-01, 5d\nSketch :2026-01-06, 5d\nReview :2026-01-11, 3d\nRevise :2026-01-14, 6d\nPrint :2026-01-20, 7d\nShip :2026-01-27, 4d",
+        ] {
+            assert!(preview(source, false).is_some(), "{source}");
+        }
+    }
+
+    #[test]
     fn diagram_fallback() {
+        let chain = (0..=120)
+            .map(|i| format!("N{i}"))
+            .collect::<Vec<_>>()
+            .join(" --> ");
         let group = (0..300)
             .map(|i| format!("N{i}"))
             .collect::<Vec<_>>()
@@ -429,6 +472,15 @@ mod tests {
             format!("flowchart TD\n{}", "subgraph S\n".repeat(3000)),
             format!("graph LR\n{group} --> {group}"),
             " ".repeat(MAX_BYTES + 1),
+            format!("flowchart LR\n{chain}"),
+            "graph TD; A[星]-->B".into(),
+            "flowchart LR\nA[Done ✅] --> B".into(),
+            "flowchart LR\nA[مرحبا] --> B".into(),
+            "flowchart LR\nA[한글] --> B".into(),
+            "flowchart LR\nA[\"#26143;\"] --> B".into(),
+            "flowchart LR\nA[\"&#26143;\"] --> B".into(),
+            "flowchart LR\nA[https://example.test]".into(),
+            "flowchart LR\nA[http://example.test]".into(),
             "graph TD; A-->".into(),
             "graph LR\nA[<script>alert(1)</script>]".into(),
             "flowchart LR\nclick A \"javascript:alert(1)\"".into(),
