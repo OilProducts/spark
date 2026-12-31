@@ -260,6 +260,7 @@ pub(super) enum Kind {
     Status,
     Message,
     ToolOutput,
+    Image(Option<&'static str>),
 }
 
 #[derive(IntoElement)]
@@ -281,8 +282,9 @@ impl<B: InteractiveElement + IntoElement + 'static> RenderOnce for Control<B> {
             .element_id
             .clone()
             .expect("named control");
-        let output = matches!(self.kind, Kind::ToolOutput);
+        let output = matches!(self.kind, Kind::ToolOutput | Kind::Image(_));
         let (role, dialog, pressed, expanded) = match self.kind {
+            Kind::Image(title) => ("img", title, None, None),
             Kind::Status => ("status", None, None, None),
             Kind::Message | Kind::ToolOutput => ("group", None, None, None),
             Kind::Button => ("button", None, None, None),
