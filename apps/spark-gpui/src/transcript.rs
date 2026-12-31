@@ -3423,9 +3423,8 @@ mod tests {
                 .unwrap();
             assert_eq!(copied, expected);
         }
-        let selected = |cx: &mut VisualTestContext| {
-            cx.update(|w, cx| gpui_base::TextSelection::has_selection(w, cx))
-        };
+        let selected =
+            |cx: &mut VisualTestContext| cx.update(gpui_base::TextSelection::has_selection);
         assert!(selected(&mut cx));
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {
             "cmd-f"
