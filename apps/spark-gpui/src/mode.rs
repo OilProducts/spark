@@ -178,11 +178,6 @@ impl Spark {
                     return Err("Check the project before starting a new chat.");
                 }
             }
-            Intent::Fork | Intent::Rename(_) | Intent::Local("/instructions")
-                if self.api.remote.is_some() =>
-            {
-                return Err("Open Spark on that machine to use this command.");
-            }
             Intent::Fork | Intent::Rename(_) | Intent::Local("/agents" | "/instructions")
                 if draft.blank.is_some() =>
             {

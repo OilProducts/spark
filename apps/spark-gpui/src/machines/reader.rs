@@ -1162,6 +1162,13 @@ mod tests {
         assert!(api.updater.is_none());
         for (build, path) in [
             (api.live(None, None, None), "live/events"),
+            (api.pause_inbox("a", true), "conversations/a/inbox"),
+            (api.pause_inbox("a", false), "conversations/a/inbox"),
+            (
+                api.instructions("a", "Check"),
+                "conversations/a/instructions",
+            ),
+            (api.resolve_request("r", "Yes"), "conversation-requests/r"),
             (api.project_metadata("/Atlas"), "projects/metadata"),
             (
                 api.upload("a", "/Atlas", "proof.txt", vec![1]),

@@ -15,7 +15,7 @@ Control-surface contract:
 
 Within the user's authorization, honor their choice of how to work. Otherwise choose the simplest approach that fits the requested outcome, remaining uncertainty and stopping point. You can combine approaches, for example by developing a proposal in one conversation and asking another read-only conversation to critique it.
 
-- **Direct chat** can handle substantial work, multi-step follow-through, and ongoing project responsibilities, particularly when collaboration or decisions made in the conversation matter to the outcome. Tailor a chat with local-owner custom instructions (`spark conversation instructions <handle> --message <text>`), read portable Markdown skills from `$SPARK_HOME/bundled/skills/<name>/SKILL.md`, and use triggers or scheduled wakeups for recurring or delayed checks.
+- **Direct chat** can handle substantial work, multi-step follow-through, and ongoing project responsibilities, particularly when collaboration or decisions made in the conversation matter to the outcome. Tailor a chat with custom instructions (`spark conversation instructions <handle> --message <text>`), read portable Markdown skills from `$SPARK_HOME/bundled/skills/<name>/SKILL.md`, and use triggers or scheduled wakeups for recurring or delayed checks.
 - **Peer conversations and skills** coordinate independent work across normal chats with handles, tracked requests (`spark request create`), and bundled skills covering coordination (`delegate`, `catch-up`, `council`, `verify`, `triage`, `takeover`), multi-step software and research practices (`audit-remediation`, `bug-report`, `focused-pr`, `pr-evidence`, `pr-pipeline`, `research-and-evaluation`, `simplicity-audit`), and read-only coordination (`coordinator`).
 - **Linked environments** let you work with conversations on another machine. Use `--environment` and the project path on that machine.
 
@@ -114,7 +114,7 @@ spark conversation answer <handle> --request <request_id> --answers '{"q1":"Appr
 - `spark conversation create` requires a registered project. Register another directory with `spark project register /absolute/path/to/project` first. An unknown path is an error. The command creates a conversation in `--project` (default `SPARK_PROJECT_PATH`, else Home), with optional `--provider`, `--model`, `--effort` and `--mode chat|plan` settings. Omit `--message` to create an idle conversation (prints `conversation_id`, `conversation_handle`, `project_path`, `chat_mode`, `settings` and `effective` so callers can message it with `spark send`; ambient `SPARK_CONVERSATION_HANDLE` is ignored when `--message` is omitted). When `--message` is given (`-` reads it from stdin and rejects empty or whitespace-only input), `--from` defaults to `SPARK_CONVERSATION_HANDLE` unless `--detached` is set: with a sender handle, Spark creates the conversation with the requested settings and delivers the opening message as a `thread.message` through its inbox (the same sender identity and batch delivery as `spark send`); with no sender (outside a session or with `--detached`), it sends a regular human user turn via `/turns` and prints the turn acceptance. Passing `--from` without `--message` or with `--detached` is a usage error.
 - `spark conversation interrupt`, `retry`, `delete` and `answer` take the conversation's handle and look up its id and project. `retry` retries `--turn <turn_id>`, else the newest failed turn, reading older pages until it finds one. `answer` answers `--request <request_id>`, else the only pending request, reading older pages as needed: `--option` or `--text` answers a request that asks one question; for several, `--answers` takes an answer for every question, keyed by question id; `--form` takes a form question's reply. An answer is sent once; if its outcome is lost, check with `spark conversation read <handle> --text`.
 - `spark conversation settings` prints a conversation's settings and chat mode, defaulting `<handle>` to `SPARK_CONVERSATION_HANDLE`; with `--provider`, `--model`, `--effort`, `--mode` or `--json` it changes them.
-- `spark conversation instructions` sets (`--message <text>`, or `--message -` to read stdin, up to 32 KiB) or clears (`--clear`) a conversation's custom instructions by handle. This control is local-owner only (`PUT /workspace/api/conversations/{id}/instructions`); agent sessions and remote peers cannot change custom instructions. Spark maintains no automatic chat memory: keep durable notes or working state in a dedicated subdirectory under `$SPARK_PROJECT_WORK_DIR` per purpose.
+- `spark conversation instructions` sets (`--message <text>`, or `--message -` to read stdin, up to 32 KiB) or clears (`--clear`) a conversation's custom instructions by handle. Local owners and paired machines can use `PUT /workspace/api/conversations/{id}/instructions`. Agent sessions cannot change custom instructions. Spark maintains no automatic chat memory: keep durable notes or working state in a dedicated subdirectory under `$SPARK_PROJECT_WORK_DIR` per purpose.
 - `spark models` lists available chat models and providers (`--project` defaults to `SPARK_PROJECT_PATH`; `--refresh` re-probes harnesses instead of reusing cached results).
 - `spark project list` lists registered projects. `spark project metadata` prints a directory's name, Git branch and commit; its path defaults to `SPARK_PROJECT_PATH`.
 - `spark usage` prints each provider's usage windows (`claude`, `codex`, `antigravity`) and `spark connection` each provider's sign-in status (`claude`, `codex`); `--provider <name>` reads one. A provider that cannot answer keeps its error in its entry, so the others still print. When every provider it reads fails, it still prints each one's error and exits nonzero, naming each failure on stderr. Both only read; sign in from the app's settings.
@@ -223,7 +223,7 @@ The Home project is the user's home folder, registered at startup. With the defa
 
 Conversations start from the assistant defaults in `guides/assistant.md` (resolved from project definitions, then user definitions, then `$SPARK_HOME/bundled/guides/assistant.md`; legacy project and user `roles/assistant.md` customizations are still read for compatibility).
 
-To tailor a specific conversation for a recurring responsibility or style, the local owner can set custom instructions of up to 32 KiB:
+To tailor a specific conversation for a recurring responsibility or style, local owners and paired machines can set custom instructions of up to 32 KiB:
 
 ```bash
 spark conversation instructions <handle> --message "Focus on release readiness and check CI status before answering."
@@ -231,7 +231,7 @@ spark conversation instructions <handle> --message -
 spark conversation instructions <handle> --clear
 ```
 
-Custom instructions are local-owner only and cannot be modified by agent sessions or remote peers. Spark maintains no automatic chat memory; when a conversation needs durable notes, checklists, or working artifacts across turns, keep them in a dedicated subdirectory under `$SPARK_PROJECT_WORK_DIR` per purpose.
+Agent sessions cannot modify custom instructions. Spark maintains no automatic chat memory; when a conversation needs durable notes, checklists, or working artifacts across turns, keep them in a dedicated subdirectory under `$SPARK_PROJECT_WORK_DIR` per purpose.
 
 For reusable engineering, research, and collaboration techniques, read portable Markdown skills at `$SPARK_HOME/bundled/skills/<name>/SKILL.md`:
 
@@ -295,7 +295,7 @@ Pass `--message -` to read multi-line message text from stdin (empty or whitespa
 
 Overview groups conversations by creation, messages and open requests. Agent graph follows the group across machines linked to the Spark serving your UI. Select a card with a machine badge to switch to that machine and open the chat. A connection records contact and can outlive the work. Only an open request indicates a response is due.
 
-The local owner can open **Chat controls** in the graph, select chats and pause or resume automatic delivery. Pausing holds incoming events including replies and trigger deliveries. It leaves active turns, manual messages and trigger schedules alone. Resuming makes the backlog eligible for delivery. Upgraded conversations from earlier releases start with paused inboxes so you can review them before resuming. To stop active work, select the working chats and confirm **Interrupt**. This sends a stop request to each current turn. Queued messages can still proceed once resumed. Each chat is changed separately, and the control reports failures.
+In a local or linked workspace, open **Chat controls** in the graph, select chats and pause or resume automatic delivery. Pausing holds incoming events including replies and trigger deliveries. It leaves active turns, manual messages and trigger schedules alone. Resuming makes the backlog eligible for delivery. Upgraded conversations from earlier releases start with paused inboxes so you can review them before resuming. To stop active work, select the working chats and confirm **Interrupt**. This sends a stop request to each current turn. Queued messages can still proceed once resumed. Each chat is changed separately, and the control reports failures.
 
 For coordination or multi-step techniques, read `$SPARK_HOME/bundled/skills/<name>/SKILL.md` (see Custom Instructions And Skills). To try a new method, write your own Markdown in a place the intended participants can read and point their assignments at it. Keep custom instructions outside the bundled library, which Spark replaces on startup.
 
@@ -344,13 +344,13 @@ spark request create --to user --message "May we include the donor's name in the
 spark request list --from self --to user
 ```
 
-Only the local owner can answer, in Inbox or from the owner CLI with `spark request resolve <id> --from user --message -`. The reply goes back to the asking conversation with the question and ID. If a turn is running, the answer waits in the inbox for the next turn. A requester can withdraw an obsolete question. Snooze hides the current item from active alerts in this browser and environment until restored or updated. Snoozing leaves the request open and visible under **Show snoozed**.
+You can answer in Inbox on the local or a paired machine, or from the owner CLI with `spark request resolve <id> --from user --message -`. The reply goes back to the asking conversation with the question and ID. If a turn is running, the answer waits in the inbox for the next turn. A requester can withdraw an obsolete question. Snooze hides the current item from active alerts in this browser and environment until restored or updated. Snoozing leaves the request open and visible under **Show snoozed**.
 
 ## Work on a linked environment
 
 Start or inspect conversations on another linked machine using `--environment` and the remote project path. A remote conversation uses normal peer messaging and can stay idle indefinitely.
 
-The graph refreshes linked machines about every 15 seconds while Overview or the graph is open. Each machine needs a compatible Spark version and a direct link from the viewing installation for live status. On a one-way link the recipient can see the sender of an incoming message as unavailable. Chat controls apply only to local chats. Tracked requests stay within a single machine.
+The graph refreshes linked machines about every 15 seconds while Overview or the graph is open. Each machine needs a compatible Spark version and a direct link from the viewing installation for live status. On a one-way link the recipient can see the sender of an incoming message as unavailable. Chat controls apply to chats on the active machine. Switch workspaces to control a chat on another machine. Tracked requests stay within a single machine.
 
 ```sh
 spark environment link list

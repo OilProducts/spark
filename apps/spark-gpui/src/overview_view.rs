@@ -357,9 +357,7 @@ impl Spark {
             let title = item.display_title();
             let meta = item.metadata();
             let ask = item.ask().to_owned();
-            let action = if is_req && self.api.remote.is_some() {
-                "View in Inbox →"
-            } else if is_req {
+            let action = if is_req {
                 "Reply in Inbox →"
             } else {
                 "Answer in chat →"

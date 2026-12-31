@@ -1,4 +1,4 @@
-//! Owner-only chat instructions. Keep edits with the chat's other in-memory drafts.
+//! Pinned chat instructions. Keep edits with the chat's other in-memory drafts.
 use super::*;
 
 pub(super) const LIMIT: usize = 32 * 1024;
@@ -331,13 +331,16 @@ impl Spark {
                 })
                 .unwrap_or(false);
             // PUT has no revision precondition. Never retry on a lost response.
+            let mut forbidden = false;
             let mut acknowledged = false;
             let mut after = before;
             if proceed {
-                acknowledged = api::json(api.instructions(&id, &text))
-                    .await
-                    .is_ok_and(|v| v["ok"] == true);
-                after = api.read_chat(&id, &path).await;
+                let result = api::json(api.instructions(&id, &text)).await;
+                forbidden = api::forbidden(&result);
+                if !forbidden {
+                    acknowledged = result.is_ok_and(|v| v["ok"] == true);
+                    after = api.read_chat(&id, &path).await;
+                }
             }
             let _ = this.update(cx, |v, cx| {
                 let Some(ed) = v
@@ -361,6 +364,8 @@ impl Spark {
                 }
                 ed.notice = Some(if !proceed {
                     "Nothing sent. Check this chat and retry."
+                } else if forbidden {
+                    api::FORBIDDEN
                 } else if confirmed {
                     if !acknowledged {
                         "Saved text verified without an acknowledgement."

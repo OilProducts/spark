@@ -251,10 +251,7 @@ impl Spark {
                     }
                 ),
                 false,
-                !ready
-                    || count == 0
-                    || (self.api.remote.is_some()
-                        && matches!(control, Action::Pause | Action::Resume)),
+                !ready || count == 0,
                 cx.listener(move |v, _: &(), w, cx| {
                     v.control_action(epoch, control, w, cx);
                 }),

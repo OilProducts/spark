@@ -2809,7 +2809,7 @@ impl Render for Spark {
                     .when(chat.running, |row| {
                         row.child(div().text_sm().text_color(colors.accent).child("Working…"))
                     })
-                    .when(chat.local() && self.api.remote.is_none(), |row| {
+                    .when(chat.local(), |row| {
                         row.child(self.instructions_button(id, chat, cx))
                     })
                     .when(chat.registration.is_none(), |row| {

@@ -186,7 +186,7 @@ impl Sharing {
             .when(status.enabled || status.active, |row| {
                 row.child(toggle(false, "Turn off sharing…"))
             });
-        let warning = "Invite only trusted machines. They can open projects and run tasks here. On configured desktops they can also install signed updates and restart Spark.";
+        let warning = "Invite only trusted machines. Paired machines have operator access. They can open projects, run tasks, manage chats and settings, and install signed updates and restart Spark on configured desktops.";
         let mut card = card
             .child(
                 v_flex()

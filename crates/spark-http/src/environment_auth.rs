@@ -739,8 +739,12 @@ struct CreateInviteRequest {
 /// `GET /environment/sharing`: returns this home's current LAN sharing status
 /// and candidate `https://` LAN origins when active.
 pub(crate) async fn get_sharing(
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
+    if principal != Principal::LocalOwner {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
     let status = state.lan_share.status().await?;
     Ok(Json(json!(status)))
 }

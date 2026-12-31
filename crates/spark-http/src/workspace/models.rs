@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
+use crate::Principal;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
@@ -84,9 +85,11 @@ struct AcpSignInRequest {
 
 /// Waits while the user finishes the harness's sign-in.
 async fn project_acp_sign_in(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     payload: Result<Json<AcpSignInRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     let result = tokio::task::spawn_blocking(move || {
         WorkspaceProjectService::new((*settings).clone()).acp_sign_in(
@@ -112,8 +115,10 @@ struct AcpSignInCancelQuery {
 
 /// Stops the harness's sign-in in progress, if any.
 async fn cancel_project_acp_sign_in(
+    Extension(principal): Extension<Principal>,
     payload: Result<Query<AcpSignInCancelQuery>, QueryRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let request = query_payload(payload)?;
     let cancelled = spark_agent_adapter::acp::cancel_sign_in(&request.harness_id);
     Ok(Json(json!({ "cancelled": cancelled })))
