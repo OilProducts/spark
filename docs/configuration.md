@@ -58,7 +58,7 @@ Spark reads `guides/assistant.md` from the first matching location in this order
 
 In the first two locations Spark also accepts the older `roles/assistant.md` format if the guide is absent. Spark refreshes the packaged guides and skills at startup. Keep edits in project or user files.
 
-Local owners can pin up to 32 KiB of guidance with `spark conversation instructions <handle> --message <text>` or clear it with `--clear`. Agents can keep durable working notes under `$SPARK_PROJECT_WORK_DIR`.
+Local owners and paired machines can pin up to 32 KiB of guidance with `spark conversation instructions <handle> --message <text>` or clear it with `--clear`. Agents can keep durable working notes under `$SPARK_PROJECT_WORK_DIR`.
 
 The settings sections provide explicit Save/Discard.
 
