@@ -619,21 +619,24 @@ impl Transcript {
         cx: &Context<Self>,
     ) -> TextView {
         let read_only = self.read_only;
+        let diagrams = enable_copy && !read_only;
+        let mut extensions = MarkdownExtensions::default()
+            .parser_revision(if diagrams { 4 } else { 3 })
+            .raw_html(false)
+            .plugin(links::Links {
+                view: cx.weak_entity(),
+                text: state.downgrade(),
+            })
+            .plugin(crate::math::Math::Inline)
+            .plugin(crate::math::Math::Display);
+        if diagrams {
+            extensions = extensions.plugin(crate::diagram::Mermaid(state.entity_id()));
+        }
         TextView::new(state)
             .selectable(true)
             .stream_fade(streaming)
             .style(Self::markdown_style(cx.theme()))
-            .markdown_extensions(
-                MarkdownExtensions::default()
-                    .parser_revision(3)
-                    .raw_html(false)
-                    .plugin(links::Links {
-                        view: cx.weak_entity(),
-                        text: state.downgrade(),
-                    })
-                    .plugin(crate::math::Math::Inline)
-                    .plugin(crate::math::Math::Display),
-            )
+            .markdown_extensions(extensions)
             .link(move |link, _| {
                 if read_only {
                     return None;
@@ -646,13 +649,7 @@ impl Transcript {
                 }
             })
             .code_block_actions(move |block, _, cx| {
-                render_code_actions(
-                    block.lang(),
-                    block.code(),
-                    enable_copy,
-                    !read_only && (streaming || enable_copy),
-                    cx,
-                )
+                render_code_actions(block.lang(), block.code(), enable_copy, cx)
             })
     }
 
@@ -3287,7 +3284,7 @@ fn typed_markdown(input: &str) -> String {
     out
 }
 
-fn copy_button(id: impl Into<SharedString>, text: String, muted: gpui::Hsla) -> Button {
+pub(super) fn copy_button(id: impl Into<SharedString>, text: String, muted: gpui::Hsla) -> Button {
     Button::new(id.into())
         .ghost()
         .xsmall()
@@ -3302,42 +3299,24 @@ fn render_code_actions(
     lang: Option<SharedString>,
     code: SharedString,
     enable_copy: bool,
-    preview: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = transcript_colors(theme).muted;
-    // The window owns the dialog, so it could outlive a remote snapshot.
-    let diagram = preview && lang.as_deref() == Some("mermaid");
-
     h_flex()
         .items_center()
         .gap_1p5()
-        .children(
-            lang.filter(|l| !diagram && !l.trim().is_empty())
-                .map(|lang| {
-                    div()
-                        .px_1p5()
-                        .py(px(1.))
-                        .rounded_sm()
-                        .bg(theme.background)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(muted)
-                        .child(lang)
-                }),
-        )
-        .children(diagram.then(|| {
-            let source = code.clone();
-            let button = Button::new("view-diagram")
-                .ghost()
-                .xsmall()
-                .label("View diagram")
-                .on_click(move |_, window, cx| {
-                    crate::diagram::open(source.clone(), !enable_copy, window, cx)
-                });
-            crate::ui::chat_button(button, "View diagram", false)
+        .children(lang.filter(|l| !l.trim().is_empty()).map(|lang| {
+            div()
+                .px_1p5()
+                .py(px(1.))
+                .rounded_sm()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(muted)
+                .child(lang)
         }))
         .children(enable_copy.then(|| copy_button("code-copy", code.to_string(), muted)))
         .into_any_element()
@@ -4781,7 +4760,7 @@ mod tests {
             let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
             assert!(tree.contains("\"Copy\""));
             assert!(!tree.contains("Preview print.png"));
-            for label in ["View diagram", "Show thinking", SAVE_LABEL] {
+            for label in ["Expand", "Show thinking", SAVE_LABEL] {
                 assert_eq!(tree.contains(label), !read_only, "{label}");
             }
         }
@@ -5408,7 +5387,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn mermaid_preview_opens_only_on_request_and_closes_on_escape(cx: &mut TestAppContext) {
+    fn completed_mermaid_is_inline_and_expands_until_escape(cx: &mut TestAppContext) {
         let (t, mut cx) = mount(cx);
         cx.simulate_accessibility_activation();
         let turns = [json!({"id":"a","role":"assistant","status":"complete"})];
@@ -5417,12 +5396,12 @@ mod tests {
         let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         set_owned(&t, &turns, std::slice::from_ref(&answer), true, &mut cx);
         cx.run_until_parked();
-        assert!(tree(&mut cx).contains("View diagram"));
+        assert!(!tree(&mut cx).contains("Expand"));
         answer["status"] = json!("complete");
         set_owned(&t, &turns, &[answer], false, &mut cx);
         cx.run_until_parked();
         let initial = tree(&mut cx);
-        assert_eq!(initial.matches("View diagram").count(), 1);
+        assert_eq!(initial.matches("Expand").count(), 1);
         assert!(!initial.contains("Mermaid diagram"));
         let enter = |cx: &mut VisualTestContext| {
             cx.simulate_keystrokes("enter");
@@ -5433,7 +5412,23 @@ mod tests {
         };
         cx.update(|w, cx| {
             w.focus_next(cx); // Message
-            w.focus_next(cx); // View diagram
+            w.focus_next(cx); // Expand
+            w.focus_next(cx); // Code
+        });
+        enter(&mut cx);
+        assert!(tree(&mut cx).contains("Diagram"));
+        enter(&mut cx);
+        assert!(tree(&mut cx).contains("Image"));
+        cx.update(|w, cx| w.focus_next(cx));
+        enter(&mut cx);
+        assert_eq!(
+            cx.update(|_, cx| cx.read_from_clipboard().unwrap().text())
+                .as_deref(),
+            Some("graph TD; A-->B")
+        );
+        cx.update(|w, cx| {
+            w.focus_prev(cx);
+            w.focus_prev(cx);
         });
         enter(&mut cx);
         let modal = tree(&mut cx);
@@ -5446,12 +5441,29 @@ mod tests {
             "content":"```mermaid\ngraph TD; A-->\n```"});
         set_owned(&t, &turns, &[peer], true, &mut cx);
         cx.run_until_parked();
-        assert!(tree(&mut cx).contains("View diagram"));
-        cx.update(|w, cx| crate::diagram::open("graph TD; A-->".into(), false, w, cx));
+        assert!(!tree(&mut cx).contains("Expand"));
+        assert!(tree(&mut cx).contains("Copy"));
+    }
+
+    #[gpui::test]
+    fn find_searches_inline_mermaid_source(cx: &mut TestAppContext) {
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        let t = app.read_with(&cx, |app, _| app.transcript.clone());
+        set_owned(
+            &t,
+            &[json!({"id":"a","role":"assistant","status":"complete"})],
+            &[
+                json!({"id":"m","turn_id":"a","kind":"assistant_message","status":"complete",
+            "content":"```mermaid\ngraph TD; Sketch-->Proof\n```"}),
+            ],
+            true,
+            &mut cx,
+        );
         cx.run_until_parked();
-        assert!(tree(&mut cx).contains("Preview unavailable"));
-        enter(&mut cx);
-        assert!(!tree(&mut cx).contains("Preview unavailable"));
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("Sketch-->Proof");
+        cx.run_until_parked();
+        t.read_with(&cx, |t, _| assert_eq!(t.active_match(), Some("msg:m")));
     }
 
     #[test]

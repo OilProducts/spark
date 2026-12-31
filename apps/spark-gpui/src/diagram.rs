@@ -1,152 +1,70 @@
-//! Render a snapshot on demand, keeping the original code block and Copy intact.
+//! Inline Mermaid snapshots. Only raster pixels leave the renderer.
+use crate::Button;
 use gpui::{
-    App, ImageSource, InteractiveElement as _, ObjectFit, ParentElement as _, RenderImage,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, img, px,
+    App, AppContext as _, Entity, EntityId, ImageSource, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, RenderImage, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Window, div, img, px,
 };
 use gpui_component::{
-    ActiveTheme as _, WindowExt as _,
+    ActiveTheme as _, Sizable as _, WindowExt as _,
+    button::ButtonVariants as _,
     dialog::{DialogClose, DialogFooter},
+    h_flex,
+    text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast},
+    v_flex,
 };
-use mmdflux::{
-    OutputFormat, RenderConfig, SvgThemeConfig, builtins::default_registry, payload::Diagram,
+use merman::{
+    Renderer,
+    model::resources::{InputResourceLimitId as Input, InputResourcePolicy},
+    svg::{RenderResourcePolicy, ResourceLimitId as Limit},
+    theme::{Appearance, BuiltinPreset},
 };
 use resvg::{tiny_skia, usvg};
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
-// mmdflux accepts trailing text on headers and can discard directives without
-// warning. Admit only one plain relationship per line and check the edge count.
-fn relationship_count(source: &str, kind: &str) -> Option<usize> {
-    let mut lines = source.lines().map(str::trim);
-    if lines.next()? != kind {
-        return None;
-    }
-    let class = kind == "classDiagram";
-    let endpoint = |id: &str| {
-        (!class && id == "[*]")
-            || (id.starts_with(|c: char| c.is_ascii_alphabetic())
-                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-    };
-    let mut count = 0;
-    for line in lines.filter(|line| !line.is_empty()) {
-        let mut parts = line.splitn(2, ':');
-        let mut words = parts.next()?.split_whitespace();
-        let (from, arrow, to) = (words.next()?, words.next()?, words.next()?);
-        let valid_arrow =
-            arrow == "-->" || class && matches!(arrow, "<|--" | "--|>" | "..>" | "*--" | "o--");
-        if !endpoint(from) || !valid_arrow || !endpoint(to) || words.next().is_some() {
-            return None;
-        }
-        if let Some(label) = parts.next().map(str::trim)
-            && (label.is_empty()
-                || !label
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || " _-.,!?".contains(c)))
-        {
-            return None;
-        }
-        count += 1;
-    }
-    Some(count)
-}
-
-fn validated_source(source: &str) -> Option<&str> {
-    // Keep configuration and fan-out expansion out of the parser.
-    if source.len() > 1024 || source.contains('&') || source.contains("%%") {
-        return None;
-    }
-    let source = source.trim_start();
-    let kind = source.split_whitespace().next()?;
-    let mut groups = 0;
-    let expected_edges = match kind {
-        "classDiagram" | "stateDiagram" | "stateDiagram-v2" => {
-            Some(relationship_count(source, kind)?)
-        }
-        "sequenceDiagram" => None,
-        "graph" | "flowchart" => {
-            // mmdflux 2.6.1 can backtrack recursively on subgraphs and silently
-            // discard lines it doesn't recognize, even inside a multiline label.
-            let lower = source.to_ascii_lowercase();
-            // Bound even malformed or nested starts before invoking the parser.
-            groups = lower.matches("subgraph").count();
-            if groups > 4
-                || lower.lines().map(str::trim_start).any(|line| {
-                    line.starts_with("acctitle")
-                        || line.starts_with("accdescr")
-                        || line
-                            .starts_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == ';'))
-                })
-            {
-                return None;
-            }
-            None
-        }
-        _ => return None,
-    };
-    if !source.is_ascii() {
-        let font = latex_rust::MathFont::stix_two_text().ok()?;
-        for c in source.chars().filter(|c| !c.is_ascii()) {
-            // The sequence parser uses byte offsets from a lowercase copy.
-            if kind == "sequenceDiagram"
-                && c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8()
-            {
-                return None;
-            }
-            font.glyph(c).ok()?;
-        }
-    }
-    // ponytail: render_diagram reparses the same source. Check the model
-    // before layout, since a single statement can create many edges and
-    // user styles can supply raw SVG attributes.
-    let registry = default_registry();
-    let parser = registry.create(registry.detect(source)?)?;
-    if !parser.validation_warnings(source).is_empty() {
-        return None;
-    }
-    let supported = match parser.parse(source).ok()?.into_payload().ok()? {
-        Diagram::Flowchart(graph) | Diagram::State(graph) | Diagram::Class(graph) => {
-            (1..=16).contains(&graph.nodes.len())
-                && graph.edges.len() <= 16
-                && expected_edges.is_none_or(|count| count == graph.edges.len())
-                && graph.subgraphs.len() == groups
-                && graph.subgraphs.values().all(|g| {
-                    g.parent.is_none()
-                        && !g.nodes.is_empty()
-                        && g.style.is_empty()
-                        && g.class_names.is_empty()
-                })
-                && graph
-                    .nodes
-                    .values()
-                    .all(|n| n.style.is_empty() && n.class_names.is_empty())
-                && graph
-                    .edges
-                    .iter()
-                    .all(|e| e.minlen <= 1 && e.style.is_empty())
-        }
-        Diagram::Sequence(seq) => {
-            (1..=8).contains(&seq.participants.len())
-                && seq.events.len() <= 16
-                && seq.participant_boxes.iter().all(|b| b.color.is_none())
-        }
-    };
-    supported.then_some(source)
-}
+const MAX_BYTES: usize = 16 * 1024;
 
 fn preview(source: &str, dark: bool) -> Option<RenderImage> {
-    let source = validated_source(source)?;
-    let config = RenderConfig {
-        svg_theme: Some(SvgThemeConfig {
-            name: Some(if dark { "github-dark" } else { "github-light" }.into()),
-            // GitHub Light's default strokes are faint. Keep borders distinct from
-            // text because mmdflux draws actor names across the stick figures.
-            line: Some(if dark { "#94acd3" } else { "#1f2328" }.into()),
-            border: Some(if dark { "#7286a5" } else { "#59636e" }.into()),
-            surface: dark.then(|| "#273342".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
+    if source.len() > MAX_BYTES {
+        return None;
+    }
+    let lower = source.to_ascii_lowercase();
+    if ["<script", "javascript:", "file:", "url(", "http:", "https:"]
+        .iter()
+        .any(|token| lower.contains(token))
+    {
+        return None;
+    }
+    let input = InputResourcePolicy::default()
+        .with_limit(Input::MaxSourceBytes, MAX_BYTES)
+        .ok()?
+        .with_limit(Input::MaxModelItems, 256)
+        .ok()?
+        .with_limit(Input::MaxModelNestingDepth, 12)
+        .ok()?
+        .with_limit(Input::MaxModelTextBytes, MAX_BYTES)
+        .ok()?;
+    let render = RenderResourcePolicy::default()
+        .with_limit(Limit::MaxSvgBytes, 1024 * 1024)
+        .ok()?
+        .with_limit(Limit::MaxLayoutWorkUnits, 500_000)
+        .ok()?
+        .with_limit(Limit::MaxPreparedTextRetainedBytes, 1024 * 1024)
+        .ok()?;
+    let appearance = if dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
     };
-    let svg = mmdflux::render_diagram(source, OutputFormat::Svg, &config).ok()?;
+    let svg = Renderer::builder()
+        .fast_defaults()
+        .with_theme_preset(BuiltinPreset::Monograph, Some(appearance))
+        .with_input_resource_policy(input)
+        .with_render_resource_policy(render)
+        .build()
+        .ok()?
+        .render_svg(source)
+        .ok()?;
 
     // Use the same embedded face on both platforms. Disable usvg's default
     // file and data URL resolvers even though the SVG is generated locally.
@@ -158,13 +76,13 @@ fn preview(source: &str, dark: bool) -> Option<RenderImage> {
         },
         ..Default::default()
     };
-    options
-        .fontdb_mut()
-        .load_font_data(latex_rust::STIX_TWO_TEXT_OTF.to_vec());
-    options
-        .fontdb_mut()
-        .set_sans_serif_family(latex_rust::STIX_TWO_TEXT_NAME);
-    let tree = usvg::Tree::from_str(&svg, &options).ok()?;
+    let fonts = options.fontdb_mut();
+    fonts.load_font_data(latex_rust::STIX_TWO_TEXT_OTF.to_vec());
+    fonts.load_font_data(latex_rust::STIX_TWO_MATH_OTF.to_vec());
+    fonts.set_sans_serif_family(latex_rust::STIX_TWO_TEXT_NAME);
+    fonts.set_monospace_family(latex_rust::STIX_TWO_TEXT_NAME);
+    fonts.set_serif_family(latex_rust::STIX_TWO_TEXT_NAME);
+    let tree = usvg::Tree::from_str(svg.svg(), &options).ok()?;
     // Fit the bitmap budget before allocating, preserving the aspect ratio.
     let size = tree.size();
     let scale = 2_f32.min(2400. / size.width()).min(1600. / size.height());
@@ -184,56 +102,221 @@ fn preview(source: &str, dark: bool) -> Option<RenderImage> {
     Some(RenderImage::new([image::Frame::new(bitmap)]))
 }
 
-pub(super) fn open(source: gpui::SharedString, streaming: bool, window: &mut Window, cx: &mut App) {
-    let diagram = preview(&source, cx.theme().is_dark()).map(Arc::new);
-    window.open_dialog(cx, move |dialog, window, _| {
-        let title = match (&diagram, streaming) {
-            (None, _) => "Preview unavailable",
-            (_, true) => "Mermaid diagram · Reply in progress",
-            _ => "Mermaid diagram",
+type Snapshot = Option<Result<Arc<RenderImage>, ()>>;
+
+#[derive(Default)]
+struct Cache(VecDeque<(SharedString, bool, Entity<Snapshot>)>);
+impl gpui::Global for Cache {}
+
+fn snapshot(source: SharedString, dark: bool, cx: &mut App) -> Entity<Snapshot> {
+    // Keep the exact source as key, so a hash collision can never show another message.
+    let cache = &mut cx.default_global::<Cache>().0;
+    if let Some(i) = cache
+        .iter()
+        .position(|(s, d, _)| *d == dark && *s == source)
+    {
+        let entry = cache.remove(i).unwrap();
+        cache.push_front(entry);
+        return cache[0].2.clone();
+    }
+    let state = cx.new(|cx| {
+        cx.on_release(|value: &mut Snapshot, cx| {
+            if let Some(Ok(image)) = value.take() {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
+        None
+    });
+    let cache = &mut cx.default_global::<Cache>().0;
+    cache.push_front((source.clone(), dark, state.clone()));
+    cache.truncate(12);
+    let weak = state.downgrade();
+    cx.spawn(async move |cx| {
+        #[cfg(not(target_family = "wasm"))]
+        let result = cx
+            .background_executor()
+            .spawn(async move { preview(&source, dark) })
+            .await;
+        #[cfg(target_family = "wasm")]
+        let result = {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            preview(&source, dark)
         };
-        let dialog = dialog.title(title).centered().close_button(false).footer(
-            DialogFooter::new().child(DialogClose::new().trigger(|button| {
-                let button = button.label("Close");
+        let _ = weak.update(cx, |value, cx| {
+            *value = Some(result.map(Arc::new).ok_or(()));
+            cx.notify();
+        });
+    })
+    .detach();
+    state
+}
+
+pub(super) struct Mermaid(pub EntityId);
+
+impl MarkdownPlugin for Mermaid {
+    fn name(&self) -> &str {
+        "mermaid"
+    }
+    fn is_block(&self) -> bool {
+        true
+    }
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        _: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Code(code) = node else {
+            return None;
+        };
+        (code.lang.as_deref() == Some("mermaid") && code.value.len() <= MAX_BYTES)
+            .then(|| MarkdownNode::new(self.name(), ()).text(code.value.clone()))
+    }
+
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let source = SharedString::from(node.as_text().to_owned());
+        let dark = cx.theme().is_dark();
+        let text = self.0;
+        let offset = node.source_range().unwrap_or_default().start;
+        let id = format!("mermaid:{text:?}:{offset}:{dark}:{}", node.as_text());
+        let state = window.use_keyed_state(id, cx, |_, cx| {
+            let image = snapshot(source.clone(), dark, cx);
+            let observer = cx.observe(&image, move |_, _, cx| App::notify(cx, text));
+            (image, false, observer)
+        });
+        let (image, code, _) = state.read(cx);
+        let image = image
+            .read(cx)
+            .as_ref()
+            .and_then(|v| v.as_ref().ok())
+            .cloned();
+        let mut header = h_flex().gap_1().justify_end();
+        if let Some(bitmap) = image.clone() {
+            let original = source.clone();
+            let expand = Button::new("expand")
+                .ghost()
+                .xsmall()
+                .label("Expand")
+                .on_click(move |_, w, cx| open(original.clone(), bitmap.clone(), w, cx));
+            let label = if *code { "Diagram" } else { "Code" };
+            let toggle = state.clone();
+            let switch = Button::new("toggle")
+                .ghost()
+                .xsmall()
+                .label(label)
+                .on_click(move |_, _, cx| {
+                    toggle.update(cx, |item, cx| {
+                        item.1 = !item.1;
+                        App::notify(cx, text);
+                    })
+                });
+            header = header.child(expand).child(switch);
+        }
+        let theme = cx.theme();
+        let copy =
+            crate::transcript::copy_button("copy", source.to_string(), theme.muted_foreground);
+        let mut card = v_flex()
+            .id(("mermaid", offset))
+            .w_full()
+            .min_w_0()
+            .p_2()
+            .border_1()
+            .rounded_md()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .child(header.child(copy));
+        if let Some(image) = image.filter(|_| !*code) {
+            card = card.child(picture(
+                source,
+                image.clone(),
+                px((image.size(0).height.0 as f32 / 2.).clamp(100., 360.)),
                 #[cfg(target_family = "wasm")]
-                return crate::browser::Control {
-                    item: button,
-                    label: "Close".into(),
-                    disabled: false,
-                    kind: crate::browser::Kind::Dialog(title),
-                    row: None,
-                    reading: None,
-                    track: gpui_component::button::Button::track_focus,
-                };
-                #[cfg(not(target_family = "wasm"))]
-                button
-            })),
+                None,
+            ));
+        } else {
+            card = card.child(
+                div()
+                    .id("source")
+                    .overflow_x_scroll()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .child(source),
+            );
+        }
+        card
+    }
+}
+
+fn picture(
+    source: SharedString,
+    image: Arc<RenderImage>,
+    height: gpui::Pixels,
+    #[cfg(target_family = "wasm")] dialog: Option<&'static str>,
+) -> impl IntoElement {
+    let item = div()
+        .id("picture")
+        .role(gpui::Role::Image)
+        .aria_label(source.clone())
+        .flex()
+        .w_full()
+        .h(height)
+        .child(
+            img(ImageSource::Render(image))
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .object_fit(ObjectFit::Contain),
         );
-        let Some(image) = &diagram else {
-            return dialog
-                .child("Try a small flowchart, sequence diagram, or one class relationship or state transition per line. Omit styles and comments. Check the source for unfinished lines.");
-        };
-        let size = image.size(0);
-        let width = px(size.width.0 as f32 / 2.);
-        let height = px(size.height.0 as f32 / 2.);
-        dialog
-            .width((width + px(60.)).max(px(360.)))
-            .child(
-                gpui::div()
-                    .id("mermaid")
-                    .role(gpui::Role::Image)
-                    .aria_label(source.clone())
-                    .flex()
-                    .w_full()
-                    .h(height.min((window.viewport_size().height - px(160.)).max(px(1.))))
-                    .child(
-                        img(ImageSource::Render(image.clone()))
-                            .size_full()
-                            .min_h_0()
-                            .min_w_0()
-                            .object_fit(ObjectFit::Contain),
-                    ),
-            )
+    #[cfg(target_family = "wasm")]
+    return crate::browser::Control {
+        item,
+        label: source,
+        disabled: false,
+        kind: crate::browser::Kind::Image(dialog),
+        row: None,
+        reading: None,
+        track: gpui::InteractiveElement::track_focus,
+    };
+    #[cfg(not(target_family = "wasm"))]
+    item
+}
+
+fn open(source: SharedString, image: Arc<RenderImage>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, _| {
+        let title = "Mermaid diagram";
+        let dialog =
+            dialog
+                .title(title)
+                .centered()
+                .close_button(false)
+                .footer(
+                    DialogFooter::new().child(DialogClose::new().trigger(|button| {
+                        let button = button.label("Close");
+                        #[cfg(target_family = "wasm")]
+                        return crate::browser::Control {
+                            item: button,
+                            label: "Close".into(),
+                            disabled: false,
+                            kind: crate::browser::Kind::Dialog(title),
+                            row: None,
+                            reading: None,
+                            track: gpui_component::button::Button::track_focus,
+                        };
+                        #[cfg(not(target_family = "wasm"))]
+                        button
+                    })),
+                );
+        let viewport = window.viewport_size();
+        dialog.width(viewport.width * 0.9).child(picture(
+            source.clone(),
+            image.clone(),
+            (viewport.height - px(160.)).max(px(1.)),
+            #[cfg(target_family = "wasm")]
+            Some(title),
+        ))
     });
 }
 
@@ -242,85 +325,117 @@ mod tests {
     use super::*;
 
     #[test]
-    fn previews_small_mermaid_diagrams_only() {
-        for source in [
-            "\n\ngraph TD; A[stop]-->B[Café]",
-            "flowchart LR\nA[stop] --> B{Open?}\nB -->|Yes| C[North]\nB -->|No| D[East]",
-            "graph TD\nsubgraph Route\nA[stop]-->B\nend",
-            "graph TD\nsubgraph studio[\"Print Studio\"]\nA[stop]-->B\nend",
-            "flowchart LR\nsubgraph stop\nA-->B\nend\nsubgraph Exit\nC-->D\nend\nB-->C",
-            "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Done : stop\n  Done --> [*]",
-            "stateDiagram\nIdle --> Done:stop in subgraph",
-            "classDiagram\nGraph *-- Subgraph\nSubgraph --> Node : stop",
-            "sequenceDiagram\nSam->>Kim: stop\nKim-->>Sam: Yes!",
-        ] {
-            for dark in [true, false] {
-                let img = preview(source, dark).expect(source);
-                // Reorder the same letters so only the label changes, not the layout.
-                let other = preview(&source.replace("stop", "post"), dark).unwrap();
-                assert_eq!(img.size(0), other.size(0));
-                assert!(
-                    img.as_bytes(0).unwrap() != other.as_bytes(0).unwrap(),
-                    "{source}"
-                );
+    fn diagram_labels() {
+        // Sample only label interiors, excluding rules and outlines. In particular
+        // the sequence badges, class rows and ER types need a monospace mapping.
+        type Region = (usize, usize, usize, usize);
+        let cases: &[(&str, &[Region])] = &[
+            (
+                "flowchart LR\nsubgraph Studio\nsubgraph Print\nA[Sketch] --> B[Proof]\nend\nB --> C[Publish]\nend\nstyle B fill:#4a6480,color:#fff",
+                &[(590, 165, 690, 218)],
+            ),
+            (
+                "sequenceDiagram\nNote over Ada,Ben: Review\nloop Daily\nAda->>Ben: Draft\nalt Ready\nBen-->>Ada: Ship\nelse Later\nBen-->>Ada: Edit\nend\nend",
+                &[(214, 238, 286, 273), (234, 405, 293, 438)],
+            ),
+            (
+                "stateDiagram-v2\nstate Active {\nIdle --> Busy\n}\nnote right of Active : Working",
+                &[(486, 195, 620, 244)],
+            ),
+            (
+                "classDiagram\nclass Library {\n+List~Book~ books\n+checkout() Book\n}",
+                &[(34, 105, 283, 146), (34, 182, 272, 224)],
+            ),
+            (
+                "erDiagram\nBOOK {\nstring title\nint pages\n}",
+                &[(28, 98, 116, 140), (28, 164, 106, 202)],
+            ),
+            (
+                "gantt\ndateFormat YYYY-MM-DD\nDraft :2026-01-01, 4d",
+                &[(757, 106, 841, 135)],
+            ),
+            (
+                "pie\n\"Draft\" : 40\n\"Ready\" : 60",
+                &[(910, 388, 1015, 432)],
+            ),
+            (
+                "mindmap\n  root((Studio))\n    Print\n    Design",
+                &[(322, 50, 420, 105)],
+            ),
+            (
+                "gitGraph\n  commit id: \"Draft\"\n  branch review\n  commit id: \"Edit\"",
+                &[(52, 24, 120, 52)],
+            ),
+        ];
+        for &(source, labels) in cases {
+            for dark in [false, true] {
+                let image = preview(source, dark).unwrap();
+                let size = image.size(0);
+                assert!(size.width.0 <= 2400 && size.height.0 <= 1600);
+                let stride = size.width.0 as usize * 4;
+                let bytes = image.as_bytes(0).unwrap();
+                for &(x, y, right, bottom) in labels {
+                    let values = (y..bottom).flat_map(|row| {
+                        bytes[row * stride + x * 4..row * stride + right * 4]
+                            .iter()
+                            .step_by(4)
+                    });
+                    let contrast = values.clone().max().unwrap() - values.min().unwrap();
+                    assert!(contrast > 70, "{source} at {x},{y} dark={dark}");
+                }
             }
         }
-        let mut arrows = std::collections::HashSet::new();
-        for arrow in ["-->", "<|--", "--|>", "..>", "*--", "o--"] {
-            let diagram = preview(&format!("classDiagram\nTrain {arrow} Car"), true).unwrap();
-            assert!(
-                arrows.insert(diagram.as_bytes(0).unwrap().to_vec()),
-                "{arrow}"
-            );
-        }
-        let tall = preview("graph TD; A-->B-->C-->D-->E-->F-->G-->H-->I", true).unwrap();
-        assert_eq!(tall.size(0).height.0, 1600);
+    }
+
+    #[gpui::test]
+    fn mermaid_cache_shares_pending_success_and_failure_by_theme(cx: &mut gpui::TestAppContext) {
+        let (light, dark, invalid) = cx.update(|cx| {
+            let source = SharedString::from("flowchart LR\nA-->B");
+            let light = snapshot(source.clone(), false, cx);
+            assert_eq!(light, snapshot(source.clone(), false, cx));
+            (
+                light,
+                snapshot(source, true, cx),
+                snapshot("bad".into(), false, cx),
+            )
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let pixels = |entry: &Entity<Snapshot>| {
+                entry
+                    .read(cx)
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .as_bytes(0)
+                    .unwrap()
+                    .to_vec()
+            };
+            assert_ne!(pixels(&light), pixels(&dark));
+            assert!(matches!(invalid.read(cx), Some(Err(()))));
+            assert_eq!(invalid, snapshot("bad".into(), false, cx));
+        });
+    }
+
+    #[test]
+    fn diagram_fallback() {
+        let group = (0..300)
+            .map(|i| format!("N{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
         for source in [
-            "graph TD; A-->B; style A rx:2",
-            "graph TD\nA-->B\nstyle A font-family:monospace",
-            "graph TD; A-->B; classDef default fill:red",
-            "graph TD; A-->B; linkStyle 0 stroke-width:2",
-            "graph TD; A-->B style A rx:2",
-            "graph TD; classDef emphasis fill:red; A:::emphasis --> B",
-            "graph TD\nA[one\n- two\nthree]-->B",
-            "sequenceDiagram\nA->>B: İstanbul",
-            "graph TD\nsubgraph Route\nA-->B",
-            "graph TD\nsubgraph Route\nsubgraph Street\nA-->B\nend\nend",
-            "graph TD\nsubgraph Route\nA-->B\nend\nstyle Route fill:red",
-            &format!("graph TD\n{}A-->B", "subgraph Route\n".repeat(32)),
-            "graph LR; A------>B",
-            "graph LR; A-->B-->C-->D-->E-->F-->G-->H-->I-->J-->K-->L-->M-->N-->O-->P-->Q",
-            &format!("graph TD; A{}", "-->A".repeat(17)),
-            "sequenceDiagram\nA->>B:x\nC->>D:x\nE->>F:x\nG->>H:x\nI->>A:x",
-            &format!("sequenceDiagram\n{}", "A->>B:x\n".repeat(17)),
-            "stateDiagram-v2\n[*] --> Idle\nstate Busy {\nIdle --> Active\n}",
-            "stateDiagram\nIdle --> Done\nIdle --> Done:::highlight",
-            "stateDiagram\nIdle --> Done\nclick --> Done",
-            "stateDiagram\nIdle --> Done\nIdle --> Done --> Idle",
-            "stateDiagram\nIdle --> Done\nstyle Idle fill:red",
-            "stateDiagram\n[*] --> Idle\n__root_start --> Done",
-            "stateDiagram\nIdle <--> Done",
-            "stateDiagram\nIdle --> Done : stop; Done --> Idle",
-            "classDiagram\nsubgraph Route\nCar --> Road\nend",
-            "classDiagram\nnamespace Route {\nCar --> Road\n}",
-            "classDiagram\nCar <-- Road",
-            "classDiagram Car --> Road\nRoad --> City",
-            "classDiagram\nCar --> Road\nclass City",
-            "classDiagram\nCar --> Road\ndirection --> City",
-            "classDiagram\nCar --> Road\nRoad --> City :",
-            "classDiagram\nCar --> Road; Road --> City",
-            &format!("classDiagram\n{}", "Car --> Road\n".repeat(17)),
-            "not a diagram",
-            "graph TD",
-            "sequenceDiagram",
-            "graph TD; A[星]-->B",
-            "graph TD\nA -->",
-            "graph TD\nA & B --> C",
-            "sequenceDiagram\nthis is not a message",
-            "%%{init: {}}%%\ngraph TD; A-->B",
-            &format!("graph LR; A[{}]-->B", "a".repeat(1024)),
+            format!("flowchart TD\n{}", "subgraph S\n".repeat(28)),
+            format!("flowchart TD\n{}", "subgraph S\n".repeat(3000)),
+            format!("graph LR\n{group} --> {group}"),
+            " ".repeat(MAX_BYTES + 1),
+            "graph TD; A-->".into(),
+            "graph LR\nA[<script>alert(1)</script>]".into(),
+            "flowchart LR\nclick A \"javascript:alert(1)\"".into(),
+            "flowchart LR\nA[file:///tmp/x]".into(),
+            "flowchart LR\nstyle A fill:url(https://example.test)".into(),
         ] {
-            assert!(preview(source, true).is_none(), "{source}");
+            assert!(preview(&source, false).is_none(), "{source}");
         }
     }
 }
