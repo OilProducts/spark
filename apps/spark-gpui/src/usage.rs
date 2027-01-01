@@ -94,13 +94,15 @@ fn reported(
             None => anyhow::bail!("Unknown registration"),
         }
     }
-    let mut limits = Vec::<Limit>::deserialize(&data["windows"])?;
-    for limit in &mut limits {
+    let limits = Vec::<Limit>::deserialize(&data["windows"])?;
+    for limit in &limits {
         ensure!(
             label(&limit.label) && (0.0..=100.0).contains(&limit.used_percent),
             "Invalid window"
         );
-        limit.reset = limit.reset.as_deref().map(triggers::utc).transpose()?;
+        if let Some(reset) = &limit.reset {
+            time::OffsetDateTime::parse(reset, &time::format_description::well_known::Rfc3339)?;
+        }
     }
     let mut name = name.to_owned();
     if optional && let Some(custom) = data["name"].as_str().filter(|s| label(s) && *s != name) {
@@ -137,31 +139,20 @@ async fn read(
     reported(response.json().await?, key, name, optional)
 }
 
-fn compact(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{}M", (n as f64 / 100_000.).round() / 10.)
-    } else if n >= 1000 {
-        format!("{}k", (n as f64 / 1000.).round())
-    } else {
-        n.to_string()
-    }
-}
-
 fn context(turn: &Value, short: bool) -> Option<String> {
     if turn["checkpoint"] == true {
         return (!short).then(|| "Checkpoint · Fresh context on the next turn.".into());
     }
     let c = &turn["token_usage"]["context"];
     let window = c["window_tokens"].as_u64().filter(|n| *n > 0)?;
-    let count = |n: u64| if short { compact(n) } else { n.to_string() };
-    Some(match c["used_tokens"].as_u64() {
-        None => format!("Context window {}", count(window)),
-        Some(used) => format!(
-            "Context {} / {} · {}%",
-            count(used),
-            count(window),
-            (used as f64 * 100. / window as f64).round()
-        ),
+    let Some(used) = c["used_tokens"].as_u64() else {
+        return (!short).then(|| format!("Context window {window}"));
+    };
+    let percent = (used as f64 * 100. / window as f64).round();
+    Some(if short {
+        format!("{percent}%")
+    } else {
+        format!("Context {used} / {window} · {percent}%")
     })
 }
 
@@ -394,37 +385,37 @@ impl Spark {
         rows
     }
 
-    pub(super) fn usage_button(&self, cx: &Context<Self>) -> Button {
-        let mut title = String::from("Usage");
-        if self.chat_visible()
-            && !self.disconnected
-            && let Some(detail) = self
-                .history
-                .latest_assistant()
-                .and_then(|t| context(t, true))
-        {
-            title.push_str(&format!(" · {detail}"));
+    pub(super) fn context_meter(&self) -> Option<String> {
+        let turn = self.history.latest_assistant()?;
+        if self.disconnected || turn["checkpoint"] == true {
+            return None;
         }
-        Button::new("usage")
-            .w_full()
-            .xsmall()
-            .label(title.clone())
+        context(turn, false)
+    }
+
+    pub(super) fn usage_button(&self, button: Button, narrow: bool, cx: &Context<Self>) -> Button {
+        let turn = self
+            .history
+            .latest_assistant()
+            .filter(|_| self.visible_panel().is_chat() && !self.disconnected);
+        let title = turn
+            .and_then(|t| context(t, false))
+            .map_or_else(|| "Usage".to_owned(), |detail| format!("Usage · {detail}"));
+        button
+            .tooltip(title.clone())
             .accessibility_label(title)
-            .aria_selected(self.showing_limits())
+            .child(workspace_bar::icon("M3 18a10 10 0 1 1 18 0 M12 14l5-6"))
+            .when(!narrow, |b| b.children(turn.and_then(|t| context(t, true))))
             .on_click(cx.listener(|v, e: &gpui::ClickEvent, w, cx| {
                 if e.click_count() != 1 {
                     return;
                 }
                 v.sidebar.open = false;
-                if v.showing_limits() {
+                if v.usage.is_some() {
                     v.close_usage(w, cx);
                     return;
                 }
-                if v.usage.is_none() && !v.chat_visible() && !v.overview_visible() {
-                    v.open_overview(w, cx);
-                }
-                v.peer_on_resume = None;
-                v.overview.choosing = false;
+                v.prepare_popover(cx);
                 v.picker_focus.focus(w, cx);
                 v.refresh_usage(cx);
             }))
@@ -571,7 +562,10 @@ mod tests {
         let Plan::Reported(windows) = provider.plan else {
             panic!()
         };
-        assert_eq!(windows[0].reset.as_deref(), Some("2046-01-01 21:15:00 UTC"));
+        assert_eq!(
+            triggers::utc(windows[0].reset.as_deref().unwrap()).unwrap(),
+            "2046-01-01 21:15:00 UTC"
+        );
         assert!(windows[1].reset.is_none());
         assert!(
             reported(
@@ -620,11 +614,12 @@ mod tests {
     #[test]
     fn window_only_zero_usage_and_checkpoint_are_distinct() {
         let mut turn = json!({"token_usage":{"context":{"window_tokens":1000000}}});
-        assert_eq!(context(&turn, true).unwrap(), "Context window 1M");
+        assert!(context(&turn, true).is_none());
+        assert_eq!(context(&turn, false).unwrap(), "Context window 1000000");
         turn["token_usage"]["context"]["used_tokens"] = json!(0);
         assert_eq!(context(&turn, false).unwrap(), "Context 0 / 1000000 · 0%");
         turn["token_usage"]["context"]["used_tokens"] = json!(24000);
-        assert_eq!(context(&turn, true).unwrap(), "Context 24k / 1M · 2%");
+        assert_eq!(context(&turn, true).unwrap(), "2%");
         turn["checkpoint"] = json!(true);
         assert!(context(&turn, true).is_none());
         assert!(context(&turn, false).unwrap().contains("Checkpoint"));

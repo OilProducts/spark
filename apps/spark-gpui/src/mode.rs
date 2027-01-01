@@ -25,6 +25,7 @@ pub(super) struct Controls {
     pub can_chat: bool,
     pub can_plan: bool,
     pub hint: Option<String>,
+    pub quiet: bool,
 }
 
 impl Draft {
@@ -177,11 +178,6 @@ impl Spark {
                     return Err("Check the project before starting a new chat.");
                 }
             }
-            Intent::Fork | Intent::Rename(_) | Intent::Local("/instructions")
-                if self.api.remote.is_some() =>
-            {
-                return Err("Open Spark on that machine to use this command.");
-            }
             Intent::Fork | Intent::Rename(_) | Intent::Local("/agents" | "/instructions")
                 if draft.blank.is_some() =>
             {
@@ -256,7 +252,12 @@ impl Spark {
             && !d.attachments.pending();
         let plan = self.model_ready() && self.plan_supported();
         let text = self.composer.read(cx).value();
-        let hint = match self.intent(&text, d, c) {
+        let intent = self.intent(&text, d, c);
+        // Routine hints stay on the mode button.
+        let quiet = matches!(intent, Ok(Intent::Send(None, _)))
+            && !changed
+            && (plan || current == Mode::Chat);
+        let hint = match intent {
             Err(error) => Some(error.into()),
             Ok(Intent::Fork | Intent::Rename(_)) if self.chat_action_pending(id) => {
                 Some("Waiting for a chat change…".into())
@@ -288,6 +289,7 @@ impl Spark {
             can_chat: allowed && (current != Mode::Chat || changed),
             can_plan: allowed && plan && (current != Mode::Plan || changed),
             hint,
+            quiet,
         })
     }
 
@@ -303,6 +305,7 @@ impl Spark {
         };
         let text = self.composer.read(cx).value();
         if !self.chat_visible()
+            || self.chat_picker_open()
             || self.dictating()
             || !self.history_ready()
             || d.questions.is_pending()

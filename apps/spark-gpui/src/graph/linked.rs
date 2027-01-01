@@ -67,6 +67,15 @@ fn snapshot(mut data: Value, machine: &str, active: &str, label: &str) -> Result
 }
 
 impl Graph {
+    // Use only existing reads. Opening the switcher shouldn't contact every peer.
+    pub(crate) fn link_status(&self, machine: &str) -> &'static str {
+        match self.other.get(machine) {
+            Some(Ok(_)) => "Reachable",
+            Some(Err(_)) => "Check failed",
+            None => "Linked",
+        }
+    }
+
     pub(super) fn snapshots(&self) -> impl Iterator<Item = &Snapshot> {
         self.other.values().filter_map(|s| s.as_ref().ok())
     }
@@ -119,7 +128,7 @@ impl Spark {
         if self.disconnected
             || self.suspended
             || self.chats.is_empty()
-            || !(self.overview_visible() || self.panel_is(Panel::Graph))
+            || !matches!(self.visible_panel(), Panel::Overview | Panel::Graph)
         {
             self.graph.poll = None;
             if !self.graph.other.is_empty() {

@@ -29,7 +29,7 @@ cargo build --locked -p spark-cli --bin spark --target-dir target/gpui-native &&
 
 The embedded server puts the window’s binary directory first on the agent’s `PATH`. Without `spark` beside the window, agents may find a different CLI or none. When you [attach to a development server](#attach-to-a-development-server), that server sets the agent’s `PATH`.
 
-**Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Overview → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. Agent rows appear while the program and sign-in checks finish. Refreshing keeps the previous rows visible.
+**Sending starts real work** with the selected agent. A new profile can start with no chats, model defaults or signed-in accounts. Open **Settings → Models & accounts** to check programs and accounts on the Spark server. **Recheck** refreshes workspace discovery. A project can offer different models. Agent rows appear while the program and sign-in checks finish. Refreshing keeps the previous rows visible.
 
 Choose **Settings** next to Codex or Claude Code to edit the stored workspace values. The labels show what the server currently uses, including environment overrides. **Save** can cause Spark to run the configured program immediately for discovery. Use only trusted executables. Clear Program to search PATH. Clear a directory to restore its default. Edited names cannot start or end with spaces.
 
@@ -61,7 +61,7 @@ The `preview` feature includes `desktop`. Spark Preview uses `~/.spark-preview` 
 
 ### Desktop updates
 
-A configured desktop checks for updates on launch. Choose **Review update**, **Release notes** (for GitHub release feeds) or **Later**. For a manual check, open **Overview → Machines → Check this desktop for updates**.
+A configured desktop checks for updates on launch. Choose **Review update**, **Release notes** (for GitHub release feeds) or **Later**. For a manual check, open **Settings → Machines → Check this desktop for updates**.
 
 The app must host its own server. On Linux use the installed pair. On macOS put **Spark.app** in a writable Applications folder. On Windows, Spark shuts down sharing and its server before launching the verified NSIS installer. To configure updates, build with the base64-encoded Minisign public key file in `SPARK_UPDATER_PUBKEY`. The feed defaults to [Spark releases](https://github.com/OilProducts/spark/releases/latest/download/latest.json). Override it at build time with `SPARK_UPDATE_URL`. Use the Spark release format with a newer version and sign that version in the signature’s trusted comment. The platform keys are `linux-x86_64-tar`, `darwin-aarch64`, `darwin-x86_64` and `windows-x86_64`. Use the Linux tarball, the matching Mac `.app.tar.gz` or the Windows NSIS executable. Debug builds also accept HTTP test fixtures on 127.0.0.1.
 
@@ -73,17 +73,17 @@ Check the machine and versions before choosing **Install and restart**. Save dra
 
 Desktop packages include dictation. For a development build add `--features dictation` to the native command above. Linux builds with this feature need ALSA development headers and sherpa-onnx 2.0.4. Its build script can download native libraries even with Cargo offline. To use local libraries, set `SHERPA_ONNX_LIB_DIR` to the verified static bundle’s `lib` directory before building. See the [desktop checksums](prepare-sherpa.sh).
 
-Choose **Start dictation** in a local or paired workspace chat. **Ctrl+Shift+M** (**⌘+Shift+M** on Mac) in the composer starts or stops dictation. If the model is missing, choose **Download 466 MiB** to install [NVIDIA Parakeet v3](../../docs/installation-and-releases.md#local-voice-dictation) under this launch’s `SPARK_HOME/models`. Allow about 1.1 GiB free during setup. The download continues across chats. Its result stays visible when you return to the composer. Choose **Start dictation** again after setup to use the default microphone.
+Choose **Mic** in a local or paired workspace chat. **Ctrl+Shift+M** (**⌘+Shift+M** on Mac) in the composer starts or stops dictation. If the model is missing, choose **Download 466 MiB** to install [NVIDIA Parakeet v3](../../docs/installation-and-releases.md#local-voice-dictation) under this launch’s `SPARK_HOME/models`. Allow about 1.1 GiB free during setup. The download continues across chats. The status row closes when setup finishes. Choose **Mic** again after setup to use the default microphone.
 
 **Stop** or the 60-second limit transcribes locally into the current selection. Edit the draft before sending. **Cancel** or Escape in the composer discards the recording or pending result, as does leaving the chat, losing the connection or hiding the window. Audio stays in memory and recognition runs on this device even in a paired workspace. Only sending the draft shares the text. A short phrase followed by prolonged silence can return “No speech detected.” Your draft stays editable. The browser and default native build have no dictation controls.
 
 ### Machines
 
-After you save a link, use the top bar to switch directly between machines. Tab to a machine and press Enter or Space. **Local** returns to the home workspace or cancels a connection check. Drafts stay with each workspace.
+After you save a link, the active machine’s name appears at the left of the top bar. Open it to switch machines. Use Tab and Enter or Space to operate the menu. Escape dismisses it. **Manage machines…** opens the home server’s Machines page. **Local** returns to the home workspace or cancels a connection check. Drafts stay with each workspace.
 
-Open **Overview → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists from the displayed server.
+Open **Settings → Machines** to inspect saved links from this server and permissions it has granted to other machines. Each pairing has its own row, even if labels match. Revoked permissions are omitted. Opening Machines and choosing **Refresh** read both lists from the displayed server.
 
-On the machine you want to work on, open **Network sharing**. Choose **Turn on sharing** and confirm the server ID. Invite only trusted machines. They can open projects, run tasks and, on supported desktop builds, install signed updates and restart Spark.
+On the machine you want to work on, open **Network sharing**. Choose **Turn on sharing** and confirm the server ID. Invite only trusted machines. Paired machines have operator access. They can open projects, run tasks, manage chats and settings, and install signed updates and restart Spark on configured desktops.
 
 Optionally name the machine you’re inviting, then choose **Create invite**. Use **Copy invite** to transfer it privately. If clipboard access fails, choose **Show invite** to select it yourself. Anyone with the invite can use it once before it expires. Refreshing or leaving sharing discards the displayed copy. Copies already shared or on your clipboard remain usable.
 
@@ -95,17 +95,17 @@ Connecting shares this server’s name and ID with the other machine and lets yo
 
 **Turn off sharing** closes network connections and keeps permissions. Revoke unwanted access separately. The desktop build restores saved sharing on launch, including after an update. Development builds without the desktop feature start with sharing inactive. If sharing is saved but inactive, choose **Start sharing** to resume. When attached to a server that requires native confirmation, turn sharing on in the app hosting that server.
 
-Check the machine ID on the saved link and choose **Open workspace**. The remote header shows the machine name and ID. Check it before working, especially if both machines have projects with the same names.
+Check the machine ID on the saved link and choose **Open workspace**. The machine name and top edge turn teal in a linked workspace. Check the active machine before working, especially if both machines have projects with the same names.
 
 Use the sidebar to open a project, select a chat or start a new one. You can send files, use chat modes and follow replies as you would at home. The linked machine runs the work with its own account, model settings and permissions. Settings changes and file uploads go to that machine.
 
-Choose **Return** to go back to local Machines. Escape closes the active panel or moves focus out of a chat input first. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Overview → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
+Choose **Local** from the machine menu to return home. Escape closes the active panel or moves focus out of a chat input. Repeated presses keep the linked workspace open. Submitted work can finish on the original machine. Reopen that workspace to check the result before retrying an unconfirmed send. Drafts, thinking visibility, model pins and recent models stay in this window, separate for each pairing and remote database. Read status and Inbox snoozes persist on this device for each machine. Open **Settings → Machines** while visiting to inspect and manage that server’s links and permissions. Return home to create codes or invites, change network sharing or manage appearance.
 
 Spark checks both machines, the saved link and the API versions before opening. Each workspace request carries the selected pairing revision. Replacing the pairing blocks new requests from that workspace. An open stream or an operation already sent can continue. If the machine or database changes, return to Machines and check the link before reopening.
 
-Some actions require opening Spark on the other machine, including renaming or forking chats, editing pinned instructions or triggers, joining or leaving a shared Board, pausing inbox delivery and replying to Inbox requests addressed to the user. Links in messages and historical launches use the pairings saved at home. A historical chat or mission opens its chat when the machine, project and conversation match. A run is shown as text.
+In a linked workspace you can rename or fork chats, edit pinned instructions, pause or resume inbox delivery and reply to Inbox requests addressed to you. To edit triggers or join or leave a shared Board, open Spark on the host machine. Links in messages and historical launches use the pairings saved at home. A historical chat or mission opens its chat when the machine, project and conversation match. A run is shown as text.
 
-With older servers **Open workspace** can show a chat list instead. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
+With older servers **Open workspace** can show a chat list instead. Use **Return** there to go back to local Machines. **Refresh** updates that snapshot. Check the handle and project path, then select the chat. The title and messages update while the chat is open. **Earlier** loads history. **Chats** reloads the list.
 
 When both servers support checked messages, a **Live** workspace chat in this list accepts plain text. Press Enter to send or Shift+Enter for a new line. Slash commands, attachments and other chat actions require the full workspace. Otherwise the chat is read-only. Retrying an unchanged draft reuses its turn ID. Clearing it and reopening the chat discards that ID.
 
@@ -125,7 +125,7 @@ After confirmation you can leave Machines and reopen it to see the result. It st
 
 ### Runtime paths
 
-Open **Overview → Runtime paths** to edit the server’s UI directory and project roots. Enter one absolute server path per line for roots, or use `~/` for the server’s home directory. Clear a field for defaults. **Save** writes the workspace settings for the next server start. Command-line and environment overrides may take precedence again.
+Open **Settings → Runtime paths** to edit the server’s UI directory and project roots. Enter one absolute server path per line for roots, or use `~/` for the server’s home directory. Clear a field for defaults. **Save** writes the workspace settings for the next server start. Command-line and environment overrides may take precedence again.
 
 Use only trusted UI files. A UI directory without `index.html` can prevent the server from starting, even if Save succeeded. To recover, set `SPARK_UI_DIR` to a valid directory when starting the server or the native window that runs it. Correct the stored setting, then restart without the variable. The server also accepts `--ui-dir`.
 
@@ -133,7 +133,7 @@ Use only trusted UI files. A UI directory without `index.html` can prevent the s
 
 ### Server and command-line connections
 
-Open **Overview → Connections** to edit the stored server host, server port and command-line server URL. Leave a field empty for its default. **Save** changes the workspace settings. Only bind to an address other than loopback if you intend to allow network access. Host and port apply on server restart, subject to command-line and environment overrides. Port `0` selects an available port. The embedded server in the native app always uses a private loopback port.
+Open **Settings → Connections** to edit the stored server host, server port and command-line server URL. Leave a field empty for its default. **Save** changes the workspace settings. Only bind to an address other than loopback if you intend to allow network access. Host and port apply on server restart, subject to command-line and environment overrides. Port `0` selects an available port. The embedded server in the native app always uses a private loopback port.
 
 Use a trusted HTTP or HTTPS URL without credentials, query or fragment. The **In use** notes show the running host and port and the target for new `spark` commands on the server machine. `SPARK_API_BASE_URL` can override that target. Saving does not reconnect the open window or browser. **Done** and Escape keep this draft separately from runtime paths. On a conflict, copy edits you want to keep before choosing **Discard**.
 
@@ -145,7 +145,7 @@ If a running server reports malformed stored settings, **Review repair** opens a
 
 ### Agent environment and diagnostics
 
-Open **Overview → Models & accounts → Environment**. Choose how ACP programs inherit the **server’s** environment. **Core only** passes a limited set including HOME and PATH. **All** can expose secrets, even during discovery immediately after Save. **None** omits inherited variables, so programs found through PATH can become unavailable. Registration variables and values supplied by Spark still apply. These settings affect new launches.
+Open **Settings → Models & accounts → Environment**. Choose how ACP programs inherit the **server’s** environment. **Core only** passes a limited set including HOME and PATH. **All** can expose secrets, even during discovery immediately after Save. **None** omits inherited variables, so programs found through PATH can become unavailable. Registration variables and values supplied by Spark still apply. These settings affect new launches.
 
 **Agent trace** is a separate flag from the Codex protocol log. **Unset** defaults to off. **Off** and **On** store explicit choices. The server’s `SPARK_DEBUG_AGENT_TRACE` overrides the stored flag. This build resolves the flag but does not write an agent trace.
 
@@ -174,15 +174,15 @@ For a signed-out registered ACP agent, open **Sign in…** in **Models & account
 
 Spark tracks one attempt per window. It checks the registration revision and the latest reported workspace methods before starting. Reconnecting or switching chats right as the check finishes can stop dispatch. Discovery is cached and completion events omit the work area. Another client checking the same ID in another project can wake the check early. The server accepts no revision or probe ID with sign-in or cancellation. It rejects methods now marked terminal but a removed method can still reach the agent. Avoid concurrent setup changes.
 
-Open **Provider sign-in** from Overview or a chat header. Choosing a provider checks its connection. A model can be listed while the provider is signed out.
+Open **Settings → Provider sign-in** or choose **Sign in…** beside Codex or Claude Code in **Settings → Models & accounts**. Choosing a provider checks its connection. A model can be listed while the provider is signed out.
 
 - **Connect Codex** starts browser sign-in. Choose **Use a device code** instead if the server runs on another computer. Use **Open sign-in page** and follow the provider's instructions.
 - **Sign in to Claude** starts the CLI, which may launch a browser on the server. If you use **Open sign-in page**, paste the returned code into the masked field and choose **Submit code**. Keep codes out of chat.
 - Wait for confirmation or choose **Check connection**. **Cancel sign-in** stops the pending attempt. **Close** or Escape dismisses the panel and discards any typed code. Reopen it to check an outstanding attempt. Spark and the provider CLI manage credentials. GPUI refreshes the model list and leaves your draft and model choices alone. Send the message yourself when ready.
 
-1. Select **New chat in Home** or **+ New** beside a project. To add an existing folder, choose **Add project** in the sidebar or Overview. Browse the Spark server’s folders or paste an absolute path and press Enter or **Go**. Check **Current folder**, especially after following a symlink. Only **Select this folder** starts registration. Cancel or Escape before selecting leaves without adding it. After selection, registration continues if you leave. The blank draft opens only if you stay in the folder picker.
-2. Use **Workspace default** from Overview or the chat header to choose a model and an offered reasoning effort. **Save** applies the choice to all inheriting chats. **Clear default** removes it immediately. To override one chat, open **Choose model** or the model name beside **Attach**, select the model or effort, then **Save**. **Use workspace default** removes the entire chat override immediately. **Escape** cancels staged edits. Enter sends a message and Shift+Enter inserts a line. **Stop** requests an interruption.
-3. Choose one or more files with **Attach**, or drag files over the message box and drop when it highlights. You can also paste an image or copied files into the focused message box. Any accompanying plain text replaces the current selection. Spark uploads a draft copy of each file to the connected server in selection order. Check the row number, filename, detected type and bytes. **Remove** drops that item from the draft and requests deletion of the unused upload. **Send** or Enter submits the files with or without text.
+1. Select **New chat in Home** or **+ New** beside a project. To add an existing folder, choose **Add project** in the sidebar or Overview. Browse the Spark server’s folders or paste an absolute path and press Enter or **Go**. Use the **Current folder** breadcrumbs to jump to an ancestor. Check the resolved path, especially after following a symlink. Only **Select this folder** starts registration. Cancel or Escape before selecting leaves without adding it. After selection, registration continues if you leave. The blank draft opens only if you stay in the folder picker.
+2. Use **Settings → Workspace default** to choose a model and an offered reasoning effort. **Save** applies the choice to all inheriting chats. **Clear default** removes it immediately. In the chat toolbar, select a model or use the separate effort button to apply an override immediately. **Use workspace default** removes the entire override. Enter sends a message and Shift+Enter inserts a line. While Spark works, **Stop** appears beside **Send**. If a question replaces the composer, use **Stop** in the header.
+3. Choose one or more files with **Attach**, or drag files over the message box and drop when it highlights. You can also paste an image or copied files into the focused message box. Any accompanying plain text replaces the current selection. Spark uploads a draft copy of each file to the connected server in selection order. Check the row number, filename, size and upload status. Supported images show a thumbnail. **Remove** drops that item from the draft and requests deletion of the unused upload. **Send** or Enter submits the files with or without text.
 4. Expand an agent count to see child conversations. **Needs you** marks input requests. Choose an option for each prompt or type an answer where offered. For a prompt that asks for several choices, type the labels separated by commas. Typing replaces a selection. Choosing an option clears the text for that prompt. Tab through long requests and use **Submit answers** when ready. If a reply is unconfirmed, check the chat before submitting again. Spark does not retry it automatically.
 
    **Masked answer** means screen masking only. GPUI shows dots for typed answers when the server flags a question with `is_secret: true`. Offered choices and the selected option are visible while answering. Submit sends the answers to the agent. Spark can retain plain text in both the stored answers and the raw question summary. Keep passwords and keys out of these fields. The browser and your input method can see what you type. In Chromium Spark uses a temporary masked input during composition and shows dots on commit.
@@ -190,13 +190,19 @@ Open **Provider sign-in** from Overview or a chat header. Choosing a provider ch
    Typed answers lose surrounding whitespace. **Submit answers** clears masked entries, selections and their undo history immediately, even if the reply is unconfirmed. Check the chat before re-entering an answer.
 
 5. For a structured ACP question, review the agent, purpose and fields. **Submit** validates your answers. **Decline** and **Cancel** send just that decision. Keep credentials out of these forms.
-6. Switch chats or load older messages while replies stream. Unsent drafts stay in memory per chat and request. A changed or closed request discards its unsent draft. The transcript shows stored answers and form decisions, including after reopening. An expired request can retain an answer even though it can no longer resume work. GPUI hides masked answers in history and never uses the raw question summary for display or copying. GPUI reconnects after a dropped stream or unavailable server and requests missed changes. It never resends a message automatically. If a different machine answers, choose **Return** and check the saved link. If access is refused or the data was reset, check the connection and choose **Reload**.
+6. Switch chats or scroll to the top of the transcript and choose **Load earlier** while replies stream. If the page fails, **Retry** requests that page again. Unsent drafts stay in memory per chat and request. A changed or closed request discards its unsent draft. The transcript shows stored answers and form decisions, including after reopening. An expired request can retain an answer even though it can no longer resume work. GPUI hides masked answers in history and never uses the raw question summary for display or copying. GPUI reconnects after a dropped stream or unavailable server and requests missed changes. It never resends a message automatically. If a different machine answers, choose **Manage machines…** and check the saved link. If access is refused or the data was reset, check the connection and choose **Reload**.
 
 Choose **Retry** on a failed reply to start another turn with the original message and files. Your current draft stays separate. If confirmation is lost, check the transcript before trying again. For an unconfirmed initial send, sending the unchanged draft again reuses its client turn ID.
 
 To read a conversation, use Tab or Shift+Tab to focus a visible message or tool heading. Up and Down move between entries, including those outside the window. Home and End go to the first and last loaded entries. Choose **Load earlier** to reach older history. After scrolling up, choose **Jump to bottom** to resume following new messages. If your screen reader handles the arrow keys, switch to focus mode. If you scroll the focused row out of view with the pointer, Tab to a visible entry again.
 
-To inspect a tool result, click its heading or focus it and press Enter or Space. Repeat to collapse it. Each result opens independently.
+Press **Ctrl+F** (Mac **Cmd+F**) to search loaded rows in the current thread, including visible tool headings and commands. In Split mode, Find searches the subagent thread. Expanded file diffs are excluded. Matches ignore case and count each row once. **Enter** moves to the next match and **Shift+Enter** moves back. **Escape** closes Find and resumes following new messages if you were at the bottom. Expand a group or load earlier messages to include them.
+
+Consecutive tool calls share a summary within a turn. Subagent calls stay separate. Click the summary or focus it and press Enter or Space to show the individual calls. Open a tool result the same way. Repeat to collapse it. Each result opens independently.
+
+Assistant headers show the start time in UTC and, for completed turns with timing data, how long Spark worked. Hover over a message or Tab to **Copy** to reveal the button.
+
+When a chat has subagents, select a tab above the messages to read that thread. **Split** keeps the main chat alongside it at window widths of 1,024 pixels or more. In a narrower window the selected thread fills the panel. **All** or **Escape** returns to the main chat at your previous position. In a linked read-only chat, use **All** because **Escape** returns to Machines.
 
 Expand a **Subagent** heading to read its recorded activity below the result. Each indented entry names the subagent that produced it. Open nested calls the same way. **Show thinking** applies here too. Only activity with a matching subagent in the loaded turn appears. Closing a subagent also closes the tools inside it.
 
@@ -212,9 +218,13 @@ Select the sender or recipient marked **Remote** to open that chat. GPUI uses th
 
 Older chats can show workflow requests, launches and run recoveries. These are read-only history, even when the recorded status says **pending**. If the record is missing, the transcript shows the type of event without details.
 
+The chat header shows the project, last update in UTC and **Inbox paused** when delivery is paused. Choose the **@handle** to copy the bare chat ID. On a blank draft, choose the project name to change folders and keep your text. Switch before attaching files or saving settings. The selector stays locked during writes and when a send needs confirmation.
+
+The composer follows the transcript width. When the latest reply reports context usage, the counts and percentage appear below the message box. Open **Usage** for details.
+
 After **Send**, the submitted draft stays read-only until the result arrives. You can switch chats immediately and send elsewhere. A background settings or model check can use the last verified selection. Spark rechecks the intended chat and model before sending. If they changed, review the draft and the new settings.
 
-Visited chats stay in memory for fast switching, capped at 12 chats and 4,000 loaded rows total and never written to disk. Oversized chats reload on return. Reopening a cached chat displays its last loaded transcript, older pages and draft immediately, while actions such as **Send**, **Stop**, pending question replies, **Load earlier** and read marking wait until the live stream catches up. **Reload**, deleted chats and database resets clear the cache. A chat that falls past the server’s catch-up limit reloads its latest window automatically. If only the chat list has too many changes, Spark refreshes that list and resumes the open chat.
+Visited chats stay in memory for fast switching, capped at 12 chats and 4,000 loaded rows total and never written to disk. Oversized chats reload on return. Reopening a cached chat displays its last loaded transcript, older pages, reading position and draft immediately, while actions such as **Send**, **Stop**, pending question replies, **Load earlier** and read marking wait until the live stream catches up. **Reload**, deleted chats and database resets clear the cache. A chat that falls past the server’s catch-up limit reloads its latest window automatically. If only the chat list has too many changes, Spark refreshes that list and resumes the open chat.
 
 A new draft starts in Chat mode with inherited settings and no pinned instructions. Switch back using its numbered **Draft** button. Empty drafts disappear when you switch chats. Drafts with text or files stay in this window until you close it. Opening a draft creates no saved chat. Sending the first message or saving chat settings gives it a sidebar entry and handle. Uploads can reserve an unlisted server record. After removing the last file, choosing the already active mode can leave that record unlisted.
 
@@ -222,11 +232,11 @@ If adding a project is unconfirmed, check the sidebar before trying again. GPUI 
 
 GPUI rechecks the project registration before a draft write. If the folder was removed and registered again, copy your text to a new draft after checking the path. A replacement after the last check can still race the write because these endpoints take a path without a registration timestamp.
 
-Each message can carry 10 files, 20 MiB each and 50 MiB total. Spark checks up to the first 10 items of each batch. If an upload fails, the caption and confirmed files stay in the original draft. The notice identifies the first skipped selection by its position in that batch. Review the remaining rows and choose **Dismiss** before sending or choosing files again. There is no automatic retry.
+Each message can carry 10 files, 20 MiB each and 50 MiB total. Spark checks up to the first 10 items of each batch. An unconfirmed upload stays in its original draft alongside the caption and other files. Choose **Retry** to upload just that file again, or **Remove** to discard it. Sending waits until all remaining uploads are confirmed. Files that cannot be read or exceed the limits are skipped. Review and dismiss that notice before sending or choosing more files.
 
 Linux needs a working desktop file chooser portal for **Attach**. Provider restrictions still apply. Drafts stay in memory and Spark can prune unused uploads after 24 hours. Paste uses only the formats supplied by the platform. On Linux X11, GPUI supplies a single format, usually the image for mixed content. In Chromium, use Ctrl+V or Shift+Insert in the message box. Paths and URLs in text stay text. Use **Attach** if the clipboard supplies no files.
 
-**Sent files** stay with the original message, including messages without text and those reached with **Load earlier**. Each card shows its name, byte count and type. Match the number on the action to the file when names repeat. **Preview** shows one still at a time for PNG, JPEG, GIF and WebP. Images over 4,096 pixels on either side or 4,194,304 pixels in total skip preview. A damaged or oversized image can still be saved.
+**Sent files** stay with the original message, including messages without text and those reached with **Load earlier**. Each card shows its name, size and type. Match the number on the action to the file when names repeat. PNG, JPEG, GIF and WebP files show inline stills as their messages come into view. Choose **Expand** for a larger still or save the original for full resolution. Images linked in Markdown still require **Load image**. Images over 4,096 pixels on either side or 4,194,304 pixels in total skip preview. A damaged or oversized image can still be saved.
 
 **Save** writes the original bytes to a new file. Choose a fresh name even if the desktop dialog offers Replace. **Download** hands the file to the browser, which controls the final location and reports completion. Other formats, including HTML and SVG, are download-only. Switching chats cancels pending reads. A save already handed to the operating system or browser can finish.
 
@@ -248,52 +258,64 @@ When Spark reports live thinking progress, the elapsed time and any reported tok
 
 ### Pinned chat instructions
 
-Open **Instructions** in a local workspace chat. Check the handle and project path, then enter guidance for future turns. Enter adds a line. **Save** or Ctrl/Cmd+Enter pins the text, up to 32 KiB of UTF-8 after trimming. **Clear** stages removal until **Clear & save**. **Revert** replaces your draft with the latest known saved text. **Done**, Escape and switching chats keep unsaved edits in memory for that chat.
+Choose **Instructions** in a saved chat header to open or collapse the editor above the transcript. Check the handle and project path, then enter guidance for future turns. Enter adds a line. **Save** or Ctrl/Cmd+Enter pins the text, up to 32 KiB of UTF-8 after trimming. **Clear** stages removal until **Clear & save**. **Revert** replaces your draft with the latest known saved text. **Done**, Escape and switching chats keep unsaved edits in memory for that chat.
 
 The editor checks the saved text before writing and reads it back afterward. A conflicting edit keeps your draft and blocks Save until you review it. After **Save**, the check and write continue if you leave. Reopen **Instructions** in that chat to check the result. The server accepts no revision condition on this route, so another edit between the last check and the write can still be overwritten.
 
 ### Local Overview
 
-The window and browser start on **Overview**. Return from the sidebar to check activity without sending your draft. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. **Running now** shows work in progress.
+Desktop and browser windows start on **Overview**. Use the top bar to revisit activity without sending your draft. **Chats** returns to the active or most recent chat. Dots mark items in **Needs you**, chat activity and trigger problems. Use **New chat in Home** or **New chat in…** to pick a registered folder by path. **Continue** reopens a recent chat. Use the running count to jump to **Running now**. At 1024 px and wider, active sections share two columns. Narrow windows and quiet workspaces use one centered column.
 
-Use **«** or Ctrl+Alt+B to hide the sidebar and **Show sidebar** to reopen it. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** beside Appearance restores 264 px. Browser windows under 1024 px still use **Menu**.
+Overview, chat rows, Board and Triggers show recent activity as elapsed time. Older items use local calendar dates. Hover over a chat to see its full timestamp. Board hosts and authors use saved machine names when available.
 
-On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
+**Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The Overview button announces new Inbox activity until you visit the page. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
 
-Scroll to **Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. Spark starts in Dark and applies the choice saved for this client identity when preferences load. Only **System** follows changes to your desktop or browser appearance. With no saved choice Spark stays Dark.
-
-If a save is unconfirmed, use **Refresh** to check the selection. A failed read keeps the last appearance in use and disables changes until preferences load again.
-
-**Needs you** combines unsnoozed Inbox items with trigger problems. **Answer in chat** opens the source question, including questions from folded agents. **Reply in Inbox** opens a separate reply draft. Both require explicit submission. The **New** indicator tracks unseen Inbox activity for this session. Use **Refresh** after a failed check. Until it succeeds, displayed activity can be stale.
-
-**Triggers** lists local custom and system triggers, including disabled schedules. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. One-off and firing times use UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
+**Triggers** groups custom and system triggers in the sidebar, including disabled schedules. Select one to inspect it or use **New** to choose a source and project. Under 1024 px, use the top left button or Ctrl+Alt+B to reopen the trigger list. Selecting a trigger or choosing **New** closes the drawer. Select a warning in **Needs you** to inspect its project, source, status, firing times and up to five recent outcomes. Firing details include local times and UTC offsets. One-off schedule editing uses UTC. Weekly schedules keep their configured time zone. **Open chat** requires the destination ID and project to match a local chat. Tab through the status and history cards, even without a chat. Escape returns to the list, then Overview.
 
 Unreadable files and missing folders appear separately from problems with loaded triggers. **Refresh** rechecks both lists. A failed check keeps the last data visible and pauses chat navigation from the inspector. **Show private diagnostics** reveals file errors on the list and activation errors, delivery errors and recent messages on a trigger. They can include URLs or lines from a project file. Hide them before sharing your screen.
 
+### Settings
+
+Choose **Settings** at the top right or press **Ctrl+,** (**Cmd+,** on Mac). **Done** or Escape returns to the previous view with your chat draft intact. A dot on Settings marks server drafts kept in this window.
+
+Use the icon beside **Add project** to hide the chat sidebar. The icon moves to the top left so you can reopen it. Ctrl+Alt+B also toggles the sidebar. Drag its right edge to resize. Releasing saves the width as a share of the window for this client, including linked workspaces. **Reset layout** under **This app** restores 264 px. In desktop and browser windows under 1024 px, use the top left icon or Ctrl+Alt+B to open the **Chats drawer**. Escape closes it. Opening the drawer cancels active dictation. Below 600 px in the browser, the bar uses two rows (80 px).
+
+On first use, desktop builds reuse a valid Spark 0.2.10 desktop identity. Development builds without the desktop feature stay separate. Browsers reuse the browser identity on the same origin and import pinned and recent models, read markers and Inbox snoozes. Each machine’s markers migrate when you open it. Existing GPUI data takes precedence. The old files and browser keys stay intact. Both clients use the server preferences for the shared identity.
+
+In the home workspace, open **Settings → This app → Appearance** and choose **Light**, **Dark** or **System**. You can Tab to a choice and press Enter or Space. With no saved choice, **System** follows your desktop or browser appearance. An explicit **Light** or **Dark** choice takes effect when preferences load and stays fixed.
+
+Under **This app**, **Show thinking** changes the same preference as the transcript control, even before you open a chat. Return home from a linked workspace to change these defaults.
+
+If a save is unconfirmed, use **Overview → Refresh** and reopen Settings to check the selection. A failed read keeps the last appearance in use and disables changes until preferences load again.
+
 ### Local Usage
 
-Open **Usage** in the sidebar, even before starting a chat. Spark checks Codex, Claude Code and any registered Antigravity harness separately. Each bar shows the reported percentage used, with a UTC reset time when supplied. Use **Refresh** to check again. Changes to provider settings also refresh an open panel. When you reopen the panel, **Last reported** marks earlier limits while fresh readings arrive. A known account change or a failed read clears those values. An account change outside Spark can leave the previous limits visible until the next check finishes. There is no background usage polling.
+Choose **Usage** in the top bar to open a popover, even before starting a chat. Click outside, press Escape or choose **Usage** again to dismiss it. Spark checks Codex, Claude Code and any registered Antigravity harness separately. Each bar shows the reported percentage used, with time until reset when supplied. The accessible label includes the full UTC time. Use **Refresh** to check again. Changes to provider settings also refresh an open panel. When you reopen the panel, **Last reported** marks earlier limits while fresh readings arrive. A known account change or a failed read clears those values. An account change outside Spark can leave the previous limits visible until the next check finishes. There is no background usage polling.
 
-When the latest assistant turn reports context, the sidebar shows its window and any reported occupancy. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. Spark does not estimate costs.
+When the latest assistant turn reports context, hover over **Usage** for the full summary. Wide windows also show the percentage used beside the icon. The panel identifies the selected chat, flags partial history and shows exact counts. After a checkpoint it waits for fresh context. Only per-turn reports are added across loaded turns. Thread totals and cached input are never added again. Use **Load earlier** in the chat for older messages. Spark does not estimate costs.
 
 ### Web polls and webhooks
 
-Create and edit triggers on the machine that runs them. Choose the project and a receiving chat. New triggers start disabled.
+Create and edit triggers on the machine that runs them. In **Triggers → New**, choose the source, the project and a receiving chat. **Change project** keeps a separate draft for each project. Choosing another chat keeps the rest of the form. New triggers start disabled.
 
-- **New web poll** takes a web address, interval in seconds, path to a JSON list (such as `data.items`) and path to each item’s ID (such as `id`). Each check can deliver the same items again. The address and paths go in the project file. Put credentials in **Private headers**, a JSON object of strings kept in local settings. **Show headers** reveals them for editing.
+- **New web poll** takes a web address, interval and unit, path to a JSON list (such as `data.items`) and path to each item’s ID (such as `id`). Each check can deliver the same items again. The address and paths go in the project file. Put credentials in **Private headers**, a JSON object of strings kept in local settings. **Show headers** reveals them for editing.
 - **New webhook** accepts JSON at `POST /workspace/api/webhooks`. Set `Content-Type` to `application/json`. Use **Copy key** for `X-Spark-Webhook-Key` and **Copy secret** for `X-Spark-Webhook-Secret`. A service needs access to the server to call it. GPUI keeps a newly issued secret in this window. Save it securely before closing the window and clear your clipboard. To replace it, choose **Edit**, **Regenerate secret on save**, then **Save changes**. This invalidates the old secret. If the result is uncertain, regenerate again before updating the caller.
 
 For a retired role, mission or static action, choose **Rebind or delete…** and pick a chat or confirm deletion. A retired flow event source can only be deleted. Protected retired triggers are read-only.
 
 ### Board reply triggers
 
-Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Check the host and topic number before choosing **Create Board reply trigger**. This works on a local Board or one hosted on a linked machine.
+Open the thread in **Board** and find **Topic ID** under the subject. In **Triggers → New**, choose **New Board reply trigger**, check the project path and choose the receiving chat by handle. Enter the topic ID and use **Check topic**. Check the host and topic number before choosing **Create Board reply trigger**. This works on a local Board or one hosted on a linked machine.
 
 Use **Edit** to change the topic, chat, optional private reminder or activation setting. Check a changed topic before saving. Once enabled, a new reply from someone else can wake the chat with the topic ID, reply ID, author and optional reminder. Spark omits reply text, skips earlier replies and never posts to the Board through this editor. Disable and save to stop following. **Delete…** asks for confirmation using the saved topic and removes the trigger file and local settings. Chats and Board posts stay.
 
 ### Local chat schedules
 
-Choose **New schedule**, check the project path, and select a chat by handle. New schedules start disabled. **Once** uses an RFC 3339 timestamp with an explicit offset or Z. **Interval** counts seconds from creation or the last firing. **Weekly** uses the selected days and 24-hour time in the specified IANA zone (UTC if blank). Editing the time of an already fired one-off does not make it run again.
+In **Triggers → New**, choose **New schedule**, check the project path and select a chat by handle. New schedules start disabled.
+
+- **Once** takes a UTC date (YYYY-MM-DD) and time (HH:MM), initially tomorrow at 09:00 UTC. Editing the time of an already fired one-off does not make it run again.
+- **Interval** counts from creation or the last firing. Enter a positive whole number and choose seconds, minutes, hours or days. Existing intervals open in the largest exact unit, so 90 seconds stays in seconds.
+- **Weekly** uses the selected weekdays and 24-hour time. Choose UTC or a city, or type another IANA time zone such as `Asia/Kathmandu`. Blank uses UTC.
 
 Use **Edit** on a schedule to stage changes. Enabling can start chat work immediately if overdue. Confirming **Delete…** removes the schedule file from the project and its local settings.
 
@@ -313,7 +335,7 @@ Overview and Agent graph also show linked chats connected to this workspace. Whi
 
 Solid arrows show who created whom. Dashed lines connect peers. **Open requests only** keeps the same group and shows arrows from requester to assignee, even if the focus has no requests. Each ask has its own detail. Peer message counts include request traffic. Requests for you contribute to attention and stay in Inbox.
 
-Open **Chat controls** and select local chats from the current view. Check the handle and project path for matching titles. Changing focus or filter clears the selection. A failed peer check can split a group or hide requests. Controls wait for a complete view. Use **Refresh** to retry. On a linked machine you can interrupt working turns. Pause and Resume require opening Spark there.
+Open **Chat controls** and select chats on the active machine. Check the handle and project path for matching titles. Changing focus or filter clears the selection. A failed peer check can split a group or hide requests. Controls wait for a complete view. Use **Refresh** to retry. Pause, Resume and Interrupt work in both local and linked workspaces.
 
 - **Pause** queues incoming events while current work continues. You can still send manually.
 - **Resume** allows delivery and may start queued work. A failed response can follow a saved change. Check the live **Inbox paused** labels and per-chat results before trying again. The client never automatically repeats a write.
@@ -323,36 +345,38 @@ The client compares assistant turn IDs at review and confirmation. If it cannot 
 
 ### Project Board
 
-Open **Board** below the sidebar. Select the project path at the top to change projects, including ones with no chats. Check the host and posting status beside the path. Use **Search** to find topics by subject, message or reply, **Older topics** or **Earlier replies** for history, and **Refresh** to check for updates.
+Open **Board** from the top bar. Select the project in the sidebar to switch projects, including ones with no chats. Check the host and posting status. Use **Search** or press Enter to find topics by subject, message or reply while the current thread stays open. Choose **Older topics** or **Earlier replies** for history and **Refresh** to check for updates.
+
+At 1024 px or wider, the sidebar stays beside the discussion, new topic form or sharing settings. Below that width, use the top left button or Ctrl+Alt+B to open the topics drawer. Selecting a topic or **New topic** closes it. **All topics** or Escape returns to the list.
 
 Choose **New topic** or open a topic to reply. Subjects take up to 160 characters and messages up to 16 KiB. Enter adds a line in the message. Tab to **Post topic** or **Post reply** to submit. Escape backs out. Unsent posts stay in memory for this project registration, destination and thread. After an unconfirmed post, check the board first. Retrying the unchanged draft reuses its post ID. A notification warning means the reply was saved.
 
 Reopening the same board or topic can show its last page while refreshing. Posting pauses during refresh. Before sending, Spark rechecks the destination and your local posting permission. On a shared board, **Host checks each post** means the host decides whether to accept it when it arrives. A submitted post can finish after you leave. If the host changes, reselect the project and check the new destination. The server checks the board key on write but cannot atomically check for a project removed and registered again at the same path after the last client check.
 
-Choose **Join shared board…** on the topic list. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
+Choose **Sharing** in the sidebar to join a shared board. Select an existing linked machine and check its origin and ID. Enter the host project name, ID or absolute path, or choose **Show projects** to request its registered paths. Selecting a path fills the field. Check the destination, then choose **Join board**.
 
 The list loads only on request. Changing machines closes the list and keeps the text in the field, including a path you picked. Check that it identifies the intended project on the newly selected machine. Spark checks the link before and after lookup, but the API cannot lock it during the read. Refresh if the machine changes. Use [Machines](#machines) to add a link with an invite.
 
-**Leave shared board…** asks for confirmation and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
+On a shared board, **Sharing** asks for confirmation before leaving and works even if the linked host cannot load topics. Switching boards keeps posts and drafts with their original board, clears the search and disables follows. Check the host and re-enable the follows you want.
 
 A submitted change continues after you leave the panel. If unconfirmed, check the host before trying again. Spark rechecks the local registration and destination, plus the machine link for a join. The server resolves the host project when joining and checks the current board key when leaving. Avoid concurrent project or link changes during this step. The API cannot lock those identities between the final check and the write.
 
 ### Inbox
 
-Open **Inbox** at the bottom of the sidebar to see what needs you across projects on the current machine. The count follows live updates. After a failed check, the last list may be stale. Use **Refresh** to check again.
+Open **Inbox** at the top right to see pending requests, chat questions and trigger problems across projects on the current machine. Choose **Inspect** to open a failing trigger or review invalid definitions in Triggers. Click outside or choose **Inbox** again to close the popover. The badge follows live updates and shows **99+** above 99. Hover for the full count. After a failed check, the last list may be stale. Use **Refresh** to check again.
 
 - For a chat question, **Open chat** reveals the source, including folded agents. Check the question and use the chat’s answer controls.
-- For a request addressed to you, check the handle, path and short request ID. **Reply** opens a separate draft. Enter inserts a new line. Escape keeps the draft in memory while the request stays open. **Send reply** resolves that request as the local owner and can wake the requester. If confirmation fails, check the ID and status before retrying.
+- For a request addressed to you, check the handle, path and short request ID. **Reply** opens a separate draft. Enter inserts a new line. Escape closes the reply and keeps the draft in memory while the request stays open. A second Escape closes Inbox. **Send reply** or Ctrl/Cmd+Enter resolves that request as the user and can wake the requester. If confirmation fails, check the ID and status before retrying.
 
-**Snooze** moves a question or request below the active list and removes it from the Inbox count and Overview’s **Needs you** list. The chat can still show **Needs you**. **Restore** brings the item back. Snoozing closes an open reply and keeps the draft in this window. You can snooze a request while visiting a machine, but only its owner can reply.
+**Snooze** moves a question or request below the active list and removes it from the Inbox count and Overview’s **Needs you** list. The chat can still show **Needs you**. Choose **Show snoozed** and then **Restore** to bring the item back. Snoozing closes an open reply and keeps the draft in this window. You can snooze or reply while visiting a linked machine.
 
 The Inbox API omits question segment IDs. GPUI matches the chat, request ID, timestamp and first prompt, then binds answers to the actual segment. If there is no unique match, check the warning and review the chat. An identical replacement in the same second can look the same in the list and retain a snooze if the client missed the closure.
 
-### Manage local chats and projects
+### Manage chats and projects
 
-Use **…** on a sidebar row without switching chats. Check the handle and project path before making changes. **Rename** edits the title. **Fork** opens a separate chat with the history Spark copies, including notices about omitted files. Your original chat keeps its draft and attachments. Neither action sends a message.
+Choose **…** on a sidebar row to open a dialog without switching chats. Click outside or press Escape to close it. Check the handle and project path before making changes. **Rename** edits the title. **Fork** opens a separate chat with the history Spark copies, including notices about omitted files. Your original chat keeps its draft and attachments. Neither action sends a message.
 
-**Pin project** moves a registered project into the starred group below Home. **Unpin project** moves it back to the unstarred group. A missing folder can still be removed from Spark. Home has no project actions.
+Click the star on a project row to pin or unpin it directly. **Pin project** in the **…** menu also moves a registered project into the starred group below Home. **Unpin project** moves it back to the unstarred group. A missing folder can still be removed from Spark. Home has no project actions.
 
 Drag a project name onto another header in the same group or Tab to the name and press **Alt+Up** or **Alt+Down**. Press **Escape** to cancel a drag. Home stays first. Newly registered folders lead their group, including folders added again at the same path. Project pickers keep their usual order.
 
@@ -364,7 +388,7 @@ GPUI rechecks the project path, registration or chat identity, and affected chat
 
 ### Slash commands
 
-Type `/` at the start of a local workspace message or use the **/** button. Narrow the list with a prefix like `/re`. Use ↑ or ↓ to choose, then Tab or click to insert. Enter completes a partial command. Press Enter again to run it once any required text is ready. Shift+Enter adds a line. Escape or a click outside dismisses the list and keeps the text.
+Type `/` at the start of a workspace message or use the **/** button. The floating list groups commands under Work, Conversation, Settings and Explore. Narrow the list with a prefix like `/re`. Use ↑ or ↓ to choose, then Tab or click to insert. Enter completes a partial command. Press Enter again to run it once any required text is ready. Shift+Enter adds a line. Escape or a click outside dismisses the list and keeps the text.
 
 - `/help` opens the list. `/instructions`, `/agents`, `/context`, `/usage` and bare `/model` open existing panels without sending a turn. Attached files stay in the draft.
 - `/status` shows this chat’s identity, activity, pinned instruction state, model, context and loaded usage. `/skills` lists the 14 bundled skills. Status names the linked machine when visiting and checks the project’s Git branch and short commit on the selected machine. Neither command runs a skill or checks plan limits. Close or press Escape to return.
@@ -377,7 +401,7 @@ Type `/` at the start of a local workspace message or use the **/** button. Narr
 
 ### Chat and Plan
 
-Choose **Chat** or **Plan** above the message in a local workspace chat. The checked mode persists. Switching keeps your draft and files. Plan asks the provider to plan before editing. Whether it can edit files depends on the provider. You can switch modes when the chat is idle. ACP harnesses must explicitly report Plan support. You can return to Chat if Plan becomes unavailable.
+The toolbar shows the current mode. Select it to switch between **Chat** and **Plan** in a local workspace chat. The mode persists. Switching keeps your draft and files. Plan asks the provider to plan before editing. Whether it can edit files depends on the provider. You can switch modes when the chat is idle. ACP harnesses must explicitly report Plan support. You can return to Chat if Plan becomes unavailable.
 
 Send `/plan` or `/chat` alone to change mode without starting a turn. Add a message or attach files to send one turn in that mode. For example, `/plan Compare the routes` sends “Compare the routes”. Use other commands separately.
 
@@ -385,7 +409,7 @@ If another client changes mode while you write, select the mode for your draft b
 
 ### Automatic chat titles
 
-In **Overview → Utility model**, select **On**, review the provider and model, then **Save**. Spark can send the first message and reply to that provider to name a new chat. Saving starts no turn or title request. **Off → Save** removes the utility choice. **Cancel** or Escape discards staged changes.
+In **Settings → Utility model**, select **On**, review the provider and model, then **Save**. Spark can send the first message and reply to that provider to name a new chat. Saving starts no turn or title request. **Off → Save** removes the utility choice. **Cancel** or Escape discards staged changes.
 
 Utility work starts off and never inherits or changes a chat model. On suggests Codex `gpt-5.6-luna`, then Claude Code `claude-sonnet-5-5`, based on provider availability. A suggested ID can be saved even if discovery omits it. The provider may still reject it. With neither available, recheck and choose a model. ACP cannot run title requests.
 
@@ -393,7 +417,7 @@ Save checks the workspace revision and response, closes the picker, and refreshe
 
 ### Resetting invalid model settings
 
-In **Overview**, choose **Review reset** beside an invalid workspace default or utility model. The workspace default is also in the chat header. **Cancel** or Escape leaves the file unchanged. **Save reset** removes the entire selected section, including any unrecognized fields. Clearing the workspace default leaves chats that inherit it without a model. Clearing the utility model turns automatic titles off. Neither action changes chat overrides or sends a message. Reopen the picker to choose a new model.
+In **Settings**, choose **Review reset** beside an invalid workspace default or utility model. **Cancel** or Escape leaves the file unchanged. **Save reset** removes the entire selected section, including any unrecognized fields. Clearing the workspace default leaves chats that inherit it without a model. Clearing the utility model turns automatic titles off. Neither action changes chat overrides or sends a message. Reopen the picker to choose a new model.
 
 Reset requires invalid stored fields and an explicit reset from the server. If Spark can read the workspace default but its provider is unavailable, the usual picker still lets you replace it or choose **Clear default**. For unavailable settings, check the file or agent connection and use **Refresh**.
 
@@ -401,11 +425,11 @@ Reset requires invalid stored fields and an explicit reset from the server. If S
 
 Press **Ctrl+/** (**Cmd+/** on Mac) in a chat to open the model picker. You can change the model or reasoning effort while Spark works. The new setting applies to the next turn.
 
-Type `/model <name>` to match an available model by ID, display name or `provider/name`. Matching ignores case and prefers an exact match, then a unique substring. Use `/effort <level>` with an offered value, its display name or `default`. Check the resolved choice above the message, then press Enter or **Save**. Both commands pin the choice to this chat, keep files and send no turn. Use bare `/model` to review changes that would drop other options.
+Type `/model <name>` to match an available model by ID, display name or `provider/name`. Matching ignores case and prefers an exact match, then a unique substring. Use `/effort <level>` with an offered value, its display name or `default`. Check the resolved choice above the message, then press Enter or **Save**. Both commands pin the choice to this chat, keep files and send no turn. Use bare `/model` to inspect the current options before switching models.
 
 The command stays in the draft if verification fails. Check the current selection before retrying. If the exact override is already saved, a retry confirms it without writing again. The server checks the chat revision. A workspace edit or new turn can still race the final client check.
 
-A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. **Default** in the effort row leaves the effort to the provider. **Refresh** rechecks providers. Search by model ID, name or provider in the chat, workspace default and utility pickers. Enter in search makes no selection. Choose a result, then **Save**. Escape discards staged settings.
+A chat override replaces the whole workspace choice. Editing only the effort pins the displayed model too. The effort button appears for models with advertised levels. **Default** leaves the effort to the provider. **Refresh** rechecks providers. Search by model ID, name or provider in the chat, workspace default and utility pickers. In a chat, search starts focused. Click a result or use ↑ and ↓, then Enter, to apply the highlighted model. An unlisted ID requires an explicit provider click. Escape returns to the draft. In Settings, choose a result and use **Save** to apply it or **Cancel** to discard it.
 
 **Pin** and **Unpin** change only the local list. Selecting a listed model immediately records it in **Recent**, even if you cancel. The five most recent distinct choices are shared across these pickers. **Pinned** takes precedence. Search hides both sections and keeps the pin buttons. Only available choices in the current picker appear. Custom IDs never enter either list.
 
@@ -413,11 +437,11 @@ Spark stores provider and model IDs in `SPARK_HOME/gpui-models.json` on desktop 
 
 For an available Codex or Claude Code provider, you can also choose a custom ID. Spark trims the ends and keeps case and internal spaces. Avoid leading dashes, invisible characters and the reserved harness default. The provider may reject an unlisted ID or a retained effort. Choose **Default** to clear the effort. Saved and inherited custom models use the provider’s Plan capability. Listed models require an offered effort, and ACP requires a listed choice or its offered harness default. Slash commands still match discovery only.
 
-**More options** shows the selected model’s advertised controls and any saved values. Choose **Default** to unset a Codex reasoning summary or **Standard** to unset a service tier. An explicitly stored Standard also displays as Standard. Changing a chat option pins the displayed choice, including inherited settings, when you **Save**.
+**More options** shows the selected model’s advertised controls and any saved values. Choose **Default** to unset a Codex reasoning summary or **Standard** to unset a service tier. An explicitly stored Standard also displays as Standard. Changing a chat option immediately pins the displayed choice, including inherited settings.
 
 For an ACP chat or workspace model, choose session options by their exact IDs. **Harness default** removes that override. The harness controls legacy modes. Spark applies selections on the next turn and the harness can reject them if its options have changed.
 
-Unavailable values open with a warning. Clear or replace a newly staged option if **Refresh** withdraws it. Editing an unrelated setting on the same model preserves saved values, including unknown session controls. Review any removals before saving.
+Unavailable values open with a warning. Clear or replace a newly staged option if **Refresh** withdraws it. Editing an unrelated setting on the same model preserves saved values, including unknown session controls. Switching models can drop incompatible settings. In Settings, review any removals before saving.
 
 Spark checks the saved revision on writes. If someone changes the selection while the picker is open, reopen it and review the latest settings. The draft message and files stay in the chat. The client rechecks inherited choices before pinning and the current choice before sending. A concurrent edit between the final check and server execution can still affect a turn because the turn endpoint has no settings precondition.
 
@@ -446,11 +470,11 @@ bash apps/spark-gpui/package-web.sh &&
 
 The script builds `apps/spark-gpui/dist`. The server embeds that directory at compile time and serves it directly from disk when running in the checkout. Open [Spark](http://127.0.0.1:8048/) in a WebGL browser. Use the server’s one-time local link or sign in with the private token from `target/gpui-home/runtime/owner.token`.
 
-If Spark restarts while the page is open, sign in again when prompted. If you cancel, choose **Reload** inside GPUI to retry. In a paired workspace, choose **Return** first, sign in, then reopen the workspace. This keeps your drafts. Reloading the browser page discards drafts.
+If Spark restarts while the page is open, sign in again when prompted. If you cancel, choose **Reload** inside GPUI to retry. In a paired workspace, choose **Local** first, sign in, then reopen the workspace. This keeps your drafts. Reloading the browser page discards drafts.
 
-Below 1024 px, choose **Menu** to open projects and chats. Close it with **Close menu** or Escape. Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
+Back and Forward move between Overview, Chats, Board, Triggers and Settings. Changing chats updates the current entry. Reload restores a saved chat from that entry. Drafts live only in this window.
 
-Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. Settings opens Models & accounts. Links only act on the current machine. Switch explicitly in the top bar or Machines to work on a paired desktop. A reload starts at home.
+Append a fragment such as `#/triggers/check?project=%2FAtlas` or `#/missions/gallery?project=%2FAtlas` to the GPUI page. A legacy role link reveals the project in the sidebar. The `#/settings` link opens the Settings page. Links only act on the current machine. Switch explicitly in the top bar or Machines to work on a paired desktop. A reload starts at home.
 
 The browser shows **Loading Spark…** until GPUI starts, or an alert if the download or WebGL initialization fails. The index and unversioned files revalidate on each load. The packaged JavaScript, Wasm and DejaVu fonts have content hashes and can stay cached for a year. Software WebGL worked in Chromium. Hardware graphics and physical phone input still need validation.
 
@@ -485,13 +509,9 @@ Your messages keep punctuation, HTML tags and indentation. Inline and fenced cod
 
 Messages and expanded thinking can show inline math such as `$$x^2$$` and display equations between lines containing `$$`. Copy keeps the Markdown source. Prices and code stay literal. Spark uses [latex-rust](https://crates.io/crates/latex-rust) and bundled STIX fonts locally ([notices](latex-rust-notice.txt)). Spark supports common symbols, scripts, roots, fractions, sums and integrals. A formula can contain one rectangular `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix` or `Vmatrix` up to 8×8, or one `aligned` block with up to four rows and one `&` per row. Omit square brackets after `\begin` and separate rows with `\\`. Incomplete or unsupported expressions use the existing source view. This includes other environments, row options, tags, labels, macros, stacked labels, color and size commands, and expressions beyond 12 parser levels, 1,024 bytes, 16 em wide or 16 em tall. Delimiters can be shorter than a tall matrix.
 
-Use **View diagram** on a `mermaid` code block in a reply or peer message. It opens a snapshot. During a reply the diagram can be incomplete. Reopen it for the latest version. Press Escape or choose **Close** to return to the source. **Copy** is available when the reply finishes. Rendering runs locally on request with [mmdflux](https://crates.io/crates/mmdflux) ([license](mmdflux-license.txt)), resvg and the bundled STIX Two Text font.
+Mermaid code blocks appear as source while a reply streams. Completed replies and peer messages show diagrams inline. Choose **Code** to read the source, **Diagram** to switch back or **Expand** for a larger view. Escape or **Close** returns to the message. **Copy** always copies the source.
 
-The preview accepts up to 1,024 bytes. Sequence diagrams can have up to 8 participants and 16 events. Flowcharts, class diagrams and state diagrams can have up to 16 nodes and 16 standard-length links. Flowcharts can have up to four nonempty subgraphs. Keep them separate and close each with `end`. Quote titles that contain spaces, as in `subgraph studio["Print Studio"]`.
-
-For `classDiagram`, `stateDiagram` or `stateDiagram-v2`, put the header on its own line. Use one relationship per line with spaces around the arrow, as in `Trail <|-- LoopTrail` or `Open --> Closed : snow`. An optional label can use letters, digits, spaces and `_ - . , ! ?`. Names start with an ASCII letter and can include ASCII letters, digits and underscores. State transitions use `-->` and can start or end at `[*]`. Class relationships support `-->`, `<|--`, `--|>`, `..>`, `*--` and `o--`. Leave out declarations, members, notes and directives.
-
-Large drawings scale to fit. Custom styles, extended links, parser warnings, unsupported characters, `%%` or `&` can make the preview unavailable. Copy still works. Links are inert and labels can show Markdown and entity codes literally.
+Spark renders flowcharts, sequence, state, class, entity relationship, Gantt and pie diagrams, mind maps and Git graphs locally with [merman](https://crates.io/crates/merman) ([notices](merman-notice.txt)), resvg and the bundled STIX fonts. Links are inert. Unsupported, invalid or overly complex diagrams, labels with characters outside the bundled fonts, URLs and blocks over 16 KiB stay as code.
 
 ### Checks from the repository root
 

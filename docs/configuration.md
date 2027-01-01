@@ -58,7 +58,7 @@ Spark reads `guides/assistant.md` from the first matching location in this order
 
 In the first two locations Spark also accepts the older `roles/assistant.md` format if the guide is absent. Spark refreshes the packaged guides and skills at startup. Keep edits in project or user files.
 
-Local owners can pin up to 32 KiB of guidance with `spark conversation instructions <handle> --message <text>` or clear it with `--clear`. Agents can keep durable working notes under `$SPARK_PROJECT_WORK_DIR`.
+Local owners and paired machines can pin up to 32 KiB of guidance with `spark conversation instructions <handle> --message <text>` or clear it with `--clear`. Agents can keep durable working notes under `$SPARK_PROJECT_WORK_DIR`.
 
 The settings sections provide explicit Save/Discard.
 
@@ -94,7 +94,7 @@ Spark keeps preference drafts on conflict. `appearance` accepts `system`, `light
 
 ### Home sidebar split
 
-On desktop, GPUI stores the horizontal sidebar width as a fraction of the window width in `home_sidebar_primary_split_ratio` (a finite number from 0 to 1). Drag the divider to resize it. Spark limits the width to 240–480 px and reserves space for the main pane. **Reset layout** clears the ratio and restores the default width of 264 px. Conversation scrolling, selected records and drafts remain session state.
+In desktop and browser windows at least 1024 px wide, GPUI stores the horizontal sidebar width as a fraction of the window width in `home_sidebar_primary_split_ratio` (a finite number from 0 to 1). Drag the divider to resize it. Spark limits the width to 240–480 px and reserves space for the main pane. **Reset layout** clears the ratio and restores the default width of 264 px. Linked workspaces use the home client’s width. Below 1024 px, the top bar opens a chat drawer without changing the saved width. Conversation scrolling, selected records and drafts remain session state.
 
 ## Server and client connections
 
@@ -165,8 +165,8 @@ codex_jsonrpc_trace = false
 agent_trace = false
 ```
 
-To sign in to Codex, choose **Provider sign-in** from Overview or a chat
-header. Sign in once for each Spark runtime. Codex stores and refreshes its own
+In **Settings → Models & accounts**, choose **Sign in…** beside Codex.
+Sign in once for each Spark runtime. Codex stores and refreshes its own
 credentials.
 Use a device code when Spark runs in Docker or on another computer. Existing
 installations with copied or expired credentials should reconnect here; signing
@@ -189,8 +189,8 @@ memory do not apply to Spark's agents. Set `claude_config_dir` to use another
 location. Claude Code keeps a separate sign-in for every explicitly set
 directory, even `~/.claude`, so sign in once after changing it.
 
-To sign in to Claude Code, choose **Provider sign-in** from Overview or a chat
-header. Spark runs `claude auth login` with the same binary and
+In **Settings → Models & accounts**, choose **Sign in…** beside Claude Code.
+Spark runs `claude auth login` with the same binary and
 `claude_config_dir` as turns. The browser opens and sign-in completes on its
 own; when no browser can open, such as in Docker, open the sign-in link and
 paste the code it shows. Claude Code stores and refreshes the credentials. A
@@ -230,7 +230,7 @@ not persisted in snapshots.
 
 ### ACP harnesses
 
-Any agent that speaks the Agent Client Protocol (ACP) v1 over stdio can be registered under `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml` and selected in chats or defaults as `acp:<id>`. Manage them in **Overview → Models & accounts** (which includes starter templates for OpenCode, Antigravity, Gemini CLI, and Goose), save one at a time via `spark settings set` (`section: "acp_harness"`), or edit `spark.toml` directly.
+Any agent that speaks the Agent Client Protocol (ACP) v1 over stdio can be registered under `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml` and selected in chats or defaults as `acp:<id>`. Manage them in **Settings → Models & accounts** (which includes starter templates for OpenCode, Antigravity, Gemini CLI, and Goose), save one at a time via `spark settings set` (`section: "acp_harness"`), or edit `spark.toml` directly.
 
 ```toml
 [agents.acp_harnesses.opencode]

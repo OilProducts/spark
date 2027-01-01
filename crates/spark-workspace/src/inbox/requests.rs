@@ -98,7 +98,7 @@ pub(crate) fn request_reminder(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestPost {
-    conversation_handle: String,
+    pub conversation_handle: String,
     message: String,
     to: Option<String>,
     status: Option<String>,
@@ -128,7 +128,7 @@ pub fn post_request(
         if authenticated_id.is_some() || id.is_none() || post.status.as_deref() != Some("resolved")
         {
             return Err(WorkspaceError::Forbidden(
-                "Only the owner can answer a request to the user.".into(),
+                "Only the local owner or a paired machine can answer a user request.".into(),
             ));
         }
         None

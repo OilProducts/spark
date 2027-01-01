@@ -1399,8 +1399,10 @@ mod tests {
         check_question_navigation(cx, "");
     }
 
-    fn check_question_navigation(cx: &mut gpui::TestAppContext, request_id: &str) {
-        use gpui::Focusable as _;
+    fn question_window(
+        cx: &mut gpui::TestAppContext,
+        request_id: &str,
+    ) -> (Entity<Spark>, gpui::VisualTestContext) {
         cx.update(gpui_component::init);
         let mut slot = None;
         let window = cx.add_window(|w, cx| {
@@ -1421,8 +1423,40 @@ mod tests {
             slot = Some(app.clone());
             Root::new(app, w, cx)
         });
-        let app = slot.unwrap();
-        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        (
+            slot.unwrap(),
+            gpui::VisualTestContext::from_window(window.into(), cx),
+        )
+    }
+
+    #[gpui::test]
+    fn model_shortcut_preserves_pending_question_focus(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+        let (app, mut cx) = question_window(cx, "request");
+        cx.run_until_parked();
+        let field = cx.update(|w, cx| {
+            app.update(cx, |v, cx| {
+                v.chat_model = Some(
+                    serde_json::from_value(json!({"revision":"1","source":"conversation"}))
+                        .unwrap(),
+                );
+                let field = v.drafts["a"].questions.fields[0].focus_handle(cx);
+                field.focus(w, cx);
+                field
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-/");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            assert!(app.read(cx).picker.is_none());
+            assert!(field.is_focused(w));
+        });
+    }
+
+    fn check_question_navigation(cx: &mut gpui::TestAppContext, request_id: &str) {
+        use gpui::Focusable as _;
+        let (app, mut cx) = question_window(cx, request_id);
         cx.run_until_parked();
         cx.update(|w, cx| {
             let focus = &app.read(cx).picker_focus;

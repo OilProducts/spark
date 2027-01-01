@@ -57,7 +57,6 @@ fn legacy_models(raw: &str) -> Vec<Choice> {
 
 impl Favorites {
     pub fn reload(&mut self, api: &Api) {
-        self.session_only |= api.remote.is_some();
         if self.session_only {
             return;
         }
@@ -102,19 +101,16 @@ impl Favorites {
 }
 
 #[cfg(not(target_family = "wasm"))]
-const FILE: &str = "gpui-models.json";
-
-#[cfg(not(target_family = "wasm"))]
 fn load(api: &Api) -> Result<Option<Favorites>> {
     Ok(spark_storage::read_json_optional(
-        api.home.as_ref().context("No profile")?.join(FILE),
+        api.client_file("models").context("No models file")?,
     )?)
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn save(api: &Api, data: &Favorites) -> Result<()> {
     spark_storage::write_atomic(
-        api.home.as_ref().context("No profile")?.join(FILE),
+        api.client_file("models").context("No models file")?,
         serde_json::to_vec(data)?,
     )?;
     Ok(())
@@ -129,11 +125,11 @@ impl Spark {
         _: &mut Context<Self>,
     ) {
         // Lock a stable file, since write_atomic replaces the data file.
-        let guard = self.api.home.as_ref().and_then(|home| {
+        let guard = self.api.client_file("models").and_then(|path| {
             let file = std::fs::File::options()
                 .create(true)
                 .append(true)
-                .open(home.join("gpui-models.lock"))
+                .open(path.with_extension("lock"))
                 .ok()?;
             file.try_lock().ok()?;
             Some(file)
@@ -155,6 +151,13 @@ mod web {
 
     const KEY: &str = "spark.gpui.models.v1";
 
+    fn key(api: &Api) -> String {
+        match &api.remote {
+            Some(peer) => format!("{KEY}:{}", peer.machine),
+            None => KEY.into(),
+        }
+    }
+
     fn storage() -> Result<web_sys::Storage> {
         web_sys::window()
             .and_then(|w| w.local_storage().ok().flatten())
@@ -164,8 +167,11 @@ mod web {
     pub(super) fn load(api: &Api) -> Result<Option<Favorites>> {
         let storage = storage()?;
         let get = |key: &str| storage.get_item(key).ok().context("Cannot read models");
-        if let Some(raw) = get(KEY)? {
+        if let Some(raw) = get(&key(api))? {
             return Ok(Some(serde_json::from_str(&raw)?));
+        }
+        if api.remote.is_some() {
+            return Ok(None);
         }
         let pinned = get("spark.model_chooser.pinned")?;
         let recent = get("spark.model_chooser.recents")?;
@@ -182,9 +188,9 @@ mod web {
         Ok(Some(data))
     }
 
-    pub(super) fn save(_: &Api, data: &Favorites) -> Result<()> {
+    pub(super) fn save(api: &Api, data: &Favorites) -> Result<()> {
         storage()?
-            .set_item(KEY, &serde_json::to_string(data)?)
+            .set_item(&key(api), &serde_json::to_string(data)?)
             .ok()
             .context("Cannot save models")
     }
@@ -192,7 +198,7 @@ mod web {
     #[wasm_bindgen(inline_js = "
         export function watchModels(key, reload) {
             window.addEventListener('storage', e => {
-                if (e.key === key || e.key === null) reload()
+                if (e.key === null || e.key === key || e.key.startsWith(key + ':')) reload(e.key)
             })
         }
         export function editModels(key, apply) {
@@ -209,11 +215,17 @@ mod web {
     pub(crate) fn watch(cx: &Context<Spark>) {
         let view = cx.weak_entity();
         let mut app = cx.to_async();
-        let cb = Closure::new(move || {
+        let cb = Closure::new(move |changed: Option<String>| {
             let _ = view.update(&mut app, |v, cx| {
-                if v.picker.is_some() {
-                    v.favorites.reload(&v.api);
-                    cx.notify();
+                let refresh = |v: &mut Spark, cx: &mut Context<Spark>| {
+                    if v.picker.is_some() && changed.as_ref().is_none_or(|k| *k == key(&v.api)) {
+                        v.favorites.reload(&v.api);
+                        cx.notify();
+                    }
+                };
+                refresh(v, cx);
+                for peer in v.workspaces.values() {
+                    peer.update(cx, refresh);
                 }
             });
         });
@@ -227,15 +239,10 @@ mod web {
             pin: Option<bool>,
             cx: &mut Context<Self>,
         ) {
-            if self.api.remote.is_some() {
-                self.apply_favorite(item, pin, false);
-                cx.notify();
-                return;
-            }
             let view = cx.weak_entity();
             let mut app = cx.to_async();
             editModels(
-                KEY,
+                &key(&self.api),
                 Closure::once_into_js(move |locked: bool| {
                     let _ = view.update(&mut app, |v, cx| {
                         v.apply_favorite(item, pin, locked);
@@ -268,10 +275,54 @@ mod tests {
     }
 
     #[test]
+    fn linked_models_survive_reopening_and_stay_separate() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let mut home = Api::offline();
+        home.home = Some(dir.clone());
+        let open = |id: &str| {
+            let link = serde_json::from_value(serde_json::json!({
+                "environment_id":id, "label":"Studio", "origin":"https://example.test",
+                "created_at":"first", "link_revision":"one"
+            }))
+            .unwrap();
+            home.workspace(&link, "db".into()).unwrap()
+        };
+        let model = |id: &str| ("codex".to_string(), id.to_string());
+        for (id, api) in [
+            ("home", home.clone()),
+            ("b", open("env-b")),
+            ("c", open("env-c")),
+        ] {
+            let mut data = Favorites::default();
+            data.change(&api, model(id), Some(true));
+            data.change(&api, model(id), None);
+            assert!(!data.session_only);
+        }
+        Favorites::default().change(&open("env-b"), model("b"), Some(false));
+        for (id, api) in [
+            ("home", home.clone()),
+            ("b", open("env-b")),
+            ("c", open("env-c")),
+        ] {
+            let mut data = Favorites::default();
+            data.reload(&api);
+            assert_eq!(data.recent, [model(id)]);
+            if id == "b" {
+                assert!(data.pinned.is_empty());
+            } else {
+                assert_eq!(data.pinned, [model(id)]);
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn stale_windows_preserve_other_choices_and_refuse_lossy_writes() {
         let mut api = Api::offline();
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&dir).unwrap();
+        let file = dir.join("gpui-models.json");
         api.home = Some(dir.clone());
         let mut a = Favorites::default();
         let mut b = Favorites::default();
@@ -298,14 +349,14 @@ mod tests {
             r#"{"recent":[]}"#,
             "bad",
         ] {
-            fs::write(dir.join(FILE), raw).unwrap();
+            fs::write(&file, raw).unwrap();
             let mut window = Favorites::default();
             window.change(&api, model("A"), Some(true));
             assert!(window.session_only);
             window.change(&api, model("B"), None);
             assert_eq!(window.pinned, [model("A")]);
             assert_eq!(window.recent, [model("B")]);
-            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), raw);
+            assert_eq!(fs::read_to_string(&file).unwrap(), raw);
         }
         fs::remove_dir_all(dir).unwrap();
     }

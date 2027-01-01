@@ -68,7 +68,8 @@ impl Spark {
         let env = self.api.remote.as_ref().map(|r| r.machine.as_str());
         let (view, selection) = match self.visible_panel() {
             Panel::Board => ("board", None),
-            Panel::Harnesses | Panel::Machines | Panel::ServerSettings(_) => ("settings", None),
+            Panel::Settings | Panel::Machines | Panel::ServerSettings(_) => ("settings", None),
+            _ if self.overlay == Some(Overlay::Settings) => ("settings", None),
             _ => match self.page {
                 BasePage::Overview => ("overview", None),
                 BasePage::Triggers => (
@@ -114,7 +115,7 @@ impl Spark {
                 };
                 self.open_overview(w, cx);
                 self.sidebar.reveal(&path);
-                self.sidebar.open = narrow_browser(w);
+                self.sidebar.open = narrow_window(w);
             }
             "chats" => {
                 if !self.overview.summaries {
@@ -156,13 +157,9 @@ impl Spark {
                 } else {
                     None
                 };
-                self.open_overview(w, cx);
                 self.open_triggers(key, w, cx);
             }
-            "settings" => {
-                self.open_overview(w, cx);
-                self.open_harnesses(w, cx);
-            }
+            "settings" => self.open_settings(w, cx),
             _ => self.open_overview(w, cx),
         }
         true
@@ -263,6 +260,7 @@ pub(super) enum Kind {
     Status,
     Message,
     ToolOutput,
+    Image(Option<&'static str>),
 }
 
 #[derive(IntoElement)]
@@ -284,8 +282,9 @@ impl<B: InteractiveElement + IntoElement + 'static> RenderOnce for Control<B> {
             .element_id
             .clone()
             .expect("named control");
-        let output = matches!(self.kind, Kind::ToolOutput);
+        let output = matches!(self.kind, Kind::ToolOutput | Kind::Image(_));
         let (role, dialog, pressed, expanded) = match self.kind {
+            Kind::Image(title) => ("img", title, None, None),
             Kind::Status => ("status", None, None, None),
             Kind::Message | Kind::ToolOutput => ("group", None, None, None),
             Kind::Button => ("button", None, None, None),
@@ -364,7 +363,12 @@ impl Button {
         self
     }
 
-    pub fn tooltip(mut self, label: &'static str) -> Self {
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.item = gpui_component::Selectable::selected(self.item, selected);
+        self
+    }
+
+    pub fn tooltip(mut self, label: impl Into<gpui::SharedString>) -> Self {
         self.item = self.item.tooltip(label);
         self
     }

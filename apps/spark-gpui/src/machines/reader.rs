@@ -472,50 +472,147 @@ impl Spark {
         self.read_machine(target.clone(), identity, None, None, w, cx);
     }
 
-    pub(crate) fn machine_switcher(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let links = self.switcher.links.as_ref();
-        let rows = links.map_or(&[][..], |s| s.rows.as_slice());
-        if rows.is_empty() && !self.suspended || self.api.remote.is_some() {
-            return None;
+    pub(crate) fn machine_name(&self) -> String {
+        if let Some(name) = &self.api.linked_label {
+            return name.clone();
         }
-        let reader = self.machines.as_ref().and_then(|m| m.reader.as_ref());
-        let local = links.and_then(|s| s.server.as_ref());
-        let name = self
-            .switcher
+        let local = self.switcher.links.as_ref().and_then(|s| s.server.as_ref());
+        self.switcher
             .local
             .as_ref()
             .filter(|(id, _)| Some(id) == local)
             .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| local.map_or("This computer".into(), |id| visible(id)));
-        let colors = ui::colors(cx);
-        let label = if self.suspended {
-            format!("Local · {name}")
-        } else {
-            format!("Active · Local · {name}")
+            .unwrap_or_else(|| local.map_or("This computer".into(), |id| visible(id)))
+    }
+
+    pub(crate) fn machine_switcher(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.api.remote.is_none()
+            && !self.suspended
+            && self
+                .switcher
+                .links
+                .as_ref()
+                .is_none_or(|s| s.rows.is_empty())
+        {
+            return None;
+        }
+        // Even a mounted peer only switches among the home server's saved links.
+        let home = self
+            .sidebar
+            .home
+            .as_ref()
+            .and_then(|h| h.upgrade())
+            .unwrap_or_else(|| cx.entity());
+        let reader = self.machines.as_ref().and_then(|m| m.reader.as_ref());
+        let name = match reader.map(|r| r.target.as_ref()) {
+            Some(Target::Link { link, .. }) => link_name(&link.label),
+            _ => self.machine_name(),
         };
-        let mut bar = h_flex()
-            .id("environments")
-            .w_full()
-            .flex_shrink_0()
-            .flex_wrap()
-            .max_h(px(108.))
+        let linked = self.api.remote.is_some() || reader.is_some();
+        let label = if linked {
+            format!("Switch machine · {name} · linked")
+        } else {
+            format!("Switch machine · {name} · local")
+        };
+        let c = ui::colors(cx);
+        let teal = workspace_bar::teal(cx);
+        let toggle = cx.listener(|v, _: &(), _, cx| {
+            v.switcher.open = !v.switcher.open;
+            cx.notify();
+        });
+        let trigger = gpui_base::Button::new("machine-switcher")
+            .debug_selector(|| "machine-switcher".into())
+            .cursor_pointer()
+            .text_sm()
+            .text_color(c.fg)
+            .rounded_md()
+            .gap_1()
+            .hover(|b| b.bg(c.hover))
+            .focus_visible(|b| b.border_color(c.accent))
+            .h(px(28.))
+            .min_w_0()
+            .max_w_full()
+            .px_2()
+            .border_1()
+            .border_color(c.border)
+            .when(linked, |b| {
+                b.bg(teal.opacity(0.1))
+                    .border_color(teal.opacity(0.5))
+                    .text_color(teal)
+            })
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                toggle(&(), w, cx)
+            })
+            .child(workspace_bar::icon("M2 4h20v13H2z M12 17v4 M8 21h8"))
+            .child(div().min_w_0().max_w(px(154.)).truncate().child(name))
+            .child("⌄")
+            .map(|b| ui::base_button(b, label));
+        let view = cx.entity();
+        Some(
+            gpui_base::Popover::new("machine-menu")
+                .min_w_0()
+                .max_w_full()
+                .open(self.switcher.open)
+                .on_open_change(cx.listener(|v, open, _, cx| {
+                    v.switcher.open = *open;
+                    cx.notify();
+                }))
+                .offset(px(6.))
+                .trigger_with(move |open, _, _| trigger.aria_expanded(open).into_any_element())
+                .content(move |_, w, cx| view.read(cx).machine_choices(home.clone(), w, cx))
+                .into_any_element(),
+        )
+    }
+
+    fn machine_choices(
+        &self,
+        home: Entity<Self>,
+        w: &Window,
+        cx: &Context<gpui_base::PopoverState>,
+    ) -> impl IntoElement + use<> {
+        let c = ui::colors(cx);
+        let owner = home.read(cx);
+        let rows = owner
+            .switcher
+            .links
+            .as_ref()
+            .map_or(&[][..], |s| s.rows.as_slice());
+        let reader = owner.machines.as_ref().and_then(|m| m.reader.as_ref());
+        let switch = |target: Option<Target>| {
+            let home = home.clone();
+            cx.listener(move |menu, _, w, cx| {
+                menu.dismiss(w, cx);
+                home.update(cx, |v, cx| v.switch_from_bar(target.as_ref(), w, cx));
+            })
+        };
+        let local = format!("Local · {}", owner.machine_name());
+        let mut menu = v_flex()
+            .id("machine-choices")
+            .debug_selector(|| "machine-choices".into())
+            .w(px(310.))
+            .max_h(w.viewport_size().height - px(56.))
             .overflow_y_scroll()
             .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(colors.divider)
-            .role(Role::Group)
-            .aria_label("Spark environments")
-            .child(colors.workspace_button(
+            .p_2()
+            .rounded_lg()
+            .shadow_lg()
+            .bg(c.composer)
+            .border_1()
+            .border_color(c.border)
+            .child(c.choice_button(
                 "machine-local".into(),
-                label.clone(),
-                label,
-                !self.suspended,
-                cx.listener(|v, _, w, cx| v.switch_from_bar(None, w, cx)),
+                local.clone(),
+                local,
+                !owner.suspended,
+                !owner.suspended,
+                switch(None),
             ));
         for (i, row) in rows.iter().enumerate() {
             let Some(target @ Target::Link { link, .. }) = &row.target else {
+                menu = menu.child(ui::colored_note(
+                    c.muted,
+                    format!("Unavailable · {}", row.name),
+                ));
                 continue;
             };
             let status = reader
@@ -523,32 +620,42 @@ impl Spark {
                 .map(|r| match r.page {
                     Page::Checking { .. } => "Checking",
                     Page::Failed(_) => "Unavailable",
+                    Page::Workspace(_) if self.disconnected => "Disconnected",
                     _ => "Active",
                 });
-            let id = link.environment_id.escape_default();
-            let mut label = row.name.clone();
-            if rows
+            let state = status.unwrap_or_else(|| self.graph.link_status(&link.environment_id));
+            let label = format!("{state} · {}", row.name);
+            let name = format!("{label} · ID {}", link.environment_id.escape_default());
+            let duplicate = rows
                 .iter()
-                .any(|other| other.name == row.name && other.target != row.target)
-            {
-                label = format!("{label} · {id}");
-            }
-            if let Some(status) = status {
-                label = format!("{status} · {label}");
-            }
-            let name = format!("{} · ID {id}", label);
-            let target = target.clone();
-            bar = bar.child(colors.workspace_button(
+                .any(|other| other.name == row.name && other.target != row.target);
+            let disabled = status.is_some()
+                || owner.disconnected
+                || matches!(owner.machine_change, Some(Change::Pending(_)));
+            menu = menu.child(c.choice_button(
                 format!("machine-link-{i}"),
-                label,
+                if duplicate { name.clone() } else { label },
                 name,
-                status.is_some()
-                    || self.disconnected
-                    || matches!(self.machine_change, Some(Change::Pending(_))),
-                cx.listener(move |v, _, w, cx| v.switch_from_bar(Some(&target), w, cx)),
+                status.is_some(),
+                disabled,
+                switch(Some(target.clone())),
             ));
         }
-        Some(bar.into_any_element())
+        menu.child(
+            Button::new("manage-machines")
+                .small()
+                .ghost()
+                .label("Manage machines…")
+                .disabled(owner.disconnected)
+                .on_click(cx.listener(move |menu, _, w, cx| {
+                    menu.dismiss(w, cx);
+                    home.update(cx, |v, cx| {
+                        v.switch_from_bar(None, w, cx);
+                        v.open_settings(w, cx);
+                        v.open_machines(w, cx);
+                    });
+                })),
+        )
     }
 
     pub(super) fn switch_machine(
@@ -588,6 +695,8 @@ impl Spark {
         self.peer_on_resume = None;
         #[cfg(all(not(target_family = "wasm"), feature = "dictation"))]
         self.dictation.leave_draft();
+        self.close_chat_picker(cx);
+        self.switcher.open = false;
         self.suspended = true;
         self.live = None;
         self.live_epoch += 1;
@@ -836,7 +945,7 @@ impl Spark {
         let status = match &reader.page {
             Page::Transcript(chat) if chat.caught_up => "Live",
             Page::Transcript(_) => "Connecting…",
-            Page::Workspace(_) => "Workspace",
+            Page::Workspace(peer) => return Some(peer.clone().into_any_element()),
             Page::Chats(_) => "Snapshot",
             _ => "Chats",
         };
@@ -844,6 +953,7 @@ impl Spark {
             .w_full()
             .flex_shrink_0()
             .gap_3()
+            .children(self.machine_switcher(cx))
             .child(colors.workspace_button(
                 "return-local".into(),
                 "Return",
@@ -864,22 +974,7 @@ impl Spark {
                 ),
             );
         let body = match &reader.page {
-            Page::Workspace(peer) => {
-                return Some(
-                    v_flex()
-                        .id("remote-workspace")
-                        .size_full()
-                        .child(
-                            header
-                                .px_3()
-                                .py_1()
-                                .border_b_1()
-                                .border_color(colors.divider),
-                        )
-                        .child(div().flex_1().min_h_0().w_full().child(peer.clone()))
-                        .into_any_element(),
-                );
-            }
+            Page::Workspace(_) => unreachable!(),
             Page::Checking { chat, .. } => {
                 if *chat {
                     header = header.child(list_button("chats", "Chats", "Back to chats"));
@@ -1067,6 +1162,13 @@ mod tests {
         assert!(api.updater.is_none());
         for (build, path) in [
             (api.live(None, None, None), "live/events"),
+            (api.pause_inbox("a", true), "conversations/a/inbox"),
+            (api.pause_inbox("a", false), "conversations/a/inbox"),
+            (
+                api.instructions("a", "Check"),
+                "conversations/a/instructions",
+            ),
+            (api.resolve_request("r", "Yes"), "conversation-requests/r"),
             (api.project_metadata("/Atlas"), "projects/metadata"),
             (
                 api.upload("a", "/Atlas", "proof.txt", vec![1]),
@@ -1130,6 +1232,86 @@ mod tests {
         assert!(api.remote != key(&link, "reset"));
         link.link_revision = Some("second".into());
         assert!(api.remote != key(&link, "db"));
+    }
+
+    #[gpui::test]
+    fn linked_escape_stays_mounted_until_local_is_chosen(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        let home = cx.update(|w, cx| {
+            let home = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            w.replace_root(cx, |w, cx| Root::new(home.clone(), w, cx));
+            home.update(cx, |v, cx| {
+                let links = link_snapshot(json!({"environment_id":"here","links":[{
+                    "environment_id":"west","label":"Studio","origin":"https://example.test",
+                    "created_at":"2026-01-31T09:05:12Z","link_revision":"first"
+                }]}))
+                .unwrap();
+                let target = links.rows[0].target.clone().unwrap();
+                let Target::Link { link, .. } = &target else {
+                    unreachable!()
+                };
+                let api = v.api.workspace(link, "db".into()).unwrap();
+                v.switcher.links = Some(links);
+                v.switch_from_bar(Some(&target), w, cx);
+                let owner = cx.weak_entity();
+                let peer = cx.new(|cx| {
+                    let mut p = Spark::new(api, w, cx);
+                    p.sidebar.home = Some(owner);
+                    p.live = None;
+                    p.page = BasePage::Chat;
+                    p.active = Some("a".into());
+                    p.chats.insert("a".into(), Chat::default());
+                    p.drafts.entry("a".into()).or_default();
+                    p.history.generation = Some("db".into());
+                    p.return_from_panel(w, cx);
+                    p
+                });
+                v.machines.as_mut().unwrap().reader.as_mut().unwrap().page = Page::Workspace(peer);
+            });
+            home
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let peer = home.read_with(cx, |v, _| v.mounted_workspace().unwrap().clone());
+        let mounted = |cx: &gpui::VisualTestContext| {
+            home.read_with(cx, |v, _| v.mounted_workspace() == Some(&peer))
+        };
+        assert!(cx.update(|w, cx| w.focused_input(cx).is_some()));
+        cx.simulate_keystrokes("escape escape");
+        assert!(!cx.update(|w, cx| w.focused_input(cx).is_some()));
+        assert!(mounted(cx));
+        cx.update(|w, cx| {
+            peer.update(cx, |p, cx| {
+                p.open_overview(w, cx);
+                p.open_settings(w, cx)
+            })
+        });
+        cx.simulate_keystrokes("escape escape escape");
+        assert!(mounted(cx));
+        peer.read_with(cx, |v, _| assert!(v.overview_visible()));
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert_eq!(tree.matches("Project Board").count(), 1);
+        assert!(
+            tree.contains("Switch machine · Studio · linked")
+                && !tree.contains("Return to local Machines")
+        );
+        let click = |cx: &mut gpui::VisualTestContext, id| {
+            let pos = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(pos, Default::default());
+            cx.run_until_parked();
+        };
+        click(cx, "machine-switcher");
+        assert!(cx.debug_bounds("machine-choices").is_some());
+        cx.simulate_keystrokes("escape");
+        assert!(mounted(cx) && cx.debug_bounds("machine-choices").is_none());
+        click(cx, "machine-switcher");
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        home.read_with(cx, |v, _| assert!(!v.suspended && v.machines.is_none()));
     }
 
     #[gpui::test]

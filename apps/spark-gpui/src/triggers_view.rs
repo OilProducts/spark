@@ -20,9 +20,13 @@ fn status_badge(colors: &ui::Colors, t: &Trigger) -> (gpui::Hsla, &'static str) 
     }
 }
 
-fn trigger_timing(t: &Trigger) -> Option<String> {
-    let next = t.next.as_ref().map(|v| format!("Next: {v}"));
-    let last = t.last.as_ref().map(|v| format!("Last: {v}"));
+fn trigger_timing(t: &Trigger, now: &jiff::Zoned) -> Option<String> {
+    let next = t
+        .next
+        .map(|v| format!("Next: {}", ui::relative_time_at(v, now)));
+    let last = t
+        .last
+        .map(|v| format!("Last: {}", ui::relative_time_at(v, now)));
     match (next, last) {
         (Some(a), Some(b)) => Some(format!("{a} · {b}")),
         (a, b) => a.or(b),
@@ -88,6 +92,22 @@ fn refresh_a11y(status: Option<&str>, invalid: &[Invalid], projects: &[Project])
 }
 
 impl Spark {
+    pub(super) fn new_trigger_button(&self, cx: &Context<Self>) -> Option<Button> {
+        self.api.remote.is_none().then(|| {
+            Button::new("trigger-new")
+                .ghost()
+                .xsmall()
+                .label("New")
+                .accessibility_label("New trigger")
+                .disabled(self.triggers_status().is_some() || self.schedule.busy())
+                .on_click(trigger_editor::on_action(
+                    self.schedule.epoch,
+                    schedule::Action::New(Source::Schedule),
+                    cx,
+                ))
+        })
+    }
+
     pub(super) fn triggers_panel(&self, cx: &Context<Self>) -> AnyElement {
         let colors = ui::colors(cx);
         let status = self.triggers_status();
@@ -131,47 +151,29 @@ impl Spark {
                     .on_click(cx.listener(|v, _, w, cx| v.open_triggers(None, w, cx))),
             );
         }
-        if self.api.remote.is_none() && !editing {
-            if !has_selected {
-                for source in [
-                    Source::Schedule,
-                    Source::BoardReply,
-                    Source::Poll,
-                    Source::Webhook,
-                ] {
-                    let label = format!("New {}", source.label());
-                    header = header.child(
-                        colors
-                            .panel_button(source.label(), status.is_some())
-                            .xsmall()
-                            .label(label)
-                            .on_click(on_action(epoch, Action::New(source), cx)),
-                    );
-                }
-            } else if let Some(d) = self.triggers.current().and_then(|t| t.definition.as_ref()) {
-                let label = if d.source_type == Source::FlowEvent {
-                    "Delete…"
-                } else if d.legacy.is_some() {
-                    "Rebind or delete…"
-                } else {
-                    "Edit"
-                };
-                header = header.child(
-                    colors
-                        .panel_button("schedule-open", status.is_some())
-                        .xsmall()
-                        .label(label)
-                        .on_click(on_action(epoch, Action::Edit, cx)),
-                );
-            }
+        if self.api.remote.is_none()
+            && !editing
+            && let Some(d) = self.triggers.current().and_then(|t| t.definition.as_ref())
+        {
+            let label = if d.source_type == Source::FlowEvent {
+                "Delete…"
+            } else if d.legacy.is_some() {
+                "Rebind or delete…"
+            } else {
+                "Edit"
+            };
+            header = header.child(
+                colors
+                    .panel_button("schedule-open", status.is_some())
+                    .xsmall()
+                    .label(label)
+                    .on_click(on_action(epoch, Action::Edit, cx)),
+            );
         }
-        let has_details = if has_selected {
-            self.triggers
-                .current()
-                .is_some_and(|t| !t.diagnostics.is_empty())
-        } else {
-            self.triggers.invalid.iter().any(|i| i.error.is_some())
-        };
+        let has_details = self
+            .triggers
+            .current()
+            .is_some_and(|t| !t.diagnostics.is_empty());
         if !editing && has_details {
             header = header.child(
                 Button::new("trigger-diagnostics")
@@ -228,7 +230,11 @@ impl Spark {
         } else {
             match &self.triggers.selected {
                 Some(key) => self.render_trigger_detail(key, status, cx),
-                None => self.render_trigger_list(status, cx),
+                None => note(
+                    colors.muted,
+                    "Choose a trigger in the sidebar to see its status and recent history.",
+                )
+                .into_any_element(),
             }
         };
         v_flex()
@@ -258,24 +264,43 @@ impl Spark {
                         Page::Projects => "schedule-projects",
                         Page::Confirm => "schedule-confirm",
                         Page::Inspector if has_selected => "triggers-detail-scroll",
-                        Page::Inspector => "triggers-list-scroll",
+                        Page::Inspector => "triggers-empty",
                     }),
             )
             .into_any_element()
     }
 
-    fn render_trigger_list(&self, status: Option<&'static str>, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn trigger_sidebar(&self, cx: &Context<Self>) -> AnyElement {
         let colors = ui::colors(cx);
-        let mut col = v_flex().w_full().gap_3();
+        let status = self.triggers_status();
+        let mut col = v_flex().w_full().px_2().pb_3().gap_3();
+        if self.sidebar.open {
+            col = col
+                .when_some(status, |c, msg| c.child(note(colors.warning, msg)))
+                .child(
+                    h_flex().child(
+                        Button::new("drawer-refresh")
+                            .xsmall()
+                            .ghost()
+                            .label("Refresh")
+                            .accessibility_label(refresh_a11y(
+                                status,
+                                &self.triggers.invalid,
+                                &self.projects,
+                            ))
+                            .on_click(cx.listener(|v, _, _, cx| v.refresh_triggers(cx))),
+                    ),
+                );
+        }
 
         if !self.triggers.invalid.is_empty() {
             let mut box_ = colors
                 .card()
                 .border_color(colors.warning)
-                .child(heading("Some triggers couldn't be loaded", colors.warning));
+                .child(heading("Unreadable triggers", colors.warning));
             for (index, inv) in self.triggers.invalid.iter().enumerate() {
                 box_ = box_.child(note(colors.muted, invalid_label(inv, &self.projects)));
-                if self.schedule.diagnostics
+                if self.schedule.file_diagnostics
                     && let Some(msg) = &inv.error
                 {
                     box_ = box_.child(
@@ -285,29 +310,49 @@ impl Spark {
                     );
                 }
             }
+            if self.triggers.invalid.iter().any(|i| i.error.is_some()) {
+                box_ = box_.child(
+                    Button::new("file-diagnostics")
+                        .ghost()
+                        .xsmall()
+                        .label(if self.schedule.file_diagnostics {
+                            "Hide diagnostics"
+                        } else {
+                            "Show private diagnostics"
+                        })
+                        .accessibility_label(if self.schedule.file_diagnostics {
+                            "Hide file diagnostics"
+                        } else {
+                            "Show private diagnostics for invalid triggers"
+                        })
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.schedule.file_diagnostics = !v.schedule.file_diagnostics;
+                            cx.notify();
+                        })),
+                );
+            }
             col = col.child(box_);
         }
 
-        if self.triggers.items.is_empty() {
-            if status.is_none() && self.triggers.invalid.is_empty() {
-                col = col.child(colors.card().child(note(colors.muted, "No triggers yet.")));
-            }
-            return col.into_any_element();
+        if self.triggers.items.is_empty() && status.is_none() && self.triggers.invalid.is_empty() {
+            col = col.child(colors.card().child(note(colors.muted, "No triggers yet.")));
         }
 
         let (system, custom): (Vec<_>, Vec<_>) =
             self.triggers.items.iter().partition(|t| t.protected);
-        let grouped = !system.is_empty();
+
+        let now = jiff::Zoned::now();
         for (kind, rows) in [("Custom", custom), ("System", system)] {
             if rows.is_empty() {
                 continue;
             }
-            let mut group = v_flex().w_full().gap_1p5();
-            if grouped {
-                group = group.child(heading(format!("{kind} ({})", rows.len()), colors.muted));
-            }
+            let mut group = v_flex()
+                .w_full()
+                .gap_1p5()
+                .child(heading(format!("{kind} ({})", rows.len()), colors.muted));
             for t in rows {
                 let key = t.key.clone();
+                let selected = self.triggers.selected.as_ref() == Some(&key);
                 let badge = status_badge(&colors, t);
                 let info = v_flex()
                     .w_full()
@@ -315,14 +360,16 @@ impl Spark {
                     .gap_0p5()
                     .child(title(t, badge))
                     .child(note(colors.muted, row_meta(t, &self.projects)))
-                    .when_some(trigger_timing(t), |c, text| {
+                    .when_some(trigger_timing(t, &now), |c, text| {
                         c.child(note(colors.muted, text))
                     });
                 group =
                     group.child(
                         colors
-                            .card_btn(format!("trigger-row:{}:{}", key.0, key.1), false)
-                            .p_2p5()
+                            .card_btn(format!("trigger-row:{}:{}", key.0, key.1), selected)
+                            .aria_selected(selected)
+                            .when(selected, |b| b.bg(colors.selected))
+                            .p_2()
                             .accessibility_label(row_a11y(t, &self.projects, badge.1))
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 v.open_triggers(Some(key.clone()), w, cx)
@@ -332,7 +379,7 @@ impl Spark {
             }
             col = col.child(group);
         }
-        col.into_any_element()
+        ui::scroll_box("triggers-list-scroll".into(), col)
     }
 
     fn render_trigger_detail(
@@ -469,10 +516,22 @@ impl Spark {
                 _ => {}
             }
         }
+        let now = jiff::Zoned::now();
+        let with_time = |stamp: jiff::Timestamp| {
+            let local = stamp.to_zoned(now.time_zone().clone());
+            format!(
+                "{} ({})",
+                ui::relative_time_at(stamp, &now),
+                local.strftime("%b %-d, %Y · %H:%M:%S %:z")
+            )
+        };
         let status_card = colors.section(
             "Status",
             vec![
-                format!("Last triggered: {}", t.last.as_deref().unwrap_or("Never")),
+                format!(
+                    "Last triggered: {}",
+                    t.last.map_or_else(|| "Never".into(), with_time)
+                ),
                 format!(
                     "Next run: {}",
                     if t.enabled
@@ -480,9 +539,9 @@ impl Spark {
                             .as_ref()
                             .is_some_and(|d| d.source_type == Source::BoardReply)
                     {
-                        "On new replies"
+                        "On new replies".into()
                     } else {
-                        t.next.as_deref().unwrap_or("None scheduled")
+                        t.next.map_or_else(|| "None scheduled".into(), with_time)
                     }
                 ),
                 format!("Last result: {}", t.result.unwrap_or("Never")),
@@ -493,13 +552,30 @@ impl Spark {
         } else {
             t.history
                 .iter()
-                .map(|(ts, outcome)| format!("{outcome} · {ts}"))
+                .map(|(ts, outcome)| format!("{outcome} · {}", with_time(*ts)))
                 .collect()
         };
 
         v_flex()
             .w_full()
             .gap_2p5()
+            .when_some(t.problem, |c, problem| {
+                let message = match problem {
+                    "Last firing failed" => {
+                        "The most recent delivery failed. Check the target chat and firing history."
+                    }
+                    "Not running" => {
+                        "Activation failed. Check the trigger settings before enabling it again."
+                    }
+                    _ => problem,
+                };
+                c.child(
+                    ui::status("trigger-problem", message)
+                        .whitespace_normal()
+                        .text_sm()
+                        .text_color(colors.warning),
+                )
+            })
             .child(summary_card)
             .child(target_card)
             .child(status_card)
@@ -524,10 +600,10 @@ mod tests {
             protected,
             source: "Every 5 minutes".into(),
             problem: None,
-            last: Some("2026-12-27 00:10:00 UTC".into()),
-            next: Some("2026-12-27 00:15:00 UTC".into()),
+            last: Some("2026-12-27T00:10:00Z".parse().unwrap()),
+            next: Some("2026-12-27T00:15:00Z".parse().unwrap()),
             result: Some("Succeeded"),
-            history: vec![("2026-12-27 00:10:00 UTC".into(), "Succeeded")],
+            history: vec![("2026-12-27T00:10:00Z".parse().unwrap(), "Succeeded")],
             definition: None,
             diagnostics: vec![],
             destination: Some("chat-1".into()),
@@ -584,9 +660,10 @@ mod tests {
             ..Default::default()
         }];
         let t = mk_trigger("/tmp/atlas-east", "sync", "Trail sync", false);
+        let now = "2026-12-27T00:12:00Z[UTC]".parse().unwrap();
         assert_eq!(
-            trigger_timing(&t).as_deref(),
-            Some("Next: 2026-12-27 00:15:00 UTC · Last: 2026-12-27 00:10:00 UTC")
+            trigger_timing(&t, &now).as_deref(),
+            Some("Next: in 3m · Last: 2m ago")
         );
 
         let invalid = vec![

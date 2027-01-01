@@ -18,7 +18,7 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::actions::Target;
+use crate::actions::{Action, Target};
 use crate::read_state::Status;
 
 use super::{Button, Chat, Input, Panel, Project, Spark, ui};
@@ -226,27 +226,60 @@ impl Spark {
         }
     }
 
-    fn toggle_sidebar(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.sidebar.collapsed = !self.sidebar.collapsed;
+    pub(super) fn sidebar_shortcut(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = e.keystroke.modifiers;
+        if e.keystroke.key == "b" && m.control && m.alt && !m.shift && !m.platform {
+            if !e.is_held {
+                self.keys.block("b", true, cx);
+                self.toggle_sidebar(w, cx);
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        if super::narrow_window(w) {
+            self.sidebar.open = !self.sidebar.open;
+            if self.sidebar.open {
+                self.close_chat_picker(cx);
+                self.picker_focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
+        } else {
+            self.sidebar.collapsed = !self.sidebar.collapsed;
+        }
         self.return_from_panel(w, cx);
     }
 
-    fn sidebar_toggle(&self, cx: &Context<Self>) -> AnyElement {
-        let (label, name) = if self.sidebar.collapsed {
-            ("» Show sidebar", "Show sidebar")
+    pub(super) fn sidebar_toggle(&self, narrow: bool, cx: &Context<Self>) -> Button {
+        let (name, expanded) = if narrow {
+            (
+                match self.visible_panel() {
+                    Panel::Board => "Board topics drawer",
+                    Panel::Triggers => "Triggers drawer",
+                    _ => "Chats drawer",
+                },
+                self.sidebar.open,
+            )
         } else {
-            ("«", "Hide sidebar")
+            ("Toggle sidebar", !self.sidebar.collapsed)
         };
-        crate::ui::chat_button(
-            Button::new("toggle-sidebar")
-                .aria_expanded(!self.sidebar.collapsed)
-                .small()
-                .ghost()
-                .label(label)
-                .on_click(cx.listener(|v, _, w, cx| v.toggle_sidebar(w, cx))),
-            name,
-            false,
-        )
+        Button::new("toggle-sidebar")
+            .debug_selector(|| "toggle-sidebar".into())
+            .aria_expanded(expanded)
+            .accessibility_label(name)
+            .tooltip(format!("{name} (Ctrl+Alt+B)"))
+            .small()
+            .ghost()
+            .size(px(30.))
+            .child(super::workspace_bar::icon("M3 4h18v16H3z M9 4v16"))
+            .on_click(cx.listener(|v, _, w, cx| v.toggle_sidebar(w, cx)))
     }
 
     pub(super) fn desktop_sidebar(
@@ -255,16 +288,6 @@ impl Spark {
         w: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let frame = frame.capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-            let m = e.keystroke.modifiers;
-            if e.keystroke.key == "b" && m.control && m.alt && !m.shift && !m.platform {
-                if !e.is_held {
-                    v.keys.block("b", true, cx);
-                    v.toggle_sidebar(w, cx);
-                }
-                cx.stop_propagation();
-            }
-        }));
         if !cx.has_active_drag() {
             self.sidebar.dragging = None;
         }
@@ -279,9 +302,7 @@ impl Spark {
             .then_some(owner.preferences.epoch);
         self.transcript.update(cx, |t, _| t.sidebar_width = width);
         if self.sidebar.collapsed {
-            return frame
-                .flex_col()
-                .child(div().flex().px_2().py_1().child(self.sidebar_toggle(cx)));
+            return frame;
         }
         let home = home.unwrap_or_else(|| cx.entity());
         let sidebar = div()
@@ -316,15 +337,66 @@ impl Spark {
         width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let colors = sidebar_colors(cx.theme());
+        let (title, action) = match self.visible_panel() {
+            Panel::Board => ("Board", self.new_topic_button(cx)),
+            Panel::Triggers => ("Triggers", self.new_trigger_button(cx)),
+            _ => (
+                "Chats",
+                Some(
+                    Button::new("add-project")
+                        .ghost()
+                        .xsmall()
+                        .disabled(!self.can_create() || self.adding.is_some())
+                        .accessibility_label("Add project")
+                        .label("Add project")
+                        .on_click(cx.listener(|this, _, w, cx| this.add_project(w, cx))),
+                ),
+            ),
+        };
+        let col = v_flex()
+            .map(|col| {
+                if self.sidebar.open {
+                    col.flex_1().min_h_0().w_full()
+                } else {
+                    col.w(width).flex_shrink_0()
+                }
+            })
+            .bg(colors.bg)
+            .text_color(colors.fg)
+            .border_r_1()
+            .border_color(colors.border)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .px_2()
+                    .h_12()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .pl_2()
+                            .flex_1()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .children(action)
+                    .when(!self.sidebar.open, |row| {
+                        row.child(self.sidebar_toggle(false, cx))
+                    }),
+            );
+        match self.visible_panel() {
+            Panel::Board => return col.child(self.board_sidebar(cx)),
+            Panel::Triggers => return col.child(self.trigger_sidebar(cx)),
+            _ => {}
+        }
         self.sidebar
             .sync_active_project(self.active.as_deref(), &self.chats);
 
-        let overview = self.overview_button(cx);
         let active_id = self.active.as_deref();
         let active_project = active_id
             .and_then(|id| self.chats.get(id))
             .map(|c| c.project_path.as_str());
-        let inbox = self.inbox.label(self.disconnected, &self.reads);
         // Drafts are local to this window, separate from saved chat counts and actions.
         let mut drafts: Vec<_> = self
             .drafts
@@ -342,7 +414,6 @@ impl Spark {
         {
             self.sidebar.scroll.scroll_to_item(drafts.len() + index);
         }
-        let colors = sidebar_colors(cx.theme());
         let drafts = drafts.into_iter().map(|(id, chat)| {
             let selected = active_id == Some(id);
             let id = id.clone();
@@ -392,114 +463,50 @@ impl Spark {
             })
             .collect();
 
-        v_flex()
-            .map(|col| {
-                if self.sidebar.open {
-                    col.flex_1().min_h_0().w_full()
-                } else {
-                    col.w(width).flex_shrink_0()
-                }
-            })
-            .bg(colors.bg)
-            .text_color(colors.fg)
-            .border_r_1()
-            .border_color(colors.border)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_1()
-                    .px_2()
-                    .h_16()
-                    .when(!self.sidebar.open, |row| row.child(self.sidebar_toggle(cx)))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(self.sidebar.open || width >= px(256.), |row| {
-                                row.child(gpui::img(self.icon.clone()).size_7())
-                            })
-                            .child("Spark"),
-                    )
-                    .child(
-                        Button::new("add-project")
-                            .ghost()
-                            .xsmall()
-                            .disabled(!self.can_create() || self.adding.is_some())
-                            .accessibility_label("Add project")
-                            .label("Add project")
-                            .on_click(cx.listener(|this, _, w, cx| this.add_project(w, cx))),
-                    ),
-            )
-            .child(div().px_3().pb_2().child(overview))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("conversations")
-                            .track_scroll(&self.sidebar.scroll)
-                            .overflow_y_scroll()
-                            .size_full()
-                            .px_2()
-                            .pb_3()
-                            .when(blocks.is_empty(), |col| {
-                                col.child(
-                                    tag(
-                                        if self.project_error.is_some() || self.disconnected {
-                                            "Projects unavailable"
-                                        } else {
-                                            "Loading projects…"
-                                        },
-                                        colors.muted,
-                                    )
-                                    .px_3()
-                                    .py_2(),
+        col.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("conversations")
+                        .track_scroll(&self.sidebar.scroll)
+                        .overflow_y_scroll()
+                        .size_full()
+                        .px_2()
+                        .pb_3()
+                        .when(blocks.is_empty(), |col| {
+                            col.child(
+                                tag(
+                                    if self.project_error.is_some() || self.disconnected {
+                                        "Projects unavailable"
+                                    } else {
+                                        "Loading projects…"
+                                    },
+                                    colors.muted,
                                 )
-                            })
-                            .children(drafts)
-                            .children(blocks),
-                    )
-                    .vertical_scrollbar(&self.sidebar.scroll),
-            )
-            .when(self.reads.session_only, |col| {
-                col.child(tag("Read status and snoozes last this session", colors.warning).px_3())
-            })
-            .when_some(self.preferences.notice, |col, notice| {
-                col.child(
-                    ui::status("preference-notice", notice)
-                        .px_3()
-                        .text_xs()
-                        .whitespace_normal()
-                        .text_color(colors.warning),
+                                .px_3()
+                                .py_2(),
+                            )
+                        })
+                        .children(drafts)
+                        .children(blocks),
                 )
-            })
-            .child(div().px_3().py_1().child(self.usage_button(cx)))
-            .child(
-                h_flex()
-                    .p_3()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(colors.border)
-                    .child(
-                        Button::new("board")
-                            .label("Board")
-                            .accessibility_label("Project Board")
-                            .aria_selected(self.panel_is(Panel::Board))
-                            .disabled(self.projects.is_empty())
-                            .on_click(cx.listener(|v, _, w, cx| v.open_board(w, cx))),
-                    )
-                    .child(
-                        Button::new("inbox")
-                            .flex_1()
-                            .label(inbox.clone())
-                            .accessibility_label(inbox)
-                            .aria_selected(self.panel_is(Panel::Inbox))
-                            .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
-                    ),
+                .vertical_scrollbar(&self.sidebar.scroll),
+        )
+        .when(self.reads.session_only, |col| {
+            col.child(tag("Read status and snoozes last this session", colors.warning).px_3())
+        })
+        .when_some(self.preferences.notice, |col, notice| {
+            col.child(
+                ui::status("preference-notice", notice)
+                    .px_3()
+                    .text_xs()
+                    .whitespace_normal()
+                    .text_color(colors.warning),
             )
+        })
     }
 
     fn render_project(
@@ -726,8 +733,30 @@ impl Spark {
                 }))
             })
             .child(crate::ui::chat_button(toggle, toggle_a11y, false))
-            .when(project.is_favorite, |row| {
-                row.child(tag("★", colors.warning))
+            .when(!project.is_default, |row| {
+                let target = Target::Project(manage_path.clone(), manage_created.clone());
+                let action = if favorite { "Unpin" } else { "Pin" };
+                row.child(
+                    Button::new(SharedString::from(format!("proj-pin:{manage_path}")))
+                        .ghost()
+                        .xsmall()
+                        .label(if favorite { "★" } else { "☆" })
+                        .text_color(if favorite {
+                            colors.warning
+                        } else {
+                            colors.muted
+                        })
+                        .tooltip(format!("{action} project"))
+                        .accessibility_label(format!("{action} project {accessible}"))
+                        .disabled(
+                            self.disconnected
+                                || self.management.confirm
+                                || self.target_busy(&target),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.run_action(&target, Action::Pin(!favorite), w, cx)
+                        })),
+                )
             })
             .when(!expanded && any_needs_you, |row| {
                 row.child(tag("Needs you", colors.warning))
@@ -1038,9 +1067,19 @@ fn render_chat_row(
     let identity = format!("{} @{}", chat.title, chat.handle);
     let accessible = chat_accessible_label(chat, status);
     let has_disclosure = disclosure.is_some();
-    let (meta, meta_color) = chat_meta_line(chat, status, selected, has_disclosure, &colors);
+    let (mut meta, meta_color) = chat_meta_line(chat, status, selected, has_disclosure, &colors);
 
+    if !chat.updated_at.is_empty() {
+        let age = ui::relative_time(&chat.updated_at);
+        meta.push_str(" · ");
+        meta.push_str(if has_disclosure {
+            age.trim_end_matches(" ago")
+        } else {
+            &age
+        });
+    }
     let btn = Button::new(SharedString::from(format!("chat:{id}")))
+        .tooltip(chat.updated_at.clone())
         .aria_selected(selected)
         .ghost()
         .w_full()
@@ -1090,7 +1129,7 @@ fn render_chat_row(
                                 .truncate()
                                 .text_xs()
                                 .text_color(meta_color)
-                                .when(has_disclosure, |m| m.pr(px(94.)))
+                                .when(has_disclosure, |m| m.pr(px(82.)))
                                 .child(meta),
                         ),
                 ),
@@ -1570,6 +1609,42 @@ mod tests {
                 metadata: ChatMetadata::default(),
             },
         )
+    }
+
+    #[gpui::test]
+    fn project_pin_is_a_direct_action_outside_manage(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        let app = cx.update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(crate::Api::offline(), w, cx));
+            app.update(cx, |v, _| {
+                v.live = None;
+                v.projects.push(project(PROJ, "Atlas", "first"));
+            });
+            w.replace_root(cx, |w, cx| gpui_component::Root::new(app.clone(), w, cx));
+            app
+        });
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(gpui::size(px(1200.), px(760.)));
+        for favorite in [false, true] {
+            app.update(cx, |v, cx| {
+                v.projects[0].is_favorite = favorite;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            let action = if favorite { "Unpin" } else { "Pin" };
+            assert!(tree.contains(&format!("{action} project Atlas at {PROJ}")));
+            assert!(tree.contains("Manage Atlas at /work/demo"));
+            app.update_in(cx, |v, w, cx| {
+                let target = Target::Project(PROJ.into(), "first".into());
+                v.run_action(&target, Action::Pin(!favorite), w, cx);
+                assert!(
+                    matches!(v.pending_actions.get(&target), Some(Action::Pin(p)) if *p != favorite)
+                );
+                assert!(v.target.is_none());
+            });
+        }
     }
 
     #[test]

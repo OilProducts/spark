@@ -1,4 +1,4 @@
-//! Owner-only chat instructions. Keep edits with the chat's other in-memory drafts.
+//! Pinned chat instructions. Keep edits with the chat's other in-memory drafts.
 use super::*;
 
 pub(super) const LIMIT: usize = 32 * 1024;
@@ -88,17 +88,26 @@ impl Spark {
             "Instructions"
         };
         let id = id.to_owned();
-        let disabled = !self.chat_visible()
-            || self.disconnected
-            || !self.history_ready()
-            || !self.overview.summaries;
+        let open = self.panel_is(Panel::Instructions);
+        let disabled = !open
+            && (!self.chat_visible()
+                || self.disconnected
+                || !self.history_ready()
+                || !self.overview.summaries);
         ui::colors(cx)
             .panel_button("instructions", disabled)
             .small()
+            .debug_selector(|| "instructions".into())
+            .aria_expanded(open)
             .label(label)
             .accessibility_label(label)
             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
-                if e.click_count() == 1 && v.active.as_ref() == Some(&id) && v.chat_visible() {
+                if e.click_count() != 1 || v.active.as_ref() != Some(&id) {
+                    return;
+                }
+                if v.panel_is(Panel::Instructions) {
+                    v.instructions_action(v.instructions_epoch, Action::Done, w, cx);
+                } else if v.chat_visible() {
                     v.open_instructions(w, cx);
                 }
             }))
@@ -125,7 +134,7 @@ impl Spark {
             .get_or_insert_with(|| {
                 let input = cx.new(|cx| {
                     let mut s = TextareaState::new(w, cx)
-                        .auto_grow(4, 6)
+                        .auto_grow(2, 4)
                         .submit_on_enter(false);
                     s.set_value(chat.pinned().to_owned(), w, cx);
                     s
@@ -322,13 +331,16 @@ impl Spark {
                 })
                 .unwrap_or(false);
             // PUT has no revision precondition. Never retry on a lost response.
+            let mut forbidden = false;
             let mut acknowledged = false;
             let mut after = before;
             if proceed {
-                acknowledged = api::json(api.instructions(&id, &text))
-                    .await
-                    .is_ok_and(|v| v["ok"] == true);
-                after = api.read_chat(&id, &path).await;
+                let result = api::json(api.instructions(&id, &text)).await;
+                forbidden = api::forbidden(&result);
+                if !forbidden {
+                    acknowledged = result.is_ok_and(|v| v["ok"] == true);
+                    after = api.read_chat(&id, &path).await;
+                }
             }
             let _ = this.update(cx, |v, cx| {
                 let Some(ed) = v
@@ -352,6 +364,8 @@ impl Spark {
                 }
                 ed.notice = Some(if !proceed {
                     "Nothing sent. Check this chat and retry."
+                } else if forbidden {
+                    api::FORBIDDEN
                 } else if confirmed {
                     if !acknowledged {
                         "Saved text verified without an acknowledgement."

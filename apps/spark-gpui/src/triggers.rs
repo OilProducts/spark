@@ -29,10 +29,10 @@ pub(super) struct Trigger {
     pub protected: bool,
     pub source: String,
     pub problem: Option<&'static str>,
-    pub last: Option<String>,
-    pub next: Option<String>,
+    pub last: Option<jiff::Timestamp>,
+    pub next: Option<jiff::Timestamp>,
     pub result: Option<&'static str>,
-    pub history: Vec<(String, &'static str)>,
+    pub history: Vec<(jiff::Timestamp, &'static str)>,
     pub diagnostics: Vec<String>,
     pub destination: Option<String>,
     pub definition: Option<schedule::Definition>,
@@ -85,12 +85,9 @@ pub(super) fn source_summary(kind: Source, s: &Value) -> Result<String> {
             )
         }
         (Source::Schedule, Some("interval")) | (Source::Poll, _) => {
-            let seconds = s["interval_seconds"].as_u64().unwrap_or_default();
+            let seconds = s["interval_seconds"].as_i64().unwrap_or_default();
             ensure!(seconds > 0);
-            let (unit, label) = [(86400, "d"), (3600, "h"), (60, "min"), (1, "s")]
-                .into_iter()
-                .find(|(n, _)| seconds.is_multiple_of(*n))
-                .unwrap();
+            let (unit, _, label) = schedule::interval_unit(seconds);
             let prefix = if kind == Source::Poll {
                 "Poll every"
             } else {
@@ -106,6 +103,13 @@ pub(super) fn source_summary(kind: Source, s: &Value) -> Result<String> {
         (Source::FlowEvent, _) => "Flow event (retired)".into(),
         _ => anyhow::bail!("Unknown trigger source"),
     })
+}
+
+fn timestamp(text: &str) -> Result<jiff::Timestamp> {
+    let stamp = OffsetDateTime::parse(text, &Rfc3339)?;
+    Ok(jiff::Timestamp::from_nanosecond(
+        stamp.unix_timestamp_nanos(),
+    )?)
 }
 
 pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
@@ -222,15 +226,20 @@ pub(super) fn inventory(data: Value) -> Result<Vec<Trigger>> {
             protected: t.protected,
             source: summary,
             problem,
-            last: t.state.last_fired_at.as_deref().map(utc).transpose()?,
-            next: t.state.next_run_at.as_deref().map(utc).transpose()?,
+            last: t
+                .state
+                .last_fired_at
+                .as_deref()
+                .map(timestamp)
+                .transpose()?,
+            next: t.state.next_run_at.as_deref().map(timestamp).transpose()?,
             result,
             history: t
                 .state
                 .recent_history
                 .iter()
                 .take(5)
-                .map(|h| Ok((utc(&h.timestamp)?, outcome(&h.status))))
+                .map(|h| Ok((timestamp(&h.timestamp)?, outcome(&h.status))))
                 .collect::<Result<_>>()?,
             destination: t
                 .action
@@ -317,12 +326,10 @@ impl Spark {
                 cx.notify();
             });
         }));
-        self.trigger_issues_dirty = true;
-        self.sync_visible_feeds(cx);
+        self.check_definitions(cx);
     }
 
     pub(super) fn check_definitions(&mut self, cx: &mut Context<Self>) {
-        self.trigger_issues_dirty = false;
         let request = self.api.trigger_issues();
         self.triggers.issue_read = Some(cx.spawn(async move |this, cx| {
             let data = api::json(request).await.and_then(|data| {
@@ -348,11 +355,12 @@ impl Spark {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !(self.overview_visible() || self.panel_is(Panel::Triggers)) {
+        if self.suspended {
             return;
         }
         self.leave_overlays(cx);
         self.page = BasePage::Triggers;
+        self.sidebar.open = key.is_none() && narrow_window(window);
         self.triggers.selected = key;
         self.sync_visible_feeds(cx);
         self.picker_focus.focus(window, cx);
@@ -408,13 +416,86 @@ mod tests {
                 "recent_history":[{"timestamp":"2026-01-01T00:00:00Z","status":"failed","message":"private"}]}})
     }
 
+    #[gpui::test]
+    fn trigger_list_shares_the_inspector_and_editor_until_drawer_width(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use schedule::Action;
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        let key = ("/Atlas".to_owned(), "daily".to_owned());
+        let app = cx.update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.overview.summaries = true;
+                v.projects.push(Project {
+                    project_path: "/Atlas".into(),
+                    folder_exists: true,
+                    ..Default::default()
+                });
+                let mut system = row("/Atlas", "east");
+                system["protected"] = json!(true);
+                system["id"] = json!("system");
+                v.triggers.apply(Ok(json!([row("/Atlas", "east"), system])));
+                v.triggers.invalid.push(Invalid {
+                    project_path: "/Atlas".into(),
+                    trigger_id: Some("broken".into()),
+                    error: Some("private file".into()),
+                });
+                v.open_triggers(Some(key.clone()), w, cx);
+            });
+            w.replace_root(cx, |w, cx| Root::new(app.clone(), w, cx));
+            app
+        });
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1024.), px(700.)));
+        for label in ["Recent history", "Time (HH:MM UTC)"] {
+            cx.run_until_parked();
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            for expected in [
+                label,
+                "Inspect trigger Trail check · Custom",
+                "Inspect trigger Trail check · System",
+                "broken in /Atlas",
+                "New trigger",
+            ] {
+                assert!(tree.contains(expected), "{expected}");
+            }
+            assert!(!tree.contains("private file"));
+            if label == "Recent history" {
+                app.update_in(cx, |v, w, cx| {
+                    v.schedule_action(v.schedule.epoch, Action::Edit, w, cx)
+                });
+            }
+        }
+        cx.simulate_resize(size(px(720.), px(700.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape escape");
+        app.update_in(cx, |v, w, cx| {
+            assert!(v.sidebar.open);
+            v.open_triggers(Some(key), w, cx);
+            assert!(!v.sidebar.open);
+            v.toggle_sidebar(w, cx);
+            assert!(v.sidebar.open);
+            v.schedule_action(v.schedule.epoch, Action::New(Source::Schedule), w, cx);
+            assert!(!v.sidebar.open);
+            assert_eq!(v.schedule.page, schedule::Page::Projects);
+        });
+        cx.simulate_keystrokes("escape");
+        app.read_with(cx, |v, _| assert!(v.sidebar.open));
+    }
+
     #[test]
     fn safe_details_and_problem_precedence() {
         let mut data = row("/Atlas", "east");
         let read = |v: &Value| inventory(json!([v])).unwrap().pop().unwrap();
         let t = read(&data);
         assert_eq!(t.source, "Once · 2046-06-01 15:15:00 UTC");
-        assert_eq!(t.history, [("2026-01-01 00:00:00 UTC".into(), "Failed")]);
+        assert_eq!(
+            t.history,
+            [("2026-01-01T00:00:00Z".parse().unwrap(), "Failed")]
+        );
         assert!(t.problem.is_none());
         assert_eq!(
             t.diagnostics,
@@ -506,6 +587,9 @@ mod tests {
                 assert_eq!(v.active.as_deref(), Some("c"));
                 assert!(!v.panel_is(Panel::Triggers) && !v.send_pending("chat"));
                 v.live = None;
+                v.receive(json!({"type":"trigger.upsert","payload":{}}), window, cx)
+                    .unwrap();
+                assert!(v.triggers.read.is_some() && v.triggers.issue_read.is_some());
             });
         });
     }

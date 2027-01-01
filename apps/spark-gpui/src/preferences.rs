@@ -122,7 +122,7 @@ pub(super) struct State {
     // Keep the last confirmed display choices if a refresh invalidates the revision.
     appearance: Option<Appearance>,
     pub ratio: Option<f64>,
-    show: bool,
+    pub show: bool,
     pub keys: Vec<String>,
     pub epoch: u64,
     pub notice: Option<&'static str>,
@@ -130,8 +130,7 @@ pub(super) struct State {
 
 impl State {
     pub fn appearance(&self) -> &Appearance {
-        // The API reports System for null. Only an explicit System follows the OS.
-        self.appearance.as_ref().unwrap_or(&Appearance::Dark)
+        self.appearance.as_ref().unwrap_or(&Appearance::System)
     }
 
     pub fn busy(&self) -> bool {
@@ -141,8 +140,6 @@ impl State {
     pub fn new(api: &Api) -> Self {
         Self {
             client: api.remote.is_none().then(|| identity(api)).flatten(),
-            // A paired view uses the unset default. Home waits for saved preferences.
-            show: api.remote.is_some(),
             ..Default::default()
         }
     }
@@ -160,12 +157,27 @@ impl State {
 }
 
 impl Spark {
-    pub(super) fn can_choose_appearance(&self) -> bool {
-        self.overview_visible() && !self.overview.choosing && self.can_save_preferences()
+    pub(super) fn preference_home(&self) -> Option<gpui::Entity<Self>> {
+        self.sidebar.home.as_ref()?.upgrade()
+    }
+
+    pub(super) fn edit_app_preferences(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        if !self.panel_is(super::Panel::Settings) {
+            return;
+        }
+        if let Some(home) = self.preference_home() {
+            home.update(cx, edit);
+        } else if self.api.remote.is_none() {
+            edit(self, cx);
+        }
     }
 
     pub(super) fn choose_appearance(&mut self, choice: Appearance, cx: &mut Context<Self>) {
-        if self.can_choose_appearance()
+        if self.can_save_preferences()
             && let Some(view) = &self.preferences.view
             && view.stored.appearance.as_ref() != Some(&choice)
         {
@@ -201,14 +213,42 @@ impl Spark {
     }
 
     fn sync_thinking(&self, cx: &mut Context<Self>) {
-        let prefs = &self.preferences;
-        self.transcript.update(cx, |t, cx| {
-            t.set_show_thinking(prefs.show, prefs.busy(), cx)
-        });
+        let show = self.preferences.show;
+        let busy = self.preferences.busy();
+        self.transcript
+            .update(cx, |t, cx| t.set_show_thinking(show, busy, cx));
+        // The initiating linked view may still be borrowed by its click handler.
+        for peer in self.workspaces.values() {
+            let peer = peer.clone();
+            cx.defer(move |cx| peer.update(cx, |v, cx| v.apply_thinking(show, busy, cx)));
+        }
+    }
+
+    fn apply_thinking(&mut self, show: bool, busy: bool, cx: &mut Context<Self>) {
+        self.preferences.show = show;
+        self.transcript
+            .update(cx, |t, cx| t.set_show_thinking(show, busy, cx));
+        cx.notify();
     }
 
     pub(super) fn toggle_thinking(&mut self, show: bool, cx: &mut Context<Self>) {
-        if self.preferences.busy() || show == self.preferences.show || !self.chat_visible() {
+        if self.chat_visible() {
+            if let Some(home) = self.preference_home() {
+                home.update(cx, |v, cx| v.set_thinking(show, cx));
+            } else if self.api.remote.is_none() {
+                self.set_thinking(show, cx);
+            }
+        } else {
+            self.edit_app_preferences(cx, |v, cx| {
+                if v.can_save_preferences() {
+                    v.set_thinking(show, cx);
+                }
+            });
+        }
+    }
+
+    fn set_thinking(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.preferences.busy() || show == self.preferences.show {
             return;
         }
         if let Some(view) = &self.preferences.view {
@@ -223,6 +263,11 @@ impl Spark {
     }
 
     pub(super) fn load_preferences(&mut self, cx: &mut Context<Self>) {
+        if let Some(home) = self.preference_home() {
+            let prefs = &home.read(cx).preferences;
+            self.apply_thinking(prefs.show, prefs.busy(), cx);
+            return;
+        }
         self.preferences.epoch += 1;
         // The server also announces our own write. Always read back after PATCH.
         if self.preferences.saving {
@@ -359,8 +404,8 @@ impl Spark {
                         "Preference change rejected. Check current settings."
                     }
                     _ if moving => "Order not confirmed. Check the list.",
-                    _ if layout => "Layout not confirmed. Check Overview.",
-                    _ if appearance => "Appearance not confirmed. Check Overview.",
+                    _ if layout => "Layout not confirmed. Check Settings.",
+                    _ if appearance => "Appearance not confirmed. Check Settings.",
                     _ => "Thinking preference not confirmed. Check the toggle.",
                 };
                 result
@@ -493,6 +538,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn sidebar_drag_saves_the_pointer_fraction(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, point, px, size};
+        cx.update(gpui_component::init);
+        let (app, cx) = cx.add_window_view(|w, cx| {
+            let mut v = Spark::new(Api::offline(), w, cx);
+            v.live = None;
+            v.preferences.client = Some("test".into());
+            v.preferences.view = Some(Preferences {
+                revision: "r1".into(),
+                stored: Default::default(),
+            });
+            v
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        let pos = |x| point(px(x), px(300.));
+        cx.simulate_mouse_down(pos(262.), MouseButton::Left, Default::default());
+        for x in [270., 300., 360.] {
+            cx.simulate_mouse_move(pos(x), MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        }
+        app.read_with(cx, |v, cx| {
+            assert_eq!(v.transcript.read(cx).sidebar_width, px(360.))
+        });
+        cx.simulate_mouse_up(pos(360.), MouseButton::Left, Default::default());
+        app.read_with(cx, |v, _| {
+            assert_eq!(v.preferences.ratio, Some(360. / 1280.))
+        });
+    }
+
+    #[gpui::test]
     fn layout_and_reset_use_the_current_revision_once(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
         cx.update(gpui_component::init);
@@ -528,12 +604,77 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_explicit_system_tracks_window_changes(cx: &mut gpui::TestAppContext) {
+    fn linked_thinking_follows_home_on_open_and_updates(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(gpui_component::init);
+        for show in [false, true] {
+            let (home, peer) = cx.add_empty_window().update(|w, cx| {
+                let link = serde_json::from_value(json!({
+                    "environment_id":"env-b", "label":"Studio", "origin":"https://example.test",
+                    "created_at":"first", "link_revision":"one"
+                }))
+                .unwrap();
+                let api = Api::offline();
+                let linked = api.workspace(&link, "db".into()).unwrap();
+                let home = cx.new(|cx| Spark::new(api, w, cx));
+                let peer = cx.new(|cx| Spark::new(linked, w, cx));
+                home.update(cx, |v, cx| {
+                    v.preferences.show = show;
+                    v.workspaces
+                        .insert(peer.read(cx).api.remote.clone().unwrap(), peer.clone());
+                });
+                peer.update(cx, |v, cx| {
+                    v.sidebar.home = Some(home.downgrade());
+                    v.load_preferences(cx);
+                    assert_eq!(v.preferences.show, show);
+                    assert!(v.preferences.client.is_none());
+                });
+                (home, peer)
+            });
+            home.update(cx, |v, cx| v.set_thinking(!show, cx));
+            peer.read_with(cx, |v, _| assert_eq!(v.preferences.show, !show));
+        }
+    }
+
+    #[gpui::test]
+    fn settings_thinking_requires_a_home_revision(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(gpui_component::init);
+        cx.add_empty_window().update(|w, cx| {
+            let link = serde_json::from_value(json!({
+                "environment_id":"west", "label":"Studio", "origin":"https://example.test",
+                "created_at":"first", "link_revision":"one"
+            }))
+            .unwrap();
+            for api in [
+                Api::offline(),
+                Api::offline().workspace(&link, "db".into()).unwrap(),
+            ] {
+                let app = cx.new(|cx| Spark::new(api, w, cx));
+                app.update(cx, |v, cx| {
+                    v.open_settings(w, cx);
+                    let show = !v.preferences.show;
+                    v.toggle_thinking(show, cx);
+                    assert_ne!(v.preferences.show, show);
+                    v.preferences.client = Some("test".into());
+                    v.preferences.view = Some(Preferences {
+                        revision: "r1".into(),
+                        stored: Default::default(),
+                    });
+                    v.toggle_thinking(show, cx);
+                    assert_eq!(v.preferences.saving, v.api.remote.is_none());
+                });
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn unset_and_system_track_window_changes(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
             let mut prefs = State::default();
             for (choice, dark_on_light, dark_on_dark) in [
-                (None, true, true),
+                (None, false, true),
                 (Some(Appearance::System), false, true),
                 (Some(Appearance::Light), false, false),
                 (Some(Appearance::Dark), true, true),

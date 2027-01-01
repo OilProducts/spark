@@ -187,6 +187,7 @@ impl Spark {
     pub(super) fn slash_enabled(&self, cx: &App) -> bool {
         let input = self.composer.read(cx);
         self.chat_visible()
+            && !self.chat_picker_open()
             && !self.dictating()
             && self.history_ready()
             && self.selected().is_some_and(|(id, c)| {
@@ -322,7 +323,10 @@ impl Spark {
             }
             _ => return,
         }
-        if !self.chat_visible() {
+        if !self.chat_visible()
+            || self.chat_picker_open()
+            || name == "/instructions" && self.panel_is(Panel::Instructions)
+        {
             self.composer.update(cx, |s, cx| s.set_value("", w, cx));
             self.track_draft_mode(cx);
         }
@@ -496,6 +500,7 @@ mod tests {
         });
         let view = view.unwrap();
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
         cx.run_until_parked();
         let down = |key| gpui::KeyDownEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
@@ -518,6 +523,16 @@ mod tests {
         cx.simulate_event(down("enter"));
         assert_eq!(text(&cx), "/");
         cx.simulate_event(up());
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        for group in [
+            "Work · /swarm",
+            "Conversation · /new",
+            "Settings · /model",
+            "Explore · /help",
+        ] {
+            assert!(tree.contains(group), "{group}");
+        }
         cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("note".into())));
         let paste = if cfg!(target_os = "macos") {
             "cmd-v"

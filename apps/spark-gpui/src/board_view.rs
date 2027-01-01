@@ -15,25 +15,167 @@ const MAX_SHORT_CHARS: usize = 160;
 const MAX_BODY_BYTES: usize = 16_384;
 
 impl Spark {
+    fn board_machines<'a>(&'a self, cx: &'a App) -> &'a machines::Switcher {
+        self.sidebar
+            .home
+            .as_ref()
+            .and_then(|h| h.upgrade())
+            .map_or(&self.switcher, |home| &home.read(cx).switcher)
+    }
+
+    pub(super) fn new_topic_button(&self, cx: &Context<Self>) -> Option<Button> {
+        let b = &self.board;
+        let epoch = b.epoch;
+        b.access.as_ref().filter(|a| a.can_post)?;
+        Some(
+            Button::new("board-new-topic")
+                .ghost()
+                .xsmall()
+                .label("New topic")
+                .accessibility_label(format!(
+                    "New board topic in {}",
+                    project_display(&b.project_path, &self.projects)
+                ))
+                .disabled(
+                    !b.can_post() || self.disconnected || self.removing_project(&b.project_path),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| v.board_page(Page::New, epoch, w, cx))),
+        )
+    }
+
+    pub(super) fn board_sidebar(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = ui::colors(cx);
+        let b = &self.board;
+        let epoch = b.epoch;
+        let project = project_display(&b.project_path, &self.projects);
+        let host = b.access.as_ref().map(|access| {
+            let mut label = match (&access.binding, &self.api.remote) {
+                (Some(host), _) => format!(
+                    "Shared · {}",
+                    self.board_machines(cx).name(&host.environment_id)
+                ),
+                (None, Some(_)) => format!("Hosted by {}", self.machine_name()),
+                (None, None) => "Local".into(),
+            };
+            if !access.can_post {
+                label.push_str(" · Read-only");
+            }
+            label
+        });
+        let mut row = h_flex().gap_1().child(
+            Button::new("board-project-toggle")
+                .aria_expanded(b.choosing)
+                .flex_1()
+                .min_w_0()
+                .justify_start()
+                .small()
+                .ghost()
+                .accessibility_label(format!(
+                    "Change board project: {project} · {}",
+                    host.as_deref().unwrap_or("Checking board")
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .child(format!("{} {project}", if b.choosing { "▾" } else { "▸" })),
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.board.close_inspection();
+                    v.board.choosing = !v.board.choosing;
+                    cx.notify();
+                })),
+        );
+        if self.api.remote.is_none()
+            && let Some(access) = &b.access
+        {
+            let action = if access.binding.is_some() {
+                "Leave"
+            } else {
+                "Join"
+            };
+            row = row.child(
+                Button::new("board-sharing")
+                    .xsmall()
+                    .label("Sharing")
+                    .accessibility_label(format!("Sharing · {action} shared board for {project}"))
+                    .disabled(!self.can_share_board())
+                    .on_click(
+                        cx.listener(move |v, _, w, cx| v.board_page(Page::Sharing, epoch, w, cx)),
+                    ),
+            );
+        }
+        let mut col = v_flex()
+            .px_2()
+            .pb_3()
+            .gap_2()
+            .child(row)
+            .when_some(host, |col, host| {
+                col.child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .truncate()
+                        .text_color(colors.muted)
+                        .child(host),
+                )
+            });
+        if self.sidebar.open {
+            col = col
+                .when_some(b.error.clone(), |c, e| c.child(note(colors.error, e)))
+                .when_some(b.change_error(), |c, e| {
+                    c.child(note(colors.error, e.clone()))
+                })
+                .when_some(b.notice(), |c, (_, msg)| {
+                    c.child(note(colors.warning, msg.to_owned()))
+                })
+                .child(
+                    h_flex().child(
+                        Button::new("board-refresh")
+                            .debug_selector(|| "board-drawer-refresh".into())
+                            .ghost()
+                            .xsmall()
+                            .label("Refresh")
+                            .disabled(
+                                b.loading
+                                    || b.choosing
+                                    || b.changing_in(&b.project_path)
+                                    || self.disconnected,
+                            )
+                            .on_click(
+                                cx.listener(|v, _, _, cx| v.read_board(Page::List, None, cx)),
+                            ),
+                    ),
+                );
+        }
+        let body = if b.choosing {
+            self.render_project_chooser(false, cx)
+        } else {
+            self.render_topic_list(epoch, &project, cx)
+        };
+        ui::scroll_box("board-topics".into(), col.child(body))
+    }
+
     pub(super) fn board_panel(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = ui::colors(cx);
+        // The chooser lives in the sidebar. Hiding it must release the posting guard.
+        if narrow_window(window) || self.sidebar.collapsed {
+            self.board.choosing = false;
+        }
         let editor = self.board_editor(window, cx);
         let epoch = self.board.epoch;
         let page = self.board.page;
         let loading = self.board.loading;
-        let can_post = self.board.can_post();
-        let has_project = !self.board.project_path.is_empty();
-        let removing = has_project && self.removing_project(&self.board.project_path);
-        let show_chooser = self.board.choosing || !has_project;
         let project_text = project_display(&self.board.project_path, &self.projects);
-        let remote = self.api.remote.as_ref().map(|r| r.machine.as_str());
+        let remote = self.api.remote.as_ref().map(|_| self.machine_name());
         let host_text = host_summary(
             self.board.access.as_ref(),
-            remote,
+            remote.as_deref(),
+            self.board_machines(cx),
             self.board.error.is_some() || self.disconnected,
             loading,
         );
@@ -50,7 +192,7 @@ impl Spark {
             .overflow_y_scroll()
             .track_scroll(&header_scroll)
             .flex_shrink_0()
-            .max_w(px(680.))
+            .w_full()
             .gap_1p5()
             .child(
                 h_flex()
@@ -68,7 +210,7 @@ impl Spark {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Board"),
                             )
-                            .when(!show_chooser && page != Page::List, |row| {
+                            .when(page != Page::List, |row| {
                                 row.child(
                                     Button::new("board-back")
                                         .ghost()
@@ -85,64 +227,12 @@ impl Spark {
                         h_flex()
                             .flex_wrap()
                             .gap_1p5()
-                            .when(
-                                !show_chooser
-                                    && page == Page::List
-                                    && self.board.access.as_ref().is_some_and(|a| a.can_post),
-                                |row| {
-                                    row.child(
-                                        Button::new("board-new-topic")
-                                            .primary()
-                                            .xsmall()
-                                            .label("New topic")
-                                            .accessibility_label(format!(
-                                                "New board topic in {project_text}"
-                                            ))
-                                            .disabled(!can_post || self.disconnected || removing)
-                                            .on_click(cx.listener(move |v, _, w, cx| {
-                                                v.board_page(Page::New, epoch, w, cx);
-                                            })),
-                                    )
-                                },
-                            )
-                            .when(
-                                remote.is_none()
-                                    && !show_chooser
-                                    && page == Page::List
-                                    && self.board.access.is_some(),
-                                |row| {
-                                    let leave = self
-                                        .board
-                                        .access
-                                        .as_ref()
-                                        .is_some_and(|a| a.binding.is_some());
-                                    row.child(
-                                        Button::new("board-sharing")
-                                            .xsmall()
-                                            .label(if leave {
-                                                "Leave shared board…"
-                                            } else {
-                                                "Join shared board…"
-                                            })
-                                            .accessibility_label(format!(
-                                                "{} shared board for {project_text}",
-                                                if leave { "Leave" } else { "Join" }
-                                            ))
-                                            .disabled(!self.can_share_board())
-                                            .on_click(cx.listener(move |v, _, w, cx| {
-                                                v.board_page(Page::Sharing, epoch, w, cx)
-                                            })),
-                                    )
-                                },
-                            )
                             .child(
                                 Button::new("board-refresh")
                                     .ghost()
                                     .xsmall()
                                     .label(if loading { "Refreshing…" } else { "Refresh" })
-                                    .disabled(
-                                        changing || loading || self.disconnected || !has_project,
-                                    )
+                                    .disabled(changing || loading || self.disconnected)
                                     .on_click(cx.listener(|v, _, _, cx| v.refresh_board(cx))),
                             )
                             .child(
@@ -154,45 +244,9 @@ impl Spark {
                             ),
                     ),
             )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("board-project-toggle")
-                            .aria_expanded(show_chooser)
-                            .max_w_full()
-                            .min_w_0()
-                            .small()
-                            .ghost()
-                            .h_auto()
-                            .py_1()
-                            .accessibility_label(format!("Change board project: {project_text}"))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .whitespace_normal()
-                                    .text_sm()
-                                    .child(format!(
-                                        "{} {project_text}",
-                                        if show_chooser { "▾" } else { "▸" }
-                                    )),
-                            )
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.board.close_inspection();
-                                v.board.choosing = !v.board.choosing;
-                                cx.notify();
-                            })),
-                    )
-                    .when_some(host_text.as_ref(), |row, host| {
-                        row.child(note(colors.muted, host.clone()))
-                    })
-                    .when(host_text.is_none() && loading && has_project, |row| {
-                        row.child(note(colors.muted, "Checking board…"))
-                    }),
-            )
+            .when_some(host_text.as_ref(), |c, host| {
+                c.child(note(colors.muted, format!("{project_text} · {host}")))
+            })
             .when(self.disconnected, |c| {
                 c.child(note(
                     colors.error,
@@ -213,15 +267,14 @@ impl Spark {
             .enabled(false)
             .scroll_wheel(false);
 
-        let pinned_reply = if !show_chooser
-            && let Page::Topic(id) = page
+        let pinned_reply = if let Page::Topic(id) = page
             && let Some(thread) = self.board.visible_thread(id)
             && let Some(ed) = editor.as_ref()
         {
             Some(
                 div()
                     .flex_shrink_0()
-                    .max_w(px(680.))
+                    .w_full()
                     .h_auto()
                     .max_h(gpui::relative(0.42))
                     .child(self.render_editor(
@@ -239,24 +292,22 @@ impl Spark {
             None
         };
 
-        let body_id = if show_chooser {
-            "board-chooser"
-        } else {
-            match page {
-                Page::List => "board-topics",
-                Page::Sharing => "board-sharing-form",
-                Page::New => "board-new",
-                Page::Topic(_) => "board-thread",
-            }
+        let body_id = match page {
+            Page::List => "board-empty",
+            Page::Sharing => "board-sharing-form",
+            Page::New => "board-new",
+            Page::Topic(_) => "board-thread",
         };
-        let body = if show_chooser {
-            self.render_project_chooser(false, cx)
-        } else if changing {
+        let body = if changing {
             note(colors.muted, "Changing board membership…").into_any_element()
         } else {
             match page {
                 Page::Sharing => self.render_sharing(epoch, cx),
-                Page::List => self.render_topic_list(epoch, &project_text, cx),
+                Page::List => note(
+                    colors.muted,
+                    "Choose a topic in the sidebar to read the discussion.",
+                )
+                .into_any_element(),
                 Page::New => self.render_new_topic(
                     epoch,
                     &project_text,
@@ -282,7 +333,7 @@ impl Spark {
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .max_w(px(680.))
+                    .w_full()
                     .gap_2p5()
                     .child(body)
                     .overflow_y_scrollbar()
@@ -373,11 +424,17 @@ impl Spark {
         let path = &b.project_path;
         let confirmation = if let Some(host) = host {
             format!(
-                "Leave board {} · {} for {path}",
-                host.environment_id, host.project_path
+                "Leave board {} · {} · {} for {path}",
+                self.board_machines(cx).name(&host.environment_id),
+                host.environment_id,
+                host.project_path
             )
         } else if let Some((link, project)) = b.selection(cx) {
-            format!("Join board {} · {project} for {path}", link.environment_id)
+            format!(
+                "Join board {} · {} · {project} for {path}",
+                machines::link_name(&link.label),
+                link.environment_id
+            )
         } else {
             format!("Join board for {path}")
         };
@@ -415,7 +472,7 @@ impl Spark {
                 if b.links.is_empty() {
                     form = form.child(note(
                         colors.muted,
-                        "Link a machine in Overview > Machines first, then refresh.",
+                        "Link a machine in Settings > Machines first, then refresh.",
                     ));
                 } else {
                     form = form.child(note(colors.muted, "Choose a host machine"));
@@ -562,14 +619,14 @@ impl Spark {
                         .child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&self.board.search)
-                                    .aria_label(format!("Search board in {project_text}")),
+                                    .aria_label(format!("Search topics in {project_text}")),
                             ),
                         )
                         .child(
                             Button::new("board-search")
                                 .small()
                                 .label("Search")
-                                .disabled(self.disconnected || search_too_long)
+                                .disabled(loading || self.disconnected || search_too_long)
                                 .on_click(cx.listener(|v, _, _, cx| v.search_board(cx))),
                         )
                         .when(show_clear, |row| {
@@ -578,7 +635,7 @@ impl Spark {
                                     .ghost()
                                     .small()
                                     .label("Clear")
-                                    .disabled(self.disconnected)
+                                    .disabled(loading || self.disconnected)
                                     .on_click(cx.listener(|v, _, w, cx| {
                                         v.board.search.update(cx, |s, cx| s.set_value("", w, cx));
                                         v.search_board(cx);
@@ -591,24 +648,34 @@ impl Spark {
                 });
         }
 
-        if loading && self.board.topics.is_empty() {
-            col = col.child(note(colors.muted, "Loading topics…"));
-        } else if self.board.topics.is_empty() {
-            col = col.child(note(
-                colors.muted,
-                if self.disconnected {
-                    "Disconnected — unable to confirm board topics."
-                } else if self.board.error.is_some() {
-                    "Could not load topics. Use Refresh to try again."
-                } else if !self.board.query.is_empty() {
-                    "No matching topics."
+        let topics = self.board.topics.as_deref().unwrap_or_default();
+        if topics.is_empty() {
+            let message = if loading {
+                "Loading topics…"
+            } else if self.disconnected {
+                "Disconnected — unable to confirm board topics."
+            } else if self.board.topics.is_none() {
+                if self.board.page == Page::Sharing {
+                    "Topics not loaded. Go back to All topics to load them."
                 } else {
-                    "No topics yet."
-                },
-            ));
+                    "Topics not loaded. Use Refresh to try again."
+                }
+            } else if !self.board.query.is_empty() {
+                "No matching topics."
+            } else {
+                "No topics yet."
+            };
+            col = col.child(note(colors.muted, message));
         } else {
-            for topic in &self.board.topics {
-                col = col.child(render_topic_row(topic, epoch, cx));
+            for topic in topics {
+                col = col.child(render_topic_row(
+                    topic,
+                    epoch,
+                    self.board.page == Page::Topic(topic.id),
+                    self.board.visible_thread(topic.id),
+                    self.board_machines(cx),
+                    cx,
+                ));
             }
             if self.board.more {
                 col = col.child(
@@ -621,7 +688,7 @@ impl Spark {
                                 "Older topics"
                             })
                             .disabled(loading || self.disconnected)
-                            .on_click(cx.listener(|v, _, _, cx| v.older_board(cx))),
+                            .on_click(cx.listener(|v, _, _, cx| v.older_board(Page::List, cx))),
                     ),
                 );
             }
@@ -678,20 +745,17 @@ impl Spark {
                 .into_any_element();
         };
 
-        let meta = format!(
-            "Topic ID {} · {} · {}",
-            thread.topic.id,
-            display_author(&thread.topic.author),
-            readable_utc(&thread.topic.created_at)
-        );
+        let author = display_author(&thread.topic.author, self.board_machines(cx));
+        let topic = format!("Topic ID {} · {author}", thread.topic.id);
+        let meta = format!("{topic} · {}", ui::relative_time(&thread.topic.created_at));
         col = col
             .child(
                 v_flex()
                     .id("board-topic-post")
                     .role(Role::Group)
                     .aria_label(format!(
-                        "{}. {meta}. {}",
-                        thread.topic.subject, thread.message
+                        "{}. {topic} · {}. {}",
+                        thread.topic.subject, thread.topic.created_at, thread.message
                     ))
                     .tab_index(0)
                     .focus_visible(|s| s.border_color(colors.accent))
@@ -725,32 +789,35 @@ impl Spark {
             );
 
         if thread.has_more {
-            col = col.child(
-                h_flex().child(
-                    Button::new("board-earlier-replies")
-                        .small()
-                        .label(if loading {
-                            "Loading…"
-                        } else {
-                            "Earlier replies"
-                        })
-                        .disabled(loading || self.disconnected)
-                        .on_click(cx.listener(|v, _, _, cx| v.older_board(cx))),
-                ),
-            );
+            col =
+                col.child(
+                    h_flex().child(
+                        Button::new("board-earlier-replies")
+                            .small()
+                            .label(if loading {
+                                "Loading…"
+                            } else {
+                                "Earlier replies"
+                            })
+                            .disabled(loading || self.disconnected)
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.older_board(Page::Topic(topic_id), cx)
+                            })),
+                    ),
+                );
         }
 
         for reply in &thread.replies {
-            let meta = format!(
-                "{} · {}",
-                display_author(&reply.author),
-                readable_utc(&reply.created_at)
-            );
+            let author = display_author(&reply.author, self.board_machines(cx));
+            let meta = format!("{author} · {}", ui::relative_time(&reply.created_at));
             col = col.child(
                 v_flex()
                     .id(SharedString::from(format!("board-reply-{}", reply.id)))
                     .role(Role::Group)
-                    .aria_label(format!("{meta}. {}", reply.message))
+                    .aria_label(format!(
+                        "{author} · {}. {}",
+                        reply.created_at, reply.message
+                    ))
                     .tab_index(0)
                     .focus_visible(|s| s.border_color(colors.accent))
                     .gap_1()
@@ -891,7 +958,14 @@ impl Spark {
     }
 }
 
-fn render_topic_row(topic: &Topic, epoch: u64, cx: &Context<Spark>) -> AnyElement {
+fn render_topic_row(
+    topic: &Topic,
+    epoch: u64,
+    selected: bool,
+    thread: Option<&board::Thread>,
+    machines: &machines::Switcher,
+    cx: &Context<Spark>,
+) -> AnyElement {
     let id = topic.id;
     let replies = if topic.reply_count == 1 {
         "1 reply".to_owned()
@@ -899,9 +973,8 @@ fn render_topic_row(topic: &Topic, epoch: u64, cx: &Context<Spark>) -> AnyElemen
         format!("{} replies", topic.reply_count)
     };
     let meta = format!(
-        "#{id} · {} · {replies} · Updated {}",
-        display_author(&topic.author),
-        readable_utc(&topic.updated_at)
+        "#{id} · {} · {replies}",
+        display_author(&topic.author, machines)
     );
     Button::new(SharedString::from(format!("board-topic-{id}")))
         .ghost()
@@ -909,7 +982,13 @@ fn render_topic_row(topic: &Topic, epoch: u64, cx: &Context<Spark>) -> AnyElemen
         .h_auto()
         .px_3()
         .py_2()
-        .accessibility_label(format!("Open topic #{id} {}: {meta}", topic.subject))
+        .aria_selected(selected)
+        .tooltip(topic.updated_at.clone())
+        .when(selected, |b| b.bg(ui::colors(cx).selected))
+        .accessibility_label(format!(
+            "Open topic #{id} {}: {meta} · Updated {}",
+            topic.subject, topic.updated_at
+        ))
         .on_click(cx.listener(move |v, _, w, cx| v.board_page(Page::Topic(id), epoch, w, cx)))
         .child(
             v_flex()
@@ -923,7 +1002,20 @@ fn render_topic_row(topic: &Topic, epoch: u64, cx: &Context<Spark>) -> AnyElemen
                         .whitespace_normal()
                         .child(topic.subject.clone()),
                 )
-                .child(note(ui::colors(cx).muted, meta)),
+                .when_some(thread, |c, t| {
+                    c.child(
+                        div()
+                            .text_xs()
+                            .text_color(ui::colors(cx).muted)
+                            .truncate()
+                            .child(t.message.lines().next().unwrap_or_default().to_owned()),
+                    )
+                })
+                .child(note(ui::colors(cx).muted, meta))
+                .child(note(
+                    ui::colors(cx).muted,
+                    ui::relative_time(&topic.updated_at),
+                )),
         )
         .into_any_element()
 }
@@ -944,14 +1036,19 @@ pub(super) fn project_display(path: &str, projects: &[Project]) -> String {
 fn host_summary(
     access: Option<&Access>,
     remote: Option<&str>,
+    machines: &machines::Switcher,
     stale: bool,
     refreshing: bool,
 ) -> Option<String> {
     let access = access?;
     let host = match &access.binding {
-        Some(host) => format!("Hosted by {} · {}", host.environment_id, host.project_path),
+        Some(host) => format!(
+            "Hosted by {} · {}",
+            machines.name(&host.environment_id),
+            host.project_path
+        ),
         None => match remote {
-            Some(id) => format!("Hosted by {}", id.escape_default()),
+            Some(name) => format!("Hosted by {name}"),
             None => "This machine".into(),
         },
     };
@@ -971,24 +1068,19 @@ fn host_summary(
     Some(format!("{host} · {perm}"))
 }
 
-fn display_author(author: &str) -> &str {
-    if author == "user" { "User" } else { author }
+fn display_author(author: &str, machines: &machines::Switcher) -> String {
+    let (handle, machine) = author
+        .rsplit_once('@')
+        .map_or((author, None), |(h, id)| (h, Some(id)));
+    let handle = if handle == "user" { "User" } else { handle };
+    match machine {
+        Some(id) => format!("{handle}@{}", machines.name(id)),
+        None => handle.to_owned(),
+    }
 }
 
-pub(super) fn readable_utc(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let is_utc = trimmed.ends_with('Z') || trimmed.ends_with("+00:00");
-    let body = trimmed.split('.').next().unwrap_or(trimmed);
-    let body = body
-        .strip_suffix('Z')
-        .or_else(|| body.strip_suffix("+00:00"))
-        .unwrap_or(body)
-        .replace('T', " ");
-    if is_utc { format!("{body} UTC") } else { body }
-}
+// Attention and graph metadata also use the shared list format.
+pub(super) use crate::ui::relative_time as readable_utc;
 
 #[cfg(test)]
 mod tests {
@@ -1030,8 +1122,15 @@ mod tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Change board project: /Atlas · Hosted by Studio"));
+        assert!(!tree.contains("Shared · Studio"));
         assert!(tree.contains("New board topic"));
         assert!(!tree.contains("Join shared board"));
+        cx.simulate_resize(size(px(720.), px(700.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-b");
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Board topics drawer") && tree.contains("New board topic"));
 
         // Dismiss the composition, not the editor.
         let app = slot.unwrap();
@@ -1054,6 +1153,7 @@ mod tests {
                 assert!(w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx));
                 app.update(cx, |v, _| {
                     assert_eq!(v.board.page, expected);
+                    assert_eq!(v.sidebar.open, expected == Page::List);
                     v.board.cancel_read();
                 });
                 assert!(!subject.read(cx).is_composing());
@@ -1064,29 +1164,74 @@ mod tests {
     }
 
     #[gpui::test]
+    fn drawer_refresh_keeps_the_submitted_query(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let cx = cx.add_empty_window();
+        cx.simulate_resize(size(px(720.), px(700.)));
+        let app = cx.update(|w, cx| {
+            let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
+            app.update(cx, |v, cx| {
+                v.live = None;
+                v.projects.push(Project {
+                    project_path: "/Atlas".into(),
+                    ..Default::default()
+                });
+                v.open_board(w, cx);
+                v.board.cancel_read();
+                v.board.access = Some(Access {
+                    board_key: "local:/Atlas".into(),
+                    binding: None,
+                    can_post: true,
+                });
+                v.board.query = "Trail".into();
+                v.board
+                    .search
+                    .update(cx, |s, cx| s.set_value("Unsubmitted", w, cx));
+            });
+            w.replace_root(cx, |w, cx| Root::new(app.clone(), w, cx));
+            app
+        });
+        cx.run_until_parked();
+        let epoch = app.read_with(cx, |v, _| v.board.epoch);
+        let pos = cx.debug_bounds("board-drawer-refresh").unwrap().center();
+        cx.simulate_click(pos, Default::default());
+        app.read_with(cx, |v, cx| {
+            assert!(v.board.epoch > epoch);
+            assert_eq!(v.board.query, "Trail");
+            assert_eq!(v.board.search.read(cx).value(), "Unsubmitted");
+        });
+    }
+
+    #[gpui::test]
     fn tab_reveals_scrolled_board_actions(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (tx, rx) = std::sync::mpsc::channel();
         let _sub = cx.update(|cx| {
             cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
         });
-        let window = cx.open_window(size(px(650.), px(234.)), |w, cx| {
+        let window = cx.open_window(size(px(650.), px(278.)), |w, cx| {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             app.update(cx, |v, cx| {
                 v.live = None;
                 v.projects.push(Project {
                     project_path: "/Atlas".into(),
-                    display_name: "Pine Forest trail map ".repeat(12),
+                    display_name: "Pine Forest trail map ".repeat(30),
                     ..Default::default()
                 });
                 v.open_board(w, cx);
                 v.board.cancel_read();
+                v.sidebar.open = false;
+                v.board.access = Some(Access {
+                    board_key: "local:/Atlas".into(),
+                    binding: None,
+                    can_post: true,
+                });
             });
             Root::new(app, w, cx)
         });
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let position = gpui::point(px(390.), px(60.));
+        let position = gpui::point(px(390.), px(104.));
         let header = rx
             .try_iter()
             .find(|s| s.bounds().contains(&position))
@@ -1107,6 +1252,7 @@ mod tests {
 
     #[test]
     fn linked_board_defers_posting_permission_to_the_host() {
+        let machines = machines::Switcher::default();
         let mut shared = Access {
             board_key: "pine:/maps".into(),
             binding: Some(board::Host {
@@ -1116,18 +1262,18 @@ mod tests {
             can_post: true,
         };
         assert_eq!(
-            host_summary(Some(&shared), None, false, false).unwrap(),
+            host_summary(Some(&shared), None, &machines, false, false).unwrap(),
             "Hosted by pine · /maps · Host checks each post"
         );
         shared.can_post = false;
         assert_eq!(
-            host_summary(Some(&shared), None, false, false).unwrap(),
+            host_summary(Some(&shared), None, &machines, false, false).unwrap(),
             "Hosted by pine · /maps · Read-only"
         );
     }
 
     #[test]
-    fn formats_board_host_destination_utc_and_duplicate_project_paths() {
+    fn formats_board_host_destination_and_duplicate_project_paths() {
         assert_eq!(project_display("/tmp/atlas-a", &[]), "/tmp/atlas-a");
         let projects = vec![
             Project {
@@ -1153,32 +1299,33 @@ mod tests {
             project_display("/tmp/gone", &projects),
             "/tmp/gone (removed)"
         );
+        let machines = machines::Switcher::default();
         let local = Access {
             board_key: "east".into(),
             binding: None,
             can_post: true,
         };
         assert_eq!(
-            host_summary(Some(&local), Some("east"), false, false).unwrap(),
+            host_summary(Some(&local), Some("east"), &machines, false, false).unwrap(),
             "Hosted by east · Can post"
         );
         assert_eq!(
-            host_summary(Some(&local), None, false, false).unwrap(),
+            host_summary(Some(&local), None, &machines, false, false).unwrap(),
             "This machine · Can post"
         );
         assert_eq!(
-            host_summary(Some(&local), None, false, true).unwrap(),
+            host_summary(Some(&local), None, &machines, false, true).unwrap(),
             "This machine · Refreshing… · Posting paused"
         );
         assert_eq!(
-            host_summary(Some(&local), None, true, false).unwrap(),
+            host_summary(Some(&local), None, &machines, true, false).unwrap(),
             "This machine (last known) · Posting paused"
         );
-        assert_eq!(display_author("user"), "User");
-        assert_eq!(display_author("quiet-pine"), "quiet-pine");
+        assert_eq!(display_author("user", &machines), "User");
+        assert_eq!(display_author("quiet-pine", &machines), "quiet-pine");
         assert_eq!(
-            readable_utc("2026-01-31T09:05:12.123456Z"),
-            "2026-01-31 09:05:12 UTC"
+            display_author("quiet-pine@unknown", &machines),
+            "quiet-pine@unknown"
         );
     }
 }

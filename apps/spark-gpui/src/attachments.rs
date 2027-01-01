@@ -21,25 +21,26 @@ pub(super) struct Attachment {
     pub size_bytes: usize,
 }
 
-#[derive(Copy, Clone, PartialEq)]
-pub(super) enum FileAction {
-    Preview,
-    Hide,
-    Save,
+// Lives only as long as the virtual row. Leaving it cancels a pending read.
+#[derive(Default)]
+pub(super) struct Inline {
+    pub expanded: bool,
+    task: Option<Task<()>>,
+    pub image: Option<Arc<gpui::RenderImage>>,
+    pub error: Option<&'static str>,
 }
 
 pub(super) struct FileEvent {
     pub epoch: u64,
     pub turn: String,
     pub file: Attachment,
-    pub action: FileAction,
+    pub preview: Option<gpui::WeakEntity<Inline>>,
 }
 
 #[derive(Clone)]
 pub(super) struct Sent {
     pub turn: String,
     pub file: Attachment,
-    pub image: Option<Arc<gpui::RenderImage>>,
     pub notice: Option<&'static str>,
     pub busy: bool,
 }
@@ -131,10 +132,10 @@ pub(super) async fn web_image(url: reqwest::Url) -> Result<gpui::RenderImage> {
         .to_str()?;
     let format = image_format(&mime.split(';').next().unwrap().trim().to_ascii_lowercase())
         .context("unsupported image")?;
-    preview(read_bytes(response, MAX_FILE).await?, format).await
+    preview(read_bytes(response, MAX_FILE).await?, format, (720, 360)).await
 }
 
-fn decode(bytes: &[u8], format: ImageFormat) -> Result<gpui::RenderImage> {
+fn decode(bytes: &[u8], format: ImageFormat, bounds: (u32, u32)) -> Result<gpui::RenderImage> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
@@ -146,8 +147,8 @@ fn decode(bytes: &[u8], format: ImageFormat) -> Result<gpui::RenderImage> {
     ensure!(w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 4 * 1024 * 1024);
     // Only decode the first frame. GPUI expects a BGRA buffer.
     let mut image = image::DynamicImage::from_decoder(decoder)?;
-    if w > 720 || h > 360 {
-        image = image.thumbnail(720, 360);
+    if w > bounds.0 || h > bounds.1 {
+        image = image.thumbnail(bounds.0, bounds.1);
     }
     let mut rgba = image.into_rgba8();
     for pixel in rgba.pixels_mut() {
@@ -156,7 +157,11 @@ fn decode(bytes: &[u8], format: ImageFormat) -> Result<gpui::RenderImage> {
     Ok(gpui::RenderImage::new([image::Frame::new(rgba)]))
 }
 
-async fn preview(bytes: Vec<u8>, format: ImageFormat) -> Result<gpui::RenderImage> {
+async fn preview(
+    bytes: Vec<u8>,
+    format: ImageFormat,
+    bounds: (u32, u32),
+) -> Result<gpui::RenderImage> {
     #[cfg(not(target_family = "wasm"))]
     {
         // A cancelled window task cannot stop an already running decoder.
@@ -164,12 +169,12 @@ async fn preview(bytes: Vec<u8>, format: ImageFormat) -> Result<gpui::RenderImag
         let permit = SLOT.acquire().await?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            decode(&bytes, format)
+            decode(&bytes, format, bounds)
         })
         .await?
     }
     #[cfg(target_family = "wasm")]
-    decode(&bytes, format)
+    decode(&bytes, format, bounds)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -213,8 +218,21 @@ fn download(name: &str, bytes: &[u8]) -> Result<&'static str, &'static str> {
 }
 
 impl Spark {
-    fn file_current(&self, epoch: u64, chat: &str, project: &str, sent: &Sent, cx: &App) -> bool {
-        self.chat_visible()
+    fn file_current(
+        &self,
+        epoch: u64,
+        chat: &str,
+        project: &str,
+        sent: &Sent,
+        preview: bool,
+        cx: &App,
+    ) -> bool {
+        let available = if preview {
+            self.chat_rendered()
+        } else {
+            self.chat_visible()
+        };
+        available
             && !self.disconnected
             && !self.history_syncing
             && self.transcript.read(cx).epoch == epoch
@@ -226,7 +244,7 @@ impl Spark {
 
     pub(super) fn clear_previews(&mut self, cx: &mut Context<Self>) {
         self.clear_sent(cx);
-        self.transcript.update(cx, |t, cx| t.close_image(cx));
+        self.transcript.update(cx, |t, cx| t.close_images(cx));
     }
 
     pub(super) fn clear_sent(&mut self, cx: &mut Context<Self>) {
@@ -241,55 +259,75 @@ impl Spark {
             return;
         };
         let (id, path) = (id.to_owned(), chat.project_path.clone());
-        let FileEvent { epoch, action, .. } = *event;
+        let epoch = event.epoch;
         let mut sent = Sent {
             turn: event.turn.clone(),
             file: event.file.clone(),
             busy: true,
-            image: None,
-            notice: None,
+            notice: Some("Saving…"),
         };
-        if self.sent_task.is_some()
-            || !sent.file.valid()
-            || !self.file_current(epoch, &id, &path, &sent, cx)
+        if !sent.file.valid()
+            || !self.file_current(epoch, &id, &path, &sent, event.preview.is_some(), cx)
         {
             return;
-        }
-        if action == FileAction::Hide {
-            self.clear_sent(cx);
-            return;
-        }
-        if action == FileAction::Save
-            && let Some(previous) = &self.transcript.read(cx).sent
-            && previous.turn == sent.turn
-            && previous.file == sent.file
-        {
-            sent.image.clone_from(&previous.image);
         }
         let request = self
             .api
             .attachment(reqwest::Method::GET, &id, &path, &sent.file.id);
-        sent.notice = Some(if action == FileAction::Preview {
-            "Loading preview…"
-        } else {
-            "Saving…"
-        });
+        if let Some(target) = &event.preview {
+            let Some(format) = image_format(&sent.file.media_type) else {
+                return;
+            };
+            let view = cx.weak_entity();
+            let _ = target.update(cx, |inline, cx| {
+                if inline.task.is_some() {
+                    return;
+                }
+                inline.error = None;
+                let owner = self.transcript.downgrade();
+                inline.task = Some(cx.spawn(async move |this, cx| {
+                    let result = async {
+                        let bytes = sent
+                            .file
+                            .read(request)
+                            .await
+                            .map_err(|_| "Could not read this attachment.")?;
+                        preview(bytes, format, (720, 360))
+                            .await
+                            .map_err(|_| "Damaged or oversized image. You can still save it.")
+                    }
+                    .await;
+                    let _ = this.update(cx, |inline, cx| {
+                        inline.task = None;
+                        let current = view.read_with(cx, |v, cx| {
+                            v.file_current(epoch, &id, &path, &sent, true, cx)
+                        });
+                        if !current.unwrap_or(false) {
+                            return;
+                        }
+                        match result {
+                            Ok(image) => inline.image = Some(Arc::new(image)),
+                            Err(error) => inline.error = Some(error),
+                        }
+                        let _ = owner.update(cx, |t, cx| {
+                            t.remeasure_key(&format!("user:{}", sent.turn), cx)
+                        });
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            });
+            return;
+        }
+        if self.sent_task.is_some() {
+            return;
+        }
         self.transcript
             .update(cx, |t, cx| t.set_sent(Some(sent.clone()), cx));
         self.sent_task = Some(cx.spawn(async move |this, cx| {
             let result: Result<_, &'static str> = async {
                 let read = sent.file.read(request);
                 let read_error = "Could not read this attachment. Try again.";
-                if action == FileAction::Preview {
-                    let format =
-                        image_format(&sent.file.media_type).ok_or("Preview unavailable.")?;
-                    let bytes = read.await.map_err(|_| read_error)?;
-                    let image = preview(bytes, format).await.map_err(
-                        |_| "Preview failed. Damaged or oversized image. You can still save it.",
-                    )?;
-                    sent.image = Some(Arc::new(image));
-                    return Ok(None);
-                }
                 #[cfg(not(target_family = "wasm"))]
                 let destination = {
                     let home = std::env::home_dir().unwrap_or_default();
@@ -307,8 +345,9 @@ impl Spark {
                 };
                 let bytes = read.await.map_err(|_| read_error)?;
                 // Check again immediately before handing the original to the OS or browser.
-                let current =
-                    this.read_with(cx, |v, cx| v.file_current(epoch, &id, &path, &sent, cx));
+                let current = this.read_with(cx, |v, cx| {
+                    v.file_current(epoch, &id, &path, &sent, false, cx)
+                });
                 if !current.unwrap_or(false) {
                     return Ok(None);
                 }
@@ -325,7 +364,7 @@ impl Spark {
                 v.sent_task = None;
                 sent.busy = false;
                 sent.notice = result.unwrap_or_else(Some);
-                let current = v.file_current(epoch, &id, &path, &sent, cx);
+                let current = v.file_current(epoch, &id, &path, &sent, false, cx);
                 v.transcript
                     .update(cx, |t, cx| t.set_sent(current.then_some(sent), cx));
             });
@@ -333,12 +372,33 @@ impl Spark {
     }
 }
 
+pub(super) fn file_size(bytes: usize) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1048576 => format!("{:.1} KB", bytes as f64 / 1024.),
+        _ => format!("{:.1} MB", bytes as f64 / 1048576.),
+    }
+}
+
+struct DraftFile {
+    file: Attachment,
+    // Local IDs contain ':' and can never collide with a server ID.
+    retry: Option<Vec<u8>>,
+    thumbnail: Option<Entity<Arc<gpui::RenderImage>>>,
+}
+
+enum Edit<'a> {
+    Remove(&'a str),
+    Retry(&'a str),
+}
+
 #[derive(Default)]
 pub(super) struct Attachments {
-    files: Vec<Attachment>,
+    files: Vec<DraftFile>,
     // One operation per draft. Switching chats keeps it alive, deleting the draft cancels it.
     operation: Option<Task<()>>,
     progress: Option<(usize, usize)>,
+    uploading: Option<String>,
     error: Option<String>,
 }
 
@@ -366,6 +426,7 @@ impl Attachments {
                     let files = &mut draft.attachments;
                     files.operation = None;
                     files.progress = None;
+                    files.uploading = None;
                     if let Err(err) = result {
                         files.error = Some(err.to_string());
                     }
@@ -379,15 +440,31 @@ impl Attachments {
         cx.notify();
     }
 
+    fn confirm(&mut self, key: &str, file: Attachment) -> Result<()> {
+        ensure!(
+            !self.files.iter().any(|old| old.file.id == file.id),
+            "Duplicate upload ID. Check attachments."
+        );
+        let row = self
+            .files
+            .iter_mut()
+            .find(|row| row.file.id == key)
+            .context("Attachment removed.")?;
+        row.file = file;
+        row.retry = None;
+        Ok(())
+    }
+
     pub fn can_send(&self, text: &str) -> bool {
         self.operation.is_none()
             && self.error.is_none()
+            && self.files.iter().all(|f| f.retry.is_none())
             && (!text.trim().is_empty() || !self.files.is_empty())
     }
 
     pub fn add_to(&self, body: &mut Value) {
-        if !self.files.is_empty() {
-            body["attachment_ids"] = self.files.iter().map(|a| json!(a.id)).collect();
+        if !self.files.is_empty() && self.files.iter().all(|f| f.retry.is_none()) {
+            body["attachment_ids"] = self.files.iter().map(|a| json!(a.file.id)).collect();
         }
     }
 }
@@ -422,7 +499,7 @@ impl Spark {
 
     fn change_files(
         &mut self,
-        remove: Option<&str>,
+        edit: Option<Edit<'_>>,
         dropped: Option<Vec<Picked>>,
         cx: &mut Context<Self>,
     ) {
@@ -450,21 +527,39 @@ impl Spark {
             return;
         }
 
-        let deleted = if let Some(key) = remove {
-            let Some(index) = files.files.iter().position(|a| a.id == key) else {
-                return;
-            };
-            Some(files.files.remove(index))
-        } else {
-            if files.error.is_some() || files.files.len() >= MAX_FILES {
-                return;
+        let mut deleted = None;
+        let mut retry = None;
+        match edit {
+            Some(Edit::Remove(key)) => {
+                let Some(index) = files.files.iter().position(|a| a.file.id == key) else {
+                    return;
+                };
+                let row = files.files.remove(index);
+                if row.retry.is_some() {
+                    self.track_draft_mode(cx);
+                    cx.notify();
+                    return;
+                }
+                deleted = Some(row.file);
             }
-            draft.composed_in = draft.composed_in.or(mode);
-            None
-        };
+            Some(Edit::Retry(key)) => {
+                let Some(row) = files.files.iter().find(|a| a.file.id == key) else {
+                    return;
+                };
+                let Some(bytes) = &row.retry else { return };
+                retry = Some((row.file.clone(), bytes.clone()));
+            }
+            None => {
+                if files.error.is_some() || files.files.len() >= MAX_FILES {
+                    return;
+                }
+                draft.composed_in = draft.composed_in.or(mode);
+            }
+        }
         // Open the browser picker within the activating click.
-        let selection = (deleted.is_none() && dropped.is_none()).then(|| pick(cx));
-        let mut total: usize = files.files.iter().map(|a| a.size_bytes).sum();
+        let selection =
+            (deleted.is_none() && retry.is_none() && dropped.is_none()).then(|| pick(cx));
+        let mut total: usize = files.files.iter().map(|a| a.file.size_bytes).sum();
         let mut slots = MAX_FILES - files.files.len();
         files.start(
             id.clone(),
@@ -508,6 +603,42 @@ impl Spark {
                         .context("Removed from draft. Server cleanup failed.")?;
                     return Ok(());
                 }
+                let upload = async |local: Attachment,
+                                    bytes: Vec<u8>,
+                                    cx: &mut gpui::AsyncApp|
+                       -> Result<()> {
+                    view.update(cx, |v, cx| -> Result<()> {
+                        v.drafts
+                            .get_mut(&id)
+                            .context("Draft closed.")?
+                            .attachments
+                            .uploading = Some(local.id.clone());
+                        cx.notify();
+                        Ok(())
+                    })??;
+                    check(cx).await?;
+                    let data = api::json(api.upload(&id, &project, &local.filename, bytes)).await;
+                    let Some(file) = data
+                        .ok()
+                        .and_then(|value| serde_json::from_value::<Attachment>(value).ok())
+                        .filter(|f| f.valid() && f.size_bytes == local.size_bytes)
+                    else {
+                        // The row keeps the bounded original for an explicit retry.
+                        return Ok(());
+                    };
+                    view.update(cx, |v, cx| {
+                        v.drafts
+                            .get_mut(&id)
+                            .context("Draft closed.")?
+                            .attachments
+                            .confirm(&local.id, file)?;
+                        cx.notify();
+                        Ok(())
+                    })?
+                };
+                if let Some((file, bytes)) = retry {
+                    return upload(file, bytes, cx).await;
+                }
                 let batch = match selection {
                     Some(pick) => pick.await?,
                     None => dropped.unwrap_or_default(),
@@ -522,6 +653,7 @@ impl Spark {
                     }
                     view.update(cx, |v, cx| -> Result<()> {
                         let draft = v.drafts.get_mut(&id).context("Draft closed.")?;
+                        draft.attachments.uploading = None;
                         draft.attachments.progress = Some((ix + 1, count));
                         cx.notify();
                         Ok(())
@@ -533,33 +665,50 @@ impl Spark {
                             continue;
                         }
                     };
-                    check(cx).await?;
-                    let size = bytes.len();
-                    let data = api::json(api.upload(&id, &project, &name, bytes)).await;
-                    let file = data
-                        .ok()
-                        .and_then(|value| serde_json::from_value::<Attachment>(value).ok());
-                    let Some(file) = file.filter(|f| f.valid() && f.size_bytes == size) else {
-                        failures.push(format!("selection #{} · Upload unconfirmed.", ix + 1));
-                        continue;
+                    let thumbnail = if let Ok(format) = image::guess_format(&bytes)
+                        && matches!(
+                            format,
+                            ImageFormat::Png
+                                | ImageFormat::Jpeg
+                                | ImageFormat::Gif
+                                | ImageFormat::WebP
+                        ) {
+                        preview(bytes.clone(), format, (96, 96)).await.ok()
+                    } else {
+                        None
                     };
-                    view.update(cx, |v, cx| {
+                    let local = Attachment {
+                        id: format!("local:{}", uuid::Uuid::new_v4()),
+                        filename: name,
+                        size_bytes: bytes.len(),
+                        media_type: String::new(),
+                    };
+                    view.update(cx, |v, cx| -> Result<()> {
                         let files = &mut v
                             .drafts
                             .get_mut(&id)
                             .context("Draft closed.")?
                             .attachments
                             .files;
-                        ensure!(
-                            !files.iter().any(|old| old.id == file.id),
-                            "Duplicate upload ID. Check attachments."
-                        );
-                        files.push(file);
+                        files.push(DraftFile {
+                            file: local.clone(),
+                            retry: Some(bytes.clone()),
+                            thumbnail: thumbnail.map(|image| {
+                                cx.new(|cx| {
+                                    cx.on_release(|image: &mut Arc<gpui::RenderImage>, cx| {
+                                        cx.drop_image(image.clone(), None)
+                                    })
+                                    .detach();
+                                    Arc::new(image)
+                                })
+                            }),
+                        });
                         cx.notify();
                         Ok(())
                     })??;
-                    total += size;
+                    total += bytes.len();
                     slots -= 1;
+                    upload(local, bytes, cx).await?;
                 }
                 if let Some(first) = failures.first() {
                     if failures.len() == 1 {
@@ -949,6 +1098,97 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_attachment_sizes() {
+        assert_eq!(file_size(511), "511 B");
+        assert_eq!(file_size(4312), "4.2 KB");
+        assert_eq!(file_size(1887437), "1.8 MB");
+    }
+
+    #[gpui::test]
+    fn failed_thumbnail_stays_in_place_until_its_own_upload_is_confirmed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        app.update(&mut cx, |app, cx| {
+            let files = &mut app.drafts.get_mut("a").unwrap().attachments;
+            let image = gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(2, 2))]);
+            let thumbnail = cx.new(|_| Arc::new(image));
+            for id in ["ready", "local:failed"] {
+                files.files.push(DraftFile {
+                    file: Attachment {
+                        id: id.into(),
+                        filename: "map.png".into(),
+                        media_type: "image/png".into(),
+                        size_bytes: 4,
+                    },
+                    retry: (id != "ready").then(|| vec![1; 4]),
+                    thumbnail: (id != "ready").then(|| thumbnail.clone()),
+                });
+            }
+            assert!(!files.can_send("caption"));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("draft-thumbnail").unwrap().size.width,
+            px(44.)
+        );
+        assert!(
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("Retry uploading 2 of 2")
+        );
+        app.update(&mut cx, |app, _| {
+            let files = &mut app.drafts.get_mut("a").unwrap().attachments;
+            let mut saved = files.files[0].file.clone();
+            assert!(files.confirm("local:failed", saved.clone()).is_err());
+            saved.id = "retried".into();
+            files.confirm("local:failed", saved).unwrap();
+            assert!(files.can_send("caption"));
+            let mut body = json!({});
+            files.add_to(&mut body);
+            assert_eq!(body["attachment_ids"], json!(["ready", "retried"]));
+        });
+    }
+
+    #[gpui::test]
+    fn rejected_file_preserves_last_attachment_slot(cx: &mut gpui::TestAppContext) {
+        let (app, mut cx) = crate::nav_tests::composer_window(cx);
+        app.update(&mut cx, |app, cx| {
+            let files = &mut app.drafts.get_mut("a").unwrap().attachments;
+            for i in 0..MAX_FILES - 1 {
+                files.files.push(DraftFile {
+                    file: Attachment {
+                        id: i.to_string(),
+                        filename: format!("note-{i}.txt"),
+                        media_type: "text/plain".into(),
+                        size_bytes: 1,
+                    },
+                    retry: None,
+                    thumbnail: None,
+                });
+            }
+            let image = |size| {
+                Picked::Image(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    vec![0; size],
+                ))
+            };
+            app.change_files(None, Some(vec![image(MAX_FILE + 1), image(4)]), cx);
+        });
+        cx.run_until_parked();
+        app.read_with(&cx, |app, _| {
+            let files = &app.drafts["a"].attachments;
+            assert!(files.error.as_deref().unwrap().contains("Over 20 MiB"));
+            assert_eq!(files.files.len(), MAX_FILES);
+            // The offline API leaves the accepted file available for Retry.
+            assert_eq!(
+                files.files.last().unwrap().retry.as_deref(),
+                Some([0; 4].as_slice())
+            );
+        });
+    }
+
+    #[test]
     fn file_and_message_limits_include_exactly_the_last_byte() {
         assert!(check_size(MAX_FILE as u64, MAX_TOTAL).is_ok());
         assert!(check_size(MAX_FILE as u64 + 1, MAX_TOTAL).is_err());
@@ -1060,16 +1300,16 @@ mod tests {
             DynamicImage::new_rgb8(800, 16)
                 .write_to(&mut bytes, format)
                 .unwrap();
-            let preview = decode(bytes.get_ref(), format).unwrap();
+            let preview = decode(bytes.get_ref(), format, (720, 360)).unwrap();
             assert_eq!(preview.frame_count(), 1);
             assert_eq!(preview.size(0).width.0, 720);
-            assert!(decode(&bytes.get_ref()[..12], format).is_err());
+            assert!(decode(&bytes.get_ref()[..12], format, (720, 360)).is_err());
         }
         let mut bytes = Cursor::new(Vec::new());
         DynamicImage::new_rgb8(4097, 1)
             .write_to(&mut bytes, ImageFormat::Png)
             .unwrap();
-        assert!(decode(bytes.get_ref(), ImageFormat::Png).is_err());
+        assert!(decode(bytes.get_ref(), ImageFormat::Png, (720, 360)).is_err());
     }
 
     #[cfg(unix)]
@@ -1138,11 +1378,15 @@ mod tests {
         assert!(!draft.attachments.can_send("Caption"));
         draft.attachments.error = None;
         for id in ["waypoints", "notes"] {
-            draft.attachments.files.push(Attachment {
-                id: id.into(),
-                filename: id.into(),
-                media_type: "text/plain".into(),
-                size_bytes: 4,
+            draft.attachments.files.push(DraftFile {
+                file: Attachment {
+                    id: id.into(),
+                    filename: id.into(),
+                    media_type: "text/plain".into(),
+                    size_bytes: 4,
+                },
+                thumbnail: None,
+                retry: None,
             });
         }
         // A failed selection must not silently send only the successful files.

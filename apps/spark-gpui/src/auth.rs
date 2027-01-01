@@ -163,7 +163,6 @@ impl Spark {
         ui::colors(cx)
             .panel_button("provider-sign-in", disabled)
             .small()
-            .ghost()
             .label("Provider sign-in")
             .on_click(cx.listener(|view, _, window, cx| {
                 let group = view
@@ -188,7 +187,7 @@ impl Spark {
         if self.picker.is_some() || self.auth.as_ref().is_some_and(|a| a.provider == provider) {
             return;
         }
-        self.leave_overlays(cx);
+        self.enter_settings_panel(cx);
         self.invalidate_usage(Some(provider.key()));
         let mut auth = SignIn::new(provider);
         auth.busy = self.auth_writes.contains_key(&provider);
@@ -430,7 +429,7 @@ mod tests {
         let _sub = cx.update(|cx| {
             cx.observe_new::<gpui::ScrollHandle>(move |s, _, _| tx.send(s.clone()).unwrap())
         });
-        let viewport = size(px(650.), px(190.));
+        let viewport = size(px(650.), px(234.));
         let window = cx.open_window(viewport, |w, cx| {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             app.update(cx, |v, cx| {
@@ -448,7 +447,7 @@ mod tests {
         cx.run_until_parked();
         let panel = rx
             .try_iter()
-            .find(|s| s.bounds().contains(&gpui::point(px(390.), px(60.))))
+            .find(|s| s.bounds().contains(&gpui::point(px(390.), px(104.))))
             .expect("sign-in scroll area");
         assert!(panel.bounds().bottom() <= viewport.height);
 
@@ -534,10 +533,6 @@ mod tests {
                 assert!(!view.can_send(cx));
                 assert!(view.mode_controls(cx).unwrap().can_chat);
                 view.drafts.get_mut("chat").unwrap().composed_in = Some(mode::Mode::Chat);
-                view.overlay = Some(Overlay::Instructions);
-                view.send(window, cx);
-                assert!(!view.send_pending("chat"));
-                view.leave_overlays(cx);
                 assert!(view.can_send(cx));
                 view.refresh_usage(cx);
                 view.send(window, cx);
@@ -585,6 +580,10 @@ mod tests {
                 view.close_auth(window, cx);
                 assert!(view.can_send(cx));
                 assert_eq!(view.composer.read(cx).value().as_ref(), "Draft");
+                view.open_instructions(window, cx);
+                assert!(view.panel_is(Panel::Instructions));
+                view.send(window, cx);
+                assert!(view.send_pending("chat"));
             });
         });
     }

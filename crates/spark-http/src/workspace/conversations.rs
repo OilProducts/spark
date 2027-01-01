@@ -193,6 +193,7 @@ async fn post_peer_request(
         let actor = match &principal {
             Principal::Conversation { conversation_id } => Some(conversation_id.as_str()),
             Principal::LocalOwner => None,
+            Principal::Peer { .. } if post.conversation_handle == "user" => None,
             Principal::Peer { .. } => return Err(super::forbidden_caller()),
         };
         spark_workspace::inbox::post_request(
@@ -366,6 +367,9 @@ async fn create_conversation(
     payload: Result<Json<CreateConversationRequest>, JsonRejection>,
 ) -> ApiResult<ConversationCreateResponse> {
     let request = json_payload(payload)?;
+    if matches!(principal, Principal::Peer { .. }) && request.environment.is_some() {
+        return Err(super::forbidden_caller().into());
+    }
     let changes_models =
         request.provider.is_some() || request.model.is_some() || request.reasoning_effort.is_some();
     let service = WorkspaceConversationService::new((*settings).clone(), store.clone());
@@ -417,9 +421,7 @@ async fn fork_conversation(
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<ForkConversation>, JsonRejection>,
 ) -> ApiResult<ConversationCreateResponse> {
-    if !matches!(principal, Principal::LocalOwner) {
-        return Err(super::forbidden_caller().into());
-    }
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking_json(move || {
         WorkspaceConversationService::new((*settings).clone(), store)
@@ -442,9 +444,7 @@ async fn update_title(
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<ConversationTitle>, JsonRejection>,
 ) -> ApiResult<Value> {
-    if !matches!(principal, Principal::LocalOwner) {
-        return Err(super::forbidden_caller().into());
-    }
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking_json(move || {
         let service = WorkspaceConversationService::new((*settings).clone(), store);
@@ -471,9 +471,7 @@ async fn update_inbox(
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<InboxState>, JsonRejection>,
 ) -> ApiResult<InboxState> {
-    if !matches!(principal, Principal::LocalOwner) {
-        return Err(super::forbidden_caller().into());
-    }
+    principal.reject_agent()?;
     let state = json_payload(payload)?;
     blocking_json(move || {
         WorkspaceConversationService::new((*settings).clone(), store)
@@ -496,9 +494,7 @@ async fn update_instructions(
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<ConversationInstructions>, JsonRejection>,
 ) -> ApiResult<Value> {
-    if !matches!(principal, Principal::LocalOwner) {
-        return Err(super::forbidden_caller().into());
-    }
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking_json(move || {
         WorkspaceConversationService::new((*settings).clone(), store)
@@ -609,7 +605,9 @@ async fn send_conversation_message(
                     request.request_id.as_deref(),
                 )
             }
-            Principal::Peer { .. } if request.request_id.is_some() => {
+            Principal::Peer { .. }
+                if request.request_id.is_some() || conversation_handle.contains('@') =>
+            {
                 Err(super::forbidden_caller())
             }
             _ => inbox::send_message(&settings, &store, &conversation_handle, request),

@@ -71,9 +71,28 @@ impl Spark {
     fn render_schedule_projects(&self, epoch: u64, busy: bool, cx: &Context<Self>) -> AnyElement {
         let colors = ui::colors(cx);
         let noun = self.schedule.new_source.label();
+        let mut sources = h_flex().gap_1().flex_wrap();
+        for source in [
+            Source::Schedule,
+            Source::BoardReply,
+            Source::Poll,
+            Source::Webhook,
+        ] {
+            let selected = source == self.schedule.new_source;
+            sources = sources.child(
+                colors
+                    .panel_button(source.label(), busy)
+                    .small()
+                    .aria_selected(selected)
+                    .when(selected, |b| b.primary())
+                    .label(format!("New {}", source.label()))
+                    .on_click(on_action(epoch, Action::New(source), cx)),
+            );
+        }
         let mut col = v_flex()
             .w_full()
             .gap_2()
+            .child(sources)
             .child(heading(
                 format!("Choose project for new {noun}"),
                 colors.muted,
@@ -233,6 +252,21 @@ impl Spark {
                     "Only name and activation can change for system triggers.",
                 ))
             })
+            .when(is_create, |c| {
+                c.child(
+                    h_flex().child(
+                        colors
+                            .panel_button("change-project", busy)
+                            .ghost()
+                            .xsmall()
+                            .label("Change project…")
+                            .accessibility_label(
+                                "Change project · Keep a separate draft for each project",
+                            )
+                            .on_click(on_action(epoch, Action::New(ed.source_type), cx)),
+                    ),
+                )
+            })
             .child(heading("Name", colors.muted))
             .child(
                 Input::new(&ed.name)
@@ -298,7 +332,6 @@ impl Spark {
             let mut card = colors.card().child(heading("Web poll", colors.muted));
             for (label, field) in [
                 ("Web address", &ed.url),
-                ("Interval in seconds", &ed.seconds),
                 ("List path · e.g. data.items", &ed.items),
                 ("Item ID path · e.g. id", &ed.item_id),
                 (
@@ -310,6 +343,7 @@ impl Spark {
                     .child(note(colors.muted, label))
                     .child(Input::new(field).aria_label(label).readonly(busy));
             }
+            card = card.child(self.interval_fields(ed, epoch, busy, cx));
             let masked = ed.headers.read(cx).presentation().is_masked();
             card.child(h_flex().child(colors.panel_button("poll-mask", busy).small()
                 .label(if masked { "Show headers" } else { "Hide headers" })
@@ -479,6 +513,39 @@ impl Spark {
             )
     }
 
+    fn interval_fields(
+        &self,
+        ed: &Editor,
+        epoch: u64,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let colors = ui::colors(cx);
+        let mut row = h_flex().gap_1().flex_wrap().child(
+            div().w(px(88.)).child(
+                Input::new(&ed.interval)
+                    .aria_label("Repeat interval")
+                    .readonly(busy),
+            ),
+        );
+        for (unit, label, _) in schedule::UNITS.into_iter().rev() {
+            let selected = ed.unit == unit;
+            row = row.child(
+                colors
+                    .panel_button(label, busy)
+                    .small()
+                    .label(label)
+                    .aria_selected(selected)
+                    .when(selected, |b| b.primary())
+                    .on_click(on_action(epoch, Action::Unit(unit), cx)),
+            );
+        }
+        v_flex()
+            .gap_1()
+            .child(heading("Repeat every", colors.muted))
+            .child(row)
+    }
+
     fn render_schedule_fields(
         &self,
         ed: &Editor,
@@ -522,26 +589,26 @@ impl Spark {
 
         match ed.kind {
             Kind::Once => {
-                c = c
-                    .child(heading("Run at (RFC3339 with Z or offset)", colors.muted))
-                    .child(
-                        Input::new(&ed.once)
-                            .aria_label("Run at timestamp in RFC3339 with Z or offset")
-                            .readonly(busy),
-                    )
-                    .child(note(
-                        colors.muted,
-                        "Example 2046-06-01T09:00:00Z. Changing the time won’t repeat a completed one-off.",
-                    ));
+                let mut row = h_flex().gap_2().flex_wrap();
+                for (label, field) in [
+                    ("Date (YYYY-MM-DD)", &ed.date),
+                    ("Time (HH:MM UTC)", &ed.once_time),
+                ] {
+                    row = row.child(
+                        v_flex()
+                            .w(px(160.))
+                            .gap_1()
+                            .child(heading(label, colors.muted))
+                            .child(Input::new(field).aria_label(label).readonly(busy)),
+                    );
+                }
+                c = c.child(row).child(note(
+                    colors.muted,
+                    "Changing the time won’t repeat a completed one-off.",
+                ));
             }
             Kind::Interval => {
-                c = c
-                    .child(heading("Repeat every (seconds)", colors.muted))
-                    .child(
-                        Input::new(&ed.seconds)
-                            .aria_label("Repeat interval in seconds")
-                            .readonly(busy),
-                    )
+                c = c.child(self.interval_fields(ed, epoch, busy, cx))
                     .child(note(colors.muted, "Measured from creation or the last firing. Enabling can run overdue work immediately."));
             }
             Kind::Weekly => {
@@ -558,6 +625,25 @@ impl Spark {
                             .on_click(on_action(epoch, Action::Day(ix), cx)),
                     );
                 }
+                let mut zones = h_flex().gap_1().flex_wrap();
+                let current = ed.zone.read(cx).value();
+                for zone in [
+                    "UTC",
+                    "America/New_York",
+                    "America/Chicago",
+                    "America/Denver",
+                    "America/Los_Angeles",
+                    "Europe/London",
+                    "Europe/Berlin",
+                    "Asia/Tokyo",
+                ] {
+                    zones = zones.child(
+                        choice_btn(zone, current.trim() == zone)
+                            .label(zone.rsplit('/').next().unwrap().replace('_', " "))
+                            .accessibility_label(format!("Use {zone}"))
+                            .on_click(on_action(epoch, Action::Zone(zone), cx)),
+                    );
+                }
                 c = c
                     .child(heading("Days", colors.muted))
                     .child(days_row)
@@ -567,7 +653,8 @@ impl Spark {
                             .aria_label("Weekly time in 24-hour HH:MM")
                             .readonly(busy),
                     )
-                    .child(heading("Time zone (IANA, defaults to UTC)", colors.muted))
+                    .child(heading("Time zone", colors.muted))
+                    .child(zones)
                     .child(
                         Input::new(&ed.zone)
                             .aria_label("Weekly IANA time zone")
@@ -575,7 +662,7 @@ impl Spark {
                     )
                     .child(note(
                         colors.muted,
-                        "Leave blank for UTC or enter a zone such as America/Denver.",
+                        "Choose a city or enter another IANA time zone. Blank uses UTC.",
                     ));
             }
         }

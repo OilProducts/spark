@@ -44,7 +44,7 @@ pub struct Api {
     #[cfg(not(target_family = "wasm"))]
     pub(super) home: Option<std::path::PathBuf>,
     #[cfg(not(target_family = "wasm"))]
-    pub(super) read_file: Option<std::path::PathBuf>,
+    linked_client_dir: Option<std::path::PathBuf>,
     #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
     pub(super) updater: Option<spark_http::DesktopUpdater>,
     #[cfg(not(target_family = "wasm"))]
@@ -53,6 +53,21 @@ pub struct Api {
 
 #[cfg(not(target_family = "wasm"))]
 impl Api {
+    // A linked workspace gets machine-scoped client files, never the home API's identity.
+    pub(super) fn client_file(&self, name: &str) -> Option<std::path::PathBuf> {
+        match &self.remote {
+            Some(peer) => {
+                let id = spark_common::project::sha256_hex(peer.machine.as_bytes());
+                Some(
+                    self.linked_client_dir
+                        .as_ref()?
+                        .join(format!("gpui-{name}-{id}.json")),
+                )
+            }
+            None => Some(self.home.as_ref()?.join(format!("gpui-{name}.json"))),
+        }
+    }
+
     pub fn local(home: &std::path::Path, addr: std::net::SocketAddr) -> Result<Self> {
         use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 
@@ -66,7 +81,7 @@ impl Api {
             remote: None,
             linked_label: None,
             home: Some(home.to_owned()),
-            read_file: Some(home.join("gpui-read.json")),
+            linked_client_dir: None,
             sharing: None,
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             updater: None,
@@ -115,7 +130,7 @@ impl Api {
             remote: None,
             linked_label: None,
             home: None,
-            read_file: None,
+            linked_client_dir: None,
             sharing: None,
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
             updater: None,
@@ -150,12 +165,8 @@ impl Api {
             })),
             #[cfg(not(target_family = "wasm"))]
             home: None,
-            // A peer gets only its own local read markers, never the home profile.
             #[cfg(not(target_family = "wasm"))]
-            read_file: self.home.as_ref().map(|home| {
-                let id = spark_common::project::sha256_hex(link.environment_id.as_bytes());
-                home.join(format!("gpui-read-{id}.json"))
-            }),
+            linked_client_dir: self.home.clone(),
             #[cfg(not(target_family = "wasm"))]
             sharing: None,
             #[cfg(all(not(target_family = "wasm"), feature = "desktop"))]
@@ -759,6 +770,17 @@ impl std::error::Error for HttpError {}
 
 pub fn http_error(error: &anyhow::Error) -> Option<&HttpError> {
     error.downcast_ref::<HttpError>()
+}
+
+pub const FORBIDDEN: &str =
+    "This server does not allow that action. Check permissions and server version.";
+
+pub fn forbidden(result: &Result<Value>) -> bool {
+    result
+        .as_ref()
+        .err()
+        .and_then(http_error)
+        .is_some_and(|e| e.status == reqwest::StatusCode::FORBIDDEN)
 }
 
 pub fn parse_tool_output(data: Value) -> Result<String> {

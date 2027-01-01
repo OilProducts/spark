@@ -1336,7 +1336,7 @@ async fn a_token_lookup_failure_is_an_error_not_local_owner_trust() {
 }
 
 /// Pairs a token labelled `label` and returns its ID and secret.
-async fn pair_token(app: &Router, label: &str) -> (String, String) {
+pub(super) async fn pair_token(app: &Router, label: &str) -> (String, String) {
     let code = send(
         app,
         "POST",
@@ -5442,6 +5442,49 @@ async fn agent_controls_and_proxy() {
         .token(AgentSession::Conversation("caller".into()))
         .unwrap();
     let target = format!("{PROXY}workspace/api/projects");
+    let (_, paired) = pair_token(&app, "laptop").await;
+    for (method, path, body) in [
+        ("GET", target.as_str(), Value::Null),
+        ("POST", &target, json!({})),
+        ("GET", "/environment/sharing", Value::Null),
+        (
+            "POST",
+            "/workspace/api/conversations",
+            json!({"environment":"env-b"}),
+        ),
+        (
+            "POST",
+            "/workspace/api/conversations/by-handle/blue-bird@env-b/messages",
+            json!({"conversation_handle":"caller","message":"hello"}),
+        ),
+    ] {
+        agent_request(&app, &paired, method, path, body, StatusCode::FORBIDDEN).await;
+    }
+    for (method, path, body, expected) in [
+        (
+            "POST",
+            "/workspace/api/projects/acp-sign-in",
+            json!({"harness_id":"missing","method_id":"browser"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "DELETE",
+            "/workspace/api/projects/acp-sign-in?harness_id=missing",
+            Value::Null,
+            StatusCode::OK,
+        ),
+    ] {
+        agent_request(
+            &app,
+            &chat,
+            method,
+            path,
+            body.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        agent_request(&app, &paired, method, path, body, expected).await;
+    }
     agent_request(&app, &chat, "GET", &target, Value::Null, StatusCode::OK).await;
     for method in ["POST", "PUT", "PATCH", "DELETE"] {
         agent_request(
@@ -5612,11 +5655,10 @@ async fn remote_conversation_question_answers_require_owner_and_reject_agents() 
     });
     let (peer, _) = fake_peer(&cfg).await;
 
-    // Remote conversation question answers stay reachable for the owner and
-    // reject agent credentials.
+    let (_, paired) = pair_token(&app, "laptop").await;
     let remote_conv_answer =
         "/workspace/api/environments/links/env-b/conversations/chat-1/request-user-input/req-1/answer";
-    for token in [&other, &owner] {
+    for token in [&other, &owner, &paired] {
         agent_request(
             &app,
             token,

@@ -30,6 +30,10 @@ Spark gives each agent a conversation you can open, question and steer. Use Spar
 
 ## Working with agents
 
+On desktop and in the browser, use the top bar for **Overview**, **Chats**, **Board**, **Triggers**, **Usage**, **Inbox** and **Settings**. Ctrl+Alt+B toggles the resizable chat sidebar. Below 1024 px it opens a drawer. After you link a machine, use the machine name at the top left to switch workspaces. Teal marks a linked workspace. Choose **Local** to return home.
+
+Invite only trusted machines. Paired machines have operator access. They can open projects, run tasks, manage chats and settings, and install signed updates and restart Spark on configured desktops.
+
 For example, ask a conversation to compare venues for an event. It can ask one peer to check accessibility and another to compare costs. Each peer can ask for clarification in the same conversation. The requester can follow up by message, withdraw an open request, or collect the answers as peers resolve their requests.
 
 - **Overview** groups related conversations across projects and linked machines. Open the agent graph to see who created a chat, who exchanged messages and who owes a reply. Select a remote agent to open its chat on the machine named on its card.
@@ -96,7 +100,7 @@ spark-server serve --host 127.0.0.1 --port 8000
 
 ## Agent harnesses
 
-Codex and Claude Code are built in. Configure their binaries in **Overview → Models & accounts**. Choose **Provider sign-in** from Overview or a chat header to sign in. To add another coding agent that speaks the Agent Client Protocol (ACP) — such as OpenCode, Antigravity (`agy`), Gemini CLI, or Goose — choose **Add ACP** in **Models & accounts** (starter templates are included), or configure `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml`. See [ACP harnesses](docs/configuration.md#acp-harnesses) for fields, pinned-instruction templates, and CLI updates.
+Codex and Claude Code are built in. Open **Settings → Models & accounts** to configure their binaries or choose **Sign in…** beside either provider. To add another coding agent that speaks the Agent Client Protocol (ACP) — such as OpenCode, Antigravity (`agy`), Gemini CLI, or Goose — choose **Add ACP** in **Models & accounts** (starter templates are included), or configure `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml`. See [ACP harnesses](docs/configuration.md#acp-harnesses) for fields, pinned-instruction templates, and CLI updates.
 
 For ACP harnesses, store harness-specific secrets in `[agents.acp_harnesses.<id>.env]`.
 

@@ -29,11 +29,10 @@ impl Spark {
         div()
             .bg(colors.workspace)
             .text_color(colors.fg)
-            .track_focus(&self.picker_focus)
-            .flex_1()
+            .flex_initial()
             .min_h_0()
-            .p_6()
-            .child(colors.card().max_w(px(520.)).p_5().child(content))
+            .p_4()
+            .child(content)
             .overflow_y_scrollbar()
             .id("management-panel")
             .into_any_element()
@@ -126,15 +125,14 @@ impl Spark {
         } else {
             let initial = chat.title.clone();
             let fork_target = target.clone();
-            let owner_disabled = busy || self.api.remote.is_some();
-            let fork_disabled = owner_disabled || chat.running || chat.needs_attention;
+            let fork_disabled = busy || chat.running || chat.needs_attention;
             col = col.child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
                     .pt_1()
                     .child(
-                        panel_button("manage-open-rename", owner_disabled, cx)
+                        panel_button("manage-open-rename", busy, cx)
                             .label("Rename")
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 let title = initial.clone();
@@ -379,7 +377,7 @@ mod tests {
             let app = cx.new(|cx| Spark::new(Api::offline(), w, cx));
             app.update(cx, |view, cx| {
                 view.live = None;
-                view.chats.entry("a".into()).or_default().title = "Trail survey ".repeat(60);
+                view.chats.entry("a".into()).or_default().title = "Trail survey ".repeat(120);
                 view.manage(Target::Chat("a".into()), w, cx);
                 view.management.confirm = true;
             });

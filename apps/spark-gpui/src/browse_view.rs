@@ -7,6 +7,36 @@ use gpui_component::{h_flex, v_flex};
 
 use super::*;
 
+// Paths belong to the server, which may use a different OS from this client.
+// Keep original prefixes, including a drive or UNC share, for navigation.
+// ponytail: verbatim roots are not parsed; add if long Windows paths need root crumbs.
+fn breadcrumbs(path: &str) -> Vec<(&str, &str)> {
+    let unc = path.starts_with(r"\\") || path.starts_with("//");
+    let windows = unc || !path.starts_with('/');
+    let separator = |c| c == '/' || windows && c == '\\';
+    let root = if unc {
+        let end = path[2..]
+            .match_indices(separator)
+            .nth(1)
+            .map_or(path.len(), |(i, _)| i + 2);
+        &path[..end]
+    } else if windows {
+        &path[..3]
+    } else {
+        "/"
+    };
+    let mut crumbs = vec![(root, root)];
+    let mut end = root.len();
+    for part in path[end..].split_inclusive(separator) {
+        end += part.len();
+        let label = part.trim_end_matches(separator);
+        if !label.is_empty() {
+            crumbs.push((label, path[..end].trim_end_matches(separator)));
+        }
+    }
+    crumbs
+}
+
 fn entry_a11y(name: &str, path: &str) -> String {
     if browse::exact(path) {
         format!("Open folder {name} ({path})")
@@ -63,6 +93,8 @@ impl Spark {
                 .when(disabled, |b| b.text_color(c.muted))
                 .when(!disabled, |b| {
                     b.cursor_pointer()
+                        // Moving focus out of the path field can drop mouse-up in the browser.
+                        .on_any_mouse_down(|_, w, _| w.prevent_default())
                         .on_click(on_browse(Some(path.to_owned())))
                         .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
                             open(&gpui::ClickEvent::default(), w, cx)
@@ -72,7 +104,24 @@ impl Spark {
 
         let mut body = v_flex().w_full().min_w_0().gap_2p5();
         if let Some(dir) = dir {
-            body = body.child(c.section("Current folder", vec![dir.current_path.clone()]));
+            let mut trail = h_flex().flex_wrap().w_full().gap_1();
+            for (ix, (label, path)) in breadcrumbs(&dir.current_path).into_iter().enumerate() {
+                if ix > 0 {
+                    trail = trail.child(colored_note(c.muted, "›"));
+                }
+                trail = trail.child(
+                    folder(format!("browse-crumb:{ix}").into(), path)
+                        .debug_selector(move || format!("browse-crumb:{ix}"))
+                        .when(path == dir.current_path, |b| {
+                            b.bg(c.border).text_color(c.accent)
+                        })
+                        .child(div().min_w_0().whitespace_normal().child(label.to_owned()))
+                        .map(|b| ui::base_button(b, format!("Browse folder {path}"))),
+                );
+            }
+            body = body
+                .child(colored_heading("Current folder", c.muted))
+                .child(trail);
             if dir.parent_path.is_some() || !dir.roots.is_empty() {
                 let mut nav = h_flex().flex_wrap().w_full().min_w_0().gap_1();
                 if let Some(parent) = &dir.parent_path {
@@ -135,7 +184,6 @@ impl Spark {
             .id("browse-panel")
             .bg(c.workspace)
             .text_color(c.fg)
-            .track_focus(&self.picker_focus)
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -264,6 +312,36 @@ impl Spark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breadcrumbs_keep_server_roots_and_exact_ancestor_paths() {
+        assert_eq!(
+            breadcrumbs(r"/home/翠/a\b"),
+            [
+                ("/", "/"),
+                ("home", "/home"),
+                ("翠", "/home/翠"),
+                (r"a\b", r"/home/翠/a\b")
+            ]
+        );
+        assert_eq!(
+            breadcrumbs(r"C:\work\app"),
+            [
+                (r"C:\", r"C:\"),
+                ("work", r"C:\work"),
+                ("app", r"C:\work\app")
+            ]
+        );
+        assert_eq!(
+            breadcrumbs(r"\\host\share\app"),
+            [
+                (r"\\host\share", r"\\host\share"),
+                ("app", r"\\host\share\app")
+            ]
+        );
+        assert_eq!(breadcrumbs("//host/share").len(), 1);
+        assert_eq!(breadcrumbs("/"), [("/", "/")]);
+    }
 
     #[test]
     fn symlink_entries_and_select_labels_remain_distinct_with_full_paths() {
